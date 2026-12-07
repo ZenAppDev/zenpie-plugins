@@ -15,12 +15,13 @@ name = "default"
 cardinality = "exclusive"
 
 [ui]
+nav_slot = "none"
 layout = "form_settings"
 label = "Router Core"
 
 [capabilities]
 http_allow_hosts = []
 use_slots = []
-storage = false
+storage = true
 agent_paths = []
 probe_binaries = []

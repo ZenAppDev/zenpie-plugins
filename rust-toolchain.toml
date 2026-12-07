@@ -1,3 +1,6 @@
+# 与主仓库 ZenAppDev/zenpie 保持一致；插件编译为 Core Wasm（ADR-0002：wasmi + wasm32-unknown-unknown）
 [toolchain]
-channel = "stable"
-targets = ["wasm32-wasip2"]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

@@ -1,0 +1,411 @@
+//! `mcp-hub`：唯一 MCP 总控（`mcp` 独占槽位）。
+//!
+//! 设置（模块 `default`）：
+//!
+//! ```json
+//! {
+//!   "servers": [{"id": "context7", "label": "Context7", "url": "https://mcp.context7.com/mcp", "auth_pool": null}],
+//!   "assignments": [{"id": "context7", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}]
+//! }
+//! ```
+//!
+//! - 上游：MCP Streamable HTTP（JSON 或 SSE 响应），每次操作先 `initialize` 取会话；
+//!   stdio 上游需要宿主子进程能力（ABI 变更），本版本不支持；
+//! - `discover-catalog({ctx: {agent, include_dynamic}})`：按 `assignments` 过滤可见服务；`static` 服务拉取完整工具，
+//!   `dynamic` 服务在 `include_dynamic` 为假时只返回占位条目（不连接上游，命中才展开）；
+//! - 工具命名 `<server>__<tool>`，id 为 `<server>::<tool>`；`call-tool` 再次校验可见性（纵深防御）。
+//! - 自定义服务的主机需要用户在宿主界面授权（`granted-hosts`）。
+
+use serde_json::{Value, json};
+use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
+use zenpie_plugin::{PluginError, result};
+use zenpie_plugins_kit::str_of;
+
+/// 一个上游 MCP 服务。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    /// id。
+    pub id: String,
+    /// 展示名。
+    pub label: String,
+    /// Streamable HTTP 端点。
+    pub url: String,
+    /// 鉴权 KeyPool（`Authorization: Bearer`）。
+    pub auth_pool: Option<String>,
+}
+
+/// 全部服务（纯函数）。
+pub fn servers(settings: &Value) -> Vec<Server> {
+    settings
+        .get("servers")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| {
+                    let id = s.get("id")?.as_str()?.to_string();
+                    Some(Server {
+                        label: s
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&id)
+                            .to_string(),
+                        url: s.get("url")?.as_str()?.to_string(),
+                        auth_pool: s
+                            .get("auth_pool")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        id,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 某个服务的分配；未配置时为「全局默认、静态常驻」。
+pub fn assignment(settings: &Value, server: &str) -> Assignment {
+    assignments_of(settings)
+        .into_iter()
+        .find(|a| a.id == server)
+        .unwrap_or(Assignment {
+            id: server.to_string(),
+            label: server.to_string(),
+            enabled: true,
+            targets: Targets::Global,
+            load_mode: LoadMode::Static,
+        })
+}
+
+/// 对某个 Agent 可见的服务及其加载模式。
+pub fn visible_servers(settings: &Value, agent: Option<&str>) -> Vec<(Server, LoadMode)> {
+    servers(settings)
+        .into_iter()
+        .filter_map(|s| {
+            let a = assignment(settings, &s.id);
+            a.visible_to(agent).then_some((s, a.load_mode))
+        })
+        .collect()
+}
+
+/// MCP 工具名只允许 `[A-Za-z0-9_-]`。
+pub fn tool_name(server: &str, tool: &str) -> String {
+    format!("{server}__{tool}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect()
+}
+
+/// 拆分工具 id `<server>::<tool>`。
+pub fn split_id(id: &str) -> Option<(&str, &str)> {
+    id.split_once("::")
+}
+
+/// 从 JSON 或 SSE 响应正文里取出 JSON-RPC 响应。
+pub fn parse_rpc_body(raw: &[u8]) -> Option<Value> {
+    if let Ok(v) = serde_json::from_slice::<Value>(raw) {
+        return Some(v);
+    }
+    let text = String::from_utf8_lossy(raw);
+    text.lines()
+        .filter_map(|l| l.strip_prefix("data:").map(str::trim))
+        .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+        .find(|v| v.get("result").is_some() || v.get("error").is_some())
+}
+
+/// 目录条目（纯函数）。
+pub fn entry(server: &Server, mode: LoadMode, tool: &Value) -> Value {
+    let name = str_of(tool, "name");
+    let mut e = json!({
+        "id": format!("{}::{name}", server.id),
+        "name": tool_name(&server.id, name),
+        "description": format!("[{}] {}", server.label, str_of(tool, "description")),
+        "load_mode": mode,
+    });
+    if mode == LoadMode::Static {
+        e["input_schema"] = tool
+            .get("inputSchema")
+            .cloned()
+            .unwrap_or_else(|| json!({"type": "object"}));
+    }
+    e
+}
+
+/// 设置页（MasterDetail：左侧服务，右侧分发与加载）。
+pub fn describe(settings: &Value) -> Value {
+    let rows: Vec<Value> = servers(settings)
+        .iter()
+        .map(|s| {
+            let a = assignment(settings, &s.id);
+            let who = match &a.targets {
+                Targets::Global => "全局默认".to_string(),
+                Targets::Specific { agents } => format!("{} 个 Agent", agents.len()),
+                _ => "—".to_string(),
+            };
+            json!([
+                s.label,
+                s.url,
+                who,
+                if a.load_mode == LoadMode::Dynamic {
+                    "动态渐进"
+                } else {
+                    "静态常驻"
+                }
+            ])
+        })
+        .collect();
+    json!({"layout": "master_detail", "nodes": [
+        {"type": "table", "columns": ["服务", "地址", "分发", "加载模式"], "rows": rows}
+    ]})
+}
+
+zenpie_plugin::abi_section!("mcp-hub-plugin");
+zenpie_plugin::export!("mcp-hub", "discover-catalog", discover_catalog);
+zenpie_plugin::export!("mcp-hub", "load-tool-schema", load_tool_schema);
+zenpie_plugin::export!("mcp-hub", "call-tool", call_tool);
+zenpie_plugin::export!("ui-decl", "describe", ui_describe);
+zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
+zenpie_plugin::export!("ui-decl", "invoke-action", unsupported);
+
+fn unsupported(_: Value) -> Option<Value> {
+    result(Err(PluginError::unsupported("mcp-hub 没有界面动作")))
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm {
+    use super::*;
+    use zenpie_plugin::guest::host;
+    use zenpie_plugins_kit::wasm::{http, settings};
+    use zenpie_plugins_kit::{header, header_value};
+
+    /// 一次 JSON-RPC 往返（含 initialize 会话）。
+    fn rpc(server: &Server, method: &str, params: Value) -> Result<Value, PluginError> {
+        let mut base = vec![
+            header("content-type", "application/json"),
+            header("accept", "application/json, text/event-stream"),
+        ];
+        if let Some(pool) = &server.auth_pool {
+            let (key_id, secret) = host::keypool_acquire(pool)?;
+            base.push(header("authorization", &format!("Bearer {secret}")));
+            host::keypool_report(pool, &key_id, "ok", None);
+        }
+        let send =
+            |headers: Vec<Value>, body: Value| -> Result<(u16, Value, Vec<u8>), PluginError> {
+                http(
+                    "POST",
+                    &server.url,
+                    headers,
+                    Some(&serde_json::to_vec(&body).unwrap_or_default()),
+                    30_000,
+                )
+            };
+        let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "zenpie-mcp-hub", "version": "0.1.0"}
+        }});
+        let (status, h, _) = send(base.clone(), init)?;
+        if status >= 400 {
+            return Err(PluginError::internal(format!(
+                "{} initialize 返回 {status}",
+                server.id
+            )));
+        }
+        let mut headers = base;
+        if let Some(sid) = header_value(&h, "mcp-session-id") {
+            headers.push(header("mcp-session-id", &sid));
+        }
+        let _ = send(
+            headers.clone(),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        );
+        let (status, _, raw) = send(
+            headers,
+            json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+        )?;
+        if status >= 400 {
+            return Err(PluginError::internal(format!(
+                "{} {method} 返回 {status}",
+                server.id
+            )));
+        }
+        let v =
+            parse_rpc_body(&raw).ok_or_else(|| PluginError::internal("上游响应不是 JSON-RPC"))?;
+        if let Some(err) = v.get("error") {
+            return Err(PluginError::internal(format!(
+                "{}: {}",
+                server.id,
+                str_of(err, "message")
+            )));
+        }
+        Ok(v.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    fn agent_of(ctx: &Value) -> Option<String> {
+        ctx.get("agent").and_then(Value::as_str).map(str::to_string)
+    }
+
+    pub fn discover_catalog(args: Value) -> Option<Value> {
+        let s = settings("default");
+        let ctx = &args["ctx"];
+        let include_dynamic = ctx
+            .get("include_dynamic")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut out = Vec::new();
+        for (server, mode) in visible_servers(&s, agent_of(ctx).as_deref()) {
+            if mode == LoadMode::Dynamic && !include_dynamic {
+                out.push(json!({"id": format!("{}::*", server.id), "name": server.id, "description": server.label,
+                                "load_mode": mode, "placeholder": true}));
+                continue;
+            }
+            match rpc(&server, "tools/list", json!({})) {
+                Ok(r) => {
+                    for t in r
+                        .get("tools")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default()
+                    {
+                        out.push(entry(&server, mode, &t));
+                    }
+                }
+                // 单个上游故障不影响其它服务
+                Err(e) => host::log(3, &format!("{} 不可用：{e}", server.id)),
+            }
+        }
+        result(Ok(Value::Array(out)))
+    }
+
+    fn find(args: &Value) -> Result<(Server, String), PluginError> {
+        let s = settings("default");
+        let (server_id, tool) = split_id(str_of(args, "tool-id"))
+            .ok_or_else(|| PluginError::invalid_input("tool-id 格式应为 <server>::<tool>"))?;
+        let server = visible_servers(&s, agent_of(&args["ctx"]).as_deref())
+            .into_iter()
+            .map(|(sv, _)| sv)
+            .find(|sv| sv.id == server_id)
+            .ok_or_else(|| PluginError::new("capability-denied", "该服务对当前 Agent 不可见"))?;
+        Ok((server, tool.to_string()))
+    }
+
+    pub fn load_tool_schema(args: Value) -> Option<Value> {
+        result((|| {
+            let (server, tool) = find(&args)?;
+            let r = rpc(&server, "tools/list", json!({}))?;
+            r.get("tools")
+                .and_then(Value::as_array)
+                .and_then(|a| a.iter().find(|t| str_of(t, "name") == tool))
+                .and_then(|t| t.get("inputSchema").cloned())
+                .ok_or_else(|| PluginError::invalid_input(format!("工具 {tool} 不存在")))
+        })())
+    }
+
+    pub fn call_tool(args: Value) -> Option<Value> {
+        result((|| {
+            let (server, tool) = find(&args)?;
+            rpc(
+                &server,
+                "tools/call",
+                json!({"name": tool, "arguments": args["args"]}),
+            )
+        })())
+    }
+
+    pub fn ui_describe(_: Value) -> Option<Value> {
+        result(Ok(describe(&settings("default"))))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+use wasm::{call_tool, discover_catalog, load_tool_schema, ui_describe};
+
+#[cfg(not(target_arch = "wasm32"))]
+fn discover_catalog(_: Value) -> Option<Value> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn load_tool_schema(_: Value) -> Option<Value> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn call_tool(_: Value) -> Option<Value> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn ui_describe(_: Value) -> Option<Value> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> Value {
+        json!({
+            "servers": [
+                {"id": "ctx7", "label": "Context7", "url": "https://mcp.context7.com/mcp"},
+                {"id": "gh", "url": "https://api.githubcopilot.com/mcp"},
+                {"id": "off", "url": "https://x"}
+            ],
+            "assignments": [
+                {"id": "ctx7", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"},
+                {"id": "off", "enabled": false}
+            ]
+        })
+    }
+
+    #[test]
+    fn visibility_and_modes() {
+        let s = settings();
+        let claude: Vec<(String, LoadMode)> = visible_servers(&s, Some("claude"))
+            .into_iter()
+            .map(|(sv, m)| (sv.id, m))
+            .collect();
+        assert_eq!(
+            claude,
+            [
+                ("ctx7".to_string(), LoadMode::Dynamic),
+                ("gh".to_string(), LoadMode::Static)
+            ]
+        );
+        let codex: Vec<String> = visible_servers(&s, Some("codex"))
+            .into_iter()
+            .map(|(sv, _)| sv.id)
+            .collect();
+        assert_eq!(
+            codex,
+            ["gh"],
+            "未勾选的 Agent 看不到 ctx7，停用的服务谁也看不到"
+        );
+    }
+
+    #[test]
+    fn naming_entries_and_sse_parsing() {
+        assert_eq!(
+            tool_name("ctx7", "resolve.library id"),
+            "ctx7__resolve_library_id"
+        );
+        assert_eq!(split_id("ctx7::resolve"), Some(("ctx7", "resolve")));
+        let sv = &servers(&settings())[0];
+        let st = entry(
+            sv,
+            LoadMode::Static,
+            &json!({"name": "a", "description": "d", "inputSchema": {"type": "object"}}),
+        );
+        assert_eq!(st["input_schema"], json!({"type": "object"}));
+        let dy = entry(sv, LoadMode::Dynamic, &json!({"name": "a"}));
+        assert!(dy.get("input_schema").is_none(), "动态条目不直出 Schema");
+        let sse =
+            b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n";
+        assert_eq!(
+            parse_rpc_body(sse).expect("sse")["result"],
+            json!({"tools": []})
+        );
+        assert!(describe(&settings())["nodes"].is_array());
+    }
+}

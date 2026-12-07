@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+  "kit",
+  "core/router-core",
+  "core/mcp-hub",
+  "core/websearch-hub",
+  "providers/std",
+  "providers/copilot",
+  "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+publish = false
+
+[workspace.dependencies]
+# 插件 SDK 与宿主工具链来自主仓库（尚未发布 crates.io 前以 git 依赖锁定）。
+# 本地联调可用 `--config 'patch."https://github.com/ZenAppDev/zenpie".zenpie-plugin.path="../zenpie/crates/zenpie-plugin"'` 覆盖。
+zenpie-plugin = { git = "https://github.com/ZenAppDev/zenpie", branch = "feat/m1-m2-gateway-desktop-agents" }
+zenpie-decl = { git = "https://github.com/ZenAppDev/zenpie", branch = "feat/m1-m2-gateway-desktop-agents" }
+zenpie-host = { git = "https://github.com/ZenAppDev/zenpie", branch = "feat/m1-m2-gateway-desktop-agents" }
+zenpie-plugins-kit = { path = "kit" }
+serde_json = "1"
+
+[workspace.lints.cargo]
+# 插件只在 wasm32 目标上使用 SDK 的宿主导入；原生目标（单测）下这些依赖看似未使用
+unused_dependencies = "allow"
+unused_workspace_dependencies = "allow"
+unused_workspace_package_fields = "allow"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

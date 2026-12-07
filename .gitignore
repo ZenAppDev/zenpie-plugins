@@ -2,7 +2,7 @@
 /target/
 **/target/
 **/*.rs.bk
-Cargo.lock
+# Cargo.lock 纳入版本控制：插件产物需要可复现构建
 
 # ZenPie packaged artifacts and runtime caches
 *.zenpie-plugin

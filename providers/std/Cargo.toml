@@ -1,0 +1,17 @@
+[package]
+name = "provider-std"
+description = "ZenPie 标准协议模型供应商插件"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[lints]
+workspace = true
