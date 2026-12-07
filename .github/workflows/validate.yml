@@ -1,0 +1,329 @@
+name: Validate Plugins Registry
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate registry, plugin manifests, and SVG icons
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+          import tomllib
+          import xml.etree.ElementTree as ET
+
+          ROOT = pathlib.Path(".")
+          REGISTRY_PATH = ROOT / "registry.json"
+          CATEGORY_DIRS = ("core", "providers", "agents", "middleware", "observers")
+          REQUIRED_CATEGORY_DIRS = ("core", "providers", "agents")
+          SLOT_CATEGORY = {
+              "router": "core",
+              "mcp": "core",
+              "skills": "core",
+              "websearch": "core",
+              "provider": "providers",
+              "agent": "agents",
+              "middleware": "middleware",
+              "observer": "observers",
+          }
+          MAX_SVG_BYTES = 32 * 1024
+
+          ALLOWED_SLOTS = set(SLOT_CATEGORY.keys())
+          ALLOWED_CARDINALITIES = {"exclusive", "multi"}
+          ALLOWED_KINDS = {"declarative", "wasm", "rust-dylib"}
+          ALLOWED_ACTIVATIONS = {"eager", "lazy"}
+          ALLOWED_LAYOUTS = {"master_detail", "grid_cards", "form_settings", "dashboard"}
+          REQUIRED_REGISTRY_FIELDS = {
+              "id", "name", "version", "slot", "cardinality",
+              "kind", "activation", "abi_version", "decl_version",
+              "path", "description",
+          }
+          FORBIDDEN_LEGACY_KEYS = {
+              "signature", "signatures", "signature_file", "sig", "sig_file",
+              "public_key", "signing_key", "verify_key", "key_algorithm",
+              "c_abi", "abi_c", "cdylib_c", "ffi_entry", "native_c",
+              "raw_fs", "unsafe_fs", "privileged", "kernel_bypass",
+              "permissions", "hosts",
+          }
+          ALLOWED_SVG_NS = "http://www.w3.org/2000/svg"
+
+          errors: list[str] = []
+
+          def err(msg: str) -> None:
+              errors.append(msg)
+
+          def check_forbidden_keys(obj, path_prefix: str) -> None:
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      full = f"{path_prefix}.{k}" if path_prefix else k
+                      if k.lower() in FORBIDDEN_LEGACY_KEYS:
+                          err(f"Forbidden legacy key found: {full}")
+                      check_forbidden_keys(v, full)
+              elif isinstance(obj, list):
+                  for idx, item in enumerate(obj):
+                      check_forbidden_keys(item, f"{path_prefix}[{idx}]")
+
+          def validate_svg(svg_path: pathlib.Path) -> None:
+              raw = svg_path.read_bytes()
+              if len(raw) > MAX_SVG_BYTES:
+                  err(f"{svg_path}: size {len(raw)} bytes exceeds {MAX_SVG_BYTES} byte limit")
+              try:
+                  text = raw.decode("utf-8")
+              except UnicodeDecodeError as exc:
+                  err(f"{svg_path}: not valid UTF-8 ({exc})")
+                  return
+
+              lowered = text.lower()
+              if "<script" in lowered:
+                  err(f"{svg_path}: contains forbidden <script> tag")
+              if "<foreignobject" in lowered:
+                  err(f"{svg_path}: contains forbidden <foreignObject> tag")
+              if "<image" in lowered:
+                  err(f"{svg_path}: contains forbidden <image> tag")
+              if "javascript:" in lowered or "data:" in lowered:
+                  err(f"{svg_path}: contains forbidden URI scheme")
+              if re.search(r"\bon[a-z]+\s*=", lowered):
+                  err(f"{svg_path}: contains forbidden inline event handler")
+
+              sanitized = re.sub(
+                  r"""xmlns(?::[a-z0-9_-]+)?\s*=\s*["']http://www\.w3\.org/2000/svg["']""",
+                  "",
+                  text,
+                  flags=re.IGNORECASE,
+              )
+              if re.search(r"https?://", sanitized, flags=re.IGNORECASE):
+                  err(f"{svg_path}: contains external http(s) reference")
+
+              try:
+                  root = ET.fromstring(text)
+              except ET.ParseError as exc:
+                  err(f"{svg_path}: invalid XML ({exc})")
+                  return
+
+              local_tag = root.tag.split("}", 1)[-1]
+              if local_tag != "svg":
+                  err(f"{svg_path}: root element must be <svg>, got <{local_tag}>")
+              if not root.attrib.get("viewBox"):
+                  err(f"{svg_path}: missing required viewBox attribute")
+              if root.tag.startswith("{") and root.tag[1:].split("}", 1)[0] != ALLOWED_SVG_NS:
+                  err(f"{svg_path}: unexpected SVG namespace {root.tag}")
+
+          # 0. Verify top-level layout hygiene
+          for req_cat in REQUIRED_CATEGORY_DIRS:
+              if not (ROOT / req_cat).is_dir():
+                  err(f"Missing required category directory: {req_cat}/")
+          if (ROOT / "plugins").exists():
+              err("Legacy flat plugins/ directory must not exist; group plugins under core/, providers/, agents/")
+
+          # 1. Validate registry.json
+          try:
+              registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+          except Exception as exc:
+              print(f"ERROR: Failed to parse {REGISTRY_PATH}: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          if registry.get("schema_version") != 1:
+              err("registry.json: schema_version must be 1")
+          if not isinstance(registry.get("repository"), str) or not registry["repository"].startswith("https://"):
+              err("registry.json: repository must be an https URL")
+
+          plugins = registry.get("plugins")
+          if not isinstance(plugins, list) or not plugins:
+              err("registry.json: plugins must be a non-empty list")
+              plugins = []
+
+          seen_ids: set[str] = set()
+          registered_dirs: set[pathlib.Path] = set()
+
+          for idx, entry in enumerate(plugins):
+              label = f"registry.json plugins[{idx}]"
+              if not isinstance(entry, dict):
+                  err(f"{label}: entry must be an object")
+                  continue
+              missing = REQUIRED_REGISTRY_FIELDS - set(entry.keys())
+              if missing:
+                  err(f"{label}: missing fields {sorted(missing)}")
+                  continue
+
+              pid = entry["id"]
+              if not isinstance(pid, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", pid):
+                  err(f"{label}: invalid id '{pid}'")
+                  continue
+              if pid in seen_ids:
+                  err(f"{label}: duplicate plugin id '{pid}'")
+              seen_ids.add(pid)
+
+              if entry["slot"] not in ALLOWED_SLOTS:
+                  err(f"{pid}: invalid slot '{entry['slot']}'")
+                  continue
+              expected_cat = SLOT_CATEGORY[entry["slot"]]
+
+              rel_path = entry["path"]
+              if not isinstance(rel_path, str) or not re.fullmatch(
+                  rf"{re.escape(expected_cat)}/[a-z0-9][a-z0-9-]*", rel_path
+              ):
+                  err(
+                      f"{pid}: registry path '{rel_path}' must be under "
+                      f"'{expected_cat}/<plugin-dir>' for slot '{entry['slot']}'"
+                  )
+              if entry["cardinality"] not in ALLOWED_CARDINALITIES:
+                  err(f"{pid}: invalid cardinality '{entry['cardinality']}'")
+              if entry["kind"] not in ALLOWED_KINDS:
+                  err(f"{pid}: invalid kind '{entry['kind']}'")
+              if entry["activation"] not in ALLOWED_ACTIVATIONS:
+                  err(f"{pid}: invalid activation '{entry['activation']}'")
+              for text_field in ("name", "version", "abi_version", "decl_version", "description"):
+                  if not isinstance(entry[text_field], str) or not entry[text_field].strip():
+                      err(f"{pid}: registry field '{text_field}' must be a non-empty string")
+
+              plugin_dir = ROOT / rel_path
+              resolved_dir = plugin_dir.resolve()
+              if resolved_dir in registered_dirs:
+                  err(f"{pid}: duplicate registry path '{rel_path}'")
+              registered_dirs.add(resolved_dir)
+              if not plugin_dir.is_dir():
+                  err(f"{pid}: plugin directory '{rel_path}' does not exist")
+                  continue
+
+              manifest_path = plugin_dir / "plugin.toml"
+              if not manifest_path.is_file():
+                  err(f"{pid}: missing {manifest_path}")
+                  continue
+
+              try:
+                  manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  err(f"{pid}: invalid TOML in {manifest_path}: {exc}")
+                  continue
+
+              check_forbidden_keys(manifest, str(manifest_path))
+
+              if manifest.get("schema_version") != 1:
+                  err(f"{manifest_path}: schema_version must be 1")
+
+              for field in ("id", "version", "kind", "activation", "abi_version", "decl_version"):
+                  if manifest.get(field) != entry[field]:
+                      err(
+                          f"{manifest_path}: '{field}' ({manifest.get(field)!r}) "
+                          f"does not match registry.json ({entry[field]!r})"
+                      )
+
+              if not isinstance(manifest.get("name"), str) or not manifest["name"].strip():
+                  err(f"{manifest_path}: 'name' must be a non-empty string")
+              elif manifest["name"] != entry["name"]:
+                  print(
+                      f"::warning file={manifest_path}::name '{manifest['name']}' "
+                      f"differs from registry.json '{entry['name']}'"
+                  )
+
+              if not isinstance(manifest.get("description"), str) or not manifest["description"].strip():
+                  err(f"{manifest_path}: 'description' must be a non-empty string")
+              if not isinstance(manifest.get("repository"), str) or not manifest["repository"].startswith("https://"):
+                  err(f"{manifest_path}: 'repository' must be an https URL")
+
+              # Top-level slot/cardinality must live inside [[modules]]
+              if "slot" in manifest or "cardinality" in manifest:
+                  err(f"{manifest_path}: 'slot' and 'cardinality' must be declared inside [[modules]]")
+
+              modules = manifest.get("modules")
+              if not isinstance(modules, list) or not modules:
+                  err(f"{manifest_path}: [[modules]] must be a non-empty array")
+              else:
+                  mod_names: set[str] = set()
+                  for m_idx, mod in enumerate(modules):
+                      if not isinstance(mod, dict):
+                          err(f"{manifest_path}: modules[{m_idx}] must be a table")
+                          continue
+                      if mod.get("slot") != entry["slot"]:
+                          err(
+                              f"{manifest_path}: modules[{m_idx}].slot ({mod.get('slot')!r}) "
+                              f"does not match registry.json ({entry['slot']!r})"
+                          )
+                      if mod.get("cardinality") != entry["cardinality"]:
+                          err(
+                              f"{manifest_path}: modules[{m_idx}].cardinality ({mod.get('cardinality')!r}) "
+                              f"does not match registry.json ({entry['cardinality']!r})"
+                          )
+                      m_name = mod.get("name")
+                      if not isinstance(m_name, str) or not m_name.strip():
+                          err(f"{manifest_path}: modules[{m_idx}].name must be a non-empty string")
+                      elif m_name in mod_names:
+                          err(f"{manifest_path}: duplicate module name '{m_name}'")
+                      else:
+                          mod_names.add(m_name)
+
+              ui = manifest.get("ui")
+              if not isinstance(ui, dict):
+                  err(f"{manifest_path}: [ui] table is required")
+              else:
+                  layout = ui.get("layout")
+                  if layout not in ALLOWED_LAYOUTS:
+                      err(f"{manifest_path}: ui.layout must be one of {sorted(ALLOWED_LAYOUTS)}, got {layout!r}")
+                  if entry["cardinality"] == "multi" and ui.get("nav_slot") == "capability":
+                      err(f"{manifest_path}: multi-instance plugins must not set ui.nav_slot = 'capability'")
+
+              caps = manifest.get("capabilities")
+              if not isinstance(caps, dict):
+                  err(f"{manifest_path}: [capabilities] table is required")
+              else:
+                  for list_key in ("http_allow_hosts", "use_slots", "agent_paths", "probe_binaries"):
+                      if list_key in caps:
+                          val = caps[list_key]
+                          if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+                              err(f"{manifest_path}: capabilities.{list_key} must be a list of strings")
+                  if "storage" in caps and not isinstance(caps["storage"], bool):
+                      err(f"{manifest_path}: capabilities.storage must be a boolean")
+                  for target_slot in caps.get("use_slots", []):
+                      if target_slot not in ALLOWED_SLOTS:
+                          err(f"{manifest_path}: capabilities.use_slots contains unknown slot '{target_slot}'")
+
+              icon_path = plugin_dir / "icon.svg"
+              if not icon_path.is_file():
+                  err(f"{pid}: missing required icon.svg")
+              for svg_file in plugin_dir.rglob("*.svg"):
+                  validate_svg(svg_file)
+
+          # 2. Ensure every directory under core/*, providers/*, agents/* (and any plugin.toml in repo) is registered
+          for cat in CATEGORY_DIRS:
+              cat_dir = ROOT / cat
+              if not cat_dir.is_dir():
+                  continue
+              for child in sorted(cat_dir.iterdir()):
+                  if child.is_dir() and not child.name.startswith("."):
+                      if child.resolve() not in registered_dirs:
+                          err(f"Unregistered plugin directory: {child}")
+                      elif not (child / "plugin.toml").is_file():
+                          err(f"Plugin directory missing plugin.toml: {child}")
+
+          for manifest_file in sorted(ROOT.rglob("plugin.toml")):
+              parent_dir = manifest_file.parent.resolve()
+              if parent_dir not in registered_dirs:
+                  err(f"Unregistered plugin.toml found at: {manifest_file}")
+
+          if errors:
+              print("Validation failed:", file=sys.stderr)
+              for e in errors:
+                  print(f"  - {e}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"OK: validated {len(plugins)} plugins in registry.json, manifests, and SVG icons.")
+          PY
