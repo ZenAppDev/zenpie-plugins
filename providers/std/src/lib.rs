@@ -18,7 +18,7 @@
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::{header, join_url, str_of, without_headers};
+use zenpie_plugins_kit::{header, join_url, without_headers};
 
 /// 一个已解析的供应商实例。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,7 +156,7 @@ fn api_key_only(_: Value) -> Option<Value> {
 mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
-    use zenpie_plugins_kit::{key_outcome, retry_after_ms, wasm::settings};
+    use zenpie_plugins_kit::{key_outcome, retry_after_ms, str_of, wasm::settings};
 
     pub fn list_providers(_: Value) -> Option<Value> {
         let list: Vec<Value> = instances(&settings("default"))

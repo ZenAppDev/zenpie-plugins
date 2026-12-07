@@ -36,3 +36,8 @@ agents/*/data/
 ._*
 Thumbs.db
 desktop.ini
+
+# CI 检出的主仓 SDK 与打包产物
+.zenpie-src/
+dist/
+dist2/

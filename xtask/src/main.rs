@@ -78,12 +78,35 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
         .and_then(|i| args.get(i + 1).cloned())
 }
 
+/// 可复现构建：把本机路径（仓库、cargo 缓存、主仓 SDK）从产物里的 panic 位置信息中抹掉。
+fn remap_flags() -> String {
+    let mut flags = vec!["-C link-arg=-zstack-size=262144".to_string()];
+    let canon = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p).display().to_string();
+    flags.push(format!(
+        "--remap-path-prefix={}=/zenpie-plugins",
+        canon(root())
+    ));
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+    if let Some(h) = cargo_home {
+        flags.push(format!("--remap-path-prefix={}=/cargo", canon(h)));
+    }
+    if let Some(sdk) = std::env::var_os("ZENPIE_SDK_DIR") {
+        flags.push(format!(
+            "--remap-path-prefix={}=/zenpie",
+            canon(PathBuf::from(sdk))
+        ));
+    }
+    flags.join(" ")
+}
+
 fn build(args: &[String]) -> Result<(), String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(&cargo);
     cmd.current_dir(root())
         .args(["build", "--release", "--target", "wasm32-unknown-unknown"])
-        .env("RUSTFLAGS", "-C link-arg=-zstack-size=262144")
+        .env("RUSTFLAGS", remap_flags())
         .env_remove("CARGO_ENCODED_RUSTFLAGS");
     // 透传 --config（本地联调时覆盖 SDK 路径）
     let mut i = 0;
@@ -143,6 +166,16 @@ fn check() -> Result<(), String> {
         if !p.rel.starts_with(expected_cat) {
             errors.push(format!("{}: 槽位应放在 {expected_cat}/ 下", p.rel));
         }
+        if let Err(e) = check_icon(&p.dir) {
+            errors.push(format!("{}: {e}", p.rel));
+        }
+        if p.manifest.kind == PluginKind::Wasm && p.crate_name.is_none() {
+            println!(
+                "skip  {:<20} 尚无实现代码（无 Cargo.toml），只校验清单",
+                p.manifest.id
+            );
+            continue;
+        }
         if p.manifest.kind == PluginKind::Wasm {
             match std::fs::read(p.dir.join("plugin.wasm")) {
                 Ok(bytes) => match rt.compile(&bytes, &p.manifest) {
@@ -168,11 +201,43 @@ fn check() -> Result<(), String> {
     }
 }
 
+/// 图标守门（03-plugin-abi.md §6.1）：`<= 32 KB`、SVG 根元素、无脚本 / 事件属性 / 外链。
+fn check_icon(dir: &Path) -> Result<(), String> {
+    let path = dir.join("icon.svg");
+    let Ok(raw) = std::fs::read(&path) else {
+        return Ok(());
+    };
+    if raw.len() > 32 * 1024 {
+        return Err(format!("icon.svg {} 字节超过 32 KB", raw.len()));
+    }
+    let text = String::from_utf8(raw).map_err(|_| "icon.svg 不是 UTF-8".to_string())?;
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("<svg") {
+        return Err("icon.svg 缺少 <svg> 根元素".into());
+    }
+    for bad in [
+        "<script",
+        "javascript:",
+        "<foreignobject",
+        " onload=",
+        " onclick=",
+        "href=\"http",
+        "href='http",
+    ] {
+        if lower.contains(bad) {
+            return Err(format!("icon.svg 含有不允许的内容 `{bad}`"));
+        }
+    }
+    Ok(())
+}
+
 fn pack(args: &[String]) -> Result<(), String> {
     let out = root().join(arg_value(args, "--out").unwrap_or_else(|| "dist".into()));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     for p in plugins()? {
-        if p.manifest.kind == PluginKind::Wasm && !p.dir.join("plugin.wasm").is_file() {
+        if p.manifest.kind == PluginKind::Wasm
+            && (p.crate_name.is_none() || !p.dir.join("plugin.wasm").is_file())
+        {
             println!("skip  {:<20} 尚无 plugin.wasm", p.manifest.id);
             continue;
         }
@@ -261,7 +326,7 @@ fn registry_entry(p: &PluginDir, sha: &str, previous: Option<&Value>, now: &str)
     entry
 }
 
-fn registry(args: &[String], write: bool) -> Result<bool, String> {
+fn registry(args: &[String]) -> Result<(), String> {
     let dist = root().join(arg_value(args, "--dist").unwrap_or_else(|| "dist".into()));
     let path = root().join("registry.json");
     let old: Value = std::fs::read(&path)
@@ -298,9 +363,6 @@ fn registry(args: &[String], write: bool) -> Result<bool, String> {
         ));
     }
     let changed = old["plugins"] != json!(entries) || old["schema_version"] != json!(1);
-    if !write {
-        return Ok(changed);
-    }
     let revision = old["revision"].as_u64().unwrap_or(0) + u64::from(changed);
     let index = json!({
         "schema_version": 1,
@@ -325,7 +387,100 @@ fn registry(args: &[String], write: bool) -> Result<bool, String> {
             "（无变化）"
         }
     );
-    Ok(changed)
+    Ok(())
+}
+
+/// 校验 `registry.json`：Schema 完整、每个条目与仓库内 `plugin.toml` 的 id / version / path / kind / 槽位一致，
+/// `download_url` 严格属于本仓 Release 且与 tag 对应；给了 `--dist` 时再核对归档 SHA-256。
+fn verify_registry(args: &[String]) -> Result<(), String> {
+    let index: Value = serde_json::from_slice(
+        &std::fs::read(root().join("registry.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("registry.json 不是合法 JSON：{e}"))?;
+    let mut errors = Vec::new();
+    if index["schema_version"] != json!(1) {
+        errors.push("schema_version 必须为 1".to_string());
+    }
+    if index["repository"] != json!(REPOSITORY) {
+        errors.push(format!("repository 必须为 {REPOSITORY}"));
+    }
+    if !index["revision"].is_u64() || !index["updated_at"].is_string() {
+        errors.push("缺少 revision / updated_at".into());
+    }
+    let dirs: BTreeMap<String, PluginDir> = plugins()?
+        .into_iter()
+        .map(|p| (p.manifest.id.clone(), p))
+        .collect();
+    let dist = arg_value(args, "--dist").map(|d| root().join(d));
+    let mut seen = std::collections::BTreeSet::new();
+    for e in index["plugins"].as_array().cloned().unwrap_or_default() {
+        let id = e["id"].as_str().unwrap_or_default().to_string();
+        if !seen.insert(id.clone()) {
+            errors.push(format!("{id}: 重复条目"));
+        }
+        for f in [
+            "id",
+            "name",
+            "description",
+            "path",
+            "version",
+            "tag",
+            "abi_version",
+            "kind",
+            "download_url",
+            "sha256",
+            "published_at",
+        ] {
+            if !e[f].is_string() {
+                errors.push(format!("{id}: 缺少字段 {f}"));
+            }
+        }
+        let Some(p) = dirs.get(&id) else {
+            errors.push(format!("{id}: 仓库内没有对应插件目录"));
+            continue;
+        };
+        let m = &p.manifest;
+        let tag = format!("{}-v{}", m.id, m.version);
+        let expect_url = format!(
+            "{REPOSITORY}/releases/download/{tag}/{}-{}.zenpie-plugin",
+            m.id, m.version
+        );
+        if e["path"] != json!(p.rel) || e["abi_version"] != json!(m.abi_version) {
+            errors.push(format!("{id}: path / abi_version 与 plugin.toml 不一致"));
+        }
+        // 版本可以落后于仓库（尚未发版），但不能超前
+        if e["version"] == json!(m.version)
+            && (e["tag"] != json!(tag) || e["download_url"] != json!(expect_url))
+        {
+            errors.push(format!("{id}: tag / download_url 必须是 {expect_url}"));
+        }
+        let sha = e["sha256"].as_str().unwrap_or_default();
+        if sha.len() != 64
+            || !sha
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            errors.push(format!("{id}: sha256 必须是 64 位小写十六进制"));
+        }
+        if let Some(d) = &dist
+            && e["version"] == json!(m.version)
+        {
+            let name = format!("{}-{}.zenpie-plugin", m.id, m.version);
+            match std::fs::read(d.join(&name)) {
+                Ok(bytes) if zenpie_host::package::sha256_hex(&bytes) == sha => {}
+                Ok(_) => errors.push(format!(
+                    "{id}: dist/{name} 的 SHA-256 与 registry.json 不一致"
+                )),
+                Err(_) => errors.push(format!("{id}: dist 中缺少 {name}")),
+            }
+        }
+    }
+    if errors.is_empty() {
+        println!("registry.json 校验通过（{} 个条目）", seen.len());
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
 }
 
 fn main() -> ExitCode {
@@ -335,15 +490,11 @@ fn main() -> ExitCode {
         Some("build") => build(&rest),
         Some("check") => check(),
         Some("pack") => pack(&rest),
-        Some("registry") => registry(&rest, true).map(|_| ()),
-        Some("verify-registry") => registry(&rest, false).and_then(|changed| {
-            if changed {
-                Err("registry.json 与 dist 不一致：请运行 cargo xtask registry 并提交".into())
-            } else {
-                Ok(())
-            }
-        }),
-        _ => Err("用法：cargo xtask <build|check|pack|registry|verify-registry>".into()),
+        Some("registry") => registry(&rest),
+        Some("verify-registry") => verify_registry(&rest),
+        _ => Err(
+            "用法：cargo xtask <build|check|pack|registry|verify-registry [--dist dist]>".into(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

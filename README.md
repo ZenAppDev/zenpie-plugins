@@ -42,7 +42,9 @@ zenpie-plugins/
 │   ├── dsh/               # id = "agent-dsh"
 │   └── zed/               # id = "agent-zed"
 ├── registry.json          # Unified catalog index consumed by ZenPie Desktop & CLI
-└── rust-toolchain.toml    # Stable Rust + wasm32-wasip2 target
+├── kit/                   # Shared helpers for official plugins (not a plugin)
+├── xtask/                 # build / check / pack / registry tooling (reuses zenpie-host)
+└── rust-toolchain.toml    # Rust 1.100.1 + wasm32-unknown-unknown (Core Wasm)
 ```
 
 ---
@@ -83,10 +85,10 @@ All 11 initial seed plugins are indexed in [`registry.json`](./registry.json):
 
 Write **one pure-Rust codebase** against the `zenpie-plugin` SDK and compile to either execution backend — **zero C/C++ compiler toolchain required**:
 
-1. **WebAssembly Component (`kind = "wasm"`, recommended default)**:
-   - Target: `wasm32-wasip2` (configured in [`rust-toolchain.toml`](./rust-toolchain.toml))
-   - Runtime: `wasmtime` + `wit-bindgen` against `wit/zenpie-plugin.wit`
-   - Single cross-platform binary for macOS, Windows, and Linux with linear-memory bounds, epoch timeouts, and zero implicit I/O.
+1. **Core WebAssembly module (`kind = "wasm"`, recommended default)**:
+   - Target: `wasm32-unknown-unknown` (configured in [`rust-toolchain.toml`](./rust-toolchain.toml)); no WASI, no wasm-bindgen
+   - Runtime: pure-Rust `wasmi` interpreter with the JSON field-named Core Wasm ABI (ZenPie ADR-0002 / ADR-0003); `wit/zenpie-plugin.wit` stays the interface source of truth
+   - Single cross-platform binary for macOS, Windows, and Linux with linear-memory limits, fuel slicing + wall-clock timeouts, and zero implicit I/O.
 2. **Pure-Rust Stable ABI Dynamic Library (`kind = "rust-dylib"`)**:
    - Target: native `cdylib` (`.dylib` / `.dll` / `.so`)
    - Runtime: `abi_stable` + `async_ffi` (`zenpie-abi::sabi`)
@@ -110,16 +112,28 @@ All plugins and host crates stay 100% pure Rust. Do **not** depend on crates req
 
 ### Build & Package
 
+Official plugins in this repository share one Cargo workspace and the `xtask` toolchain:
+
 ```bash
-# Compile Wasm component
-cargo build --target wasm32-wasip2 --release
-
-# Pack into a distributable .zenpie-plugin archive (.tar.gz) + SHA-256
-zenpied plugins pack <category>/<name>
-
-# Install locally during development
-zenpied plugins install --dev <category>/<name>
+cargo test --workspace            # native unit tests of plugin logic
+cargo xtask build                 # compile every plugin to Core Wasm → <dir>/plugin.wasm (reproducible paths)
+cargo xtask check                 # Stage 0 manifest + Stage 4 wasmi validation + icon hygiene (same rules as the host)
+cargo xtask pack --out dist       # deterministic .zenpie-plugin + .sha256
+cargo xtask verify-registry       # registry.json schema / manifest consistency
 ```
+
+Until the SDK is published on crates.io, `zenpie-plugin` is a git dependency on `ZenAppDev/zenpie`.
+To develop against a local checkout, add a `[patch."https://github.com/ZenAppDev/zenpie"]` section pointing at
+`../zenpie/crates/*` (see `.github/workflows/validate.yml`).
+
+A single community plugin can also be packed with the host CLI: `zenpied plugins pack <dir>`.
+
+### Releasing
+
+`registry.json` is **generated, never hand-edited**. Pushing a commit whose subject contains `[release]` to `main`
+(or running the *Release Plugins* workflow) publishes a GitHub Release `<id>-v<version>` for every plugin version not yet
+released, rebuilds `registry.json` from the published assets, asserts every `download_url` is reachable and matches its
+SHA-256, and pushes the index back to `main` without force-pushing.
 
 ---
 
@@ -134,8 +148,8 @@ ZenPie intentionally **does not require cryptographic plugin signing**. Trust an
 ### Option A: Submit a PR to `ZenAppDev/zenpie-plugins`
 
 1. Place your plugin in the matching category directory (`core/<name>/`, `providers/<name>/`, or `agents/<name>/`) with a valid `plugin.toml`, minimal `icon.svg`, and `README.md`.
-2. Add the matching catalog entry to [`registry.json`](./registry.json) (matching `plugin.toml`'s `id`, `slot`, `cardinality`, `version`, and directory `path`).
-3. Open a pull request. The [`validate.yml`](./.github/workflows/validate.yml) workflow automatically validates JSON syntax, manifest-to-registry consistency, SVG hygiene, and capability schema rules.
+2. Bump `version` in `plugin.toml`; do **not** edit `registry.json` (the release workflow regenerates it).
+3. Open a pull request. The [`validate.yml`](./.github/workflows/validate.yml) workflow runs unit tests, builds Core Wasm, validates manifests and modules with the host's own Stage 0/4 rules, checks SVG hygiene and deterministic packing, and verifies `registry.json` consistency.
 
 ### Option B: Publish a Standalone GitHub Repository
 

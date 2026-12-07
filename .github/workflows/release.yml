@@ -1,0 +1,127 @@
+name: Release Plugins
+
+# 05-plugin-discovery-update.md §2.2 / 04-cicd-ota.md §6：
+# main 上提交主题含 [release]（或手动触发）时，为每个「<id>-v<version> 标签尚不存在」的插件
+# 打确定性 .zenpie-plugin + .sha256 并发布 GitHub Release；随后用已发布产物重建 registry.json，
+# 断言每个 download_url 可达且内容哈希一致，再以普通 push（绝不 --force）写回 main。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      zenpie_ref:
+        description: "ZenAppDev/zenpie 的分支或提交"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-plugins
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  ZENPIE_REF: ${{ inputs.zenpie_ref || 'feat/m1-m2-gateway-desktop-agents' }}
+
+jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.actor != 'github-actions[bot]' && contains(github.event.head_commit.message, '[release]'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout ZenPie SDK
+        uses: actions/checkout@v4
+        with:
+          repository: ZenAppDev/zenpie
+          ref: ${{ env.ZENPIE_REF }}
+          path: .zenpie-src
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+
+      - name: Patch SDK to the checked-out ZenPie
+        run: |
+          mkdir -p .cargo
+          cat >> .cargo/config.toml <<EOF
+
+          [patch."https://github.com/ZenAppDev/zenpie"]
+          zenpie-plugin = { path = ".zenpie-src/crates/zenpie-plugin" }
+          zenpie-decl = { path = ".zenpie-src/crates/zenpie-decl" }
+          zenpie-host = { path = ".zenpie-src/crates/zenpie-host" }
+          zenpie-abi = { path = ".zenpie-src/crates/zenpie-abi" }
+          zenpie-core = { path = ".zenpie-src/crates/zenpie-core" }
+          zenpie-x = { path = ".zenpie-src/crates/zenpie-x" }
+          EOF
+          echo "ZENPIE_SDK_DIR=$PWD/.zenpie-src" >> "$GITHUB_ENV"
+
+      - name: Build, check and pack
+        run: |
+          cargo xtask build
+          cargo xtask check
+          cargo xtask pack --out dist
+
+      - name: Publish releases for new plugin versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          published=dist/published
+          mkdir -p "$published"
+          for pkg in dist/*.zenpie-plugin; do
+            name=$(basename "$pkg" .zenpie-plugin)     # <id>-<version>
+            version=${name##*-}
+            id=${name%-"$version"}
+            tag="${id}-v${version}"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "已发布 $tag：下载已发布产物用于重建索引（不覆盖已发布版本）"
+              gh release download "$tag" --dir "$published" --pattern "*.zenpie-plugin" --pattern "*.sha256" --clobber
+            else
+              gh release create "$tag" "$pkg" "$pkg.sha256" \
+                --title "$id v$version" \
+                --notes "$id v$version — SHA-256 \`$(cut -d' ' -f1 "$pkg.sha256")\`" \
+                --target "$GITHUB_SHA"
+              cp "$pkg" "$pkg.sha256" "$published/"
+            fi
+          done
+
+      - name: Rebuild and verify registry.json against published assets
+        run: |
+          set -euo pipefail
+          cargo xtask registry --dist dist/published
+          cargo xtask verify-registry --dist dist/published
+          # 发布前一致性断言：每个 download_url 可达且内容哈希与索引一致
+          python3 - <<'PY'
+          import hashlib, json, urllib.request
+          index = json.load(open("registry.json"))
+          for p in index["plugins"]:
+              data = urllib.request.urlopen(p["download_url"], timeout=60).read()
+              actual = hashlib.sha256(data).hexdigest()
+              assert actual == p["sha256"], f'{p["id"]}: {actual} != {p["sha256"]}'
+              print("ok", p["id"], p["version"], actual)
+          PY
+
+      - name: Commit registry.json back to main (no force push)
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- registry.json; then
+            echo "registry.json 无变化"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add registry.json
+          git commit -m "chore(registry): 🔧 Update registry.json"
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep $((i * 5))
+          done
+          exit 1
