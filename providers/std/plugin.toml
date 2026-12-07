@@ -1,0 +1,40 @@
+schema_version = 1
+id = "provider-std"
+name = "Standard Model Providers"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Multi-instance standard LLM provider bundle exporting OpenAI, Anthropic, and Gemini protocol adapters with multi-key KeyPool scheduling."
+
+[[modules]]
+slot = "provider"
+name = "openai"
+cardinality = "multi"
+
+[[modules]]
+slot = "provider"
+name = "anthropic"
+cardinality = "multi"
+
+[[modules]]
+slot = "provider"
+name = "gemini"
+cardinality = "multi"
+
+[ui]
+layout = "master_detail"
+label = "Standard Providers"
+
+[capabilities]
+http_allow_hosts = [
+  "api.openai.com",
+  "api.anthropic.com",
+  "generativelanguage.googleapis.com",
+]
+use_slots = []
+storage = false
+agent_paths = []
+probe_binaries = []

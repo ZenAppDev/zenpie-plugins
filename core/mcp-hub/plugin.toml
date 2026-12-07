@@ -1,0 +1,27 @@
+schema_version = 1
+id = "mcp-hub"
+name = "MCP Hub"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "eager"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Exclusive MCP control hub aggregating upstream HTTP, stdio, and Wasm servers with per-agent targeting and static or dynamic progressive tool loading."
+
+[[modules]]
+slot = "mcp"
+name = "default"
+cardinality = "exclusive"
+
+[ui]
+nav_slot = "capability"
+layout = "master_detail"
+label = "MCP"
+
+[capabilities]
+http_allow_hosts = []
+use_slots = ["websearch", "skills"]
+storage = true
+agent_paths = []
+probe_binaries = []

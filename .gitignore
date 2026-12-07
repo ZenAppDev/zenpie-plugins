@@ -1,0 +1,38 @@
+# Rust / Cargo build outputs
+/target/
+**/target/
+**/*.rs.bk
+Cargo.lock
+
+# ZenPie packaged artifacts and runtime caches
+*.zenpie-plugin
+*.zenpie-plugin.sha256
+*.cwasm
+dist/
+core/*/plugin.wasm
+core/*/lib/
+core/*/data/
+providers/*/plugin.wasm
+providers/*/lib/
+providers/*/data/
+agents/*/plugin.wasm
+agents/*/lib/
+agents/*/data/
+
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+
+# Editor and IDE files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+._*
+Thumbs.db
+desktop.ini

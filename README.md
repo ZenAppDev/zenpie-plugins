@@ -1,0 +1,151 @@
+# zenpie-plugins
+
+Official and community plugin repository for **ZenPie** (`ZenAppDev/zenpie-plugins`).
+
+ZenPie is a pure-Rust microkernel plugin loader and universal Agent gateway (`zenpied` + `zenpie-agent` + Desktop App Shell). The core binary ships **zero hardcoded model providers, agent adapters, MCP servers, skills, or search engines** — every capability is loaded dynamically through the same public ABI and capability bus.
+
+> ZenPie 官方与社区插件仓库。ZenPie 微内核本身不内置任何具体模型供应商、Agent 适配、MCP 服务、Skills 或搜索引擎，所有业务能力均以独立插件动态加载，官方首批插件与社区插件使用完全一致的公开接口，无任何内核特权。
+
+---
+
+## Microkernel Plugin Model / 微内核插件模型
+
+ZenPie enforces **slot cardinality** natively in the loader (`zenpie-host` / `zenpie-agent`):
+
+| Cardinality | Behavior | Slots | UI Placement |
+| --- | --- | --- | --- |
+| **`exclusive`** (独占总控) | Multiple packages may be installed, but **at most 1 plugin may be active per slot** globally. Switching swaps atomically. | `router`, `mcp`, `skills`, `websearch` | Control hubs (`mcp`, `skills`, `websearch`) mount 1 entry in the left **Capability Center** sidebar; `router` mounts in **Models & Routing**. |
+| **`multi`** (多例扩展) | **0..N plugins** may run concurrently in the same slot. | `provider`, `agent`, `middleware`, `observer` | Aggregated into fixed **Models & Routing** or **Agent Access** workspaces (never cluttering the main sidebar). |
+
+Plugins never call each other directly. Cross-plugin collaboration goes through the host **Capability Slot Bus**, gated strictly by `[capabilities].use_slots` in `plugin.toml`.
+
+---
+
+## Repository Structure / 目录结构
+
+Plugins are organized by category directory while preserving canonical plugin IDs inside each `plugin.toml` and [`registry.json`](./registry.json):
+
+```text
+zenpie-plugins/
+├── core/                  # Exclusive control hubs (router, mcp, skills, websearch)
+│   ├── router-core/       # id = "router-core"
+│   ├── mcp-hub/           # id = "mcp-hub"
+│   ├── skills-hub/        # id = "skills-hub"
+│   └── websearch-hub/     # id = "websearch-hub"
+├── providers/             # Multi-instance model & subscription providers
+│   └── std/               # id = "provider-std" (openai, anthropic, gemini)
+├── agents/                # Multi-instance plan-only Agent adapters
+│   ├── opencode/          # id = "agent-opencode"
+│   ├── claude/            # id = "agent-claude"
+│   ├── codex/             # id = "agent-codex"
+│   ├── pi/                # id = "agent-pi"
+│   ├── dsh/               # id = "agent-dsh"
+│   └── zed/               # id = "agent-zed"
+├── registry.json          # Unified catalog index consumed by ZenPie Desktop & CLI
+└── rust-toolchain.toml    # Stable Rust + wasm32-wasip2 target
+```
+
+---
+
+## Seed Plugin Catalog / 首批 11 个种子插件
+
+All 11 initial seed plugins are indexed in [`registry.json`](./registry.json):
+
+### Exclusive Hubs (`core/`) / 独占总控插件
+
+| Plugin ID | Path | Slot | Activation | Runtime | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `router-core` | [`core/router-core`](./core/router-core) | `router` | `eager` | `zenpied` | Routing engine supporting `random`, `round_robin`, and `failover` scheduling with automatic cooldown recovery |
+| `mcp-hub` | [`core/mcp-hub`](./core/mcp-hub) | `mcp` | `eager` | `zenpied` | Unified MCP hub aggregating HTTP/stdio/Wasm servers with per-agent targeting and `static`/`dynamic` progressive tool loading |
+| `skills-hub` | [`core/skills-hub`](./core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Local, Git, and bundled skills discovery with per-agent assignment and `static` sync or `dynamic` 3-stage progressive disclosure |
+| `websearch-hub` | [`core/websearch-hub`](./core/websearch-hub) | `websearch` | `lazy` | `zenpied` | Unified web search entry point with multi-provider `KeyPool` scheduling, per-agent visibility, and `static`/`dynamic` exposure |
+
+### Multi-Instance Model Providers (`providers/`) / 多例模型供应商插件
+
+| Plugin ID | Path | Slot | Activation | Runtime | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `provider-std` | [`providers/std`](./providers/std) | `provider` | `lazy` | `zenpied` | Exports `openai`, `anthropic`, and `gemini` standard protocol adapters with multi-key `KeyPool` scheduling |
+
+### Multi-Instance Agent Adapters (`agents/`) / 多例 Agent 接入插件
+
+| Plugin ID | Path | Slot | Activation | Runtime | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `agent-opencode` | [`agents/opencode`](./agents/opencode) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for OpenCode |
+| `agent-claude` | [`agents/claude`](./agents/claude) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Claude Code |
+| `agent-codex` | [`agents/codex`](./agents/codex) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Codex |
+| `agent-pi` | [`agents/pi`](./agents/pi) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Pi |
+| `agent-dsh` | [`agents/dsh`](./agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Dsh |
+| `agent-zed` | [`agents/zed`](./agents/zed) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Zed |
+
+---
+
+## Authoring Pure-Rust Plugins / 纯 Rust 插件开发
+
+Write **one pure-Rust codebase** against the `zenpie-plugin` SDK and compile to either execution backend — **zero C/C++ compiler toolchain required**:
+
+1. **WebAssembly Component (`kind = "wasm"`, recommended default)**:
+   - Target: `wasm32-wasip2` (configured in [`rust-toolchain.toml`](./rust-toolchain.toml))
+   - Runtime: `wasmtime` + `wit-bindgen` against `wit/zenpie-plugin.wit`
+   - Single cross-platform binary for macOS, Windows, and Linux with linear-memory bounds, epoch timeouts, and zero implicit I/O.
+2. **Pure-Rust Stable ABI Dynamic Library (`kind = "rust-dylib"`)**:
+   - Target: native `cdylib` (`.dylib` / `.dll` / `.so`)
+   - Runtime: `abi_stable` + `async_ffi` (`zenpie-abi::sabi`)
+   - Recursive Rust type-layout verification at load time, panic-catching boundaries, zero C ABI glue.
+3. **Declarative Bundle (`kind = "declarative"`)**:
+   - Static manifest + templates/skills/assets with no executable code.
+
+### Zero-C Dependency Rule
+
+All plugins and host crates stay 100% pure Rust. Do **not** depend on crates requiring `cc`, `cmake`, or native C toolchains (such as `ring`, `aws-lc-sys`, `openssl-sys`, `zstd-sys`, `libz-sys`, `bzip2-sys`, or `libsqlite3-sys`). Network requests, TLS, proxy handling, and credential redaction are provided through the host's `http-send` ABI.
+
+### Typical Plugin Directory Layout
+
+```text
+<category>/<name>/     # e.g. core/<hub>, providers/<name>, agents/<name>
+├── plugin.toml        # Static Stage-0 manifest (parsed with zero code execution)
+├── icon.svg           # Monochrome geometric icon (<= 32 KB, sanitized by usvg)
+├── README.md          # Usage, capabilities, and configuration guide
+└── (source / assets)  # Pure-Rust crate or declarative assets
+```
+
+### Build & Package
+
+```bash
+# Compile Wasm component
+cargo build --target wasm32-wasip2 --release
+
+# Pack into a distributable .zenpie-plugin archive (.tar.gz) + SHA-256
+zenpied plugins pack <category>/<name>
+
+# Install locally during development
+zenpied plugins install --dev <category>/<name>
+```
+
+---
+
+## Publishing & Community Contributions / 发布与社区贡献
+
+ZenPie intentionally **does not require cryptographic plugin signing**. Trust and safety are enforced through:
+
+1. **Source Repository URL** — explicit GitHub repository provenance.
+2. **SHA-256 Digest Verification** — pinned content checksum for every package and binary.
+3. **Explicit Capability Confirmation** — users review and confirm `plugin.toml` `[capabilities]` (`http_allow_hosts`, `use_slots`, `storage`, `agent_paths`, `probe_binaries`) before activation, and re-confirm whenever capabilities expand or the SHA-256 digest changes.
+
+### Option A: Submit a PR to `ZenAppDev/zenpie-plugins`
+
+1. Place your plugin in the matching category directory (`core/<name>/`, `providers/<name>/`, or `agents/<name>/`) with a valid `plugin.toml`, minimal `icon.svg`, and `README.md`.
+2. Add the matching catalog entry to [`registry.json`](./registry.json) (matching `plugin.toml`'s `id`, `slot`, `cardinality`, `version`, and directory `path`).
+3. Open a pull request. The [`validate.yml`](./.github/workflows/validate.yml) workflow automatically validates JSON syntax, manifest-to-registry consistency, SVG hygiene, and capability schema rules.
+
+### Option B: Publish a Standalone GitHub Repository
+
+You do not need approval in this repository to distribute a ZenPie plugin:
+
+1. Create your own public GitHub repository containing `plugin.toml` (and optionally release `.zenpie-plugin` archives on GitHub Releases).
+2. Users install directly from your repository URL via the Desktop Plugin Center or CLI:
+
+```bash
+zenpied plugins install https://github.com/<owner>/<your-zenpie-plugin>
+zenpied plugins confirm <plugin-id>@<version>
+zenpied plugins activate <plugin-id>
+```

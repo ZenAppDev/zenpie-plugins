@@ -1,0 +1,27 @@
+schema_version = 1
+id = "skills-hub"
+name = "Skills Hub"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Exclusive skills hub for discovering local, Git, and bundled skills with per-agent assignment and static sync or dynamic 3-stage progressive disclosure."
+
+[[modules]]
+slot = "skills"
+name = "default"
+cardinality = "exclusive"
+
+[ui]
+nav_slot = "capability"
+layout = "master_detail"
+label = "Skills"
+
+[capabilities]
+http_allow_hosts = []
+use_slots = []
+storage = true
+agent_paths = []
+probe_binaries = []
