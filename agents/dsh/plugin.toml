@@ -1,0 +1,42 @@
+schema_version = 1
+id = "agent-dsh"
+name = "Dsh Agent Adapter"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Plan-Only agent adapter for Dsh supporting model routing, MCP, static/dynamic skills, and AGENTS.md managed blocks"
+
+[[modules]]
+slot = "agent"
+name = "dsh"
+cardinality = "multi"
+
+[ui]
+# Multi-instance agent plugin: aggregated into the Agents workspace (never mounts a sidebar entry)
+nav_slot = "none"
+layout = "grid_cards"
+label = "Dsh"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = []
+use_slots = []
+storage = false
+agent_paths = [
+  "$CONFIG_DIR/dsh/config.toml",
+  "$CONFIG_DIR/dsh/AGENTS.md",
+  "$CONFIG_DIR/dsh/skills/**",
+  "~/.dsh/**",
+  "$WORKSPACE/AGENTS.md",
+]
+probe_binaries = ["dsh"]
+
+# [sync] metadata (informational; all writes execute Plan-Only via host zenpie-edit):
+# formats = ["toml", "markdown"]
+# structured_configs = ["$CONFIG_DIR/dsh/config.toml", "~/.dsh/**"]
+# managed_markdown = ["$CONFIG_DIR/dsh/AGENTS.md", "$WORKSPACE/AGENTS.md"]
+# skills_dirs = ["$CONFIG_DIR/dsh/skills/**", "~/.dsh/**"]
+# write_engine = "plan-only:zenpie-edit+managed-block"

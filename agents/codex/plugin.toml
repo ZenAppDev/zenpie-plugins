@@ -1,0 +1,42 @@
+schema_version = 1
+id = "agent-codex"
+name = "Codex CLI Adapter"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Plan-Only agent adapter for Codex CLI supporting model routing, MCP, static/dynamic skills, and AGENTS.md managed blocks"
+
+[[modules]]
+slot = "agent"
+name = "codex"
+cardinality = "multi"
+
+[ui]
+# Multi-instance agent plugin: aggregated into the Agents workspace (never mounts a sidebar entry)
+nav_slot = "none"
+layout = "grid_cards"
+label = "Codex CLI"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = []
+use_slots = []
+storage = false
+agent_paths = [
+  "~/.codex/config.toml",
+  "~/.codex/AGENTS.md",
+  "~/.codex/skills/**",
+  "$WORKSPACE/AGENTS.md",
+  "$WORKSPACE/.codex/**",
+]
+probe_binaries = ["codex"]
+
+# [sync] metadata (informational; all writes execute Plan-Only via host zenpie-edit):
+# formats = ["toml", "markdown"]
+# structured_configs = ["~/.codex/config.toml", "$WORKSPACE/.codex/**"]
+# managed_markdown = ["~/.codex/AGENTS.md", "$WORKSPACE/AGENTS.md"]
+# skills_dirs = ["~/.codex/skills/**", "$WORKSPACE/.codex/**"]
+# write_engine = "plan-only:zenpie-edit+managed-block"

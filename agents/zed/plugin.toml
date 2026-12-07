@@ -1,0 +1,41 @@
+schema_version = 1
+id = "agent-zed"
+name = "Zed Editor Adapter"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Plan-Only agent adapter for Zed Editor supporting model routing, MCP, static/dynamic skills/prompts, and .rules/AGENTS.md managed blocks"
+
+[[modules]]
+slot = "agent"
+name = "zed"
+cardinality = "multi"
+
+[ui]
+# Multi-instance agent plugin: aggregated into the Agents workspace (never mounts a sidebar entry)
+nav_slot = "none"
+layout = "grid_cards"
+label = "Zed"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = []
+use_slots = []
+storage = false
+agent_paths = [
+  "$CONFIG_DIR/zed/settings.json",
+  "$CONFIG_DIR/zed/prompts/**",
+  "$WORKSPACE/.zed/settings.json",
+  "$WORKSPACE/.rules",
+  "$WORKSPACE/AGENTS.md",
+]
+probe_binaries = ["zed"]
+
+# [sync] metadata (informational; all writes execute Plan-Only via host zenpie-edit):
+# formats = ["jsonc", "markdown"]
+# structured_configs = ["$CONFIG_DIR/zed/settings.json", "$WORKSPACE/.zed/settings.json"]
+# managed_markdown = ["$CONFIG_DIR/zed/prompts/**", "$WORKSPACE/.rules", "$WORKSPACE/AGENTS.md"]
+# write_engine = "plan-only:zenpie-edit+managed-block"

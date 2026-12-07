@@ -1,0 +1,44 @@
+schema_version = 1
+id = "agent-claude"
+name = "Claude Code Adapter"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Plan-Only agent adapter for Claude Code supporting model routing, MCP, static/dynamic skills, and CLAUDE.md managed blocks"
+
+[[modules]]
+slot = "agent"
+name = "claude"
+cardinality = "multi"
+
+[ui]
+# Multi-instance agent plugin: aggregated into the Agents workspace (never mounts a sidebar entry)
+nav_slot = "none"
+layout = "grid_cards"
+label = "Claude Code"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = []
+use_slots = []
+storage = false
+agent_paths = [
+  "~/.claude.json",
+  "~/.claude/settings.json",
+  "~/.claude/CLAUDE.md",
+  "~/.claude/skills/**",
+  "$WORKSPACE/.mcp.json",
+  "$WORKSPACE/CLAUDE.md",
+  "$WORKSPACE/.claude/**",
+]
+probe_binaries = ["claude"]
+
+# [sync] metadata (informational; all writes execute Plan-Only via host zenpie-edit):
+# formats = ["jsonc", "markdown"]
+# structured_configs = ["~/.claude.json", "~/.claude/settings.json", "$WORKSPACE/.mcp.json", "$WORKSPACE/.claude/**"]
+# managed_markdown = ["~/.claude/CLAUDE.md", "$WORKSPACE/CLAUDE.md"]
+# skills_dirs = ["~/.claude/skills/**", "$WORKSPACE/.claude/**"]
+# write_engine = "plan-only:zenpie-edit+managed-block"
