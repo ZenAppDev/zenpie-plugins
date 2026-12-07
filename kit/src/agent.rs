@@ -1,0 +1,537 @@
+//! `agent` 插件共用的 Plan-Only 计划生成。
+//!
+//! 每个 Agent 插件只声明一份 [`Profile`]：配置文件在哪、什么格式、要写哪些键、规则文件与技能目录在哪。
+//! [`plan`] 是纯函数，把桌面端给的输入翻译成标准 `SyncPlan` JSON，原生目标可直接单测；
+//! 真正的落盘由宿主 `zenpie-agent` 复核白名单后执行，插件自己不写任何文件。
+//!
+//! `plan-sync` / `plan-unsync` 的输入（`input`）：
+//!
+//! ```json
+//! {
+//!   "scope": "global",
+//!   "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "zpk_..."},
+//!   "rules": "Use ZenPie MCP.",
+//!   "skills": [{"name": "pdf", "files": {"SKILL.md": "..."}}],
+//!   "remove_skills": ["old-skill"]
+//! }
+//! ```
+//!
+//! - `rules` 缺省时不碰规则文件，显式 `null` 时移除本插件的受管区块；
+//! - `skills` 只包含静态模式（`static`）的技能，动态模式由网关 `/mcp` 按需暴露，不落盘；
+//! - `plan-unsync` 只需要 `scope`、`skills`（要移除的技能名），删除本插件拥有的键、区块与技能副本。
+
+use serde_json::{Map, Value, json};
+use zenpie_plugin::PluginError;
+
+/// 网关接入参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gateway {
+    /// 推理面根地址（无尾斜杠）。
+    pub base: String,
+    /// OpenAI 兼容地址（`<base>/v1`）。
+    pub v1: String,
+    /// MCP 地址（`<base>/mcp`）。
+    pub mcp: String,
+    /// 推理面 API Key（按 Agent 收窄范围）。
+    pub key: Option<String>,
+    /// 暴露给该 Agent 的模型别名（网关路由组）。
+    pub models: Vec<String>,
+}
+
+impl Gateway {
+    /// `Bearer <key>`。
+    pub fn bearer(&self) -> Option<String> {
+        self.key.as_ref().map(|k| format!("Bearer {k}"))
+    }
+}
+
+/// 一条键写入。
+pub type Entry = (&'static [&'static str], Value);
+
+/// 便捷构造（让字面量数组自动收窄成切片）。
+pub fn entry(keys: &'static [&'static str], value: Value) -> Entry {
+    (keys, value)
+}
+
+/// 一个结构化配置文件。
+#[derive(Debug)]
+pub struct Structured {
+    /// 虚拟路径。
+    pub path: &'static str,
+    /// `toml` / `jsonc`。
+    pub format: &'static str,
+    /// 同步时写入的键。
+    pub entries: fn(&Gateway) -> Vec<Entry>,
+    /// 解绑时整体删除的键（只删 ZenPie 自己的条目）。
+    pub owned: &'static [&'static [&'static str]],
+}
+
+/// 一个作用域（全局 / 项目）下的落点。
+#[derive(Debug)]
+pub struct Scope {
+    /// 结构化配置。
+    pub structured: &'static [Structured],
+    /// 规则文件（Markdown 受管区块）。
+    pub rules: Option<&'static str>,
+    /// 技能根目录。
+    pub skills: Option<&'static str>,
+}
+
+/// 一个 Agent 的接入描述。
+#[derive(Debug)]
+pub struct Profile {
+    /// 插件 id（受管区块的所有者，必须与 `plugin.toml` 一致）。
+    pub plugin_id: &'static str,
+    /// Agent id（能力中心「给谁」维度的取值）。
+    pub agent_id: &'static str,
+    /// 展示名。
+    pub label: &'static str,
+    /// 可执行文件名。
+    pub binary: &'static str,
+    /// 全局配置。
+    pub global: Scope,
+    /// 项目级配置（`$WORKSPACE`）。
+    pub workspace: Option<Scope>,
+}
+
+fn invalid(msg: impl Into<String>) -> PluginError {
+    PluginError::invalid_input(msg)
+}
+
+/// 从输入解析网关参数。
+pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
+    let gw = input.get("gateway").unwrap_or(&Value::Null);
+    let base = gw
+        .get("base_url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("缺少 gateway.base_url"))?
+        .trim_end_matches('/')
+        .to_string();
+    if !(base.starts_with("http://") || base.starts_with("https://"))
+        || base.chars().any(char::is_whitespace)
+    {
+        return Err(invalid(format!(
+            "gateway.base_url {base:?} 不是 http(s) 地址"
+        )));
+    }
+    let key = gw
+        .get("api_key")
+        .and_then(Value::as_str)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string);
+    if key
+        .as_deref()
+        .is_some_and(|k| k.chars().any(char::is_control))
+    {
+        return Err(invalid("gateway.api_key 含控制字符"));
+    }
+    let models = gw
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Gateway {
+        v1: format!("{base}/v1"),
+        mcp: format!("{base}/mcp"),
+        base,
+        key,
+        models,
+    })
+}
+
+fn scope<'a>(p: &'a Profile, input: &Value) -> Result<&'a Scope, PluginError> {
+    match input
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or("global")
+    {
+        "global" => Ok(&p.global),
+        "workspace" => p
+            .workspace
+            .as_ref()
+            .ok_or_else(|| invalid(format!("{} 不支持项目级同步", p.label))),
+        other => Err(invalid(format!("未知作用域 {other}"))),
+    }
+}
+
+fn skill_names(input: &Value, field: &str) -> Vec<String> {
+    input
+        .get(field)
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().or_else(|| s.get("name")?.as_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn skill_op(target: &str, name: &str, files: Map<String, Value>) -> Value {
+    json!({"kind": "sync_skill", "name": name, "target": target, "files": files})
+}
+
+/// 把输入翻译成 `SyncPlan` JSON。`unsync` 为真时生成解绑计划。
+pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginError> {
+    let scope = scope(p, input)?;
+    let mut ops = Vec::new();
+    let gw = if unsync { None } else { Some(gateway(input)?) };
+    for s in scope.structured {
+        let edits: Vec<Value> = match &gw {
+            None => s.owned.iter().map(|k| json!({"keys": k})).collect(),
+            Some(gw) => (s.entries)(gw)
+                .into_iter()
+                .map(|(k, v)| json!({"keys": k, "value": v}))
+                .collect(),
+        };
+        if !edits.is_empty() {
+            ops.push(json!({"kind": "edit_structured", "path": s.path, "format": s.format, "edits": edits}));
+        }
+    }
+    if let Some(path) = scope.rules {
+        match (unsync, input.get("rules")) {
+            (true, _) | (false, Some(Value::Null)) => {
+                ops.push(json!({"kind": "edit_managed_markdown", "path": path, "body": null}));
+            }
+            (false, Some(Value::String(body))) => {
+                ops.push(json!({"kind": "edit_managed_markdown", "path": path, "body": body}));
+            }
+            (false, Some(other)) => return Err(invalid(format!("rules 必须是字符串：{other}"))),
+            (false, None) => {}
+        }
+    }
+    if let Some(target) = scope.skills {
+        let mut removed = skill_names(input, "remove_skills");
+        if unsync {
+            removed.extend(skill_names(input, "skills"));
+        } else {
+            for s in input
+                .get("skills")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let name = s
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid("skills[].name 缺失"))?;
+                let files = s
+                    .get("files")
+                    .and_then(Value::as_object)
+                    .filter(|f| !f.is_empty() && f.values().all(Value::is_string))
+                    .ok_or_else(|| invalid(format!("技能 {name} 的 files 必须是非空的文本表")))?;
+                ops.push(skill_op(target, name, files.clone()));
+            }
+        }
+        removed.sort();
+        removed.dedup();
+        for name in removed {
+            ops.push(skill_op(target, &name, Map::new()));
+        }
+    }
+    Ok(json!({"agent": p.plugin_id, "operations": ops}))
+}
+
+/// `list-agents`。
+pub fn list_agents(p: &Profile) -> Value {
+    json!([{
+        "id": p.agent_id,
+        "label": p.label,
+        "binary": p.binary,
+        "scopes": if p.workspace.is_some() { json!(["global", "workspace"]) } else { json!(["global"]) },
+        "skills": p.global.skills.is_some(),
+    }])
+}
+
+/// 设置页声明（GridCards 卡片抽屉）。
+pub fn describe(p: &Profile) -> Value {
+    let files: Vec<Value> = p
+        .global
+        .structured
+        .iter()
+        .map(|s| json!([s.path, s.format]))
+        .chain(p.global.rules.map(|r| json!([r, "markdown"])))
+        .collect();
+    json!({
+        "layout": "grid_cards",
+        "nodes": [{"type": "section", "title": p.label, "children": [
+            {"type": "key_value", "label": "Agent", "value": p.agent_id},
+            {"type": "key_value", "label": "可执行文件", "value": p.binary},
+            {"type": "table", "columns": ["配置文件", "格式"], "rows": files}
+        ]}]
+    })
+}
+
+/// `detect`：只读探测二进制与全局配置文件是否存在。
+#[cfg(target_arch = "wasm32")]
+pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
+    use zenpie_plugin::guest::host;
+    let binary = host::probe_binary(p.binary)?;
+    let mut configs = Vec::new();
+    let paths = p
+        .global
+        .structured
+        .iter()
+        .map(|s| s.path)
+        .chain(p.global.rules);
+    for path in paths {
+        if host::path_exists(path)? {
+            configs.push(path);
+        }
+    }
+    Ok(json!({
+        "agent": p.agent_id,
+        "installed": binary.is_some(),
+        "binary": binary,
+        "configs": configs,
+    }))
+}
+
+/// 原生目标没有宿主探测。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn detect(_: &Profile, _: &Value) -> Result<Value, PluginError> {
+    Err(PluginError::unsupported("detect 只在 Wasm 宿主中可用"))
+}
+
+fn manifest_agent_paths(manifest: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in manifest.lines() {
+        let t = line.trim();
+        if t.starts_with("agent_paths") {
+            inside = true;
+        }
+        if inside {
+            out.extend(t.split('"').skip(1).step_by(2).map(str::to_string));
+            if t.ends_with(']') {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn normalize(p: &str) -> String {
+    match p.strip_prefix("~/") {
+        Some(rest) => format!("$HOME/{rest}"),
+        None => p.to_string(),
+    }
+}
+
+fn path_allowed(path: &str, entries: &[String]) -> bool {
+    let path = normalize(path);
+    entries.iter().any(|e| {
+        let e = normalize(e);
+        match e.strip_suffix("/**").or_else(|| e.strip_suffix("/*")) {
+            Some(prefix) => path.starts_with(&format!("{prefix}/")),
+            None => path == e,
+        }
+    })
+}
+
+/// 插件自检（原生单测用）：计划所有者与清单 `id` 一致；同步与解绑计划的每个写入路径都落在 `agent_paths` 内。
+/// 宿主落盘前还会再复核一次，这里只是让清单与代码的不一致在插件仓 CI 就暴露。
+pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
+    let id = manifest
+        .lines()
+        .find_map(|l| l.strip_prefix("id = "))
+        .map(|s| s.trim().trim_matches('"'));
+    if id != Some(p.plugin_id) {
+        return Err(format!(
+            "Profile.plugin_id {} 与清单 id {id:?} 不一致",
+            p.plugin_id
+        ));
+    }
+    let entries = manifest_agent_paths(manifest);
+    let mut scopes = vec!["global"];
+    if p.workspace.is_some() {
+        scopes.push("workspace");
+    }
+    for scope in scopes {
+        for unsync in [false, true] {
+            let input = json!({
+                "scope": scope,
+                "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "k", "models": ["m"]},
+                "rules": "r",
+                "skills": [{"name": "s", "files": {"SKILL.md": "x"}}],
+            });
+            let plan = plan(p, &input, unsync).map_err(|e| e.message)?;
+            for op in plan["operations"].as_array().into_iter().flatten() {
+                let path = match op["kind"].as_str() {
+                    Some("sync_skill") => format!(
+                        "{}/{}/.zenpie-managed.json",
+                        op["target"].as_str().unwrap_or_default(),
+                        op["name"].as_str().unwrap_or_default()
+                    ),
+                    _ => op["path"].as_str().unwrap_or_default().to_string(),
+                };
+                if !path_allowed(&path, &entries) {
+                    return Err(format!("{scope} 计划写入 {path}，不在 agent_paths 内"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 一行导出一个 agent 插件：`zenpie_plugins_kit::agent_plugin!(PROFILE);`
+#[macro_export]
+macro_rules! agent_plugin {
+    ($profile:path) => {
+        zenpie_plugin::abi_section!("agent-plugin");
+        zenpie_plugin::export!("agent", "list-agents", __zenpie_list_agents);
+        zenpie_plugin::export!("agent", "detect", __zenpie_detect);
+        zenpie_plugin::export!("agent", "plan-sync", __zenpie_plan_sync);
+        zenpie_plugin::export!("agent", "plan-unsync", __zenpie_plan_unsync);
+        zenpie_plugin::export!("ui-decl", "describe", __zenpie_describe);
+        zenpie_plugin::export!("ui-decl", "render-view", __zenpie_describe);
+        zenpie_plugin::export!("ui-decl", "invoke-action", __zenpie_invoke_action);
+
+        fn __zenpie_list_agents(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            zenpie_plugin::result(Ok($crate::agent::list_agents(&$profile)))
+        }
+
+        fn __zenpie_detect(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            zenpie_plugin::result($crate::agent::detect(&$profile, &args))
+        }
+
+        fn __zenpie_plan_sync(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            zenpie_plugin::result($crate::agent::plan(&$profile, &args["input"], false))
+        }
+
+        fn __zenpie_plan_unsync(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            zenpie_plugin::result($crate::agent::plan(&$profile, &args["input"], true))
+        }
+
+        fn __zenpie_describe(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            zenpie_plugin::result(Ok($crate::agent::describe(&$profile)))
+        }
+
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        mod __zenpie_self_check {
+            use super::*;
+
+            #[test]
+            fn manifest_whitelist_covers_every_planned_write() {
+                $crate::agent::self_check(
+                    &$profile,
+                    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.toml")),
+                )
+                .expect("插件自检");
+            }
+        }
+
+        fn __zenpie_invoke_action(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            zenpie_plugin::result(Err(zenpie_plugin::PluginError::unsupported(
+                "agent 插件没有界面动作",
+            )))
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries(gw: &Gateway) -> Vec<Entry> {
+        let mut v = vec![entry(&["mcp", "zenpie", "url"], json!(gw.mcp))];
+        if let Some(b) = gw.bearer() {
+            v.push(entry(&["mcp", "zenpie", "auth"], json!(b)));
+        }
+        v
+    }
+
+    static P: Profile = Profile {
+        plugin_id: "agent-x",
+        agent_id: "x",
+        label: "X",
+        binary: "x",
+        global: Scope {
+            structured: &[Structured {
+                path: "~/.x/config.toml",
+                format: "toml",
+                entries,
+                owned: &[&["mcp", "zenpie"]],
+            }],
+            rules: Some("~/.x/AGENTS.md"),
+            skills: Some("~/.x/skills"),
+        },
+        workspace: None,
+    };
+
+    #[test]
+    fn sync_plan_covers_config_rules_and_skills() {
+        let input = json!({
+            "gateway": {"base_url": "http://127.0.0.1:3625/", "api_key": "k"},
+            "rules": "r",
+            "skills": [{"name": "pdf", "files": {"SKILL.md": "# pdf"}}],
+            "remove_skills": ["old"],
+        });
+        let plan = plan(&P, &input, false).expect("plan");
+        assert_eq!(plan["agent"], "agent-x");
+        let ops = plan["operations"].as_array().expect("ops");
+        assert_eq!(ops[0]["edits"][0]["value"], "http://127.0.0.1:3625/mcp");
+        assert_eq!(ops[0]["edits"][1]["value"], "Bearer k");
+        assert_eq!(ops[1]["body"], "r");
+        assert_eq!(ops[2]["files"]["SKILL.md"], "# pdf");
+        assert_eq!(ops[3]["name"], "old");
+        assert!(ops[3]["files"].as_object().expect("files").is_empty());
+    }
+
+    #[test]
+    fn unsync_removes_owned_keys_blocks_and_skills() {
+        let plan = plan(&P, &json!({"skills": ["pdf"]}), true).expect("plan");
+        let ops = plan["operations"].as_array().expect("ops");
+        assert_eq!(ops[0]["edits"][0], json!({"keys": ["mcp", "zenpie"]}));
+        assert!(ops[1]["body"].is_null());
+        assert_eq!(ops[2]["name"], "pdf");
+    }
+
+    #[test]
+    fn whitelist_matching() {
+        let e = vec![
+            "~/.x/config.toml".to_string(),
+            "$HOME/.x/skills/**".to_string(),
+        ];
+        assert!(path_allowed("$HOME/.x/config.toml", &e));
+        assert!(path_allowed("~/.x/skills/a/SKILL.md", &e));
+        assert!(!path_allowed("~/.x/skills", &e));
+        assert!(!path_allowed("~/.x/other", &e));
+        let m = "id = \"agent-x\"\nagent_paths = [\n  \"~/.x/config.toml\",\n  \"~/.x/AGENTS.md\",\n  \"~/.x/skills/**\",\n]\n";
+        self_check(&P, m).expect("self check");
+        assert!(self_check(&P, "id = \"agent-y\"\n").is_err());
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        for input in [
+            json!({}),
+            json!({"gateway": {"base_url": "file:///etc"}}),
+            json!({"gateway": {"base_url": "http://a"}, "scope": "workspace"}),
+            json!({"gateway": {"base_url": "http://a"}, "skills": [{"name": "a", "files": {}}]}),
+            json!({"gateway": {"base_url": "http://a"}, "rules": 1}),
+        ] {
+            assert!(plan(&P, &input, false).is_err(), "{input}");
+        }
+        // 规则缺省：不碰规则文件
+        let plan = plan(&P, &json!({"gateway": {"base_url": "http://a"}}), false).expect("ok");
+        assert_eq!(plan["operations"].as_array().map(Vec::len), Some(1));
+    }
+}

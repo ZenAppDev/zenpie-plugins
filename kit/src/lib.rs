@@ -1,5 +1,7 @@
 //! 官方插件共享的小工具。纯函数部分可在原生目标上单测；`wasm` 模块只在 `wasm32` 上编译。
 
+pub mod agent;
+
 use serde_json::{Value, json};
 
 /// 标准 Base64（带填充）编码。
