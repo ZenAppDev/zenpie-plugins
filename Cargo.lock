@@ -1009,6 +1009,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-zenmux"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
