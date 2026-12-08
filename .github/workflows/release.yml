@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: release-plugins
@@ -23,7 +24,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  ZENPIE_REF: ${{ inputs.zenpie_ref || 'feat/m1-m2-gateway-desktop-agents' }}
+  ZENPIE_REF: ${{ inputs.zenpie_ref || 'main' }}
 
 jobs:
   release:
@@ -109,7 +110,9 @@ jobs:
               print("ok", p["id"], p["version"], actual)
           PY
 
-      - name: Commit registry.json back to main (no force push)
+      - name: Commit registry.json back to main (or sync PR when protected)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if git diff --quiet -- registry.json; then
@@ -121,7 +124,22 @@ jobs:
           git add registry.json
           git commit -m "chore(registry): 🔧 Update registry.json"
           for i in 1 2 3; do
-            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            git pull --rebase origin main
+            if out=$(git push origin HEAD:main 2>&1); then
+              echo "$out"
+              exit 0
+            fi
+            echo "$out"
+            if echo "$out" | grep -qiE "protected branch|GH006|GH013|rule violations|Changes must be made through a pull request"; then
+              sync_branch="release/sync-registry-${GITHUB_RUN_ID}"
+              git push origin "HEAD:refs/heads/${sync_branch}"
+              if ! gh pr create --base main --head "${sync_branch}" \
+                --title "chore(registry): 🔧 Sync registry.json" \
+                --body "Automated plugin release updated \`registry.json\`. Merge this PR to publish the refreshed index on \`main\`."; then
+                echo "::warning::Branch protection blocked direct push and auto-PR creation failed; pushed ${sync_branch} for manual PR."
+              fi
+              exit 0
+            fi
             sleep $((i * 5))
           done
           exit 1

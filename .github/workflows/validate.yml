@@ -22,8 +22,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # 插件 SDK 与校验规则所在的主仓分支；主仓 M1/M2 合并后改回 main
-  ZENPIE_REF: ${{ inputs.zenpie_ref || 'feat/m1-m2-gateway-desktop-agents' }}
+  # 插件 SDK 与校验规则所在的主仓分支
+  ZENPIE_REF: ${{ inputs.zenpie_ref || 'main' }}
 
 jobs:
   validate:

@@ -29,9 +29,9 @@ publish = false
 [workspace.dependencies]
 # 插件 SDK 与宿主工具链来自主仓库（尚未发布 crates.io 前以 git 依赖锁定）。
 # 本地联调可用 `--config 'patch."https://github.com/ZenAppDev/zenpie".zenpie-plugin.path="../zenpie/crates/zenpie-plugin"'` 覆盖。
-zenpie-plugin = { git = "https://github.com/ZenAppDev/zenpie", branch = "feat/m1-m2-gateway-desktop-agents" }
-zenpie-decl = { git = "https://github.com/ZenAppDev/zenpie", branch = "feat/m1-m2-gateway-desktop-agents" }
-zenpie-host = { git = "https://github.com/ZenAppDev/zenpie", branch = "feat/m1-m2-gateway-desktop-agents" }
+zenpie-plugin = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
+zenpie-decl = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
+zenpie-host = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
 zenpie-plugins-kit = { path = "kit" }
 serde_json = "1"
 
