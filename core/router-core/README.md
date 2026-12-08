@@ -13,6 +13,33 @@ Default **exclusive** routing control plugin for ZenPie (`slot = "router"`, `car
 - **`failover`**: Evaluates candidates in priority order and falls back automatically when an upstream fails.
 - **Automatic Cooldown & Recovery**: Respects HTTP `429` (`Retry-After`), `5xx`, and timeout signals reported via `on-outcome`, placing degraded candidates into temporary cooldown and probing them automatically after recovery; `401` invalid credentials are flagged and skipped immediately.
 
+### Federation: Peer Candidates, Aliases and Zone Safety
+
+Since `0.2.0` a route group may mix local providers with **single-hop peer candidates** ([08-multi-instance-federation.md §4](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/08-multi-instance-federation.md)):
+
+```json
+{
+  "routes": [
+    {"name": "code-model", "strategy": "failover", "candidates": [
+      {"target": "peer", "peer_id": "corp-gpu", "model": "deepseek-r1-70b"},
+      {"target": "peer", "peer_id": "cloud-hk", "model": "claude-sonnet-4-5"}
+    ]},
+    {"name": "fast-chat", "allow_cross_zone_fallback": true, "candidates": [
+      {"target": "peer", "peer_id": "home-gpu", "model": "qwen"},
+      {"target": "peer", "peer_id": "cloud-hk", "model": "deepseek-chat"}
+    ]}
+  ],
+  "aliases": {"claude-sonnet-4-5": "cloud-hk/claude-sonnet-4-5", "coder": "code-model"}
+}
+```
+
+- **`target = "peer"`** candidates are emitted unchanged (`peer_id`, `model`, `allow_cross_zone_fallback`); `zenpied` forwards them one hop with `X-Zenpie-Hops-Remaining: 0`. The legacy compact form `{"plugin": "peer", "provider": "<peer_id>"}` is still accepted.
+- **Protocol filtering**: peer candidates match every protocol unless `protocol` is set explicitly (the peer routes by protocol itself).
+- **Zone safety**: `allow_cross_zone_fallback` defaults to `false` and can be set per route group or per candidate (candidate wins). The router only passes the switch through; `zenpied` blocks silent fallback from `local`/`intranet` to `external` nodes.
+- **Logical aliases** bind an unprefixed name to `<peer_id>/<model>` or to another route group. Lookup order: route name → alias → `default_route`. `list-models` returns route names followed by aliases.
+- **Breaker keys**: peer candidates are tracked as `peer:<peer_id>/<model>` (hosts that report `target` / `peer_id` in `on-outcome`).
+- **Older hosts**: provider-only routes keep working on hosts without federation (the extra `target` field is ignored); peer candidates and aliases to peers need a federation-capable `zenpied`.
+
 ## Manifest Summary
 
 | Field | Value |
