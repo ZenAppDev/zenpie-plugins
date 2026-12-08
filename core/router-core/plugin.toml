@@ -1,15 +1,15 @@
 schema_version = 1
 id = "router-core"
 name = "Router Core"
-version = "1.1.0"
+version = "1.2.0"
 abi_version = "1.0"
 decl_version = "1.0"
-# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
+# 暂保持 0.3.0 以便在宿主 0.3.x 开发分支联编 E2E；待包含切片 1 的宿主发版后由发版 PR 同步提高
 min_host_version = "0.3.0"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Exclusive router for OpenAI Chat/Responses, Anthropic, and Gemini protocols with two-tier cross-protocol fallback, failover/round-robin/random scheduling, peer candidates, and aliases."
+description = "Exclusive router for OpenAI/Anthropic/Gemini with two-tier cross-protocol fallback, failover/round-robin/random scheduling, peers, aliases, dynamic decision routing, and session affinity."
 
 [[modules]]
 slot = "router"
