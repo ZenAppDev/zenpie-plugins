@@ -22,6 +22,12 @@
 //! - 内置搜索工具 id / 名称即 `web_search` / `fetch`，分配记录与上游服务同列存放在 `assignments`，
 //!   但**没有分配记录时默认不可见**；上游服务 id 不得与之重名。
 //! - 自定义服务的主机需要用户在宿主界面授权（`granted-hosts`）。
+//! - **对等节点工具（08-multi-instance-federation.md §5.1）**：宿主在 `discover-catalog` 的 `ctx.peers` 里下发各在线、
+//!   且调用方 API Key 安全域允许的对等节点导出的**自有** MCP 工具；本插件按分配记录 `peer:<peer_id>`
+//!   （整节点一行，与上游服务同粒度）决定加载什么 · 给哪个 Agent · 静态还是动态，**没有分配记录时默认不可见**（§7.3：
+//!   新增对等节点不会自动扩大任何 Agent 的可见范围）。条目带 `peer: {id, tool}`，调用由宿主单跳转发，插件不直连对端。
+//!   命名：默认保留对端原生工具名；与内置搜索工具、本机上游服务前缀 `<server>__` 或其他节点同名工具冲突时改为
+//!   `<peer_id>__<tool>`，同一 Agent 的 `tools/list` 与 `tools/call` 始终得到同一名字。
 
 use serde_json::{Value, json};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
@@ -43,7 +49,15 @@ pub struct Server {
     pub auth_pool: Option<String>,
 }
 
-/// 全部服务（纯函数）。与内置搜索工具重名的服务被忽略。
+/// 对等节点分配记录 id 的前缀。
+pub const PEER_PREFIX: &str = "peer:";
+
+/// 对等节点在三维矩阵里的分配 id（`peer:<peer_id>`）。
+pub fn peer_assignment_id(peer: &str) -> String {
+    format!("{PEER_PREFIX}{peer}")
+}
+
+/// 全部服务（纯函数）。与内置搜索工具重名、或占用对等节点前缀 `peer:` 的服务被忽略。
 pub fn servers(settings: &Value) -> Vec<Server> {
     settings
         .get("servers")
@@ -52,7 +66,7 @@ pub fn servers(settings: &Value) -> Vec<Server> {
             a.iter()
                 .filter_map(|s| {
                     let id = s.get("id")?.as_str()?.to_string();
-                    if search::is_builtin(&id) {
+                    if search::is_builtin(&id) || id.starts_with(PEER_PREFIX) {
                         return None;
                     }
                     Some(Server {
@@ -97,6 +111,118 @@ pub fn visible_servers(settings: &Value, agent: Option<&str>) -> Vec<(Server, Lo
             a.visible_to(agent).then_some((s, a.load_mode))
         })
         .collect()
+}
+
+/// 某个对等节点的分配；未配置时默认不可见（需在矩阵里显式开启并勾选 Agent）。
+pub fn peer_assignment(settings: &Value, peer: &str) -> Assignment {
+    let id = peer_assignment_id(peer);
+    assignments_of(settings)
+        .into_iter()
+        .find(|a| a.id == id)
+        .unwrap_or(Assignment {
+            label: peer.to_string(),
+            id,
+            enabled: false,
+            targets: Targets::Global,
+            load_mode: LoadMode::Static,
+        })
+}
+
+/// 宿主经 `ctx.peers` 下发的一个对等节点（只含对端**自有**工具，宿主已按安全域与在线态过滤）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeerTools {
+    /// 本机为该节点起的别名 id。
+    pub id: String,
+    /// 展示名。
+    pub label: String,
+    /// 对端导出的工具（`name` / `description` / `suggested_load_mode` / `input_schema`）。
+    pub tools: Vec<Value>,
+}
+
+/// 解析 `ctx.peers`（缺失或格式不对时为空）。
+pub fn parse_peers(ctx: &Value) -> Vec<PeerTools> {
+    ctx.get("peers")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| {
+                    let id = p.get("id")?.as_str()?.to_string();
+                    Some(PeerTools {
+                        label: p
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or(&id)
+                            .to_string(),
+                        tools: p
+                            .get("tools")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default(),
+                        id,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 按三维矩阵生成对某个 Agent 可见的对等节点工具条目（纯函数）。
+///
+/// 条目 id 为 `peer:<peer_id>::<tool>`，并带 `peer: {id, tool}` 供宿主单跳转发；静态条目直出 Schema。
+pub fn peer_entries(settings: &Value, agent: Option<&str>, peers: &[PeerTools]) -> Vec<Value> {
+    let visible: Vec<(&PeerTools, LoadMode)> = peers
+        .iter()
+        .filter_map(|p| {
+            let a = peer_assignment(settings, &p.id);
+            a.visible_to(agent).then_some((p, a.load_mode))
+        })
+        .collect();
+    let local_prefixes: Vec<String> = servers(settings)
+        .iter()
+        .map(|s| format!("{}__", s.id))
+        .collect();
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for (p, _) in &visible {
+        for t in &p.tools {
+            *counts.entry(str_of(t, "name")).or_default() += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for (p, mode) in visible {
+        for t in &p.tools {
+            let native = str_of(t, "name");
+            if native.is_empty() {
+                continue;
+            }
+            let clash = search::is_builtin(native)
+                || local_prefixes
+                    .iter()
+                    .any(|pre| native.starts_with(pre.as_str()))
+                || counts.get(native).copied().unwrap_or(0) > 1;
+            let name = if clash {
+                tool_name(&p.id, native)
+            } else {
+                native.to_string()
+            };
+            let mut e = json!({
+                "id": format!("{}::{native}", peer_assignment_id(&p.id)),
+                "name": name,
+                "description": format!("[{}] {}", p.label, str_of(t, "description")),
+                "load_mode": mode,
+                "peer": {"id": p.id, "tool": native},
+            });
+            if mode == LoadMode::Static {
+                e["input_schema"] = t
+                    .get("input_schema")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type": "object"}));
+            }
+            out.push(e);
+        }
+    }
+    out
 }
 
 /// MCP 工具名只允许 `[A-Za-z0-9_-]`。
@@ -172,8 +298,32 @@ pub fn describe(settings: &Value) -> Value {
             ])
         })
         .collect();
+    let peer_rows: Vec<Value> = assignments_of(settings)
+        .into_iter()
+        .filter_map(|a| {
+            let peer = a.id.strip_prefix(PEER_PREFIX)?.to_string();
+            let who = match &a.targets {
+                Targets::Global => "全局默认".to_string(),
+                Targets::Specific { agents } => format!("{} 个 Agent", agents.len()),
+                _ => "—".to_string(),
+            };
+            Some(json!([
+                peer,
+                if a.enabled { "加载" } else { "不加载" },
+                who,
+                if a.load_mode == LoadMode::Dynamic {
+                    "动态渐进"
+                } else {
+                    "静态常驻"
+                }
+            ]))
+        })
+        .collect();
     json!({"layout": "master_detail", "nodes": [
         {"type": "table", "columns": ["服务", "地址", "分发", "加载模式"], "rows": rows},
+        {"type": "section", "title": "对等节点工具（联邦，未分配的节点默认不可见）", "children": [
+            {"type": "table", "columns": ["节点", "加载", "分发", "加载模式"], "rows": peer_rows}
+        ]},
         {"type": "section", "title": "联网搜索（web_search / fetch）", "children": [
             {"type": "table", "columns": ["搜索源", "类型", "KeyPool", "能力"], "rows": search::describe_rows(settings)}
         ]}
@@ -298,6 +448,8 @@ mod wasm {
         for (tool, mode) in search::visible_tools(&s, agent.as_deref()) {
             out.push(search::entry(tool, mode));
         }
+        // 对等节点自有工具：只按矩阵过滤与命名，调用由宿主单跳转发
+        out.extend(peer_entries(&s, agent.as_deref(), &parse_peers(ctx)));
         result(Ok(Value::Array(out)))
     }
 
@@ -327,8 +479,15 @@ mod wasm {
         }
     }
 
+    fn peer_forwarded_by_host() -> PluginError {
+        PluginError::unsupported("对等节点工具由宿主单跳转发，mcp-hub 不直连对端")
+    }
+
     pub fn load_tool_schema(args: Value) -> Option<Value> {
         let id = str_of(&args, "tool-id");
+        if id.starts_with(PEER_PREFIX) {
+            return result(Err(peer_forwarded_by_host()));
+        }
         if search::is_builtin(id) {
             return result(builtin_visible(&args, id).map(|_| search::schema(id)));
         }
@@ -345,6 +504,9 @@ mod wasm {
 
     pub fn call_tool(args: Value) -> Option<Value> {
         let id = str_of(&args, "tool-id");
+        if id.starts_with(PEER_PREFIX) {
+            return result(Err(peer_forwarded_by_host()));
+        }
         if search::is_builtin(id) {
             return result(builtin_visible(&args, id).and_then(|s| match id {
                 search::WEB_SEARCH => search::wasm::run_search(&s, &args["args"]),
@@ -458,7 +620,88 @@ mod tests {
         );
         assert_eq!(
             describe(&settings())["nodes"].as_array().map(Vec::len),
-            Some(2)
+            Some(3)
         );
+    }
+
+    fn peers() -> Vec<PeerTools> {
+        parse_peers(&json!({"peers": [
+            {"id": "corp-gpu", "name": "公司机房", "tools": [
+                {"name": "jira_lookup", "description": "Jira", "suggested_load_mode": "static", "input_schema": {"type": "object", "properties": {"q": {"type": "string"}}}},
+                {"name": "web_search", "description": "corp search"},
+                {"name": "ctx7__resolve", "description": "shadow"},
+                {"name": "shared", "description": "a"}
+            ]},
+            {"id": "cloud-hk", "tools": [
+                {"name": "shared", "description": "b"},
+                {"name": "fetch"}
+            ]}
+        ]}))
+    }
+
+    #[test]
+    fn peers_are_invisible_until_assigned() {
+        let s = settings();
+        assert!(peer_entries(&s, Some("claude"), &peers()).is_empty());
+        assert!(!peer_assignment(&s, "corp-gpu").enabled);
+        assert_eq!(peers()[1].label, "cloud-hk", "缺省展示名取 id");
+    }
+
+    #[test]
+    fn peer_matrix_targets_modes_and_names() {
+        let mut s = settings();
+        s["assignments"] = json!([
+            {"id": "peer:corp-gpu", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"},
+            {"id": "peer:cloud-hk", "load_mode": "dynamic"}
+        ]);
+        let claude = peer_entries(&s, Some("claude"), &peers());
+        let names: Vec<&str> = claude.iter().filter_map(|e| e["name"].as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "jira_lookup",
+                "corp-gpu__web_search",
+                "corp-gpu__ctx7__resolve",
+                "corp-gpu__shared",
+                "cloud-hk__shared",
+                "cloud-hk__fetch"
+            ],
+            "与内置工具、本机上游前缀或其他节点同名时加节点前缀，否则保留原名"
+        );
+        let jira = &claude[0];
+        assert_eq!(jira["id"], "peer:corp-gpu::jira_lookup");
+        assert_eq!(
+            jira["peer"],
+            json!({"id": "corp-gpu", "tool": "jira_lookup"})
+        );
+        assert_eq!(jira["input_schema"]["properties"]["q"]["type"], "string");
+        assert_eq!(jira["description"], "[公司机房] Jira");
+        let dynamic = claude
+            .iter()
+            .find(|e| e["peer"]["id"] == "cloud-hk")
+            .expect("hk");
+        assert_eq!(dynamic["load_mode"], "dynamic");
+        assert!(
+            dynamic.get("input_schema").is_none(),
+            "动态条目不直出 Schema"
+        );
+
+        let codex = peer_entries(&s, Some("codex"), &peers());
+        let names: Vec<&str> = codex.iter().filter_map(|e| e["name"].as_str()).collect();
+        assert_eq!(
+            names,
+            ["shared", "cloud-hk__fetch"],
+            "未勾选的 Agent 看不到 corp-gpu；没有冲突时恢复原名"
+        );
+        assert!(
+            describe(&s).to_string().contains("对等节点工具"),
+            "设置页列出对等节点分配"
+        );
+    }
+
+    #[test]
+    fn upstream_servers_cannot_squat_peer_prefix() {
+        let s = json!({"servers": [{"id": "peer:corp-gpu", "url": "https://x"}]});
+        assert!(servers(&s).is_empty());
     }
 }

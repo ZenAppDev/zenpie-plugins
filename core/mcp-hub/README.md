@@ -40,6 +40,22 @@ Configured in ZenPie Desktop (MCP page) via `MasterDetail` layout. Upstream serv
 }
 ```
 
+### Federated Peer Tools
+
+Since `0.3.0` the hub also owns the 3D matrix for **tools exported by federated peers** ([08-multi-instance-federation.md §5.1](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/08-multi-instance-federation.md), [09-mcp-hub.md](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/09-mcp-hub.md)):
+
+- `zenpied` passes the own tools of every online, zone-allowed peer in `discover-catalog`'s `ctx.peers` (`[{id, name, tools: [{name, description, suggested_load_mode, input_schema}]}]`). The plugin never contacts peers; `tools/call` is forwarded one hop by the host.
+- One assignment row per peer: `{"id": "peer:<peer_id>", ...}`. **Peers without an assignment are hidden** — adding a peer never widens what any agent can see.
+- Entries use id `peer:<peer_id>::<tool>` and carry `peer: {id, tool}`. The native tool name is kept unless it clashes with `web_search` / `fetch`, a local upstream prefix `<server>__`, or the same name on another visible peer; then it becomes `<peer_id>__<tool>`.
+- Requires a host that sends `ctx.peers`; older hosts simply surface no peer tools through the hub.
+
+```json
+{"assignments": [
+  {"id": "peer:corp-gpu", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"},
+  {"id": "peer:cloud-hk", "targets": {"mode": "global"}, "load_mode": "dynamic"}
+]}
+```
+
 ## Manifest Summary
 
 | Field | Value |

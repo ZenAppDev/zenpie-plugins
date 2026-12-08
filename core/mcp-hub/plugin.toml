@@ -1,7 +1,7 @@
 schema_version = 1
 id = "mcp-hub"
 name = "MCP Hub"
-version = "0.2.0"
+version = "0.3.0"
 abi_version = "0.1"
 decl_version = "0.1"
 # 依赖宿主 v0.1.1：取消 websearch 槽位、矩阵列出内置搜索工具、/mcp 正确透传 CallToolResult
@@ -9,7 +9,7 @@ min_host_version = "0.1.1"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Exclusive MCP hub aggregating upstream MCP servers and built-in web_search / fetch tools with KeyPool scheduling, per-agent targeting and static or dynamic loading."
+description = "Exclusive MCP hub aggregating upstream MCP servers, built-in web_search / fetch tools and federated peer tools with KeyPool scheduling, per-agent targeting and static or dynamic loading."
 
 [[modules]]
 slot = "mcp"

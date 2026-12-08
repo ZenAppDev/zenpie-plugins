@@ -1,13 +1,13 @@
 schema_version = 1
 id = "router-core"
 name = "Router Core"
-version = "0.1.0"
+version = "0.2.0"
 abi_version = "0.1"
 decl_version = "0.1"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Default exclusive routing engine supporting random, round-robin, and failover scheduling with automatic cooldown recovery."
+description = "Default exclusive routing engine supporting random, round-robin, and failover scheduling, single-hop peer candidates with zone-safe fallback, and logical model aliases."
 
 [[modules]]
 slot = "router"
