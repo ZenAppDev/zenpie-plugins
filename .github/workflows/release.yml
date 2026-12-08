@@ -123,6 +123,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add registry.json
           git commit -m "chore(registry): 🔧 Update registry.json"
+          # 恢复 CI 期间对 Cargo.lock 等 tracked 文件的临时改动，避免 rebase 拒绝
+          git checkout -- .
           for i in 1 2 3; do
             git pull --rebase origin main
             if out=$(git push origin HEAD:main 2>&1); then
