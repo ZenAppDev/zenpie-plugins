@@ -85,7 +85,7 @@ handler 约定：
 
 - `unsafe_code = "forbid"`；crate 写 `[lints] workspace = true`。
 - **零 C 依赖**：禁止 `ring`、`openssl-sys`、`aws-lc-sys`、`*-sys` 等需要 `cc`/`cmake` 的 crate；TLS/代理/打码由宿主 `http-send` 提供。
-- **无 WASI / wasm-bindgen**：Stage 4 只允许 `zenpie:plugin/*` 与 `zenpie:abi@0.1` 导入，出现 `env`、`wasi_snapshot_preview1`、
+- **无 WASI / wasm-bindgen**：Stage 4 只允许 `zenpie:plugin/*` 与 `zenpie:abi@1.0` 导入，出现 `env`、`wasi_snapshot_preview1`、
   `__wbindgen_placeholder__` 即报 `abi_import_unknown`。因此不要引入带 `js` / `wasmbind` 特性的 `getrandom`、`chrono` 等。
 
 *能编译通过、运行时才出错*（只能靠自觉和代码审阅）：

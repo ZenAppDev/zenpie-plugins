@@ -10,9 +10,9 @@
 | `id` | 是 | `[a-z0-9][a-z0-9-]*`，全局唯一，与 crate 名一致 |
 | `name` | 是 | 1–64 字符（展示名） |
 | `version` | 是 | SemVer；发布新版本必须递增 |
-| `abi_version` | 是 | 当前 `"0.1"`（须与宿主 ABI 兼容） |
-| `decl_version` | 否 | 当前 `"0.1"`；有声明式 UI 时写上（本仓库插件都写） |
-| `min_host_version` | 否 | 依赖新宿主行为时设置，如 `"0.1.1"`，并加注释说明原因 |
+| `abi_version` | 是 | 当前 `"1.0"`（`zenpie-plugin` 1.x SDK 产出；宿主 v0.3.0 起支持） |
+| `decl_version` | 否 | 当前 `"1.0"`；有声明式 UI 时写上（本仓库插件都写） |
+| `min_host_version` | 否 | 用 1.0 SDK 时至少 `"0.3.0"`；依赖更新的宿主行为时再调高，并加注释说明原因 |
 | `kind` | 是 | `"wasm"`（默认推荐）/ `"rust-dylib"`（无头宿主默认禁用）/ `"declarative"`（无代码） |
 | `activation` | 是 | `"eager"`（随宿主启动，只给总控类如 router / mcp）/ `"lazy"`（首次命中才实例化，其余一律用它） |
 | `repository` | 是 | 必须 `https://` 开头；本仓库填 `https://github.com/ZenAppDev/zenpie-plugins` |

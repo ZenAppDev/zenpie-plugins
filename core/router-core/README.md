@@ -38,7 +38,7 @@ Since `0.2.0` a route group may mix local providers with **single-hop peer candi
 - **Zone safety**: `allow_cross_zone_fallback` defaults to `false` and can be set per route group or per candidate (candidate wins). The router only passes the switch through; `zenpied` blocks silent fallback from `local`/`intranet` to `external` nodes.
 - **Logical aliases** bind an unprefixed name to `<peer_id>/<model>` or to another route group. Lookup order: route name → alias → `default_route`. `list-models` returns route names followed by aliases.
 - **Breaker keys**: peer candidates are tracked as `peer:<peer_id>/<model>` (hosts that report `target` / `peer_id` in `on-outcome`).
-- **Minimum host**: `zenpie` v0.2.0 (`min_host_version`). Older hosts only understand provider candidates and stay on `router-core` 0.1.0.
+- **Minimum host**: `zenpie` v0.3.0 (`min_host_version`, 1.0 plugin SDK). Peer candidates need v0.2.0+; hosts v0.2.x stay on `router-core` 0.2.0.
 
 ## Manifest Summary
 
@@ -46,7 +46,7 @@ Since `0.2.0` a route group may mix local providers with **single-hop peer candi
 | --- | --- |
 | Slot / Cardinality | `router` / `exclusive` |
 | Runtime Host | `zenpied` |
-| Minimum Host | `zenpie` v0.2.0 (`min_host_version`) |
+| Minimum Host | `zenpie` v0.3.0 (`min_host_version`) |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
 | UI Layout | `form_settings` (mounted inside **Models & Routing**) |
 | Capabilities | None (`http_allow_hosts = []`, `use_slots = []`, `storage = true`) |
