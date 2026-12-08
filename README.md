@@ -32,7 +32,8 @@ zenpie-plugins/
 │   ├── mcp-hub/           # id = "mcp-hub"
 │   └── skills-hub/        # id = "skills-hub"
 ├── providers/             # Multi-instance model & subscription providers
-│   └── std/               # id = "provider-std" (openai, anthropic, gemini)
+│   ├── std/               # id = "provider-std" (openai, anthropic, gemini)
+│   └── zenmux/            # id = "provider-zenmux" (ZenMux Builder Plan / Pay As You Go)
 ├── agents/                # Multi-instance plan-only Agent adapters
 │   ├── opencode/          # id = "agent-opencode"
 │   ├── claude/            # id = "agent-claude"
@@ -50,9 +51,9 @@ zenpie-plugins/
 
 ---
 
-## Seed Plugin Catalog / 首批 10 个种子插件
+## Seed Plugin Catalog / 种子插件
 
-All 10 initial seed plugins are indexed in [`registry.json`](./registry.json):
+All released plugins are indexed in [`registry.json`](./registry.json):
 
 ### Exclusive Hubs (`core/`) / 独占总控插件
 
@@ -67,6 +68,7 @@ All 10 initial seed plugins are indexed in [`registry.json`](./registry.json):
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
 | `provider-std` | [`providers/std`](./providers/std) | `provider` | `lazy` | `zenpied` | Exports `openai`, `anthropic`, and `gemini` standard protocol adapters with multi-key `KeyPool` scheduling |
+| `provider-zenmux` | [`providers/zenmux`](./providers/zenmux) | `provider` | `lazy` | `zenpied` | ZenMux with isolated per-plan `KeyPool`s: exports `zenmux-builder` (Builder Plan) and `zenmux-payg` (Pay As You Go) over the OpenAI and Anthropic protocols, plus management API quota |
 
 ### Multi-Instance Agent Adapters (`agents/`) / 多例 Agent 接入插件
 

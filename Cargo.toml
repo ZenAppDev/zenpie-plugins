@@ -13,6 +13,7 @@ members = [
   "agents/dsh",
   "providers/std",
   "providers/copilot",
+  "providers/zenmux",
   "xtask",
 ]
 # CI 把主仓检出到这里作为 SDK 来源（validate.yml）
@@ -31,8 +32,10 @@ publish = false
 zenpie-plugin = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
 zenpie-decl = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
 zenpie-host = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
+zenpie-core = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
 zenpie-plugins-kit = { path = "kit" }
 serde_json = "1"
+tokio = "1"
 
 [workspace.lints.cargo]
 # 插件只在 wasm32 目标上使用 SDK 的宿主导入；原生目标（单测）下这些依赖看似未使用
