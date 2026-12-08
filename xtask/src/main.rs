@@ -445,14 +445,18 @@ fn verify_registry(args: &[String]) -> Result<(), String> {
             "{REPOSITORY}/releases/download/{tag}/{}-{}.zenpie-plugin",
             m.id, m.version
         );
-        if e["path"] != json!(p.rel) || e["abi_version"] != json!(m.abi_version) {
-            errors.push(format!("{id}: path / abi_version 与 plugin.toml 不一致"));
+        if e["path"] != json!(p.rel) {
+            errors.push(format!("{id}: path 与仓库目录不一致"));
         }
-        // 版本可以落后于仓库（尚未发版），但不能超前
-        if e["version"] == json!(m.version)
-            && (e["tag"] != json!(tag) || e["download_url"] != json!(expect_url))
-        {
-            errors.push(format!("{id}: tag / download_url 必须是 {expect_url}"));
+        // 版本可以落后于仓库（尚未发版），但不能超前；同版本时 tag / 下载地址 / abi_version 必须与清单一致。
+        // 落后时 abi_version 描述的是已发布的旧产物（如升级 SDK 后、发版前），不与当前清单比较。
+        if e["version"] == json!(m.version) {
+            if e["tag"] != json!(tag) || e["download_url"] != json!(expect_url) {
+                errors.push(format!("{id}: tag / download_url 必须是 {expect_url}"));
+            }
+            if e["abi_version"] != json!(m.abi_version) {
+                errors.push(format!("{id}: abi_version 与 plugin.toml 不一致"));
+            }
         }
         let sha = e["sha256"].as_str().unwrap_or_default();
         if sha.len() != 64
