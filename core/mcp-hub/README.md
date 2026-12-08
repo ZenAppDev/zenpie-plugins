@@ -46,6 +46,7 @@ Configured in ZenPie Desktop (MCP page) via `MasterDetail` layout. Upstream serv
 | --- | --- |
 | Slot / Cardinality | `mcp` / `exclusive` |
 | Runtime Host | `zenpied` |
+| Minimum Host | `zenpie` v0.1.1 (`min_host_version`); older hosts cannot surface or correctly relay the built-in search tools |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
 | UI Navigation / Layout | `capability` / `master_detail` |
 | Capabilities | `http_allow_hosts = ["api.tavily.com", "api.exa.ai", "api.search.brave.com"]`, `storage = true` |
