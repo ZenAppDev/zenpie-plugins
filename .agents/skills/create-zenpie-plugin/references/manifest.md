@@ -1,0 +1,77 @@
+# plugin.toml 字段参考
+
+权威定义：主仓 `crates/zenpie-host/src/manifest.rs`（`Manifest::validate`）。`cargo xtask check` 调用的就是它。
+
+## 顶层字段
+
+| 字段 | 必填 | 取值 / 规则 |
+| --- | --- | --- |
+| `schema_version` | 是 | 固定 `1` |
+| `id` | 是 | `[a-z0-9][a-z0-9-]*`，全局唯一，与 crate 名一致 |
+| `name` | 是 | 1–64 字符（展示名） |
+| `version` | 是 | SemVer；发布新版本必须递增 |
+| `abi_version` | 是 | 当前 `"0.1"`（须与宿主 ABI 兼容） |
+| `decl_version` | 否 | 当前 `"0.1"`；有声明式 UI 时写上（本仓库插件都写） |
+| `min_host_version` | 否 | 依赖新宿主行为时设置，如 `"0.1.1"`，并加注释说明原因 |
+| `kind` | 是 | `"wasm"`（默认推荐）/ `"rust-dylib"`（无头宿主默认禁用）/ `"declarative"`（无代码） |
+| `activation` | 是 | `"eager"`（随宿主启动，只给总控类如 router / mcp）/ `"lazy"`（首次命中才实例化，其余一律用它） |
+| `repository` | 是 | 必须 `https://` 开头；本仓库填 `https://github.com/ZenAppDev/zenpie-plugins` |
+| `description` | 是 | 1–200 字符，英文一句话 |
+| `license` | 否 | 如 `"MIT"` |
+
+## `[[modules]]`（至少一个）
+
+```toml
+[[modules]]
+slot = "provider"        # router | mcp | skills | provider | agent | middleware | observer
+name = "default"         # 模块名，同一插件内唯一；也是 host::settings(module) 的参数
+cardinality = "multi"    # 必须等于槽位固有基数，否则 CardinalityMismatch
+```
+
+- `router` / `mcp` / `skills` → `"exclusive"`；`provider` / `agent` / `middleware` / `observer` → `"multi"`。
+- 第一个模块的槽位是**主槽位**，决定目录分类。
+- agent 插件的 `name` 习惯填 agent id（如 `"dsh"`），其它槽位填 `"default"`。
+
+## `[ui]`（可选，但本仓库插件都写）
+
+| 字段 | 规则 |
+| --- | --- |
+| `nav_slot` | `"capability"`（进左侧「能力中心」）或 `"none"`。**只有全部模块都是 exclusive 槽位才能用 `capability`**，多例插件一律 `none` |
+| `layout` | `"master_detail"` / `"grid_cards"` / `"form_settings"` / `"dashboard"`；`nav_slot = "capability"` 时必填 |
+| `label` | 界面展示名 |
+| `icon` | 默认 `"icon.svg"` |
+
+`ui-decl` 的 `describe` 返回值形如 `{"layout": "<同上>", "nodes": [...]}`，节点 `type` 取
+`section` / `key_value` / `table` / `meter` / `chart` / `form` / `link`（主仓 `crates/zenpie-decl/src/node.rs`）。
+
+## `[capabilities]`（用户安装时逐项确认，按最小权限声明）
+
+```toml
+[capabilities]
+http_allow_hosts = ["api.example.com"]  # 纯主机名：不能带 scheme、端口、路径、通配符 *
+use_slots = []                          # 允许 bus_invoke 的槽位；不能包含自己所在的槽位
+storage = false                         # 用到 storage_read/write/delete 才设 true
+agent_paths = []                        # 仅 agent / skills 槽位可用
+probe_binaries = []                     # 仅 agent / skills 槽位可用；只写可执行文件名，不含路径分隔符
+```
+
+- 五个键都要写出（即使为空），与现有插件保持一致，方便审阅。
+- `agent_paths` 必须以 `$HOME/`、`~/`、`$CONFIG_DIR/`、`$WORKSPACE/` 开头，禁止 `..`；可用 `/**` 通配子树。
+  agent 插件的 `Profile` 里每个写入路径都必须被它覆盖（`agent_plugin!` 自带的单测会检查）。
+- 能力扩大或包 SHA-256 变化都会触发用户重新确认。
+
+## `[limits]`（可选）
+
+```toml
+[limits]
+call_timeout_ms = 600000   # 长调用（如流式推理、OAuth 轮询）才需要调大；必须 > 0
+max_memory_mb = 64         # 必须 > 0；宿主在 Stage 4 钳制
+idle_reclaim_secs = 300
+```
+
+## icon.svg 守门（xtask `check_icon`）
+
+- `<= 32 KB`、UTF-8、含 `<svg` 根元素。
+- 禁止：`<script`、`javascript:`、`<foreignObject`、`onload=` / `onclick=` 等事件属性、`href="http...` 外链。
+- 风格：`viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"`，
+  几笔 `<path>` / `<circle>` 构成的单色几何图形。

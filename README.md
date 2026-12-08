@@ -40,6 +40,8 @@ zenpie-plugins/
 │   ├── pi/                # id = "agent-pi"
 │   ├── dsh/               # id = "agent-dsh"
 │   └── zed/               # id = "agent-zed"
+├── middleware/            # Multi-instance request/response middleware (empty, .keep only)
+├── observers/             # Multi-instance read-only ledgers & metrics (empty, .keep only)
 ├── registry.json          # Unified catalog index consumed by ZenPie Desktop & CLI
 ├── kit/                   # Shared helpers for official plugins (not a plugin)
 ├── xtask/                 # build / check / pack / registry tooling (reuses zenpie-host)
@@ -101,7 +103,7 @@ All plugins and host crates stay 100% pure Rust. Do **not** depend on crates req
 ### Typical Plugin Directory Layout
 
 ```text
-<category>/<name>/     # e.g. core/<hub>, providers/<name>, agents/<name>
+<category>/<name>/     # e.g. core/<hub>, providers/<name>, agents/<name>, middleware/<name>, observers/<name>
 ├── plugin.toml        # Static Stage-0 manifest (parsed with zero code execution)
 ├── icon.svg           # Monochrome geometric icon (<= 32 KB, sanitized by usvg)
 ├── README.md          # Usage, capabilities, and configuration guide
@@ -145,7 +147,7 @@ ZenPie intentionally **does not require cryptographic plugin signing**. Trust an
 
 ### Option A: Submit a PR to `ZenAppDev/zenpie-plugins`
 
-1. Place your plugin in the matching category directory (`core/<name>/`, `providers/<name>/`, or `agents/<name>/`) with a valid `plugin.toml`, minimal `icon.svg`, and `README.md`.
+1. Place your plugin in the matching category directory (`core/<name>/`, `providers/<name>/`, `agents/<name>/`, `middleware/<name>/`, or `observers/<name>/`) with a valid `plugin.toml`, minimal `icon.svg`, and `README.md`.
 2. Bump `version` in `plugin.toml`; do **not** edit `registry.json` (the release workflow regenerates it).
 3. Open a pull request. The [`validate.yml`](./.github/workflows/validate.yml) workflow runs unit tests, builds Core Wasm, validates manifests and modules with the host's own Stage 0/4 rules, checks SVG hygiene and deterministic packing, and verifies `registry.json` consistency.
 

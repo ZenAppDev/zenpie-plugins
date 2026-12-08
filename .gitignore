@@ -18,6 +18,12 @@ providers/*/data/
 agents/*/plugin.wasm
 agents/*/lib/
 agents/*/data/
+middleware/*/plugin.wasm
+middleware/*/lib/
+middleware/*/data/
+observers/*/plugin.wasm
+observers/*/lib/
+observers/*/data/
 
 # Environment and local secrets
 .env
