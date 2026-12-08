@@ -33,7 +33,7 @@ description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插�
 
 - 目录必须与主槽位匹配，否则 `cargo xtask check` 报「槽位应放在 xxx/ 下」。
 - `id` 全局唯一：只能小写字母、数字、连字符，字母或数字开头；与 crate 的 `package.name` 保持一致。
-- `middleware/`、`observers/` 目录还不存在，首次使用时新建即可（`.gitignore` 与 `xtask` 都已覆盖这两个分类）。
+- `middleware/`、`observers/` 目前只有占位的 `.keep`，放入第一个插件后可以删掉它（`.gitignore` 与 `xtask` 都已覆盖这两个分类）。
 
 ## 第 2 步：创建文件
 
