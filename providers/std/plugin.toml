@@ -11,20 +11,11 @@ description = "Multi-instance standard LLM provider bundle exporting OpenAI, Ant
 
 [[modules]]
 slot = "provider"
-name = "openai"
-cardinality = "multi"
-
-[[modules]]
-slot = "provider"
-name = "anthropic"
-cardinality = "multi"
-
-[[modules]]
-slot = "provider"
-name = "gemini"
+name = "default"
 cardinality = "multi"
 
 [ui]
+nav_slot = "none"
 layout = "master_detail"
 label = "Standard Providers"
 

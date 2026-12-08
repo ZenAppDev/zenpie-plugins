@@ -1,0 +1,31 @@
+schema_version = 1
+id = "provider-copilot"
+name = "GitHub Copilot"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "Subscription provider for GitHub Copilot via OAuth device flow with short-lived token exchange."
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "GitHub Copilot"
+
+[capabilities]
+http_allow_hosts = ["github.com", "api.github.com", "api.githubcopilot.com"]
+use_slots = []
+storage = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 600000

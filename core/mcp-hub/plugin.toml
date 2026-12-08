@@ -21,7 +21,7 @@ label = "MCP"
 
 [capabilities]
 http_allow_hosts = []
-use_slots = ["websearch", "skills"]
+use_slots = []
 storage = true
 agent_paths = []
 probe_binaries = []
