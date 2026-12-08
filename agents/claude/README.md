@@ -18,8 +18,8 @@ ZenPie Desktop passes the user's Global or Workspace Profile to `agent::plan-syn
 3. **Skills (Static / Dynamic)**:
    - **Static (`static`)**: Maps enabled skills into `~/.claude/skills/` or `$WORKSPACE/.claude/skills/` using symlinks on macOS/Linux, unprivileged NTFS Junctions on Windows, or hash-tracked managed copies when cross-volume or dialect conversion is required.
    - **Dynamic (`dynamic`)**: Exposes only the L1 skill index (name + summary) and loads L2 `SKILL.md` instructions and L3 scripts/assets on demand.
-4. **WebSearch & `CLAUDE.md` Managed Block**:
-   - WebSearch tools are exposed or hidden per the user's `AgentTargets` and static/dynamic switches on `zenpied`.
+4. **`CLAUDE.md` Managed Block**:
+   - Web search is an MCP tool (`web_search` / `fetch`) served by `mcp-hub`; its visibility follows the MCP assignment matrix, not a separate switch.
    - Managed instruction rules are synced inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `CLAUDE.md`, preserving all handwritten sections outside the markers.
 
 ## Config Files & Formats

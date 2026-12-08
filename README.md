@@ -14,7 +14,7 @@ ZenPie enforces **slot cardinality** natively in the loader (`zenpie-host` / `ze
 
 | Cardinality | Behavior | Slots | UI Placement |
 | --- | --- | --- | --- |
-| **`exclusive`** (独占总控) | Multiple packages may be installed, but **at most 1 plugin may be active per slot** globally. Switching swaps atomically. | `router`, `mcp`, `skills`, `websearch` | Control hubs (`mcp`, `skills`, `websearch`) mount 1 entry in the left **Capability Center** sidebar; `router` mounts in **Models & Routing**. |
+| **`exclusive`** (独占总控) | Multiple packages may be installed, but **at most 1 plugin may be active per slot** globally. Switching swaps atomically. | `router`, `mcp`, `skills` | Control hubs (`mcp`, `skills`) mount 1 entry in the left **Capability Center** sidebar; `router` mounts in **Models & Routing**. Web search is not a slot: `web_search` / `fetch` are MCP tools served by `mcp-hub`. |
 | **`multi`** (多例扩展) | **0..N plugins** may run concurrently in the same slot. | `provider`, `agent`, `middleware`, `observer` | Aggregated into fixed **Models & Routing** or **Agent Access** workspaces (never cluttering the main sidebar). |
 
 Plugins never call each other directly. Cross-plugin collaboration goes through the host **Capability Slot Bus**, gated strictly by `[capabilities].use_slots` in `plugin.toml`.
@@ -27,11 +27,10 @@ Plugins are organized by category directory while preserving canonical plugin ID
 
 ```text
 zenpie-plugins/
-├── core/                  # Exclusive control hubs (router, mcp, skills, websearch)
+├── core/                  # Exclusive control hubs (router, mcp, skills)
 │   ├── router-core/       # id = "router-core"
 │   ├── mcp-hub/           # id = "mcp-hub"
-│   ├── skills-hub/        # id = "skills-hub"
-│   └── websearch-hub/     # id = "websearch-hub"
+│   └── skills-hub/        # id = "skills-hub"
 ├── providers/             # Multi-instance model & subscription providers
 │   └── std/               # id = "provider-std" (openai, anthropic, gemini)
 ├── agents/                # Multi-instance plan-only Agent adapters
@@ -49,18 +48,17 @@ zenpie-plugins/
 
 ---
 
-## Seed Plugin Catalog / 首批 11 个种子插件
+## Seed Plugin Catalog / 首批 10 个种子插件
 
-All 11 initial seed plugins are indexed in [`registry.json`](./registry.json):
+All 10 initial seed plugins are indexed in [`registry.json`](./registry.json):
 
 ### Exclusive Hubs (`core/`) / 独占总控插件
 
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
 | `router-core` | [`core/router-core`](./core/router-core) | `router` | `eager` | `zenpied` | Routing engine supporting `random`, `round_robin`, and `failover` scheduling with automatic cooldown recovery |
-| `mcp-hub` | [`core/mcp-hub`](./core/mcp-hub) | `mcp` | `eager` | `zenpied` | Unified MCP hub aggregating HTTP/stdio/Wasm servers with per-agent targeting and `static`/`dynamic` progressive tool loading |
+| `mcp-hub` | [`core/mcp-hub`](./core/mcp-hub) | `mcp` | `eager` | `zenpied` | Unified MCP hub aggregating upstream MCP servers plus built-in `web_search` / `fetch` tools (multi-provider `KeyPool`, `fetch` via provider extract API), with per-agent targeting and `static`/`dynamic` progressive tool loading |
 | `skills-hub` | [`core/skills-hub`](./core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Local, Git, and bundled skills discovery with per-agent assignment and `static` sync or `dynamic` 3-stage progressive disclosure |
-| `websearch-hub` | [`core/websearch-hub`](./core/websearch-hub) | `websearch` | `lazy` | `zenpied` | Unified web search entry point with multi-provider `KeyPool` scheduling, per-agent visibility, and `static`/`dynamic` exposure |
 
 ### Multi-Instance Model Providers (`providers/`) / 多例模型供应商插件
 

@@ -74,30 +74,6 @@
     },
     {
       "abi_version": "0.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/websearch-hub-v0.1.0",
-      "decl_version": "0.1",
-      "description": "Exclusive unified web search hub with multi-provider KeyPool scheduling, per-agent visibility, and static or dynamic exposure.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/websearch-hub-v0.1.0/websearch-hub-0.1.0.zenpie-plugin",
-      "id": "websearch-hub",
-      "kind": "wasm",
-      "name": "WebSearch Hub",
-      "path": "core/websearch-hub",
-      "published_at": "2026-12-08T02:46:12Z",
-      "sha256": "6eab149a4e9876680dd67a572de9015e0010bac3f1587f97dbeb358ff89feeda",
-      "slots": [
-        {
-          "cardinality": "exclusive",
-          "slot": "websearch"
-        }
-      ],
-      "tag": "websearch-hub-v0.1.0",
-      "targets": [
-        "*"
-      ],
-      "version": "0.1.0"
-    },
-    {
-      "abi_version": "0.1",
       "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-copilot-v0.1.0",
       "decl_version": "0.1",
       "description": "Subscription provider for GitHub Copilot via OAuth device flow with short-lived token exchange.",
@@ -291,7 +267,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 2,
+  "revision": 3,
   "schema_version": 1,
   "updated_at": "2026-12-08T02:46:12Z"
 }

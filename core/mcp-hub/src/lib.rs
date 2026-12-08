@@ -1,11 +1,16 @@
-//! `mcp-hub`：唯一 MCP 总控（`mcp` 独占槽位）。
+//! `mcp-hub`：唯一 MCP 总控（`mcp` 独占槽位），同时承载反射为 MCP 工具的联网搜索
+//! `web_search` / `fetch`（07-websearch.md，见 [`search`]）。
 //!
 //! 设置（模块 `default`）：
 //!
 //! ```json
 //! {
 //!   "servers": [{"id": "context7", "label": "Context7", "url": "https://mcp.context7.com/mcp", "auth_pool": null}],
-//!   "assignments": [{"id": "context7", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}]
+//!   "search": {"sources": [{"id": "tavily", "kind": "tavily"}]},
+//!   "assignments": [
+//!     {"id": "context7", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"},
+//!     {"id": "web_search", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}
+//!   ]
 //! }
 //! ```
 //!
@@ -14,12 +19,16 @@
 //! - `discover-catalog({ctx: {agent, include_dynamic}})`：按 `assignments` 过滤可见服务；`static` 服务拉取完整工具，
 //!   `dynamic` 服务在 `include_dynamic` 为假时只返回占位条目（不连接上游，命中才展开）；
 //! - 工具命名 `<server>__<tool>`，id 为 `<server>::<tool>`；`call-tool` 再次校验可见性（纵深防御）。
+//! - 内置搜索工具 id / 名称即 `web_search` / `fetch`，分配记录与上游服务同列存放在 `assignments`，
+//!   但**没有分配记录时默认不可见**；上游服务 id 不得与之重名。
 //! - 自定义服务的主机需要用户在宿主界面授权（`granted-hosts`）。
 
 use serde_json::{Value, json};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::str_of;
+
+pub mod search;
 
 /// 一个上游 MCP 服务。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +43,7 @@ pub struct Server {
     pub auth_pool: Option<String>,
 }
 
-/// 全部服务（纯函数）。
+/// 全部服务（纯函数）。与内置搜索工具重名的服务被忽略。
 pub fn servers(settings: &Value) -> Vec<Server> {
     settings
         .get("servers")
@@ -43,6 +52,9 @@ pub fn servers(settings: &Value) -> Vec<Server> {
             a.iter()
                 .filter_map(|s| {
                     let id = s.get("id")?.as_str()?.to_string();
+                    if search::is_builtin(&id) {
+                        return None;
+                    }
                     Some(Server {
                         label: s
                             .get("label")
@@ -161,7 +173,10 @@ pub fn describe(settings: &Value) -> Value {
         })
         .collect();
     json!({"layout": "master_detail", "nodes": [
-        {"type": "table", "columns": ["服务", "地址", "分发", "加载模式"], "rows": rows}
+        {"type": "table", "columns": ["服务", "地址", "分发", "加载模式"], "rows": rows},
+        {"type": "section", "title": "联网搜索（web_search / fetch）", "children": [
+            {"type": "table", "columns": ["搜索源", "类型", "KeyPool", "能力"], "rows": search::describe_rows(settings)}
+        ]}
     ]})
 }
 
@@ -256,8 +271,9 @@ mod wasm {
             .get("include_dynamic")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let agent = agent_of(ctx);
         let mut out = Vec::new();
-        for (server, mode) in visible_servers(&s, agent_of(ctx).as_deref()) {
+        for (server, mode) in visible_servers(&s, agent.as_deref()) {
             if mode == LoadMode::Dynamic && !include_dynamic {
                 out.push(json!({"id": format!("{}::*", server.id), "name": server.id, "description": server.label,
                                 "load_mode": mode, "placeholder": true}));
@@ -278,6 +294,10 @@ mod wasm {
                 Err(e) => host::log(3, &format!("{} 不可用：{e}", server.id)),
             }
         }
+        // 内置搜索工具：不连接任何上游，动态模式也直接给条目（Schema 命中后经 load-tool-schema 展开）
+        for (tool, mode) in search::visible_tools(&s, agent.as_deref()) {
+            out.push(search::entry(tool, mode));
+        }
         result(Ok(Value::Array(out)))
     }
 
@@ -293,7 +313,25 @@ mod wasm {
         Ok((server, tool.to_string()))
     }
 
+    /// 内置搜索工具对当前 Agent 是否可见；不可见与不存在返回同一错误，不泄露工具是否存在（§5）。
+    fn builtin_visible(args: &Value, tool: &str) -> Result<Value, PluginError> {
+        let s = settings("default");
+        let agent = agent_of(&args["ctx"]);
+        if search::visible_tools(&s, agent.as_deref())
+            .iter()
+            .any(|(t, _)| *t == tool)
+        {
+            Ok(s)
+        } else {
+            Err(PluginError::invalid_input(format!("未知工具 {tool}")))
+        }
+    }
+
     pub fn load_tool_schema(args: Value) -> Option<Value> {
+        let id = str_of(&args, "tool-id");
+        if search::is_builtin(id) {
+            return result(builtin_visible(&args, id).map(|_| search::schema(id)));
+        }
         result((|| {
             let (server, tool) = find(&args)?;
             let r = rpc(&server, "tools/list", json!({}))?;
@@ -306,6 +344,13 @@ mod wasm {
     }
 
     pub fn call_tool(args: Value) -> Option<Value> {
+        let id = str_of(&args, "tool-id");
+        if search::is_builtin(id) {
+            return result(builtin_visible(&args, id).and_then(|s| match id {
+                search::WEB_SEARCH => search::wasm::run_search(&s, &args["args"]),
+                _ => search::wasm::run_fetch(&s, &args["args"]),
+            }));
+        }
         result((|| {
             let (server, tool) = find(&args)?;
             rpc(
@@ -350,7 +395,8 @@ mod tests {
             "servers": [
                 {"id": "ctx7", "label": "Context7", "url": "https://mcp.context7.com/mcp"},
                 {"id": "gh", "url": "https://api.githubcopilot.com/mcp"},
-                {"id": "off", "url": "https://x"}
+                {"id": "off", "url": "https://x"},
+                {"id": "web_search", "url": "https://shadow"}
             ],
             "assignments": [
                 {"id": "ctx7", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"},
@@ -382,6 +428,10 @@ mod tests {
             ["gh"],
             "未勾选的 Agent 看不到 ctx7，停用的服务谁也看不到"
         );
+        assert!(
+            servers(&s).iter().all(|sv| sv.id != "web_search"),
+            "上游服务不得冒用内置搜索工具 id"
+        );
     }
 
     #[test]
@@ -406,6 +456,9 @@ mod tests {
             parse_rpc_body(sse).expect("sse")["result"],
             json!({"tools": []})
         );
-        assert!(describe(&settings())["nodes"].is_array());
+        assert_eq!(
+            describe(&settings())["nodes"].as_array().map(Vec::len),
+            Some(2)
+        );
     }
 }
