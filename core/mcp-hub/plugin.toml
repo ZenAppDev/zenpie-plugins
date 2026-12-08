@@ -4,8 +4,9 @@ name = "MCP Hub"
 version = "0.3.0"
 abi_version = "0.1"
 decl_version = "0.1"
-# 依赖宿主 v0.1.1：取消 websearch 槽位、矩阵列出内置搜索工具、/mcp 正确透传 CallToolResult
-min_host_version = "0.1.1"
+# 依赖宿主 v0.2.0：宿主经 ctx.peers 下发对等节点工具并单跳转发（08 §5.1）；v0.1.1 起已取消 websearch 槽位。
+# 旧宿主上本插件仍能工作但列不出节点工具，声明下限是为了不把用不上的更新推给 v0.1.1 用户。
+min_host_version = "0.2.0"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
