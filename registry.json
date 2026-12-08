@@ -2,27 +2,28 @@
   "plugins": [
     {
       "abi_version": "0.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v0.1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v0.2.0",
       "decl_version": "0.1",
-      "description": "Exclusive MCP control hub aggregating upstream HTTP, stdio, and Wasm servers with per-agent targeting and static or dynamic progressive tool loading.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v0.1.0/mcp-hub-0.1.0.zenpie-plugin",
+      "description": "Exclusive MCP hub aggregating upstream MCP servers and built-in web_search / fetch tools with KeyPool scheduling, per-agent targeting and static or dynamic loading.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v0.2.0/mcp-hub-0.2.0.zenpie-plugin",
       "id": "mcp-hub",
       "kind": "wasm",
+      "min_host_version": "0.1.1",
       "name": "MCP Hub",
       "path": "core/mcp-hub",
-      "published_at": "2026-12-08T02:46:12Z",
-      "sha256": "98b0855b2d7e495833c2a6f7fc50434fee7a4469f623ca5f7b9a4e970730bfc7",
+      "published_at": "2026-12-08T06:15:33Z",
+      "sha256": "e7fcc9de46fa929c3c538c6406a1801ae2ad4502b43b8af6e7f42569a5351eb9",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "mcp"
         }
       ],
-      "tag": "mcp-hub-v0.1.0",
+      "tag": "mcp-hub-v0.2.0",
       "targets": [
         "*"
       ],
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
     {
       "abi_version": "0.1",
@@ -267,7 +268,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 3,
+  "revision": 4,
   "schema_version": 1,
-  "updated_at": "2026-12-08T02:46:12Z"
+  "updated_at": "2026-12-08T06:15:33Z"
 }
