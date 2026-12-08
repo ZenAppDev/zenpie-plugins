@@ -4,7 +4,6 @@ members = [
   "kit",
   "core/router-core",
   "core/mcp-hub",
-  "core/websearch-hub",
   "core/skills-hub",
   "agents/codex",
   "agents/claude",

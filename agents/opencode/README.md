@@ -18,8 +18,8 @@ ZenPie Desktop composes a Global or Workspace Profile across four orthogonal dim
 3. **Skills (Static / Dynamic)**:
    - **Static (`static`)**: Maps enabled skills into `$CONFIG_DIR/opencode/skills/` or `$WORKSPACE/.opencode/skills/` via cross-platform directory mapping (symlink on macOS/Linux, unprivileged NTFS Junction on Windows, or hash-tracked managed copies when cross-volume or dialect conversion is needed).
    - **Dynamic (`dynamic`)**: Exposes only a compact L1 index (skill name + trigger summary) and loads L2 `SKILL.md` bodies and L3 assets on demand through ZenPie's skills bridge.
-4. **WebSearch & `AGENTS.md` Managed Block**:
-   - WebSearch tool visibility follows the per-agent toggle and static/dynamic setting on `zenpied`.
+4. **`AGENTS.md` Managed Block**:
+   - Web search is an MCP tool (`web_search` / `fetch`) served by `mcp-hub`; its visibility follows the MCP assignment matrix, not a separate switch.
    - Instruction snippets are rendered inside a hash-guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `AGENTS.md`, leaving all handwritten content untouched.
 
 ## Config Files & Formats

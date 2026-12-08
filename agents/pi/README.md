@@ -18,8 +18,8 @@ ZenPie Desktop builds a Global or Workspace Profile across four dimensions and i
 3. **Skills (Static / Dynamic)**:
    - **Static (`static`)**: Maps enabled skills into `~/.pi/agent/skills/` or `$WORKSPACE/.pi/skills/` via symlinks on macOS/Linux, unprivileged NTFS Junctions on Windows, or hash-tracked managed copies when cross-volume or dialect conversion is needed.
    - **Dynamic (`dynamic`)**: Exposes only the lightweight L1 skill index (name + trigger summary) and loads L2 `SKILL.md` bodies and L3 assets on demand.
-4. **WebSearch & `AGENTS.md` Managed Block**:
-   - WebSearch access follows the per-agent `AgentTargets` and static/dynamic controls on `zenpied`.
+4. **`AGENTS.md` Managed Block**:
+   - Web search is an MCP tool (`web_search` / `fetch`) served by `mcp-hub`; its visibility follows the MCP assignment matrix, not a separate switch.
    - Instruction snippets are placed inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `AGENTS.md`, preserving all handwritten instructions outside the block.
 
 ## Config Files & Formats

@@ -4,17 +4,41 @@ Default **exclusive** Model Context Protocol control hub for ZenPie (`slot = "mc
 
 ## Overview
 
-`mcp-hub` implements ZenPie's `mcp-hub` WIT interface (`discover-catalog`, `load-tool-schema`, `call-tool`) to unify remote HTTP, local stdio, and Wasm MCP servers behind `zenpied`'s `/mcp` endpoint (and `zenpied mcp` stdio bridge). It also consumes active `websearch` and `skills` capability slots via the host Capability Slot Bus (`use_slots = ["websearch", "skills"]`) when exposing search or dynamic skill tools to MCP clients.
+`mcp-hub` implements ZenPie's `mcp-hub` WIT interface (`discover-catalog`, `load-tool-schema`, `call-tool`) to unify upstream MCP servers behind `zenpied`'s `/mcp` endpoint (and the `zenpied mcp` stdio bridge).
+
+Web search is **not** a separate slot or plugin: it is reflected as two standard MCP tools served by `mcp-hub` itself ([07-websearch.md](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/07-websearch.md)):
+
+| Tool | Input | Output |
+| --- | --- | --- |
+| `web_search` | `query`, optional `max_results` (1–20) | `{source, query, results: [{title, url, snippet}]}` |
+| `fetch` | `url` | `{source, url, title, content, truncated, content_type}` |
+
+### Search sources and `KeyPool`
+
+- **Built-in providers**: Tavily (`api.tavily.com`), Exa (`api.exa.ai`), Brave Search (`api.search.brave.com`), and self-hosted SearXNG (`base_url`, host must be granted by the user).
+- **Cross-source fallback** in `search.sources` order, only on transport errors, `401/403`, `408`, `429` and `5xx`; other `4xx` fail fast. When every source fails the tool returns an aggregated error, never an empty success.
+- **Per-source multi-key pools** via the host `KeyPool` primitive (`keypool-acquire` / `keypool-report`) with `random` / `round_robin` / `failover` policies, `Retry-After` cooldown and instant removal of invalid keys.
+- **`fetch` is delegated to the provider's extract API** (Tavily `/extract`, Exa `/contents`). The plugin never connects to the target page itself, so no runtime "allow any host" grant is needed. Target URLs must be `http(s)` and are rejected when they point at `localhost` or private / loopback / link-local IP literals; extracted text is capped at 100k characters with an explicit `truncated` flag.
 
 ### User-Controlled Distribution Matrix
 
-Configured in ZenPie Desktop via `MasterDetail` layout with native `zenpie-decl` controls:
+Configured in ZenPie Desktop (MCP page) via `MasterDetail` layout. Upstream servers and the two search tools share the same `assignments` list:
 
-- **What to load**: Enable or disable individual upstream MCP servers and tools.
-- **Target agents (`SettingType::AgentTargets`)**: Assign MCP profiles globally or selectively per installed agent (`opencode`, `claude`, `codex`, `pi`, `dsh`, `zed`, or community agents).
-- **Static vs. Dynamic progressive loading (`SettingType::LoadMode`)**:
-  - `static`: Exposes full tool schemas up front for immediate tool calling.
-  - `dynamic`: Exposes a lightweight discovery catalog first, expanding full tool schemas and lazily starting upstream processes only when matched and invoked.
+- **What to load**: enable or disable individual upstream MCP servers and the `web_search` / `fetch` tools.
+- **Target agents (`SettingType::AgentTargets`)**: global or per agent. Search tools are **hidden until explicitly assigned**.
+- **Static vs. Dynamic (`SettingType::LoadMode`)**: `static` exposes full schemas up front; `dynamic` only exposes them through `zenpie_find_tools` / `zenpie_call_tool`.
+
+```json
+{
+  "servers": [{"id": "context7", "url": "https://mcp.context7.com/mcp"}],
+  "search": {"sources": [{"id": "tavily", "kind": "tavily"}, {"id": "brave", "kind": "brave"}]},
+  "assignments": [
+    {"id": "context7", "targets": {"mode": "global"}, "load_mode": "dynamic"},
+    {"id": "web_search", "targets": {"mode": "specific", "agents": ["claude", "codex"]}, "load_mode": "static"},
+    {"id": "fetch", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}
+  ]
+}
+```
 
 ## Manifest Summary
 
@@ -22,14 +46,14 @@ Configured in ZenPie Desktop via `MasterDetail` layout with native `zenpie-decl`
 | --- | --- |
 | Slot / Cardinality | `mcp` / `exclusive` |
 | Runtime Host | `zenpied` |
-| Backend / Activation | `wasm` (`wasm32-wasip2`) / `eager` |
+| Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
 | UI Navigation / Layout | `capability` / `master_detail` |
-| Capabilities | `use_slots = ["websearch", "skills"]`, `storage = true` |
+| Capabilities | `http_allow_hosts = ["api.tavily.com", "api.exa.ai", "api.search.brave.com"]`, `storage = true` |
 
 ## Build & Install
 
 ```bash
-cargo build --target wasm32-wasip2 --release
+cargo xtask build
 zenpied plugins pack core/mcp-hub
 zenpied plugins install --dev core/mcp-hub
 ```
