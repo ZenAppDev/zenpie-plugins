@@ -1,12 +1,11 @@
 schema_version = 1
 id = "router-core"
 name = "Router Core"
-version = "0.2.0"
-abi_version = "0.1"
-decl_version = "0.1"
-# 依赖宿主 v0.2.0：执行 target = "peer" 候选、逻辑别名与跨安全域回退守门（08 §4）。
-# 旧宿主只解析 provider 候选；声明下限是为了不把用不上的更新推给 v0.1.1 用户。
-min_host_version = "0.2.0"
+version = "0.3.0"
+abi_version = "1.0"
+decl_version = "1.0"
+# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
+min_host_version = "0.3.0"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
