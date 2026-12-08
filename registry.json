@@ -2,52 +2,53 @@
   "plugins": [
     {
       "abi_version": "0.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v0.2.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v0.3.0",
       "decl_version": "0.1",
-      "description": "Exclusive MCP hub aggregating upstream MCP servers and built-in web_search / fetch tools with KeyPool scheduling, per-agent targeting and static or dynamic loading.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v0.2.0/mcp-hub-0.2.0.zenpie-plugin",
+      "description": "Exclusive MCP hub aggregating upstream MCP servers, built-in web_search / fetch tools and federated peer tools with KeyPool scheduling, per-agent targeting and static or dynamic loading.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v0.3.0/mcp-hub-0.3.0.zenpie-plugin",
       "id": "mcp-hub",
       "kind": "wasm",
-      "min_host_version": "0.1.1",
+      "min_host_version": "0.2.0",
       "name": "MCP Hub",
       "path": "core/mcp-hub",
-      "published_at": "2026-12-08T06:15:33Z",
-      "sha256": "e7fcc9de46fa929c3c538c6406a1801ae2ad4502b43b8af6e7f42569a5351eb9",
+      "published_at": "2026-12-08T10:27:01Z",
+      "sha256": "72f77351dc90df0410b0c0f623ad1dcf94f66827c98a55ed065cec746f05c06c",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "mcp"
         }
       ],
-      "tag": "mcp-hub-v0.2.0",
+      "tag": "mcp-hub-v0.3.0",
       "targets": [
         "*"
       ],
-      "version": "0.2.0"
+      "version": "0.3.0"
     },
     {
       "abi_version": "0.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.2.0",
       "decl_version": "0.1",
-      "description": "Default exclusive routing engine supporting random, round-robin, and failover scheduling with automatic cooldown recovery.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.1.0/router-core-0.1.0.zenpie-plugin",
+      "description": "Default exclusive routing engine supporting random, round-robin, and failover scheduling, single-hop peer candidates with zone-safe fallback, and logical model aliases.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.2.0/router-core-0.2.0.zenpie-plugin",
       "id": "router-core",
       "kind": "wasm",
+      "min_host_version": "0.2.0",
       "name": "Router Core",
       "path": "core/router-core",
-      "published_at": "2026-12-08T02:46:12Z",
-      "sha256": "01cf514249c1d70dab05b4ec8e5a8bfb3466ffc50769e6c212f49d91683b1c00",
+      "published_at": "2026-12-08T10:27:01Z",
+      "sha256": "bba290326a8f7b503d291f3609462eb8e080403d39b1a2c67130b40c0318b4f5",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "router"
         }
       ],
-      "tag": "router-core-v0.1.0",
+      "tag": "router-core-v0.2.0",
       "targets": [
         "*"
       ],
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
     {
       "abi_version": "0.1",
@@ -268,7 +269,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 4,
+  "revision": 5,
   "schema_version": 1,
-  "updated_at": "2026-12-08T06:15:33Z"
+  "updated_at": "2026-12-08T10:27:01Z"
 }
