@@ -47,7 +47,7 @@ Since `0.3.0` the hub also owns the 3D matrix for **tools exported by federated 
 - `zenpied` passes the own tools of every online, zone-allowed peer in `discover-catalog`'s `ctx.peers` (`[{id, name, tools: [{name, description, suggested_load_mode, input_schema}]}]`). The plugin never contacts peers; `tools/call` is forwarded one hop by the host.
 - One assignment row per peer: `{"id": "peer:<peer_id>", ...}`. **Peers without an assignment are hidden** — adding a peer never widens what any agent can see.
 - Entries use id `peer:<peer_id>::<tool>` and carry `peer: {id, tool}`. The native tool name is kept unless it clashes with `web_search` / `fetch`, a local upstream prefix `<server>__`, or the same name on another visible peer; then it becomes `<peer_id>__<tool>`.
-- Requires a host that sends `ctx.peers`; older hosts simply surface no peer tools through the hub.
+- Requires a host that sends `ctx.peers` (`zenpie` v0.2.0+); `min_host_version` keeps older hosts on `mcp-hub` 0.2.0.
 
 ```json
 {"assignments": [
@@ -62,7 +62,7 @@ Since `0.3.0` the hub also owns the 3D matrix for **tools exported by federated 
 | --- | --- |
 | Slot / Cardinality | `mcp` / `exclusive` |
 | Runtime Host | `zenpied` |
-| Minimum Host | `zenpie` v0.1.1 (`min_host_version`); older hosts cannot surface or correctly relay the built-in search tools |
+| Minimum Host | `zenpie` v0.2.0 (`min_host_version`): peer node tools need the federation host. v0.1.1 already serves the built-in search tools, and v0.1.0 cannot surface or correctly relay them |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
 | UI Navigation / Layout | `capability` / `master_detail` |
 | Capabilities | `http_allow_hosts = ["api.tavily.com", "api.exa.ai", "api.search.brave.com"]`, `storage = true` |
