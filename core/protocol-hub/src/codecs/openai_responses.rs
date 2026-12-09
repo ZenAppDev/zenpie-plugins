@@ -1,6 +1,6 @@
 //! OpenAI Responses API (`POST /v1/responses`) 编解码器与增量 SSE 状态机。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
@@ -9,8 +9,9 @@ use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
     CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse, CanonicalResponseFormat,
     CanonicalStreamEvent, CanonicalThinking, CanonicalTool, CanonicalToolChoice, CanonicalUsage,
-    FinishReason, ImageSource, RequestMeta, Role, WarningSink, arguments_to_string,
-    parse_arguments_object, parse_data_url,
+    FileSource, FinishReason, INTERRUPTED_TOOL_NOTE, ImageSource, ProtocolKind, RequestMeta, Role,
+    SealedThinking, WarningSink, arguments_to_string, bound_call_id, ensure_id_prefix,
+    ensure_object_root_schema, merge_consecutive_turns, parse_arguments_object, parse_data_url,
 };
 
 pub fn decode_request(
@@ -56,12 +57,15 @@ pub fn decode_request(
     }
 
     let mut messages = Vec::new();
+    let mut replied = false;
     match obj.get("input") {
         Some(Value::String(s)) => {
-            messages.push(CanonicalMessage {
-                role: Role::User,
-                parts: vec![CanonicalPart::Text(s.clone())],
-            });
+            if !s.is_empty() {
+                messages.push(CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::Text(s.clone())],
+                });
+            }
         }
         Some(Value::Array(items)) => {
             for item in items {
@@ -69,19 +73,31 @@ pub fn decode_request(
                     .get("type")
                     .and_then(Value::as_str)
                     .unwrap_or("message");
+                if item.get("role").and_then(Value::as_str) == Some("assistant")
+                    || ty.starts_with("function_call")
+                    || ty.starts_with("custom_tool_call")
+                    || ty == "reasoning"
+                {
+                    replied = true;
+                }
                 match ty {
                     "function_call" => {
                         let id = item
                             .get("call_id")
                             .or_else(|| item.get("id"))
                             .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
                             .unwrap_or("call_0")
                             .to_string();
-                        let name = item
-                            .get("name")
+                        let raw_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
+                        let name = match item
+                            .get("namespace")
                             .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string();
+                            .filter(|s| !s.is_empty())
+                        {
+                            Some(ns) => format!("{ns}__{raw_name}"),
+                            None => raw_name.to_string(),
+                        };
                         let arguments =
                             parse_arguments_object(item.get("arguments").unwrap_or(&Value::Null));
                         messages.push(CanonicalMessage {
@@ -90,39 +106,71 @@ pub fn decode_request(
                                 id,
                                 name,
                                 arguments,
+                                thought_signature: None,
                             }],
                         });
                     }
-                    "function_call_output" => {
+                    "function_call_output" | "custom_tool_call_output" => {
                         let call_id = item
                             .get("call_id")
                             .and_then(Value::as_str)
-                            .unwrap_or("call_0")
+                            .unwrap_or_default()
                             .to_string();
-                        let content = match item.get("output") {
-                            Some(Value::String(s)) => s.clone(),
-                            Some(other) => other.to_string(),
-                            None => String::new(),
-                        };
-                        messages.push(CanonicalMessage {
-                            role: Role::Tool,
-                            parts: vec![CanonicalPart::ToolResult {
-                                call_id,
-                                name: None,
-                                content,
-                                is_error: false,
-                            }],
-                        });
+                        let (content, images) = decode_tool_output(item.get("output"));
+                        if call_id.is_empty() {
+                            // 独立通知项（无 call_id）保留文本/图片为用户消息，避免下游因空 call_id 拒收
+                            let mut parts = Vec::new();
+                            if !content.is_empty() {
+                                parts.push(CanonicalPart::Text(content));
+                            }
+                            for im in images {
+                                parts.push(CanonicalPart::Image(im));
+                            }
+                            if !parts.is_empty() {
+                                messages.push(CanonicalMessage {
+                                    role: Role::User,
+                                    parts,
+                                });
+                            }
+                        } else {
+                            messages.push(CanonicalMessage {
+                                role: Role::Tool,
+                                parts: vec![CanonicalPart::ToolResult {
+                                    call_id,
+                                    name: None,
+                                    content,
+                                    images,
+                                    is_error: false,
+                                }],
+                            });
+                        }
                     }
                     "reasoning" => {
-                        let text = extract_reasoning_summary(item);
-                        if !text.is_empty() {
+                        let text = extract_reasoning_text(item);
+                        let sealed = item
+                            .get("encrypted_content")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(|_| SealedThinking {
+                                protocol: ProtocolKind::OpenAiResponses,
+                                raw: item.clone(),
+                            });
+                        if !text.is_empty() || sealed.is_some() {
                             messages.push(CanonicalMessage {
                                 role: Role::Assistant,
                                 parts: vec![CanonicalPart::Thinking {
                                     text,
                                     signature: None,
+                                    sealed,
                                 }],
+                            });
+                        }
+                    }
+                    "input_file" => {
+                        if let Some(file) = decode_input_file(item) {
+                            messages.push(CanonicalMessage {
+                                role: Role::User,
+                                parts: vec![CanonicalPart::File(file)],
                             });
                         }
                     }
@@ -132,7 +180,17 @@ pub fn decode_request(
                             "system" | "developer" => {
                                 let t = extract_item_text(item.get("content"));
                                 if !t.is_empty() {
-                                    system.push(t);
+                                    if replied {
+                                        // 对话中段插入的 developer/system 留在原位，避免改写顶层 system 击穿 Prompt Cache
+                                        messages.push(CanonicalMessage {
+                                            role: Role::User,
+                                            parts: vec![CanonicalPart::Text(format!(
+                                                "<system-reminder>\n{t}\n</system-reminder>"
+                                            ))],
+                                        });
+                                    } else {
+                                        system.push(t);
+                                    }
                                 }
                             }
                             "assistant" => {
@@ -163,61 +221,106 @@ pub fn decode_request(
         _ => {}
     }
 
+    // 合并 Responses 拆碎的连续同角色（尤其是 assistant: reasoning + message + function_call*）
+    let messages = merge_consecutive_turns(messages);
+
     let mut tools = Vec::new();
     if let Some(arr) = obj.get("tools").and_then(Value::as_array) {
         for t in arr {
             let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
-            if ty != "function" {
-                warnings.warn_or_reject(
-                    &format!("dropped:hosted_tool:{ty}"),
-                    &format!("openai_responses built-in tool `{ty}` is not portable"),
-                )?;
-                continue;
+            match ty {
+                "function" => {
+                    if let Some(tool) = decode_function_tool(t, None) {
+                        tools.push(tool);
+                    }
+                }
+                "namespace" => {
+                    let ns = t.get("name").and_then(Value::as_str).unwrap_or_default();
+                    if let Some(nested) = t.get("tools").and_then(Value::as_array) {
+                        for nt in nested {
+                            if nt.get("type").and_then(Value::as_str).unwrap_or("function")
+                                == "function"
+                                && let Some(tool) =
+                                    decode_function_tool(nt, (!ns.is_empty()).then_some(ns))
+                            {
+                                tools.push(tool);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    warnings.warn_or_reject(
+                        &format!("dropped:hosted_tool:{ty}"),
+                        &format!("openai_responses built-in tool `{ty}` is not portable"),
+                    )?;
+                }
             }
-            let Some(name) = t.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            let description = t
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let parameters = t
-                .get("parameters")
-                .cloned()
-                .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-            tools.push(CanonicalTool {
-                name: name.to_string(),
-                description,
-                parameters,
-            });
         }
     }
 
-    let tool_choice = obj.get("tool_choice").and_then(|tc| match tc {
-        Value::String(s) => match s.as_str() {
-            "auto" => Some(CanonicalToolChoice::Auto),
-            "none" => Some(CanonicalToolChoice::None),
-            "required" => Some(CanonicalToolChoice::Required),
-            _ => None,
-        },
-        Value::Object(m) => m
-            .get("name")
-            .and_then(Value::as_str)
-            .map(|n| CanonicalToolChoice::Named(n.to_string())),
-        _ => None,
-    });
+    let mut tool_choice = None;
+    if let Some(tc) = obj.get("tool_choice") {
+        match tc {
+            Value::String(s) => {
+                tool_choice = match s.as_str() {
+                    "auto" => Some(CanonicalToolChoice::Auto),
+                    "none" => Some(CanonicalToolChoice::None),
+                    "required" => Some(CanonicalToolChoice::Required),
+                    _ => None,
+                };
+            }
+            Value::Object(m) => {
+                let ty = m.get("type").and_then(Value::as_str).unwrap_or("");
+                if ty == "allowed_tools" {
+                    let mode = m.get("mode").and_then(Value::as_str).unwrap_or("auto");
+                    tool_choice = match mode {
+                        "required" => Some(CanonicalToolChoice::Required),
+                        _ => Some(CanonicalToolChoice::Auto),
+                    };
+                    if let Some(allowed_arr) = m.get("tools").and_then(Value::as_array) {
+                        let mut allowed = BTreeSet::new();
+                        for at in allowed_arr {
+                            if let Some(name) = at.get("name").and_then(Value::as_str) {
+                                let full = match at
+                                    .get("namespace")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    Some(ns) => format!("{ns}__{name}"),
+                                    None => name.to_string(),
+                                };
+                                allowed.insert(full);
+                            }
+                        }
+                        if !allowed.is_empty() {
+                            tools.retain(|t| allowed.contains(&t.name));
+                        }
+                    }
+                } else if let Some(n) = m.get("name").and_then(Value::as_str) {
+                    tool_choice = Some(CanonicalToolChoice::Named(n.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
 
+    let parallel_tool_calls = obj.get("parallel_tool_calls").and_then(Value::as_bool);
     let max_tokens = obj.get("max_output_tokens").and_then(Value::as_u64);
     let temperature = obj.get("temperature").and_then(Value::as_f64);
     let top_p = obj.get("top_p").and_then(Value::as_f64);
 
-    let thinking = obj.get("reasoning").map(|r| {
-        let effort = r.get("effort").and_then(Value::as_str).map(str::to_string);
-        CanonicalThinking {
-            enabled: effort.as_deref() != Some("none"),
+    let thinking = obj.get("reasoning").and_then(|r| {
+        if r.is_null() {
+            return None;
+        }
+        let raw_effort = r.get("effort").and_then(Value::as_str);
+        let is_off = raw_effort.is_some_and(|e| e.trim().eq_ignore_ascii_case("none"));
+        let effort = raw_effort.and_then(CanonicalThinking::normalize_effort);
+        Some(CanonicalThinking {
+            enabled: !is_off,
             budget_tokens: None,
             effort,
-        }
+        })
     });
 
     let response_format = obj.get("text").and_then(|t| t.get("format")).and_then(|f| {
@@ -244,6 +347,7 @@ pub fn decode_request(
         messages,
         tools,
         tool_choice,
+        parallel_tool_calls,
         stream,
         max_tokens,
         temperature,
@@ -253,6 +357,136 @@ pub fn decode_request(
         thinking,
         response_format,
     })
+}
+
+fn decode_function_tool(t: &Value, namespace: Option<&str>) -> Option<CanonicalTool> {
+    let raw_name = t.get("name").and_then(Value::as_str)?;
+    let name = match namespace {
+        Some(ns) => format!("{ns}__{raw_name}"),
+        None => raw_name.to_string(),
+    };
+    let description = t
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let parameters = t
+        .get("parameters")
+        .cloned()
+        .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+    let strict = t.get("strict").and_then(Value::as_bool);
+    Some(CanonicalTool {
+        name,
+        description,
+        parameters,
+        strict,
+    })
+}
+
+fn decode_tool_output(val: Option<&Value>) -> (String, Vec<ImageSource>) {
+    match val {
+        Some(Value::String(s)) => (s.clone(), Vec::new()),
+        Some(Value::Array(arr)) => {
+            let mut texts = Vec::new();
+            let mut images = Vec::new();
+            for item in arr {
+                let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
+                match ty {
+                    "input_text" | "output_text" | "text" => {
+                        if let Some(t) = item.get("text").and_then(Value::as_str) {
+                            texts.push(t.to_string());
+                        }
+                    }
+                    "input_image" | "image_url" => {
+                        if let Some(src) = extract_image_source(item) {
+                            images.push(src);
+                        }
+                    }
+                    _ => {
+                        if let Some(t) = item.get("text").and_then(Value::as_str) {
+                            texts.push(t.to_string());
+                        }
+                    }
+                }
+            }
+            (texts.join("\n"), images)
+        }
+        Some(Value::Null) | None => (String::new(), Vec::new()),
+        Some(other) => (other.to_string(), Vec::new()),
+    }
+}
+
+fn extract_image_source(item: &Value) -> Option<ImageSource> {
+    let url = item
+        .get("image_url")
+        .and_then(|u| u.as_str().or_else(|| u.get("url").and_then(Value::as_str)))?;
+    if url.is_empty() {
+        return None;
+    }
+    if let Some((media_type, data)) = parse_data_url(url) {
+        Some(ImageSource::Base64 { media_type, data })
+    } else {
+        Some(ImageSource::Url(url.to_string()))
+    }
+}
+
+fn decode_input_file(item: &Value) -> Option<FileSource> {
+    let nested = item.get("file");
+    let filename = item
+        .get("filename")
+        .or_else(|| nested.and_then(|f| f.get("filename")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let file_data = item
+        .get("file_data")
+        .or_else(|| nested.and_then(|f| f.get("file_data")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if let Some(fd) = file_data {
+        if let Some((media_type, data)) = parse_data_url(fd) {
+            return Some(FileSource::Base64 {
+                media_type,
+                data,
+                filename,
+            });
+        }
+        let media_type = infer_media_type(filename.as_deref());
+        return Some(FileSource::Base64 {
+            media_type,
+            data: fd.to_string(),
+            filename,
+        });
+    }
+    let file_url = item
+        .get("file_url")
+        .or_else(|| item.get("file_id"))
+        .or_else(|| nested.and_then(|f| f.get("file_id")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    file_url.map(|u| FileSource::Url {
+        media_type: filename.as_deref().map(|n| infer_media_type(Some(n))),
+        url: u.to_string(),
+        filename,
+    })
+}
+
+fn infer_media_type(filename: Option<&str>) -> String {
+    let lower = filename.unwrap_or_default().to_ascii_lowercase();
+    if lower.ends_with(".pdf") {
+        "application/pdf".into()
+    } else if lower.ends_with(".txt") {
+        "text/plain".into()
+    } else if lower.ends_with(".json") {
+        "application/json".into()
+    } else if lower.ends_with(".mp3") {
+        "audio/mp3".into()
+    } else if lower.ends_with(".wav") {
+        "audio/wav".into()
+    } else if lower.ends_with(".mp4") {
+        "video/mp4".into()
+    } else {
+        "application/octet-stream".into()
+    }
 }
 
 fn extract_item_text(val: Option<&Value>) -> String {
@@ -267,13 +501,28 @@ fn extract_item_text(val: Option<&Value>) -> String {
     }
 }
 
-fn extract_reasoning_summary(item: &Value) -> String {
+fn extract_reasoning_text(item: &Value) -> String {
+    // 优先读取 content[].reasoning_text，缺失时回退 summary[].text
+    if let Some(arr) = item.get("content").and_then(Value::as_array) {
+        let joined: Vec<&str> = arr
+            .iter()
+            .filter(|c| c.get("type").and_then(Value::as_str) == Some("reasoning_text"))
+            .filter_map(|c| c.get("text").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !joined.is_empty() {
+            return joined.join("\n");
+        }
+    }
     if let Some(arr) = item.get("summary").and_then(Value::as_array) {
-        return arr
+        let joined: Vec<&str> = arr
             .iter()
             .filter_map(|s| s.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n");
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !joined.is_empty() {
+            return joined.join("\n\n");
+        }
     }
     item.get("text")
         .and_then(Value::as_str)
@@ -296,19 +545,23 @@ fn decode_item_content(val: Option<&Value>, out: &mut Vec<CanonicalPart>) {
                             out.push(CanonicalPart::Text(t.to_string()));
                         }
                     }
+                    "refusal" => {
+                        if let Some(t) = item
+                            .get("refusal")
+                            .or_else(|| item.get("text"))
+                            .and_then(Value::as_str)
+                        {
+                            out.push(CanonicalPart::Text(t.to_string()));
+                        }
+                    }
                     "input_image" | "image_url" => {
-                        let url = item.get("image_url").and_then(|u| {
-                            u.as_str().or_else(|| u.get("url").and_then(Value::as_str))
-                        });
-                        if let Some(u) = url {
-                            if let Some((media_type, data)) = parse_data_url(u) {
-                                out.push(CanonicalPart::Image(ImageSource::Base64 {
-                                    media_type,
-                                    data,
-                                }));
-                            } else {
-                                out.push(CanonicalPart::Image(ImageSource::Url(u.to_string())));
-                            }
+                        if let Some(src) = extract_image_source(item) {
+                            out.push(CanonicalPart::Image(src));
+                        }
+                    }
+                    "input_file" => {
+                        if let Some(file) = decode_input_file(item) {
+                            out.push(CanonicalPart::File(file));
                         }
                     }
                     _ => {}
@@ -317,6 +570,26 @@ fn decode_item_content(val: Option<&Value>, out: &mut Vec<CanonicalPart>) {
         }
         _ => {}
     }
+}
+
+fn encode_tool_output_value(content: &str, images: &[ImageSource]) -> Value {
+    if images.is_empty() {
+        return Value::String(content.to_string());
+    }
+    let mut parts = Vec::new();
+    if !content.trim().is_empty() {
+        parts.push(json!({"type": "input_text", "text": content}));
+    }
+    for im in images {
+        let url = match im {
+            ImageSource::Url(u) => u.clone(),
+            ImageSource::Base64 { media_type, data } => {
+                format!("data:{media_type};base64,{data}")
+            }
+        };
+        parts.push(json!({"type": "input_image", "image_url": url}));
+    }
+    Value::Array(parts)
 }
 
 pub fn encode_request(
@@ -329,44 +602,73 @@ pub fn encode_request(
             Role::Tool => {
                 for p in &msg.parts {
                     if let CanonicalPart::ToolResult {
-                        call_id, content, ..
+                        call_id,
+                        content,
+                        images,
+                        ..
                     } = p
                     {
                         input_items.push(json!({
                             "type": "function_call_output",
-                            "call_id": call_id,
-                            "output": content,
+                            "call_id": bound_call_id(call_id),
+                            "output": encode_tool_output_value(content, images),
                         }));
                     }
                 }
             }
             Role::Assistant => {
                 let mut content_parts = Vec::new();
+                let flush_assistant_text = |items: &mut Vec<Value>, parts: &mut Vec<Value>| {
+                    if !parts.is_empty() {
+                        items.push(json!({
+                            "type": "message",
+                            "role": "assistant",
+                            "content": std::mem::take(parts),
+                        }));
+                    }
+                };
                 for p in &msg.parts {
                     match p {
                         CanonicalPart::Text(t) => {
-                            content_parts.push(json!({"type": "output_text", "text": t}));
+                            if !t.is_empty() {
+                                content_parts.push(json!({"type": "output_text", "text": t}));
+                            }
                         }
-                        CanonicalPart::Thinking { text, signature } => {
+                        CanonicalPart::Thinking {
+                            text,
+                            signature,
+                            sealed,
+                        } => {
+                            flush_assistant_text(&mut input_items, &mut content_parts);
+                            if let Some(s) = sealed
+                                && s.protocol == ProtocolKind::OpenAiResponses
+                            {
+                                input_items.push(s.raw.clone());
+                                continue;
+                            }
                             if signature.is_some() {
                                 warnings.warn_or_reject(
                                     "dropped:thinking.signature",
                                     "openai_responses cannot verify cross-vendor thinking signatures",
                                 )?;
                             }
-                            input_items.push(json!({
-                                "type": "reasoning",
-                                "summary": [{"type": "summary_text", "text": text}],
-                            }));
+                            if !text.is_empty() {
+                                input_items.push(json!({
+                                    "type": "reasoning",
+                                    "summary": [{"type": "summary_text", "text": text}],
+                                }));
+                            }
                         }
                         CanonicalPart::ToolCall {
                             id,
                             name,
                             arguments,
+                            ..
                         } => {
+                            flush_assistant_text(&mut input_items, &mut content_parts);
                             input_items.push(json!({
                                 "type": "function_call",
-                                "call_id": id,
+                                "call_id": bound_call_id(id),
                                 "name": name,
                                 "arguments": arguments_to_string(arguments),
                             }));
@@ -374,16 +676,11 @@ pub fn encode_request(
                         _ => {}
                     }
                 }
-                if !content_parts.is_empty() {
-                    input_items.push(json!({
-                        "type": "message",
-                        "role": "assistant",
-                        "content": content_parts,
-                    }));
-                }
+                flush_assistant_text(&mut input_items, &mut content_parts);
             }
             Role::User => {
                 let mut content_parts = Vec::new();
+                let mut tool_outputs = Vec::new();
                 for p in &msg.parts {
                     match p {
                         CanonicalPart::Text(t) => {
@@ -398,18 +695,43 @@ pub fn encode_request(
                             };
                             content_parts.push(json!({"type": "input_image", "image_url": url}));
                         }
+                        CanonicalPart::File(src) => match src {
+                            FileSource::Base64 {
+                                media_type,
+                                data,
+                                filename,
+                            } if media_type == "application/pdf" && !data.is_empty() => {
+                                content_parts.push(json!({
+                                    "type": "input_file",
+                                    "filename": filename.as_deref().unwrap_or("document.pdf"),
+                                    "file_data": format!("data:{media_type};base64,{data}"),
+                                }));
+                            }
+                            _ => {
+                                warnings.note("degraded:file_attachment");
+                                content_parts.push(json!({
+                                    "type": "input_text",
+                                    "text": src.attachment_text(),
+                                }));
+                            }
+                        },
                         CanonicalPart::ToolResult {
-                            call_id, content, ..
+                            call_id,
+                            content,
+                            images,
+                            ..
                         } => {
-                            input_items.push(json!({
+                            tool_outputs.push(json!({
                                 "type": "function_call_output",
-                                "call_id": call_id,
-                                "output": content,
+                                "call_id": bound_call_id(call_id),
+                                "output": encode_tool_output_value(content, images),
                             }));
                         }
                         _ => {}
                     }
                 }
+                // 工具输出紧随上一轮 function_call，用户文本/图片排在后面
+                input_items.extend(tool_outputs);
                 if !content_parts.is_empty() {
                     input_items.push(json!({
                         "type": "message",
@@ -421,11 +743,31 @@ pub fn encode_request(
         }
     }
 
+    // 修复未配对的工具调用与孤立工具输出，防止 Responses 上游 400
+    let input_items = pair_tool_items(input_items);
+
     let mut body = Map::new();
     body.insert("model".into(), json!(req.model));
     body.insert("input".into(), Value::Array(input_items));
     body.insert("stream".into(), json!(req.stream));
-    if let Some(sys) = req.merged_system(warnings) {
+    let mut merged_sys = req.merged_system(warnings);
+    if matches!(
+        req.response_format,
+        Some(CanonicalResponseFormat::JsonObject)
+    ) {
+        // OpenAI 要求 json_object 模式的提示词中包含 "JSON"
+        let has_json_word = merged_sys
+            .as_deref()
+            .is_some_and(|s| s.to_ascii_lowercase().contains("json"));
+        if !has_json_word {
+            let note = "Respond with a valid JSON object.";
+            merged_sys = Some(match merged_sys {
+                Some(s) => format!("{s}\n\n{note}"),
+                None => note.into(),
+            });
+        }
+    }
+    if let Some(sys) = merged_sys {
         body.insert("instructions".into(), json!(sys));
     }
     if let Some(m) = req.max_tokens {
@@ -454,7 +796,8 @@ pub fn encode_request(
                 let mut o = json!({
                     "type": "function",
                     "name": t.name,
-                    "parameters": t.parameters,
+                    "parameters": ensure_object_root_schema(&t.parameters),
+                    "strict": t.strict.unwrap_or(false),
                 });
                 if let Some(d) = &t.description {
                     o["description"] = json!(d);
@@ -464,7 +807,9 @@ pub fn encode_request(
             .collect();
         body.insert("tools".into(), Value::Array(tools));
     }
-    if let Some(tc) = &req.tool_choice {
+    if let Some(tc) = &req.tool_choice
+        && (!req.tools.is_empty() || matches!(tc, CanonicalToolChoice::None))
+    {
         body.insert(
             "tool_choice".into(),
             match tc {
@@ -475,13 +820,21 @@ pub fn encode_request(
             },
         );
     }
-    if let Some(th) = &req.thinking
-        && th.enabled
-    {
-        body.insert(
-            "reasoning".into(),
-            json!({"effort": th.effort.as_deref().unwrap_or("medium")}),
-        );
+    if let Some(parallel) = req.parallel_tool_calls {
+        body.insert("parallel_tool_calls".into(), json!(parallel));
+    }
+    if let Some(th) = &req.thinking {
+        if th.enabled {
+            body.insert(
+                "reasoning".into(),
+                json!({
+                    "effort": th.effective_effort(),
+                    "summary": "auto",
+                }),
+            );
+        } else {
+            body.insert("reasoning".into(), json!({"effort": "none"}));
+        }
     }
     if let Some(rf) = &req.response_format {
         let format = match rf {
@@ -503,6 +856,92 @@ pub fn encode_request(
     }
 
     Ok(Value::Object(body))
+}
+
+/// 修复 Responses input 列表中不配对的 `function_call` / `function_call_output`：
+/// - 去除对同一 `call_id` 的重复输出（保留第一条）；
+/// - 孤立 `function_call_output`（之前无对应 call）降级为 `user` 消息；
+/// - 未获得回答的 `function_call` 在当前调用段结束处补合成中断输出。
+fn pair_tool_items(items: Vec<Value>) -> Vec<Value> {
+    let mut out = Vec::with_capacity(items.len());
+    let mut pending: Vec<String> = Vec::new();
+    let mut answered: BTreeSet<String> = BTreeSet::new();
+
+    let flush_pending =
+        |out: &mut Vec<Value>, pending: &mut Vec<String>, answered: &mut BTreeSet<String>| {
+            for id in pending.drain(..) {
+                if !answered.contains(&id) {
+                    out.push(json!({
+                        "type": "function_call_output",
+                        "call_id": id,
+                        "output": INTERRUPTED_TOOL_NOTE,
+                    }));
+                }
+            }
+            answered.clear();
+        };
+
+    for item in items {
+        let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
+        match ty {
+            "function_call" => {
+                if !answered.is_empty() {
+                    flush_pending(&mut out, &mut pending, &mut answered);
+                }
+                if let Some(cid) = item
+                    .get("call_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    pending.push(cid.to_string());
+                }
+                out.push(item);
+            }
+            "function_call_output" => {
+                let cid = item
+                    .get("call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if pending.iter().any(|p| p == cid) {
+                    if answered.insert(cid.to_string()) {
+                        out.push(item);
+                    }
+                } else {
+                    flush_pending(&mut out, &mut pending, &mut answered);
+                    let (txt, imgs) = decode_tool_output(item.get("output"));
+                    let mut parts = Vec::new();
+                    if !txt.trim().is_empty() {
+                        parts.push(json!({"type": "input_text", "text": txt}));
+                    }
+                    for im in imgs {
+                        let url = match im {
+                            ImageSource::Url(u) => u,
+                            ImageSource::Base64 { media_type, data } => {
+                                format!("data:{media_type};base64,{data}")
+                            }
+                        };
+                        parts.push(json!({"type": "input_image", "image_url": url}));
+                    }
+                    if parts.is_empty() {
+                        parts.push(json!({"type": "input_text", "text": "Tool result received."}));
+                    }
+                    out.push(json!({
+                        "type": "message",
+                        "role": "user",
+                        "content": parts,
+                    }));
+                }
+            }
+            _ => {
+                if !pending.is_empty() {
+                    flush_pending(&mut out, &mut pending, &mut answered);
+                }
+                out.push(item);
+            }
+        }
+    }
+    flush_pending(&mut out, &mut pending, &mut answered);
+    out
 }
 
 pub fn decode_response(
@@ -530,7 +969,17 @@ pub fn decode_response(
                 "message" => {
                     if let Some(content) = item.get("content").and_then(Value::as_array) {
                         for c in content {
-                            if let Some(t) = c.get("text").and_then(Value::as_str)
+                            let cty = c.get("type").and_then(Value::as_str).unwrap_or("");
+                            if cty == "refusal" {
+                                if let Some(t) = c
+                                    .get("refusal")
+                                    .or_else(|| c.get("text"))
+                                    .and_then(Value::as_str)
+                                    && !t.is_empty()
+                                {
+                                    parts.push(CanonicalPart::Text(t.to_string()));
+                                }
+                            } else if let Some(t) = c.get("text").and_then(Value::as_str)
                                 && !t.is_empty()
                             {
                                 parts.push(CanonicalPart::Text(t.to_string()));
@@ -539,11 +988,20 @@ pub fn decode_response(
                     }
                 }
                 "reasoning" => {
-                    let text = extract_reasoning_summary(item);
-                    if !text.is_empty() {
+                    let text = extract_reasoning_text(item);
+                    let sealed = item
+                        .get("encrypted_content")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(|_| SealedThinking {
+                            protocol: ProtocolKind::OpenAiResponses,
+                            raw: item.clone(),
+                        });
+                    if !text.is_empty() || sealed.is_some() {
                         parts.push(CanonicalPart::Thinking {
                             text,
                             signature: None,
+                            sealed,
                         });
                     }
                 }
@@ -566,6 +1024,7 @@ pub fn decode_response(
                         id: call_id,
                         name,
                         arguments,
+                        thought_signature: None,
                     });
                 }
                 _ => {}
@@ -583,9 +1042,7 @@ pub fn decode_response(
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("completed");
-    let finish_reason = if has_tool_call {
-        FinishReason::ToolCalls
-    } else if status == "incomplete" {
+    let finish_reason = if status == "incomplete" {
         let reason = body
             .get("incomplete_details")
             .and_then(|d| d.get("reason"))
@@ -594,6 +1051,8 @@ pub fn decode_response(
             Some("content_filter") => FinishReason::ContentFilter,
             _ => FinishReason::Length,
         }
+    } else if has_tool_call {
+        FinishReason::ToolCalls
     } else {
         FinishReason::Stop
     };
@@ -616,16 +1075,43 @@ pub fn encode_response(
     let mut output = Vec::new();
     let mut text_parts = Vec::new();
     let mut full_text = String::new();
+    let mut msg_seq = 0usize;
+
+    let flush_text = |output: &mut Vec<Value>, text_parts: &mut Vec<Value>, msg_seq: &mut usize| {
+        if !text_parts.is_empty() {
+            let id = format!("msg_{}", *msg_seq);
+            *msg_seq += 1;
+            output.push(json!({
+                "id": id,
+                "type": "message",
+                "status": "completed",
+                "role": "assistant",
+                "content": std::mem::take(text_parts),
+            }));
+        }
+    };
 
     for p in &resp.parts {
         match p {
-            CanonicalPart::Thinking { text, signature } => {
+            CanonicalPart::Thinking {
+                text,
+                signature,
+                sealed,
+            } => {
+                flush_text(&mut output, &mut text_parts, &mut msg_seq);
+                if let Some(s) = sealed
+                    && s.protocol == ProtocolKind::OpenAiResponses
+                {
+                    output.push(s.raw.clone());
+                    continue;
+                }
                 if signature.is_some() {
                     warnings.note("dropped:thinking.signature");
                 }
                 output.push(json!({
                     "id": format!("rs_{}", output.len()),
                     "type": "reasoning",
+                    "status": "completed",
                     "summary": [{"type": "summary_text", "text": text}],
                 }));
             }
@@ -637,7 +1123,9 @@ pub fn encode_response(
                 id,
                 name,
                 arguments,
+                ..
             } => {
+                flush_text(&mut output, &mut text_parts, &mut msg_seq);
                 output.push(json!({
                     "id": format!("fc_{}", output.len()),
                     "type": "function_call",
@@ -650,15 +1138,7 @@ pub fn encode_response(
             _ => {}
         }
     }
-    if !text_parts.is_empty() {
-        output.push(json!({
-            "id": "msg_0",
-            "type": "message",
-            "status": "completed",
-            "role": "assistant",
-            "content": text_parts,
-        }));
-    }
+    flush_text(&mut output, &mut text_parts, &mut msg_seq);
 
     let status = match resp.finish_reason {
         FinishReason::Length | FinishReason::ContentFilter => "incomplete",
@@ -669,23 +1149,31 @@ pub fn encode_response(
     } else {
         meta.inbound_model.as_str()
     };
-    let mut obj = json!({
-        "id": if resp.id.is_empty() { meta.response_id.as_str() } else { resp.id.as_str() },
-        "object": "response",
-        "status": status,
-        "model": model,
-        "output": output,
-        "output_text": full_text,
-    });
-    if status == "incomplete" {
-        obj["incomplete_details"] = json!({
+    let resp_id = ensure_id_prefix(&resp.id, "resp_", &meta.response_id);
+    let incomplete_details = if status == "incomplete" {
+        json!({
             "reason": if resp.finish_reason == FinishReason::ContentFilter {
                 "content_filter"
             } else {
                 "max_output_tokens"
             }
-        });
-    }
+        })
+    } else {
+        Value::Null
+    };
+    let mut obj = json!({
+        "id": resp_id,
+        "object": "response",
+        "status": status,
+        "model": model,
+        "output": output,
+        "output_text": full_text,
+        "incomplete_details": incomplete_details,
+        "parallel_tool_calls": true,
+        "tool_choice": "auto",
+        "tools": [],
+        "error": Value::Null,
+    });
     if !resp.usage.is_empty() {
         obj["usage"] = encode_usage(resp.usage);
     }
@@ -703,27 +1191,39 @@ fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
         .get("input_tokens_details")
         .and_then(|d| d.get("cached_tokens"))
         .and_then(Value::as_u64);
+    let cache_write_tokens = u
+        .get("input_tokens_details")
+        .and_then(|d| d.get("cache_write_tokens"))
+        .and_then(Value::as_u64);
     let reasoning_tokens = u
         .get("output_tokens_details")
         .and_then(|d| d.get("reasoning_tokens"))
         .and_then(Value::as_u64);
-    CanonicalUsage {
+    CanonicalUsage::from_total_prompt(
         input_tokens,
         output_tokens,
         total_tokens,
         cached_tokens,
+        cache_write_tokens,
         reasoning_tokens,
-    }
+    )
 }
 
 fn encode_usage(u: CanonicalUsage) -> Value {
     let mut obj = json!({
-        "input_tokens": u.input_tokens,
+        "input_tokens": u.prompt_tokens(),
         "output_tokens": u.output_tokens,
         "total_tokens": u.total(),
     });
-    if let Some(c) = u.cached_tokens {
-        obj["input_tokens_details"] = json!({"cached_tokens": c});
+    if u.cached_tokens.is_some() || u.cache_write_tokens.is_some() {
+        let mut details = Map::new();
+        if let Some(c) = u.cached_tokens {
+            details.insert("cached_tokens".into(), json!(c));
+        }
+        if let Some(w) = u.cache_write_tokens {
+            details.insert("cache_write_tokens".into(), json!(w));
+        }
+        obj["input_tokens_details"] = Value::Object(details);
     }
     if let Some(r) = u.reasoning_tokens {
         obj["output_tokens_details"] = json!({"reasoning_tokens": r});
@@ -734,13 +1234,32 @@ fn encode_usage(u: CanonicalUsage) -> Value {
 /// OpenAI Responses API 增量 SSE 解码器。
 #[derive(Debug, Default)]
 pub struct StreamDecoder {
+    started: bool,
     finished: bool,
     had_tool: bool,
+    thought_has_text: bool,
     item_to_tool_index: BTreeMap<String, usize>,
+    output_index_to_tool: BTreeMap<usize, usize>,
+    tool_streamed_args: BTreeSet<usize>,
+    tool_ended: BTreeSet<usize>,
     next_tool_index: usize,
 }
 
 impl StreamDecoder {
+    fn resolve_tool_index(&self, v: &Value) -> usize {
+        if let Some(id) = v.get("item_id").and_then(Value::as_str)
+            && let Some(&idx) = self.item_to_tool_index.get(id)
+        {
+            return idx;
+        }
+        if let Some(oi) = v.get("output_index").and_then(Value::as_u64)
+            && let Some(&idx) = self.output_index_to_tool.get(&(oi as usize))
+        {
+            return idx;
+        }
+        self.next_tool_index.saturating_sub(1)
+    }
+
     pub fn decode_frame(&mut self, frame: &SseFrame) -> Vec<CanonicalStreamEvent> {
         let data = frame.data.trim();
         if data.is_empty() || data == "[DONE]" {
@@ -757,29 +1276,44 @@ impl StreamDecoder {
         let mut events = Vec::new();
         match ev_type {
             "response.created" => {
-                let r = v.get("response").unwrap_or(&Value::Null);
-                events.push(CanonicalStreamEvent::Start {
-                    id: r.get("id").and_then(Value::as_str).map(str::to_string),
-                    model: r.get("model").and_then(Value::as_str).map(str::to_string),
-                });
+                if !self.started {
+                    self.started = true;
+                    let r = v.get("response").unwrap_or(&Value::Null);
+                    events.push(CanonicalStreamEvent::Start {
+                        id: r.get("id").and_then(Value::as_str).map(str::to_string),
+                        model: r.get("model").and_then(Value::as_str).map(str::to_string),
+                    });
+                }
             }
-            "response.output_text.delta" => {
+            "response.output_text.delta" | "response.refusal.delta" => {
                 if let Some(d) = v.get("delta").and_then(Value::as_str)
                     && !d.is_empty()
                 {
                     events.push(CanonicalStreamEvent::TextDelta(d.to_string()));
                 }
             }
+            "response.reasoning_summary_part.added" => {
+                if self.thought_has_text {
+                    self.thought_has_text = false;
+                    events.push(CanonicalStreamEvent::ThinkingDelta("\n\n".into()));
+                }
+            }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                 if let Some(d) = v.get("delta").and_then(Value::as_str)
                     && !d.is_empty()
                 {
+                    if ev_type == "response.reasoning_summary_text.delta" {
+                        self.thought_has_text = true;
+                    }
                     events.push(CanonicalStreamEvent::ThinkingDelta(d.to_string()));
                 }
             }
             "response.output_item.added" => {
                 let item = v.get("item").unwrap_or(&Value::Null);
-                if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                let item_ty = item.get("type").and_then(Value::as_str).unwrap_or("");
+                if item_ty == "reasoning" {
+                    self.thought_has_text = false;
+                } else if item_ty == "function_call" {
                     self.had_tool = true;
                     let item_id = item
                         .get("id")
@@ -802,6 +1336,9 @@ impl StreamDecoder {
                     if !item_id.is_empty() {
                         self.item_to_tool_index.insert(item_id, idx);
                     }
+                    if let Some(oi) = v.get("output_index").and_then(Value::as_u64) {
+                        self.output_index_to_tool.insert(oi as usize, idx);
+                    }
                     events.push(CanonicalStreamEvent::ToolCallStart {
                         index: idx,
                         id: if call_id.is_empty() {
@@ -810,6 +1347,7 @@ impl StreamDecoder {
                             call_id
                         },
                         name,
+                        thought_signature: None,
                     });
                 }
             }
@@ -817,11 +1355,8 @@ impl StreamDecoder {
                 if let Some(d) = v.get("delta").and_then(Value::as_str)
                     && !d.is_empty()
                 {
-                    let idx = v
-                        .get("item_id")
-                        .and_then(Value::as_str)
-                        .and_then(|id| self.item_to_tool_index.get(id).copied())
-                        .unwrap_or_else(|| self.next_tool_index.saturating_sub(1));
+                    let idx = self.resolve_tool_index(&v);
+                    self.tool_streamed_args.insert(idx);
                     events.push(CanonicalStreamEvent::ToolCallArgsDelta {
                         index: idx,
                         arguments_delta: d.to_string(),
@@ -829,20 +1364,92 @@ impl StreamDecoder {
                 }
             }
             "response.function_call_arguments.done" => {
-                let idx = v
-                    .get("item_id")
-                    .and_then(Value::as_str)
-                    .and_then(|id| self.item_to_tool_index.get(id).copied())
-                    .unwrap_or_else(|| self.next_tool_index.saturating_sub(1));
-                events.push(CanonicalStreamEvent::ToolCallEnd { index: idx });
+                let idx = self.resolve_tool_index(&v);
+                if !self.tool_streamed_args.contains(&idx)
+                    && let Some(args) = v.get("arguments").and_then(Value::as_str)
+                    && !args.is_empty()
+                {
+                    self.tool_streamed_args.insert(idx);
+                    events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                        index: idx,
+                        arguments_delta: args.to_string(),
+                    });
+                }
+                if self.tool_ended.insert(idx) {
+                    events.push(CanonicalStreamEvent::ToolCallEnd { index: idx });
+                }
+            }
+            "response.output_item.done" => {
+                let item = v.get("item").unwrap_or(&Value::Null);
+                if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                    let idx = if let Some(id) = item.get("id").and_then(Value::as_str)
+                        && let Some(&i) = self.item_to_tool_index.get(id)
+                    {
+                        i
+                    } else {
+                        self.resolve_tool_index(&v)
+                    };
+                    if !self.tool_streamed_args.contains(&idx)
+                        && let Some(args) = item.get("arguments").and_then(Value::as_str)
+                        && !args.is_empty()
+                    {
+                        self.tool_streamed_args.insert(idx);
+                        events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                            index: idx,
+                            arguments_delta: args.to_string(),
+                        });
+                    }
+                    if self.tool_ended.insert(idx) {
+                        events.push(CanonicalStreamEvent::ToolCallEnd { index: idx });
+                    }
+                }
             }
             "response.completed" | "response.incomplete" => {
                 let r = v.get("response").unwrap_or(&Value::Null);
+                if r.get("status").and_then(Value::as_str) == Some("failed")
+                    || r.get("error").is_some_and(|e| !e.is_null())
+                {
+                    let err_obj = r.get("error").unwrap_or(&Value::Null);
+                    let err_type = err_obj
+                        .get("code")
+                        .or_else(|| err_obj.get("type"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("api_error")
+                        .to_string();
+                    let msg = err_obj
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("upstream error")
+                        .to_string();
+                    self.finished = true;
+                    events.push(CanonicalStreamEvent::Error {
+                        error_type: err_type,
+                        message: msg,
+                    });
+                    return events;
+                }
                 let usage = parse_usage(r.get("usage"));
-                let reason = if self.had_tool {
+                let output_has_tool =
+                    r.get("output")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| {
+                            arr.iter().any(|it| {
+                                it.get("type").and_then(Value::as_str) == Some("function_call")
+                            })
+                        });
+                let is_incomplete = ev_type == "response.incomplete"
+                    || r.get("status").and_then(Value::as_str) == Some("incomplete");
+                let reason = if is_incomplete {
+                    match r
+                        .get("incomplete_details")
+                        .and_then(|d| d.get("reason"))
+                        .and_then(Value::as_str)
+                    {
+                        Some("content_filter") => FinishReason::ContentFilter,
+                        _ => FinishReason::Length,
+                    }
+                } else if self.had_tool || output_has_tool {
                     FinishReason::ToolCalls
-                } else if ev_type == "response.incomplete" {
-                    FinishReason::Length
                 } else {
                     FinishReason::Stop
                 };
@@ -853,20 +1460,51 @@ impl StreamDecoder {
                 });
             }
             "response.failed" | "error" => {
-                let msg = v
-                    .get("error")
-                    .and_then(|e| e.get("message"))
+                let err_obj = v
+                    .get("response")
+                    .and_then(|r| r.get("error"))
+                    .or_else(|| v.get("error"))
+                    .unwrap_or(&Value::Null);
+                let error_type = err_obj
+                    .get("code")
+                    .or_else(|| err_obj.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("api_error")
+                    .to_string();
+                let msg = err_obj
+                    .get("message")
                     .or_else(|| v.get("message"))
                     .and_then(Value::as_str)
                     .unwrap_or("upstream error")
                     .to_string();
                 self.finished = true;
                 events.push(CanonicalStreamEvent::Error {
-                    error_type: "api_error".into(),
+                    error_type,
                     message: msg,
                 });
             }
-            _ => {}
+            _ => {
+                // 裸 JSON 错误帧兜底（ev_type 为空但含 error 字段）
+                if let Some(err_obj) = v.get("error").filter(|e| !e.is_null()) {
+                    let error_type = err_obj
+                        .get("code")
+                        .or_else(|| err_obj.get("type"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("api_error")
+                        .to_string();
+                    let msg = err_obj
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .or_else(|| err_obj.as_str())
+                        .unwrap_or("upstream error")
+                        .to_string();
+                    self.finished = true;
+                    events.push(CanonicalStreamEvent::Error {
+                        error_type,
+                        message: msg,
+                    });
+                }
+            }
         }
         events
     }
@@ -887,74 +1525,308 @@ impl StreamDecoder {
     }
 }
 
-/// OpenAI Responses API 增量 SSE 编码器。
+enum ActiveItem {
+    Thinking {
+        output_index: usize,
+        item_id: String,
+        text: String,
+    },
+    Message {
+        output_index: usize,
+        item_id: String,
+        text: String,
+    },
+    ToolCall {
+        output_index: usize,
+        item_id: String,
+        tool_idx: usize,
+        call_id: String,
+        name: String,
+        args: String,
+    },
+}
+
+struct PendingTool {
+    call_id: String,
+    name: String,
+    args: String,
+}
+
+/// OpenAI Responses API 增量 SSE 编码器（完整遵循 Responses 生命周期与 `sequence_number` 规范）。
 pub struct StreamEncoder {
     id: String,
     model: String,
+    seq: u64,
     created: bool,
     finished: bool,
-    text_buf: String,
-    thinking_buf: String,
-    msg_item_started: bool,
-    tools: BTreeMap<usize, (String, String, String)>, // index -> (call_id, name, args_buf)
+    next_output_index: usize,
+    active: Option<ActiveItem>,
+    /// 交错到达但暂未激活的并行工具调用缓冲（按 tool_idx 索引）
+    queued_tools: BTreeMap<usize, PendingTool>,
+    completed_output: Vec<Value>,
+    all_text: String,
+    had_tool: bool,
     usage: CanonicalUsage,
 }
 
 impl StreamEncoder {
     pub fn new(meta: RequestMeta) -> Self {
+        let id = ensure_id_prefix(&meta.response_id, "resp_", "resp_zenpie");
         Self {
-            id: if meta.response_id.is_empty() {
-                "resp_zenpie".into()
-            } else {
-                meta.response_id
-            },
+            id,
             model: meta.inbound_model,
+            seq: 0,
             created: false,
             finished: false,
-            text_buf: String::new(),
-            thinking_buf: String::new(),
-            msg_item_started: false,
-            tools: BTreeMap::new(),
+            next_output_index: 0,
+            active: None,
+            queued_tools: BTreeMap::new(),
+            completed_output: Vec::new(),
+            all_text: String::new(),
+            had_tool: false,
             usage: CanonicalUsage::default(),
         }
+    }
+
+    fn emit_event(&mut self, out: &mut Vec<Vec<u8>>, ev_name: &str, mut payload: Value) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("type".into(), json!(ev_name));
+            obj.insert("sequence_number".into(), json!(self.seq));
+        }
+        self.seq += 1;
+        out.push(format_sse(Some(ev_name), &payload.to_string()));
+    }
+
+    fn response_envelope(
+        &self,
+        status: &str,
+        output: Vec<Value>,
+        incomplete_details: Value,
+        usage: Option<Value>,
+        error: Value,
+    ) -> Value {
+        let mut resp = json!({
+            "id": self.id,
+            "object": "response",
+            "status": status,
+            "model": self.model,
+            "output": output,
+            "output_text": self.all_text,
+            "incomplete_details": incomplete_details,
+            "parallel_tool_calls": true,
+            "tool_choice": "auto",
+            "tools": [],
+            "error": error,
+        });
+        if let Some(u) = usage {
+            resp["usage"] = u;
+        }
+        resp
     }
 
     fn ensure_created(&mut self, out: &mut Vec<Vec<u8>>) {
         if !self.created {
             self.created = true;
-            let payload = json!({
-                "type": "response.created",
-                "response": {
-                    "id": self.id,
-                    "object": "response",
-                    "status": "in_progress",
-                    "model": self.model,
-                    "output": [],
-                }
-            });
-            out.push(format_sse(Some("response.created"), &payload.to_string()));
+            let env =
+                self.response_envelope("in_progress", Vec::new(), Value::Null, None, Value::Null);
+            self.emit_event(out, "response.created", json!({"response": env}));
+            let env2 =
+                self.response_envelope("in_progress", Vec::new(), Value::Null, None, Value::Null);
+            self.emit_event(out, "response.in_progress", json!({"response": env2}));
         }
     }
 
-    fn ensure_msg_item(&mut self, out: &mut Vec<Vec<u8>>) {
-        if !self.msg_item_started {
-            self.msg_item_started = true;
-            let payload = json!({
-                "type": "response.output_item.added",
-                "output_index": 0,
-                "item": {
-                    "id": "msg_0",
+    fn close_active(&mut self, out: &mut Vec<Vec<u8>>) {
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        match active {
+            ActiveItem::Thinking {
+                output_index,
+                item_id,
+                text,
+            } => {
+                self.emit_event(
+                    out,
+                    "response.reasoning_summary_text.done",
+                    json!({
+                        "item_id": item_id,
+                        "output_index": output_index,
+                        "summary_index": 0,
+                        "text": text,
+                    }),
+                );
+                let part = json!({"type": "summary_text", "text": text});
+                self.emit_event(
+                    out,
+                    "response.reasoning_summary_part.done",
+                    json!({
+                        "item_id": item_id,
+                        "output_index": output_index,
+                        "summary_index": 0,
+                        "part": part,
+                    }),
+                );
+                let item = json!({
+                    "id": item_id,
+                    "type": "reasoning",
+                    "status": "completed",
+                    "summary": [part],
+                });
+                self.emit_event(
+                    out,
+                    "response.output_item.done",
+                    json!({"output_index": output_index, "item": item}),
+                );
+                self.completed_output.push(item);
+            }
+            ActiveItem::Message {
+                output_index,
+                item_id,
+                text,
+            } => {
+                self.emit_event(
+                    out,
+                    "response.output_text.done",
+                    json!({
+                        "item_id": item_id,
+                        "output_index": output_index,
+                        "content_index": 0,
+                        "text": text,
+                    }),
+                );
+                let part = json!({"type": "output_text", "text": text, "annotations": []});
+                self.emit_event(
+                    out,
+                    "response.content_part.done",
+                    json!({
+                        "item_id": item_id,
+                        "output_index": output_index,
+                        "content_index": 0,
+                        "part": part,
+                    }),
+                );
+                let item = json!({
+                    "id": item_id,
                     "type": "message",
-                    "status": "in_progress",
+                    "status": "completed",
                     "role": "assistant",
-                    "content": [],
-                }
-            });
-            out.push(format_sse(
-                Some("response.output_item.added"),
-                &payload.to_string(),
-            ));
+                    "content": [part],
+                });
+                self.emit_event(
+                    out,
+                    "response.output_item.done",
+                    json!({"output_index": output_index, "item": item}),
+                );
+                self.completed_output.push(item);
+            }
+            ActiveItem::ToolCall {
+                output_index,
+                item_id,
+                call_id,
+                name,
+                args,
+                ..
+            } => {
+                let final_args = if args.trim().is_empty() {
+                    "{}".to_string()
+                } else {
+                    args
+                };
+                self.emit_event(
+                    out,
+                    "response.function_call_arguments.done",
+                    json!({
+                        "item_id": item_id,
+                        "output_index": output_index,
+                        "call_id": call_id,
+                        "name": name,
+                        "arguments": final_args,
+                    }),
+                );
+                let item = json!({
+                    "id": item_id,
+                    "type": "function_call",
+                    "status": "completed",
+                    "call_id": call_id,
+                    "name": name,
+                    "arguments": final_args,
+                });
+                self.emit_event(
+                    out,
+                    "response.output_item.done",
+                    json!({"output_index": output_index, "item": item}),
+                );
+                self.completed_output.push(item);
+            }
         }
+    }
+
+    fn flush_queued_tools(&mut self, out: &mut Vec<Vec<u8>>) {
+        let keys: Vec<usize> = self.queued_tools.keys().copied().collect();
+        for tool_idx in keys {
+            if let Some(pending) = self.queued_tools.remove(&tool_idx) {
+                self.open_tool_item(tool_idx, pending.call_id, pending.name, out);
+                if !pending.args.is_empty()
+                    && let Some(ActiveItem::ToolCall {
+                        output_index,
+                        item_id,
+                        args,
+                        ..
+                    }) = self.active.as_mut()
+                {
+                    args.push_str(&pending.args);
+                    let oi = *output_index;
+                    let iid = item_id.clone();
+                    self.emit_event(
+                        out,
+                        "response.function_call_arguments.delta",
+                        json!({
+                            "item_id": iid,
+                            "output_index": oi,
+                            "delta": pending.args,
+                        }),
+                    );
+                }
+                self.close_active(out);
+            }
+        }
+    }
+
+    fn open_tool_item(
+        &mut self,
+        tool_idx: usize,
+        call_id: String,
+        name: String,
+        out: &mut Vec<Vec<u8>>,
+    ) {
+        self.close_active(out);
+        let output_index = self.next_output_index;
+        self.next_output_index += 1;
+        let item_id = format!("fc_{output_index}");
+        self.emit_event(
+            out,
+            "response.output_item.added",
+            json!({
+                "output_index": output_index,
+                "item": {
+                    "id": item_id,
+                    "type": "function_call",
+                    "status": "in_progress",
+                    "call_id": call_id,
+                    "name": name,
+                    "arguments": "",
+                }
+            }),
+        );
+        self.active = Some(ActiveItem::ToolCall {
+            output_index,
+            item_id,
+            tool_idx,
+            call_id,
+            name,
+            args: String::new(),
+        });
     }
 
     pub fn encode_event(&mut self, ev: CanonicalStreamEvent) -> Vec<Vec<u8>> {
@@ -962,7 +1834,7 @@ impl StreamEncoder {
         match ev {
             CanonicalStreamEvent::Start { id, model } => {
                 if let Some(i) = id.filter(|s| !s.is_empty()) {
-                    self.id = i;
+                    self.id = ensure_id_prefix(&i, "resp_", &self.id);
                 }
                 if self.model.is_empty()
                     && let Some(m) = model
@@ -971,92 +1843,215 @@ impl StreamEncoder {
                 }
                 self.ensure_created(&mut out);
             }
-            CanonicalStreamEvent::TextDelta(t) => {
-                self.ensure_created(&mut out);
-                self.ensure_msg_item(&mut out);
-                self.text_buf.push_str(&t);
-                let payload = json!({
-                    "type": "response.output_text.delta",
-                    "item_id": "msg_0",
-                    "output_index": 0,
-                    "content_index": 0,
-                    "delta": t,
-                });
-                out.push(format_sse(
-                    Some("response.output_text.delta"),
-                    &payload.to_string(),
-                ));
-            }
             CanonicalStreamEvent::ThinkingDelta(t) => {
+                if t.is_empty() {
+                    return out;
+                }
                 self.ensure_created(&mut out);
-                self.thinking_buf.push_str(&t);
-                let payload = json!({
-                    "type": "response.reasoning_summary_text.delta",
-                    "item_id": "rs_0",
-                    "output_index": 0,
-                    "summary_index": 0,
-                    "delta": t,
-                });
-                out.push(format_sse(
-                    Some("response.reasoning_summary_text.delta"),
-                    &payload.to_string(),
-                ));
+                if !matches!(self.active, Some(ActiveItem::Thinking { .. })) {
+                    self.close_active(&mut out);
+                    let output_index = self.next_output_index;
+                    self.next_output_index += 1;
+                    let item_id = format!("rs_{output_index}");
+                    self.emit_event(
+                        &mut out,
+                        "response.output_item.added",
+                        json!({
+                            "output_index": output_index,
+                            "item": {
+                                "id": item_id,
+                                "type": "reasoning",
+                                "status": "in_progress",
+                                "summary": [],
+                            }
+                        }),
+                    );
+                    self.emit_event(
+                        &mut out,
+                        "response.reasoning_summary_part.added",
+                        json!({
+                            "item_id": item_id,
+                            "output_index": output_index,
+                            "summary_index": 0,
+                            "part": {"type": "summary_text", "text": ""},
+                        }),
+                    );
+                    self.active = Some(ActiveItem::Thinking {
+                        output_index,
+                        item_id,
+                        text: String::new(),
+                    });
+                }
+                if let Some(ActiveItem::Thinking {
+                    output_index,
+                    item_id,
+                    text,
+                }) = self.active.as_mut()
+                {
+                    text.push_str(&t);
+                    let oi = *output_index;
+                    let iid = item_id.clone();
+                    self.emit_event(
+                        &mut out,
+                        "response.reasoning_summary_text.delta",
+                        json!({
+                            "item_id": iid,
+                            "output_index": oi,
+                            "summary_index": 0,
+                            "delta": t,
+                        }),
+                    );
+                }
             }
-            CanonicalStreamEvent::ToolCallStart { index, id, name } => {
+            CanonicalStreamEvent::ThinkingSignatureDelta(_) => {}
+            CanonicalStreamEvent::TextDelta(t) => {
+                if t.is_empty() {
+                    return out;
+                }
                 self.ensure_created(&mut out);
-                let item_id = format!("fc_{index}");
-                self.tools
-                    .insert(index, (id.clone(), name.clone(), String::new()));
-                let payload = json!({
-                    "type": "response.output_item.added",
-                    "output_index": index + 1,
-                    "item": {
-                        "id": item_id,
-                        "type": "function_call",
-                        "status": "in_progress",
-                        "call_id": id,
-                        "name": name,
-                        "arguments": "",
-                    }
-                });
-                out.push(format_sse(
-                    Some("response.output_item.added"),
-                    &payload.to_string(),
-                ));
+                if !matches!(self.active, Some(ActiveItem::Message { .. })) {
+                    self.close_active(&mut out);
+                    let output_index = self.next_output_index;
+                    self.next_output_index += 1;
+                    let item_id = format!("msg_{output_index}");
+                    self.emit_event(
+                        &mut out,
+                        "response.output_item.added",
+                        json!({
+                            "output_index": output_index,
+                            "item": {
+                                "id": item_id,
+                                "type": "message",
+                                "status": "in_progress",
+                                "role": "assistant",
+                                "content": [],
+                            }
+                        }),
+                    );
+                    self.emit_event(
+                        &mut out,
+                        "response.content_part.added",
+                        json!({
+                            "item_id": item_id,
+                            "output_index": output_index,
+                            "content_index": 0,
+                            "part": {"type": "output_text", "text": "", "annotations": []},
+                        }),
+                    );
+                    self.active = Some(ActiveItem::Message {
+                        output_index,
+                        item_id,
+                        text: String::new(),
+                    });
+                }
+                self.all_text.push_str(&t);
+                if let Some(ActiveItem::Message {
+                    output_index,
+                    item_id,
+                    text,
+                }) = self.active.as_mut()
+                {
+                    text.push_str(&t);
+                    let oi = *output_index;
+                    let iid = item_id.clone();
+                    self.emit_event(
+                        &mut out,
+                        "response.output_text.delta",
+                        json!({
+                            "item_id": iid,
+                            "output_index": oi,
+                            "content_index": 0,
+                            "delta": t,
+                        }),
+                    );
+                }
+            }
+            CanonicalStreamEvent::ToolCallStart {
+                index, id, name, ..
+            } => {
+                self.ensure_created(&mut out);
+                self.had_tool = true;
+                if matches!(self.active, Some(ActiveItem::ToolCall { .. })) {
+                    // 若已有进行中的工具调用，将并行到达的后续调用入队等待，避免过早关闭前一个调用
+                    self.queued_tools.insert(
+                        index,
+                        PendingTool {
+                            call_id: id,
+                            name,
+                            args: String::new(),
+                        },
+                    );
+                } else {
+                    self.open_tool_item(index, id, name, &mut out);
+                }
             }
             CanonicalStreamEvent::ToolCallArgsDelta {
                 index,
                 arguments_delta,
             } => {
-                self.ensure_created(&mut out);
-                if let Some(entry) = self.tools.get_mut(&index) {
-                    entry.2.push_str(&arguments_delta);
+                if arguments_delta.is_empty() {
+                    return out;
                 }
-                let payload = json!({
-                    "type": "response.function_call_arguments.delta",
-                    "item_id": format!("fc_{index}"),
-                    "output_index": index + 1,
-                    "delta": arguments_delta,
-                });
-                out.push(format_sse(
-                    Some("response.function_call_arguments.delta"),
-                    &payload.to_string(),
-                ));
+                self.ensure_created(&mut out);
+                if let Some(ActiveItem::ToolCall {
+                    output_index,
+                    item_id,
+                    tool_idx,
+                    args,
+                    ..
+                }) = self.active.as_mut()
+                    && *tool_idx == index
+                {
+                    args.push_str(&arguments_delta);
+                    let oi = *output_index;
+                    let iid = item_id.clone();
+                    self.emit_event(
+                        &mut out,
+                        "response.function_call_arguments.delta",
+                        json!({
+                            "item_id": iid,
+                            "output_index": oi,
+                            "delta": arguments_delta,
+                        }),
+                    );
+                } else if let Some(pending) = self.queued_tools.get_mut(&index) {
+                    pending.args.push_str(&arguments_delta);
+                }
             }
             CanonicalStreamEvent::ToolCallEnd { index } => {
-                if let Some((call_id, name, args)) = self.tools.get(&index) {
-                    let payload = json!({
-                        "type": "response.function_call_arguments.done",
-                        "item_id": format!("fc_{index}"),
-                        "output_index": index + 1,
-                        "call_id": call_id,
-                        "name": name,
-                        "arguments": args,
-                    });
-                    out.push(format_sse(
-                        Some("response.function_call_arguments.done"),
-                        &payload.to_string(),
-                    ));
+                let is_active = matches!(
+                    self.active,
+                    Some(ActiveItem::ToolCall { tool_idx, .. }) if tool_idx == index
+                );
+                if is_active {
+                    self.close_active(&mut out);
+                    // 若队列中有等待中的并行工具调用，激活下一个
+                    if let Some((&next_idx, _)) = self.queued_tools.iter().next()
+                        && let Some(pending) = self.queued_tools.remove(&next_idx)
+                    {
+                        self.open_tool_item(next_idx, pending.call_id, pending.name, &mut out);
+                        if !pending.args.is_empty()
+                            && let Some(ActiveItem::ToolCall {
+                                output_index,
+                                item_id,
+                                args,
+                                ..
+                            }) = self.active.as_mut()
+                        {
+                            args.push_str(&pending.args);
+                            let oi = *output_index;
+                            let iid = item_id.clone();
+                            self.emit_event(
+                                &mut out,
+                                "response.function_call_arguments.delta",
+                                json!({
+                                    "item_id": iid,
+                                    "output_index": oi,
+                                    "delta": pending.args,
+                                }),
+                            );
+                        }
+                    }
                 }
             }
             CanonicalStreamEvent::Usage(u) => {
@@ -1069,69 +2064,30 @@ impl StreamEncoder {
                 if !self.finished {
                     self.finished = true;
                     self.ensure_created(&mut out);
-                    let mut output = Vec::new();
-                    if !self.thinking_buf.is_empty() {
-                        output.push(json!({
-                            "id": "rs_0",
-                            "type": "reasoning",
-                            "summary": [{"type": "summary_text", "text": self.thinking_buf}],
-                        }));
-                    }
-                    if self.msg_item_started {
-                        let done_text = json!({
-                            "type": "response.output_text.done",
-                            "item_id": "msg_0",
-                            "output_index": 0,
-                            "content_index": 0,
-                            "text": self.text_buf,
-                        });
-                        out.push(format_sse(
-                            Some("response.output_text.done"),
-                            &done_text.to_string(),
-                        ));
-                        output.push(json!({
-                            "id": "msg_0",
-                            "type": "message",
-                            "status": "completed",
-                            "role": "assistant",
-                            "content": [{"type": "output_text", "text": self.text_buf, "annotations": []}],
-                        }));
-                    }
-                    for (idx, (call_id, name, args)) in &self.tools {
-                        output.push(json!({
-                            "id": format!("fc_{idx}"),
-                            "type": "function_call",
-                            "status": "completed",
-                            "call_id": call_id,
-                            "name": name,
-                            "arguments": args,
-                        }));
-                    }
-                    let status = match reason {
-                        FinishReason::Length | FinishReason::ContentFilter => "incomplete",
-                        _ => "completed",
+                    self.close_active(&mut out);
+                    self.flush_queued_tools(&mut out);
+                    let (status, ev_name, incomplete_details) = match reason {
+                        FinishReason::Length => (
+                            "incomplete",
+                            "response.incomplete",
+                            json!({"reason": "max_output_tokens"}),
+                        ),
+                        FinishReason::ContentFilter => (
+                            "incomplete",
+                            "response.incomplete",
+                            json!({"reason": "content_filter"}),
+                        ),
+                        _ => ("completed", "response.completed", Value::Null),
                     };
-                    let mut resp_obj = json!({
-                        "id": self.id,
-                        "object": "response",
-                        "status": status,
-                        "model": self.model,
-                        "output": output,
-                        "output_text": self.text_buf,
-                    });
-                    if !self.usage.is_empty() {
-                        resp_obj["usage"] = encode_usage(self.usage);
-                    }
-                    let ev_name = if status == "incomplete" {
-                        "response.incomplete"
-                    } else {
-                        "response.completed"
-                    };
-                    let completed = json!({
-                        "type": ev_name,
-                        "response": resp_obj,
-                    });
-                    out.push(format_sse(Some(ev_name), &completed.to_string()));
+                    let usage_val = (!self.usage.is_empty()).then(|| encode_usage(self.usage));
+                    let resp_obj = self.response_envelope(
+                        status,
+                        self.completed_output.clone(),
+                        incomplete_details,
+                        usage_val,
+                        Value::Null,
+                    );
+                    self.emit_event(&mut out, ev_name, json!({"response": resp_obj}));
                 }
             }
             CanonicalStreamEvent::Error {
@@ -1139,11 +2095,17 @@ impl StreamEncoder {
                 message,
             } => {
                 self.finished = true;
-                let payload = json!({
-                    "type": "error",
-                    "error": {"type": error_type, "message": message},
-                });
-                out.push(format_sse(Some("error"), &payload.to_string()));
+                self.ensure_created(&mut out);
+                self.close_active(&mut out);
+                let err_val = json!({"code": error_type, "message": message});
+                let resp_obj = self.response_envelope(
+                    "failed",
+                    self.completed_output.clone(),
+                    Value::Null,
+                    None,
+                    err_val,
+                );
+                self.emit_event(&mut out, "response.failed", json!({"response": resp_obj}));
             }
         }
         out
@@ -1154,10 +2116,10 @@ impl StreamEncoder {
             return Vec::new();
         }
         self.encode_event(CanonicalStreamEvent::Finish {
-            reason: if self.tools.is_empty() {
-                FinishReason::Stop
-            } else {
+            reason: if self.had_tool {
                 FinishReason::ToolCalls
+            } else {
+                FinishReason::Stop
             },
             usage: None,
         })

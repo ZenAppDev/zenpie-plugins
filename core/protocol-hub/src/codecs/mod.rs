@@ -20,79 +20,143 @@ pub struct SseFrame {
     pub data: String,
 }
 
-/// 增量 SSE 帧切分器（兼容 `\n\n` 与 `\r\n\r\n`）。
+/// 裸 JSON 错误行最大缓冲字节数（1 MiB）。
+const BARE_JSON_LIMIT: usize = 1 << 20;
+
+/// 增量 SSE 帧切分器（按行解析，兼容 `\n\n` / `\r\n\r\n` / 混合行尾，并捕获 200 流中途的裸 JSON 错误体）。
 #[derive(Debug, Default)]
 pub struct SseParser {
-    buf: Vec<u8>,
+    line_buf: Vec<u8>,
+    event: Option<String>,
+    data_lines: Vec<String>,
+    bare_buf: String,
 }
 
 impl SseParser {
     /// 推入一段字节并吐出全部完整事件帧。
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
-        self.buf.extend_from_slice(chunk);
+        self.line_buf.extend_from_slice(chunk);
         let mut out = Vec::new();
-        while let Some((pos, sep_len)) = find_frame_sep(&self.buf) {
-            let raw: Vec<u8> = self.buf.drain(..pos + sep_len).collect();
-            let block = &raw[..pos];
-            if let Some(frame) = parse_frame(block) {
-                out.push(frame);
+        while let Some(pos) = self.line_buf.iter().position(|&b| b == b'\n') {
+            let mut raw: Vec<u8> = self.line_buf.drain(..=pos).collect();
+            if raw.last() == Some(&b'\n') {
+                raw.pop();
             }
+            if raw.last() == Some(&b'\r') {
+                raw.pop();
+            }
+            let line = String::from_utf8_lossy(&raw);
+            self.process_line(&line, &mut out);
         }
         out
     }
 
-    /// 流结束时刷出尾部未以空行结尾的残留帧。
+    /// 流结束时刷出尾部残留行、未闭帧与裸 JSON 错误体。
     pub fn finish(&mut self) -> Vec<SseFrame> {
-        if self.buf.is_empty() {
-            return Vec::new();
+        let mut out = Vec::new();
+        if !self.line_buf.is_empty() {
+            let mut raw = std::mem::take(&mut self.line_buf);
+            if raw.last() == Some(&b'\r') {
+                raw.pop();
+            }
+            let line = String::from_utf8_lossy(&raw);
+            self.process_line(&line, &mut out);
         }
-        let raw = std::mem::take(&mut self.buf);
-        parse_frame(&raw).into_iter().collect()
+        self.flush_bare(&mut out);
+        self.flush_frame(&mut out);
+        out
     }
-}
 
-fn find_frame_sep(buf: &[u8]) -> Option<(usize, usize)> {
-    let mut i = 0;
-    while i + 1 < buf.len() {
-        if buf[i] == b'\n' && buf[i + 1] == b'\n' {
-            return Some((i, 2));
+    fn process_line(&mut self, line: &str, out: &mut Vec<SseFrame>) {
+        if line.is_empty() {
+            self.flush_bare(out);
+            self.flush_frame(out);
+            return;
         }
-        if i + 3 < buf.len()
-            && buf[i] == b'\r'
-            && buf[i + 1] == b'\n'
-            && buf[i + 2] == b'\r'
-            && buf[i + 3] == b'\n'
-        {
-            return Some((i, 4));
-        }
-        i += 1;
-    }
-    None
-}
-
-fn parse_frame(block: &[u8]) -> Option<SseFrame> {
-    let text = String::from_utf8_lossy(block);
-    let mut event: Option<String> = None;
-    let mut data_lines: Vec<String> = Vec::new();
-    for raw_line in text.split('\n') {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.is_empty() || line.starts_with(':') {
-            continue;
+        if line.starts_with(':') {
+            self.flush_bare(out);
+            return;
         }
         if let Some(rest) = line.strip_prefix("event:") {
-            event = Some(rest.trim().to_string());
-        } else if let Some(rest) = line.strip_prefix("data:") {
+            self.flush_bare(out);
+            self.event = Some(rest.trim().to_string());
+            return;
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            self.flush_bare(out);
             let trimmed = rest.strip_prefix(' ').unwrap_or(rest);
-            data_lines.push(trimmed.to_string());
+            self.data_lines.push(trimmed.to_string());
+            return;
+        }
+        if line.starts_with("id:") || line.starts_with("retry:") {
+            self.flush_bare(out);
+            return;
+        }
+
+        // 处理部分上游（如 Gemini / 代理网关）在 200 SSE 流中途直接输出无 `data:` 前缀的裸 JSON 错误对象
+        let trimmed = line.trim();
+        if !self.bare_buf.is_empty() || trimmed.starts_with('{') || trimmed.starts_with('[') {
+            if self.bare_buf.len() + line.len() <= BARE_JSON_LIMIT {
+                self.bare_buf.push_str(line);
+                self.bare_buf.push('\n');
+                if let Some(compact) = parse_bare_json_error(&self.bare_buf) {
+                    self.bare_buf.clear();
+                    self.flush_frame(out);
+                    out.push(SseFrame {
+                        event: None,
+                        data: compact,
+                    });
+                }
+            } else {
+                self.bare_buf.clear();
+            }
         }
     }
-    if event.is_none() && data_lines.is_empty() {
+
+    fn flush_bare(&mut self, out: &mut Vec<SseFrame>) {
+        if self.bare_buf.is_empty() {
+            return;
+        }
+        let raw = std::mem::take(&mut self.bare_buf);
+        if let Some(compact) = parse_bare_json_error(&raw) {
+            self.flush_frame(out);
+            out.push(SseFrame {
+                event: None,
+                data: compact,
+            });
+        }
+    }
+
+    fn flush_frame(&mut self, out: &mut Vec<SseFrame>) {
+        if self.event.is_none() && self.data_lines.is_empty() {
+            return;
+        }
+        let event = self.event.take();
+        let data = std::mem::take(&mut self.data_lines).join("\n");
+        out.push(SseFrame { event, data });
+    }
+}
+
+/// 判断一段裸 JSON 是否为上游错误对象（支持 `{error:...}` / `{type:"error",...}` / `[{error:...}]`）。
+fn parse_bare_json_error(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    Some(SseFrame {
-        event,
-        data: data_lines.join("\n"),
-    })
+    let val: Value = serde_json::from_str(trimmed).ok()?;
+    let candidate = match &val {
+        Value::Array(arr) if arr.len() == 1 => &arr[0],
+        Value::Object(_) => &val,
+        _ => return None,
+    };
+    let obj = candidate.as_object()?;
+    let has_error = obj.get("error").is_some_and(|e| !e.is_null());
+    let is_err_type = obj.get("type").and_then(Value::as_str) == Some("error");
+    if has_error || is_err_type {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
 }
 
 /// 格式化一条 SSE 帧。
