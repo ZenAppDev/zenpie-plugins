@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "agent-claude"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "agent-codex"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "agent-dsh"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "agent-opencode"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "agent-pi"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "agent-zed"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -871,7 +871,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mcp-hub"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-decl",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "provider-copilot"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "provider-glm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "provider-minimax"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "provider-opendesign"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "provider-std"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "provider-zenmux"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "router-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -1429,7 +1429,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "skills-hub"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-decl",
@@ -2121,7 +2121,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-host",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugins-kit"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-plugin",

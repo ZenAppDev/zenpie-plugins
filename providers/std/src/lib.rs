@@ -21,7 +21,9 @@
 //! `429` 冷却（遵循 `Retry-After`）、`401/403` 摘除、`5xx` 指数退避。跨源回退由网关负责。
 //! 自定义 `base_url` 的主机需要用户在宿主界面授权（`granted-hosts`）。
 
-use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+use serde_json::{Map, Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{header, join_url, without_headers};
 
@@ -44,7 +46,9 @@ pub const STRIPPED_HEADERS: &[&str] = &[
 
 /// 判断路径是否为 Gemini 原生协议入口。
 pub fn is_gemini_native_path(path: &str) -> bool {
-    path.starts_with("/v1beta/models/")
+    path == "/v1beta/models"
+        || path.starts_with("/v1beta/models?")
+        || path.starts_with("/v1beta/models/")
         || path.starts_with("/v1/models/")
         || path.starts_with("/v1beta/publishers/")
         || path.starts_with("/v1/publishers/")
@@ -124,6 +128,164 @@ impl Instance {
     pub fn auth_headers(&self, client_headers: &Value, secret: &str) -> Vec<Value> {
         self.auth_headers_for_path(client_headers, secret, "")
     }
+
+    /// 供 `provider.models` 调用的上游模型列表入口及对应鉴权路径。
+    ///
+    /// - `gemini` 使用 OpenAI 兼容基址（`.../v1beta/openai`）时走 `/v1/models`（映射到 `.../v1beta/openai/models` + Bearer）；
+    /// - `gemini` 使用原生基址（如 `https://generativelanguage.googleapis.com`）时走 `/v1beta/models` + `x-goog-api-key`；
+    /// - `openai` / `anthropic` 等标准供应商走 `/v1/models`。
+    pub fn models_request_path(&self) -> &'static str {
+        if self.kind == "gemini"
+            && !self
+                .base_url
+                .trim_end_matches('/')
+                .ends_with("/v1beta/openai")
+        {
+            "/v1beta/models"
+        } else {
+            "/v1/models"
+        }
+    }
+}
+
+/// 过滤明显不是对话补全的模型（向量 / 语音 / 生图 / 审核 / 旧补全基座），保留所有未知未来模型。
+fn is_non_chat_model(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    for prefix in [
+        "text-embedding-",
+        "embedding-",
+        "gemini-embedding",
+        "whisper-",
+        "tts-",
+        "dall-e-",
+        "gpt-image-",
+        "omni-moderation-",
+        "text-moderation-",
+        "babbage-",
+        "davinci-",
+        "sora-",
+        "imagen-",
+        "veo-",
+        "aqa",
+    ] {
+        if lower == prefix || lower.starts_with(prefix) {
+            return true;
+        }
+    }
+    lower.contains("-transcribe") || lower.contains("-tts")
+}
+
+/// 解析 OpenAI / Anthropic（`{"data": [...]}`）及 Gemini 原生（`{"models": [...]}`）模型目录并归一化（纯函数）。
+pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>, PluginError> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let protocols = json!(inst.protocols());
+
+    if let Some(items) = body
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| body.as_array())
+    {
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(raw_id) = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let id = if inst.kind == "gemini" {
+                raw_id.strip_prefix("models/").unwrap_or(raw_id)
+            } else {
+                raw_id
+            };
+            if id.is_empty() || is_non_chat_model(id) || !seen.insert(id.to_string()) {
+                continue;
+            }
+            let mut entry = obj.clone();
+            entry.insert("id".into(), json!(id));
+            if !entry.get("name").is_some_and(Value::is_string) {
+                let name = obj
+                    .get("display_name")
+                    .or_else(|| obj.get("displayName"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(id);
+                entry.insert("name".into(), json!(name));
+            }
+            entry.entry("object").or_insert_with(|| json!("model"));
+            entry.insert("protocols".into(), protocols.clone());
+            out.push(Value::Object(entry));
+        }
+        return Ok(out);
+    }
+
+    if let Some(items) = body.get("models").and_then(Value::as_array) {
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            if let Some(methods) = obj
+                .get("supportedGenerationMethods")
+                .and_then(Value::as_array)
+                && !methods.iter().any(|m| {
+                    matches!(
+                        m.as_str(),
+                        Some("generateContent" | "streamGenerateContent")
+                    )
+                })
+            {
+                continue;
+            }
+            let Some(raw_id) = obj
+                .get("baseModelId")
+                .or_else(|| obj.get("name"))
+                .or_else(|| obj.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let id = raw_id.strip_prefix("models/").unwrap_or(raw_id);
+            if id.is_empty() || is_non_chat_model(id) || !seen.insert(id.to_string()) {
+                continue;
+            }
+            let name = obj
+                .get("displayName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id);
+            let mut entry = Map::new();
+            entry.insert("id".into(), json!(id));
+            entry.insert("name".into(), json!(name));
+            entry.insert("object".into(), json!("model"));
+            entry.insert("owned_by".into(), json!("google"));
+            entry.insert("protocols".into(), protocols.clone());
+            let mut limit = Map::new();
+            if let Some(ctx) = obj.get("inputTokenLimit").and_then(Value::as_u64) {
+                limit.insert("context".into(), json!(ctx));
+            }
+            if let Some(max_out) = obj.get("outputTokenLimit").and_then(Value::as_u64) {
+                limit.insert("output".into(), json!(max_out));
+            }
+            if !limit.is_empty() {
+                entry.insert("limit".into(), Value::Object(limit));
+            }
+            out.push(Value::Object(entry));
+        }
+        return Ok(out);
+    }
+
+    Err(PluginError::internal(
+        "上游模型列表缺少 data 或 models 数组",
+    ))
 }
 
 fn builtin(id: &str) -> Option<Instance> {
@@ -239,26 +401,37 @@ mod wasm {
             let inst = instance(&settings("default"), str_of(&args, "provider-id"))?;
             let pool = pool_of(&args);
             let (key_id, secret) = host::keypool_acquire(&pool)?;
-            let (status, headers, body) = zenpie_plugins_kit::wasm::http_json(
+            let req_path = inst.models_request_path();
+            let mut headers = inst.auth_headers_for_path(&Value::Null, &secret, req_path);
+            headers.push(header("accept", "application/json"));
+            let (status, resp_headers, body) = match zenpie_plugins_kit::wasm::http_json(
                 "GET",
-                &inst.upstream_url("/v1/models"),
-                inst.auth_headers(&Value::Null, &secret),
+                &inst.upstream_url(req_path),
+                headers,
                 None,
                 15_000,
-            )?;
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    host::keypool_report(&pool, &key_id, "transient-error", None);
+                    return Err(e);
+                }
+            };
+            if matches!(status, 404 | 405) {
+                host::keypool_report(&pool, &key_id, "ok", None);
+                return Ok(Value::Array(Vec::new()));
+            }
+            let (outcome, retry) = key_outcome(status, retry_after_ms(&resp_headers));
             host::keypool_report(&pool, &key_id, outcome, retry);
             if status >= 400 {
-                return Err(PluginError::new(
-                    if status == 429 {
-                        "quota-exhausted"
-                    } else {
-                        "internal"
-                    },
-                    format!("上游返回 {status}"),
-                ));
+                let msg = format!("获取 {} 模型列表失败：上游返回 {status}", inst.id);
+                return Err(match status {
+                    401 | 403 => PluginError::new("unauthorized", msg),
+                    429 => PluginError::quota_exhausted(msg, retry),
+                    _ => PluginError::internal(msg),
+                });
             }
-            Ok(body.get("data").cloned().unwrap_or(body))
+            Ok(Value::Array(parse_models_response(&inst, &body)?))
         })();
         result(outcome)
     }
@@ -450,5 +623,99 @@ mod tests {
             Some("Bearer AIza-upstream")
         );
         assert!(header_value(&gm_oa, "x-goog-api-key").is_none());
+    }
+
+    #[test]
+    fn parse_models_handles_openai_anthropic_and_gemini_variants() {
+        let oa = builtin("openai").expect("openai");
+        assert_eq!(oa.models_request_path(), "/v1/models");
+        let oa_models = parse_models_response(
+            &oa,
+            &json!({
+                "data": [
+                    {"id": "gpt-5.2", "owned_by": "openai"},
+                    {"id": "text-embedding-3-large"},
+                    {"id": "whisper-1"},
+                    {"id": "gpt-5.2"}
+                ]
+            }),
+        )
+        .expect("openai models");
+        assert_eq!(oa_models.len(), 1);
+        assert_eq!(oa_models[0]["id"], "gpt-5.2");
+        assert_eq!(oa_models[0]["protocols"], json!(["openai"]));
+
+        let an = builtin("anthropic").expect("anthropic");
+        let an_models = parse_models_response(
+            &an,
+            &json!({
+                "data": [
+                    {"id": "claude-sonnet-4-6", "display_name": "Claude Sonnet 4.6"}
+                ]
+            }),
+        )
+        .expect("anthropic models");
+        assert_eq!(an_models[0]["name"], "Claude Sonnet 4.6");
+        assert_eq!(an_models[0]["protocols"], json!(["anthropic"]));
+
+        // Gemini OpenAI-compat strips leading models/
+        let gm = builtin("gemini").expect("gemini");
+        assert_eq!(gm.models_request_path(), "/v1/models");
+        let gm_oa_models = parse_models_response(
+            &gm,
+            &json!({
+                "data": [
+                    {"id": "models/gemini-2.5-pro"},
+                    {"id": "models/text-embedding-004"}
+                ]
+            }),
+        )
+        .expect("gemini openai-compat");
+        assert_eq!(gm_oa_models.len(), 1);
+        assert_eq!(gm_oa_models[0]["id"], "gemini-2.5-pro");
+        assert_eq!(gm_oa_models[0]["protocols"], json!(["gemini", "openai"]));
+
+        // Gemini native base_url uses /v1beta/models + x-goog-api-key and parses {"models": [...]}
+        let gm_native = Instance {
+            id: "gemini".into(),
+            kind: "gemini".into(),
+            base_url: "https://generativelanguage.googleapis.com".into(),
+        };
+        assert_eq!(gm_native.models_request_path(), "/v1beta/models");
+        let hdrs = Value::Array(gm_native.auth_headers_for_path(
+            &Value::Null,
+            "AIza-test",
+            gm_native.models_request_path(),
+        ));
+        assert_eq!(
+            header_value(&hdrs, "x-goog-api-key").as_deref(),
+            Some("AIza-test")
+        );
+        let native_models = parse_models_response(
+            &gm_native,
+            &json!({
+                "models": [
+                    {
+                        "name": "models/gemini-3-pro",
+                        "displayName": "Gemini 3 Pro",
+                        "inputTokenLimit": 1048576,
+                        "outputTokenLimit": 65536,
+                        "supportedGenerationMethods": ["generateContent", "streamGenerateContent"]
+                    },
+                    {
+                        "name": "models/embedding-001",
+                        "supportedGenerationMethods": ["embedContent"]
+                    }
+                ]
+            }),
+        )
+        .expect("gemini native");
+        assert_eq!(native_models.len(), 1);
+        assert_eq!(native_models[0]["id"], "gemini-3-pro");
+        assert_eq!(native_models[0]["name"], "Gemini 3 Pro");
+        assert_eq!(
+            native_models[0]["limit"],
+            json!({"context": 1048576, "output": 65536})
+        );
     }
 }
