@@ -6,6 +6,7 @@
 //! {
 //!   "search": {
 //!     "sources": [
+//!       {"id": "anysearch", "kind": "anysearch", "pool": "anysearch"},
 //!       {"id": "tavily", "kind": "tavily", "pool": "tavily"},
 //!       {"id": "exa", "kind": "exa"},
 //!       {"id": "brave", "kind": "brave"},
@@ -20,17 +21,19 @@
 //! ```
 //!
 //! - **默认不可见**：没有分配记录的搜索工具谁也看不到（§5）；没有可用搜索源时工具也不出现；
-//! - **跨源回退**：按 `sources` 顺序尝试，仅对传输失败、`401/403`（Key 失效）、`408`、`429` 与 `5xx` 换下一个源；
-//!   其余 `4xx`（参数或配置错误）立即失败，不盲目重试（§7）；
+//! - **跨源回退**：按 `sources` 顺序尝试，仅对传输失败、`401/403`（Key 失效）、`402`（额度耗尽）、`408`、`429`
+//!   与 `5xx` 换下一个源；其余 `4xx`（参数或配置错误）立即失败，不盲目重试（§7）；
 //! - **单源多 Key**：每个源从宿主 KeyPool（`pool`，缺省同源 id）领 Key，冷却 / 摘除由宿主完成；
-//! - **`fetch` 由搜索服务商的 extract 接口代抓**（Tavily `/extract`、Exa `/contents`）：插件从不直连目标网页，
-//!   因此不需要也不引入「用户运行期授权任意主机」；目标 URL 仍先做 scheme 与私网 / 回环字面量校验。
+//!   `anysearch` 在未配置 KeyPool 或显式 `"pool": null` 时自动走匿名访问（不发 `Authorization`），
+//!   但若已配置 KeyPool 且池内 Key 全部失效或冷却则不静默降级；
+//! - **`fetch` 由搜索服务商的 extract 接口代抓**（AnySearch `/v1/extract`、Tavily `/extract`、Exa `/contents`）：
+//!   插件从不直连目标网页，因此不需要也不引入「用户运行期授权任意主机」；目标 URL 仍先做 scheme 与私网 / 回环字面量校验。
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde_json::{Value, json};
 use zenpie_decl::{Assignment, LoadMode, assignments_of};
-use zenpie_plugins_kit::{header, join_url, str_of};
+use zenpie_plugins_kit::{header, join_url, key_outcome, str_of};
 
 /// 搜索工具 id（同时是 MCP 工具名）。
 pub const WEB_SEARCH: &str = "web_search";
@@ -41,6 +44,8 @@ pub const TOOLS: [&str; 2] = [WEB_SEARCH, FETCH];
 
 /// 单次 `web_search` 最多返回的结果数。
 pub const MAX_RESULTS: u64 = 20;
+/// AnySearch `/v1/search` 接受的 `max_results` 上限（1–10）。
+pub const ANYSEARCH_MAX_RESULTS: u64 = 10;
 /// 单条摘要最多字符数。
 pub const MAX_SNIPPET_CHARS: usize = 500;
 /// `fetch` 正文最多字符数，超出显式截断并标记 `truncated`。
@@ -56,23 +61,29 @@ pub fn is_builtin(id: &str) -> bool {
 pub struct Source {
     /// id。
     pub id: String,
-    /// `tavily` / `brave` / `exa` / `searxng`。
+    /// `anysearch` / `tavily` / `brave` / `exa` / `searxng`。
     pub kind: String,
     /// 基础地址。
     pub base_url: String,
-    /// KeyPool 池名（`searxng` 可为空）。
+    /// KeyPool 池名（`searxng` 默认无池；`anysearch` 可为 `None` 或未建池时匿名访问）。
     pub pool: Option<String>,
 }
 
 impl Source {
     /// 是否提供 extract（正文抽取）接口，可用于 `fetch`。
     pub fn supports_extract(&self) -> bool {
-        matches!(self.kind.as_str(), "tavily" | "exa")
+        matches!(self.kind.as_str(), "anysearch" | "tavily" | "exa")
+    }
+
+    /// 未配置 KeyPool 时是否允许匿名无 Key 请求。
+    pub fn allows_anonymous(&self) -> bool {
+        matches!(self.kind.as_str(), "anysearch" | "searxng")
     }
 }
 
 fn default_base(kind: &str) -> &'static str {
     match kind {
+        "anysearch" => "https://api.anysearch.com",
         "tavily" => "https://api.tavily.com",
         "brave" => "https://api.search.brave.com",
         "exa" => "https://api.exa.ai",
@@ -80,7 +91,20 @@ fn default_base(kind: &str) -> &'static str {
     }
 }
 
-/// 启用的搜索源（纯函数）。条目可以是对象，也可以是简写字符串（id 即类型，如 `"tavily"`）。
+/// 拼装 AnySearch 端点 URL：兼容 `https://api.anysearch.com` 与带 `/v1` 后缀的自定义地址。
+fn anysearch_url(base_url: &str, endpoint: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        join_url(trimmed, endpoint)
+    } else {
+        join_url(
+            trimmed,
+            &format!("/v1/{}", endpoint.trim_start_matches('/')),
+        )
+    }
+}
+
+/// 启用的搜索源（纯函数）。条目可以是对象，也可以是简写字符串（id 即类型，如 `"anysearch"`、`"tavily"`）。
 pub fn sources(settings: &Value) -> Vec<Source> {
     settings
         .pointer("/search/sources")
@@ -110,10 +134,14 @@ pub fn sources(settings: &Value) -> Vec<Source> {
                     if base_url.is_empty() {
                         return None;
                     }
-                    let pool = match obj.get("pool").and_then(Value::as_str) {
-                        Some(p) => Some(p.to_string()),
-                        None if kind == "searxng" => None,
-                        None => Some(id.clone()),
+                    let pool = match obj.get("pool") {
+                        Some(Value::Null) => None,
+                        Some(Value::String(p)) => {
+                            let p = p.trim();
+                            (!p.is_empty()).then(|| p.to_string())
+                        }
+                        _ if kind == "searxng" => None,
+                        _ => Some(id.clone()),
                     };
                     Some(Source {
                         id,
@@ -199,11 +227,11 @@ pub fn encode(s: &str) -> String {
 pub type Request = (String, String, Vec<Value>, Option<Value>);
 
 fn auth_headers(kind: &str, secret: Option<&str>) -> Vec<Value> {
-    let Some(k) = secret else {
+    let Some(k) = secret.map(str::trim).filter(|s| !s.is_empty()) else {
         return Vec::new();
     };
     match kind {
-        "tavily" => vec![header("authorization", &format!("Bearer {k}"))],
+        "anysearch" | "tavily" => vec![header("authorization", &format!("Bearer {k}"))],
         "brave" => vec![header("x-subscription-token", k)],
         "exa" => vec![header("x-api-key", k)],
         _ => Vec::new(),
@@ -214,6 +242,12 @@ fn auth_headers(kind: &str, secret: Option<&str>) -> Vec<Value> {
 pub fn build_search(src: &Source, query: &str, max: u64, secret: Option<&str>) -> Request {
     let headers = auth_headers(&src.kind, secret);
     match src.kind.as_str() {
+        "anysearch" => (
+            "POST".into(),
+            anysearch_url(&src.base_url, "/search"),
+            headers,
+            Some(json!({"query": query, "max_results": max.clamp(1, ANYSEARCH_MAX_RESULTS)})),
+        ),
         "tavily" => (
             "POST".into(),
             join_url(&src.base_url, "/search"),
@@ -254,6 +288,12 @@ pub fn build_search(src: &Source, query: &str, max: u64, secret: Option<&str>) -
 pub fn build_extract(src: &Source, url: &str, secret: Option<&str>) -> Option<Request> {
     let headers = auth_headers(&src.kind, secret);
     match src.kind.as_str() {
+        "anysearch" => Some((
+            "POST".into(),
+            anysearch_url(&src.base_url, "/extract"),
+            headers,
+            Some(json!({"url": url})),
+        )),
         "tavily" => Some((
             "POST".into(),
             join_url(&src.base_url, "/extract"),
@@ -276,8 +316,51 @@ fn clip(s: &str, max: usize) -> (String, bool) {
     (out, it.next().is_some())
 }
 
+/// AnySearch 响应信封 `{"code": 0, "data": ...}` 业务错误检测（非零 `code` 视为上游错误）。
+fn anysearch_envelope_error(body: &Value) -> Option<String> {
+    let code = body.get("code")?.as_i64()?;
+    (code != 0).then(|| format!("AnySearch 返回错误码 {code}"))
+}
+
+/// 校验并归一化各家搜索结果为 `[{title, url, snippet}]`。
+///
+/// 对 AnySearch 严格检查响应信封（`code == 0` 且存在 `data.results` 或顶层 `results` 数组），
+/// 避免把业务错误或畸形响应误判为空结果成功。
+pub fn parse_search(kind: &str, body: &Value, max: usize) -> Result<Vec<Value>, String> {
+    if kind == "anysearch" {
+        if let Some(err) = anysearch_envelope_error(body) {
+            return Err(err);
+        }
+        let list = body
+            .pointer("/data/results")
+            .or_else(|| body.get("results"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| "AnySearch 搜索响应缺少 data.results 数组".to_string())?;
+        return Ok(list
+            .iter()
+            .take(max)
+            .map(|r| {
+                let raw_snippet = {
+                    let c = str_of(r, "content");
+                    if c.is_empty() {
+                        str_of(r, "snippet")
+                    } else {
+                        c
+                    }
+                };
+                let (snippet, _) = clip(raw_snippet, MAX_SNIPPET_CHARS);
+                json!({"title": str_of(r, "title"), "url": str_of(r, "url"), "snippet": snippet})
+            })
+            .collect());
+    }
+    Ok(normalize(kind, body, max))
+}
+
 /// 归一化各家搜索结果为 `[{title, url, snippet}]`。
 pub fn normalize(kind: &str, body: &Value, max: usize) -> Vec<Value> {
+    if kind == "anysearch" {
+        return parse_search(kind, body, max).unwrap_or_default();
+    }
     let (list, snippet_key) = match kind {
         "brave" => (body.pointer("/web/results"), "description"),
         "exa" => (body.get("results"), "text"),
@@ -298,6 +381,29 @@ pub fn normalize(kind: &str, body: &Value, max: usize) -> Vec<Value> {
 
 /// 归一化 extract 结果为 `{url, title, content, truncated, content_type}`；没抽到正文时为 `None`。
 pub fn normalize_extract(kind: &str, body: &Value, requested: &str) -> Option<Value> {
+    if kind == "anysearch" {
+        if anysearch_envelope_error(body).is_some() {
+            return None;
+        }
+        let data = body.get("data").filter(|v| v.is_object()).unwrap_or(body);
+        let text = data
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())?;
+        let (content, truncated) = clip(text, MAX_FETCH_CHARS);
+        let url = data
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|u| !u.is_empty())
+            .unwrap_or(requested);
+        return Some(json!({
+            "url": url,
+            "title": str_of(data, "title"),
+            "content": content,
+            "truncated": truncated,
+            "content_type": "text/plain",
+        }));
+    }
     let first = body.pointer("/results/0")?;
     let text = match kind {
         "exa" => first.get("text"),
@@ -319,15 +425,33 @@ pub fn normalize_extract(kind: &str, body: &Value, requested: &str) -> Option<Va
     }))
 }
 
-/// 上游状态是否值得换下一个源（§7：仅网络抖动、限流、超时、5xx 与 Key 失效）。
+/// 判断 KeyPool 领 Key 失败时是否应降级为匿名无 Key 访问：
+/// 仅对支持匿名访问的源（如 `anysearch`）且错误为 `invalid-input`（尚未建立 KeyPool）放行；
+/// 已建池但池内 Key 全部冷却（`quota-exhausted`）或失效（`needs-reauth`）时绝不静默跳过。
+pub fn should_fallback_anonymous(src: &Source, acquire_error_code: &str) -> bool {
+    src.allows_anonymous() && acquire_error_code == "invalid-input"
+}
+
+/// 搜索源响应状态 → KeyPool 回报 `(outcome, retry_after_ms)`。
+///
+/// 除通用规则外，将 `402`（如 AnySearch 账户额度用尽）映射为 `rate-limited`，触发该 Key 冷却换下一把 Key。
+pub fn search_key_outcome(status: u16, retry_after_ms: Option<u64>) -> (&'static str, Option<u64>) {
+    if status == 402 {
+        ("rate-limited", retry_after_ms)
+    } else {
+        key_outcome(status, retry_after_ms)
+    }
+}
+
+/// 上游状态是否值得换下一个源（§7：仅网络抖动、限流、额度用尽、超时、5xx 与 Key 失效）。
 pub fn retryable(status: u16) -> bool {
-    matches!(status, 401 | 403 | 408 | 429) || status >= 500
+    matches!(status, 401 | 402 | 403 | 408 | 429) || status >= 500
 }
 
 /// 状态码对应的 WIT 错误码。
 pub fn error_code(status: u16) -> &'static str {
     match status {
-        429 => "quota-exhausted",
+        402 | 429 => "quota-exhausted",
         401 | 403 => "unauthorized",
         408 => "timeout",
         400..=499 => "invalid-input",
@@ -412,8 +536,8 @@ pub mod wasm {
     use super::*;
     use zenpie_plugin::PluginError;
     use zenpie_plugin::guest::host;
+    use zenpie_plugins_kit::retry_after_ms;
     use zenpie_plugins_kit::wasm::http_json;
-    use zenpie_plugins_kit::{key_outcome, retry_after_ms};
 
     /// 按源顺序回退执行：`build` 构造请求（返回 `None` 表示该源不适用），`parse` 把 2xx 响应转成结果。
     fn with_fallback(
@@ -428,6 +552,7 @@ pub mod wasm {
             let lease = match &src.pool {
                 Some(p) => match host::keypool_acquire(p) {
                     Ok(l) => Some((p.clone(), l)),
+                    Err(e) if should_fallback_anonymous(src, &e.code) => None,
                     Err(e) => {
                         failures.push(format!("{}: {}", src.id, e.message));
                         last_code = "quota-exhausted";
@@ -443,7 +568,7 @@ pub mod wasm {
             };
             let report = |status: u16, h: &Value| {
                 if let Some((pool, (key_id, _))) = &lease {
-                    let (o, r) = key_outcome(status, retry_after_ms(h));
+                    let (o, r) = search_key_outcome(status, retry_after_ms(h));
                     host::keypool_report(pool, key_id, o, r);
                 }
             };
@@ -501,8 +626,9 @@ pub mod wasm {
             15_000,
             |src, secret| Some(build_search(src, &query, max, secret)),
             |src, v| {
-                Ok(json!({"source": src.id, "query": query,
-                          "results": normalize(&src.kind, v, max as usize)}))
+                let results =
+                    parse_search(&src.kind, v, max as usize).map_err(PluginError::internal)?;
+                Ok(json!({"source": src.id, "query": query, "results": results}))
             },
         )
     }
@@ -517,7 +643,7 @@ pub mod wasm {
             .collect();
         if list.is_empty() {
             return Err(PluginError::unsupported(
-                "fetch 需要启用支持 extract 的搜索源（Tavily / Exa）",
+                "fetch 需要启用支持 extract 的搜索源（AnySearch / Tavily / Exa）",
             ));
         }
         with_fallback(
@@ -544,6 +670,7 @@ mod tests {
     fn settings() -> Value {
         json!({
             "search": {"sources": [
+                {"id": "anysearch", "kind": "anysearch"},
                 {"id": "tavily", "kind": "tavily"},
                 {"id": "off", "kind": "brave", "enabled": false},
                 {"id": "searx", "kind": "searxng", "base_url": "http://127.0.0.1:8888"},
@@ -561,14 +688,29 @@ mod tests {
         let list = sources(&settings());
         assert_eq!(
             list.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-            ["tavily", "searx", "exa"]
+            ["anysearch", "tavily", "searx", "exa"]
         );
-        assert_eq!(list[0].base_url, "https://api.tavily.com");
-        assert_eq!(list[0].pool.as_deref(), Some("tavily"));
-        assert_eq!(list[1].pool, None, "searxng 不需要 Key");
-        assert_eq!(list[2].kind, "exa", "字符串简写：id 即类型");
-        assert!(list[0].supports_extract() && list[2].supports_extract());
-        assert!(!list[1].supports_extract());
+        assert_eq!(list[0].base_url, "https://api.anysearch.com");
+        assert_eq!(list[0].pool.as_deref(), Some("anysearch"));
+        assert!(list[0].supports_extract() && list[0].allows_anonymous());
+        assert_eq!(list[1].base_url, "https://api.tavily.com");
+        assert_eq!(list[1].pool.as_deref(), Some("tavily"));
+        assert!(!list[1].allows_anonymous());
+        assert_eq!(list[2].pool, None, "searxng 不需要 Key");
+        assert_eq!(list[3].kind, "exa", "字符串简写：id 即类型");
+        assert!(list[1].supports_extract() && list[3].supports_extract());
+        assert!(!list[2].supports_extract());
+
+        // 字符串简写与显式匿名 pool: null
+        let anon = sources(&json!({"search": {"sources": [
+            "anysearch",
+            {"id": "as_anon", "kind": "anysearch", "pool": null}
+        ]}}));
+        assert_eq!(anon.len(), 2);
+        assert_eq!(anon[0].base_url, "https://api.anysearch.com");
+        assert_eq!(anon[0].pool.as_deref(), Some("anysearch"));
+        assert_eq!(anon[1].pool, None, "显式 pool: null 走零 Key 匿名模式");
+
         assert!(
             sources(&json!({"search": {"sources": [{"id": "x", "kind": "custom"}]}})).is_empty(),
             "未知类型且无 base_url 的源被忽略"
@@ -594,6 +736,13 @@ mod tests {
         // 没有分配记录：默认不可见
         let bare = json!({"search": settings()["search"].clone()});
         assert!(visible_tools(&bare, Some("claude")).is_empty());
+        // 仅启用 anysearch 时，web_search 与 fetch 均可用
+        let mut only_anysearch = settings();
+        only_anysearch["search"]["sources"] = json!(["anysearch"]);
+        assert_eq!(
+            visible_tools(&only_anysearch, Some("claude")),
+            [(WEB_SEARCH, LoadMode::Dynamic), (FETCH, LoadMode::Static)]
+        );
         // 没有支持 extract 的源时 fetch 不出现
         let mut no_extract = settings();
         no_extract["search"]["sources"] =
@@ -619,6 +768,152 @@ mod tests {
                 .is_none()
         );
         assert!(is_builtin("fetch") && !is_builtin("ctx7::fetch"));
+    }
+
+    #[test]
+    fn anysearch_search_extract_auth_and_zero_key_behavior() {
+        let src = Source {
+            id: "anysearch".into(),
+            kind: "anysearch".into(),
+            base_url: default_base("anysearch").into(),
+            pool: Some("anysearch".into()),
+        };
+
+        // 1. 带 Key 搜索：Bearer 鉴权 + max_results 钳制到 10
+        let (m, url, h, body) = build_search(&src, "rust wasm", 20, Some("as_sk_demo"));
+        assert_eq!(
+            (m.as_str(), url.as_str()),
+            ("POST", "https://api.anysearch.com/v1/search")
+        );
+        assert_eq!(
+            header_value(&Value::Array(h), "authorization").as_deref(),
+            Some("Bearer as_sk_demo")
+        );
+        assert_eq!(body, Some(json!({"query": "rust wasm", "max_results": 10})));
+
+        // 2. 零 Key 匿名搜索：不发送 Authorization 头，max_results 下界钳制到 1
+        let (_, _, h_anon, body_anon) = build_search(&src, "rust", 0, None);
+        assert!(h_anon.is_empty(), "匿名模式不发送 Authorization 头");
+        assert_eq!(body_anon, Some(json!({"query": "rust", "max_results": 1})));
+
+        // 3. 自定义 base_url 已含 /v1 时不重复拼接 /v1/v1
+        let v1_src = Source {
+            base_url: "https://api.anysearch.com/v1/".into(),
+            ..src.clone()
+        };
+        assert_eq!(
+            build_search(&v1_src, "q", 3, None).1,
+            "https://api.anysearch.com/v1/search"
+        );
+        assert_eq!(
+            build_extract(&v1_src, "https://example.com", None)
+                .expect("extract")
+                .1,
+            "https://api.anysearch.com/v1/extract"
+        );
+
+        // 4. Extract 请求格式：{"url": ...} + 可选 Bearer
+        let (em, eurl, eh, ebody) =
+            build_extract(&src, "https://example.com/page", Some("as_sk_demo")).expect("extract");
+        assert_eq!(
+            (em.as_str(), eurl.as_str()),
+            ("POST", "https://api.anysearch.com/v1/extract")
+        );
+        assert_eq!(
+            header_value(&Value::Array(eh), "authorization").as_deref(),
+            Some("Bearer as_sk_demo")
+        );
+        assert_eq!(ebody, Some(json!({"url": "https://example.com/page"})));
+        let (_, _, eh_anon, _) =
+            build_extract(&src, "https://example.com/page", None).expect("anon extract");
+        assert!(eh_anon.is_empty());
+
+        // 5. 搜索响应归一化：支持 {code:0, data:{results:[...]}}、content/snippet 回退、错误信封拦截
+        let parsed = parse_search(
+            "anysearch",
+            &json!({
+                "code": 0,
+                "request_id": "req-1",
+                "data": {
+                    "results": [
+                        {"title": "T1", "url": "https://a.example", "content": "body text"},
+                        {"title": "T2", "url": "https://b.example", "snippet": "short snippet"}
+                    ]
+                }
+            }),
+            5,
+        )
+        .expect("anysearch results");
+        assert_eq!(
+            parsed,
+            vec![
+                json!({"title": "T1", "url": "https://a.example", "snippet": "body text"}),
+                json!({"title": "T2", "url": "https://b.example", "snippet": "short snippet"}),
+            ]
+        );
+        assert!(
+            parse_search(
+                "anysearch",
+                &json!({"code": 1001, "data": {"results": []}}),
+                5
+            )
+            .is_err(),
+            "非零业务码必须报错而非当作空结果"
+        );
+        assert!(
+            parse_search("anysearch", &json!({"code": 0, "data": {}}), 5).is_err(),
+            "缺少 data.results 数组必须报错"
+        );
+
+        // 6. Extract 响应归一化：{code:0, data:{url, title, content}}、超长截断、顶层兼容与错误信封拦截
+        let long = "文".repeat(MAX_FETCH_CHARS + 5);
+        let ext = normalize_extract(
+            "anysearch",
+            &json!({
+                "code": 0,
+                "request_id": "req-2",
+                "data": {"url": "https://final.example", "title": "Doc", "content": long}
+            }),
+            "https://orig.example",
+        )
+        .expect("anysearch extract");
+        assert_eq!(ext["url"], "https://final.example");
+        assert_eq!(ext["title"], "Doc");
+        assert_eq!(ext["truncated"], true);
+        assert_eq!(
+            ext["content"].as_str().expect("content").chars().count(),
+            MAX_FETCH_CHARS
+        );
+        let flat = normalize_extract(
+            "anysearch",
+            &json!({"title": "Flat", "content": "hello"}),
+            "https://orig.example",
+        )
+        .expect("flat fallback");
+        assert_eq!(flat["url"], "https://orig.example");
+        assert_eq!(flat["content"], "hello");
+        assert_eq!(flat["truncated"], false);
+        assert!(
+            normalize_extract(
+                "anysearch",
+                &json!({"code": 40001, "data": {"url": "https://x", "title": "T", "content": "B"}}),
+                "https://x"
+            )
+            .is_none(),
+            "非零业务码必须拒绝"
+        );
+
+        // 7. 零 Key 匿名降级判定：仅当池未建（invalid-input）才降级；已配 Key 冷却/失效绝不绕过
+        assert!(should_fallback_anonymous(&src, "invalid-input"));
+        assert!(!should_fallback_anonymous(&src, "quota-exhausted"));
+        assert!(!should_fallback_anonymous(&src, "needs-reauth"));
+        let tavily = Source {
+            id: "tavily".into(),
+            kind: "tavily".into(),
+            base_url: default_base("tavily").into(),
+            pool: Some("tavily".into()),
+        };
+        assert!(!should_fallback_anonymous(&tavily, "invalid-input"));
     }
 
     #[test]
@@ -712,15 +1007,24 @@ mod tests {
     }
 
     #[test]
-    fn retry_policy() {
-        for s in [401, 403, 408, 429, 500, 503] {
+    fn retry_policy_and_keypool_outcomes() {
+        for s in [401, 402, 403, 408, 429, 500, 503] {
             assert!(retryable(s), "{s}");
         }
         for s in [400, 404, 422] {
             assert!(!retryable(s), "{s}");
         }
+        assert_eq!(error_code(402), "quota-exhausted");
         assert_eq!(error_code(429), "quota-exhausted");
         assert_eq!(error_code(400), "invalid-input");
+        assert_eq!(search_key_outcome(402, None), ("rate-limited", None));
+        assert_eq!(
+            search_key_outcome(429, Some(3_000)),
+            ("rate-limited", Some(3_000))
+        );
+        assert_eq!(search_key_outcome(401, None), ("unauthorized", None));
+        assert_eq!(search_key_outcome(503, None), ("transient-error", None));
+        assert_eq!(search_key_outcome(422, None), ("ok", None));
     }
 
     #[test]

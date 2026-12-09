@@ -1,7 +1,7 @@
 schema_version = 1
 id = "mcp-hub"
 name = "MCP Hub"
-version = "0.4.0"
+version = "0.5.0"
 abi_version = "1.0"
 decl_version = "1.0"
 # 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
@@ -9,7 +9,7 @@ min_host_version = "0.3.0"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Exclusive MCP hub aggregating upstream MCP servers, built-in web_search / fetch tools and federated peer tools with KeyPool scheduling, per-agent targeting and static or dynamic loading."
+description = "Exclusive MCP hub aggregating upstream MCP servers, built-in web_search / fetch (AnySearch, Tavily, Exa, Brave, SearXNG), and federated peer tools with KeyPool and per-agent targeting."
 
 [[modules]]
 slot = "mcp"
@@ -22,8 +22,9 @@ layout = "master_detail"
 label = "MCP"
 
 [capabilities]
-# 内置搜索源；fetch 经 Tavily extract / Exa contents 代抓，插件从不直连目标网页（07-websearch.md）
+# 内置搜索源；fetch 经 AnySearch / Tavily extract 或 Exa contents 代抓，插件从不直连目标网页（07-websearch.md）
 http_allow_hosts = [
+  "api.anysearch.com",
   "api.tavily.com",
   "api.exa.ai",
   "api.search.brave.com",
