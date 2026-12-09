@@ -215,6 +215,35 @@ fn has_modality(list: Option<&Value>, name: &str) -> bool {
         .is_some_and(|arr| arr.iter().any(|m| m.as_str() == Some(name)))
 }
 
+fn normalize_efforts(val: Option<&Value>) -> Vec<String> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(raw) = item.as_str() else {
+            continue;
+        };
+        let norm = raw.trim().to_ascii_lowercase();
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn family_reasoning_efforts(model_id: &str) -> Vec<String> {
+    let lower = model_id.to_ascii_lowercase();
+    let levels: &[&str] = if lower.starts_with("anthropic/claude-") {
+        &["low", "medium", "high", "max"]
+    } else if is_openai_responses_family(&lower) {
+        &["low", "medium", "high", "xhigh"]
+    } else {
+        &["low", "medium", "high"]
+    };
+    levels.iter().map(|s| (*s).to_string()).collect()
+}
+
 struct DetailOverlay {
     defaults: Map<String, Value>,
     supported_apis: Vec<String>,
@@ -261,6 +290,21 @@ fn extract_details(details_body: &Value) -> BTreeMap<String, DetailOverlay> {
             .and_then(Value::as_i64)
             .is_some_and(|n| n > 0);
         defaults.insert("capabilities".into(), json!({"reasoning": reasoning}));
+        let explicit_efforts = normalize_efforts(
+            obj.get("reasoning_efforts")
+                .or_else(|| obj.get("supported_reasoning_efforts")),
+        );
+        if !explicit_efforts.is_empty() {
+            defaults.insert("reasoning_efforts".into(), json!(explicit_efforts));
+        }
+        if let Some(default_effort) = obj
+            .get("default_reasoning_effort")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        {
+            defaults.insert("default_reasoning_effort".into(), json!(default_effort));
+        }
 
         let mut seen_apis = BTreeSet::new();
         let mut supported_apis = Vec::new();
@@ -411,10 +455,33 @@ pub fn catalog_models(
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        let explicit_efforts = normalize_efforts(
+            merged
+                .get("reasoning_efforts")
+                .or_else(|| merged.get("supported_reasoning_efforts"))
+                .or_else(|| existing_caps.get("reasoning_efforts")),
+        );
         let reasoning = existing_caps
             .get("reasoning")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || !explicit_efforts.is_empty();
+        if !explicit_efforts.is_empty() {
+            merged.insert("reasoning_efforts".into(), json!(explicit_efforts));
+        } else if reasoning {
+            merged.insert(
+                "reasoning_efforts".into(),
+                json!(family_reasoning_efforts(&id)),
+            );
+        }
+        if let Some(default_effort) = merged
+            .get("default_reasoning_effort")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        {
+            merged.insert("default_reasoning_effort".into(), json!(default_effort));
+        }
         let tool_call = if image_output {
             false
         } else {
@@ -479,4 +546,92 @@ pub fn catalog_models(
 /// 仅从 `/api/v1/models` 提取可对话模型（兼容旧单参调用与单元测试）。
 pub fn chat_models(body: &Value) -> Vec<Value> {
     catalog_models(body, None, &BUILDER, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_real_reasoning_efforts_without_faking_non_reasoning_models() {
+        let models_body = json!({
+            "data": [
+                {"id": "anthropic/claude-sonnet-4", "output_modalities": ["text"]},
+                {"id": "openai/gpt-5", "output_modalities": ["text"]},
+                {"id": "google/gemini-2.5-pro", "output_modalities": ["text"]},
+                {"id": "openai/gpt-4o-mini", "output_modalities": ["text"]},
+                {
+                    "id": "deepseek/deepseek-r1",
+                    "output_modalities": ["text"],
+                    "reasoning_efforts": ["low", "high"],
+                    "default_reasoning_effort": "high"
+                }
+            ]
+        });
+        let details_body = json!({
+            "data": [
+                {
+                    "slug": "anthropic/claude-sonnet-4",
+                    "supports_reasoning": 2,
+                    "output_modalities": ["text"],
+                    "endpoints": [{"suitable_api": "messages"}]
+                },
+                {
+                    "slug": "openai/gpt-5",
+                    "supports_reasoning": 2,
+                    "output_modalities": ["text"],
+                    "endpoints": [{"suitable_api": "responses"}]
+                },
+                {
+                    "slug": "google/gemini-2.5-pro",
+                    "supports_reasoning": 1,
+                    "output_modalities": ["text"],
+                    "endpoints": [{"suitable_api": "gemini"}]
+                },
+                {
+                    "slug": "openai/gpt-4o-mini",
+                    "supports_reasoning": 0,
+                    "output_modalities": ["text"],
+                    "endpoints": [{"suitable_api": "chat.completions"}]
+                }
+            ]
+        });
+
+        let out = catalog_models(&models_body, Some(&details_body), &BUILDER, None);
+        let by_id = |target: &str| {
+            out.iter()
+                .find(|m| m["id"] == target)
+                .unwrap_or_else(|| panic!("missing {target}"))
+        };
+
+        assert_eq!(
+            by_id("anthropic/claude-sonnet-4")["reasoning_efforts"],
+            json!(["low", "medium", "high", "max"])
+        );
+        assert_eq!(
+            by_id("openai/gpt-5")["reasoning_efforts"],
+            json!(["low", "medium", "high", "xhigh"])
+        );
+        assert_eq!(
+            by_id("google/gemini-2.5-pro")["reasoning_efforts"],
+            json!(["low", "medium", "high"])
+        );
+        assert_eq!(
+            by_id("openai/gpt-4o-mini")["capabilities"]["reasoning"],
+            json!(false)
+        );
+        assert!(
+            by_id("openai/gpt-4o-mini")
+                .get("reasoning_efforts")
+                .is_none()
+        );
+        assert_eq!(
+            by_id("deepseek/deepseek-r1")["reasoning_efforts"],
+            json!(["low", "high"])
+        );
+        assert_eq!(
+            by_id("deepseek/deepseek-r1")["default_reasoning_effort"],
+            json!("high")
+        );
+    }
 }

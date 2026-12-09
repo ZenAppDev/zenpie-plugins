@@ -51,6 +51,8 @@ pub struct ModelDetail {
     pub max_tokens: Option<u64>,
     /// 单次最大输出上限（token）。
     pub max_output_tokens: Option<u64>,
+    /// 该模型真实支持的思考强度档位（来自供应商插件 `reasoning_efforts`）。
+    pub reasoning_efforts: Vec<String>,
 }
 
 impl ModelDetail {
@@ -91,6 +93,8 @@ pub struct ResolvedModel {
     pub max_tokens: Option<u64>,
     /// 单次最大输出上限（token）。
     pub max_output_tokens: Option<u64>,
+    /// 该模型支持的思考强度档位。
+    pub reasoning_efforts: Vec<String>,
 }
 
 impl ResolvedModel {
@@ -102,6 +106,7 @@ impl ResolvedModel {
             provider_label: detail.provider_label.clone(),
             max_tokens: detail.max_tokens,
             max_output_tokens: detail.max_output_tokens,
+            reasoning_efforts: detail.reasoning_efforts.clone(),
         }
     }
 
@@ -113,6 +118,7 @@ impl ResolvedModel {
             provider_label: None,
             max_tokens: None,
             max_output_tokens: None,
+            reasoning_efforts: Vec::new(),
         }
     }
 }
@@ -132,6 +138,8 @@ pub struct Gateway {
     pub models: Vec<String>,
     /// 可选的模型展示名、供应商来源与上下限元数据（由新版宿主经 `gateway.model_details` 传入）。
     pub model_details: Vec<ModelDetail>,
+    /// 为该 Agent 配置的默认思考强度（可选，来自 `gateway.reasoning_effort`，缺省不写入）。
+    pub reasoning_effort: Option<String>,
     /// 是否同步模型与路由配置（缺省 `true`）。
     pub sync_models: bool,
     /// 是否同步 MCP 聚合网关接入（缺省 `true`）。
@@ -242,6 +250,23 @@ fn parse_model_details(gw: &Value) -> Vec<ModelDetail> {
     let positive_u64 = |obj: &Map<String, Value>, key: &str| {
         obj.get(key).and_then(Value::as_u64).filter(|&v| v > 0)
     };
+    let efforts_of = |obj: &Map<String, Value>| {
+        obj.get("reasoning_efforts")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                let mut list = Vec::new();
+                for v in arr {
+                    if let Some(raw) = v.as_str() {
+                        let norm = raw.trim().to_ascii_lowercase();
+                        if !norm.is_empty() && !list.contains(&norm) {
+                            list.push(norm);
+                        }
+                    }
+                }
+                list
+            })
+            .unwrap_or_default()
+    };
     gw.get("model_details")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -256,6 +281,7 @@ fn parse_model_details(gw: &Value) -> Vec<ModelDetail> {
                         provider_label: non_empty(obj, "provider_label"),
                         max_tokens: positive_u64(obj, "max_tokens"),
                         max_output_tokens: positive_u64(obj, "max_output_tokens"),
+                        reasoning_efforts: efforts_of(obj),
                     })
                 })
                 .collect()
@@ -304,6 +330,17 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
     if models.is_empty() && !model_details.is_empty() {
         models = model_details.iter().map(|d| d.id.clone()).collect();
     }
+    let reasoning_effort = gw
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if reasoning_effort
+        .as_deref()
+        .is_some_and(|e| e.chars().any(char::is_control))
+    {
+        return Err(invalid("gateway.reasoning_effort 含控制字符"));
+    }
     let sync_models = input
         .get("sync_models")
         .and_then(Value::as_bool)
@@ -324,6 +361,7 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
         key,
         models,
         model_details,
+        reasoning_effort,
         sync_models,
         sync_mcp,
         full_takeover,
@@ -864,6 +902,30 @@ mod tests {
         assert_eq!(
             details_only.resolved_models()[0].label,
             "claude-sonnet-4 (Anthropic)"
+        );
+    }
+
+    #[test]
+    fn parses_reasoning_effort_and_model_reasoning_efforts() {
+        let gw = gateway(&json!({
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "reasoning_effort": "High",
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "provider_label": "Anthropic",
+                        "reasoning_efforts": ["Low", "medium", "high", "high", "max"]
+                    }
+                ]
+            }
+        }))
+        .expect("gateway with effort");
+        assert_eq!(gw.reasoning_effort.as_deref(), Some("high"));
+        let resolved = gw.resolved_models();
+        assert_eq!(
+            resolved[0].reasoning_efforts,
+            vec!["low", "medium", "high", "max"]
         );
     }
 }

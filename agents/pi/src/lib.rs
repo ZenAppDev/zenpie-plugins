@@ -72,6 +72,9 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     if let Some(m) = gw.resolved_models().first() {
         v.push(entry(&["defaultModel"], json!(m.id)));
     }
+    if let Some(effort) = &gw.reasoning_effort {
+        v.push(entry(&["defaultThinkingLevel"], json!(effort)));
+    }
     v
 }
 
@@ -94,7 +97,11 @@ fn mcp(gw: &Gateway) -> Vec<Entry> {
 }
 
 const MODELS_OWNED: &[&[&str]] = &[&["providers", "zenpie"]];
-const SETTINGS_OWNED: &[&[&str]] = &[&["defaultProvider"], &["defaultModel"]];
+const SETTINGS_OWNED: &[&[&str]] = &[
+    &["defaultProvider"],
+    &["defaultModel"],
+    &["defaultThinkingLevel"],
+];
 const MCP_OWNED: &[&[&str]] = &[&["mcpServers", "zenpie"]];
 
 /// Pi Agent 接入描述。
@@ -310,7 +317,11 @@ mod tests {
         assert_eq!(uops[0]["path"], "$WORKSPACE/.pi/settings.json");
         assert_eq!(
             uops[0]["edits"],
-            json!([{"keys": ["defaultProvider"]}, {"keys": ["defaultModel"]}])
+            json!([
+                {"keys": ["defaultProvider"]},
+                {"keys": ["defaultModel"]},
+                {"keys": ["defaultThinkingLevel"]}
+            ])
         );
         assert_eq!(uops[1]["path"], "$WORKSPACE/.pi/mcp.json");
         assert_eq!(
@@ -337,7 +348,11 @@ mod tests {
         assert_eq!(ops[1]["path"], "~/.pi/agent/settings.json");
         assert_eq!(
             ops[1]["edits"],
-            json!([{"keys": ["defaultProvider"]}, {"keys": ["defaultModel"]}])
+            json!([
+                {"keys": ["defaultProvider"]},
+                {"keys": ["defaultModel"]},
+                {"keys": ["defaultThinkingLevel"]}
+            ])
         );
         assert_eq!(ops[2]["path"], "~/.pi/agent/mcp.json");
         assert_eq!(ops[2]["edits"], json!([{"keys": ["mcpServers", "zenpie"]}]));
@@ -397,6 +412,28 @@ mod tests {
         assert_eq!(
             ops[1]["edits"][1],
             json!({"keys": ["defaultModel"], "value": "anthropic/claude-sonnet-4"})
+        );
+    }
+
+    #[test]
+    fn writes_default_thinking_level_when_reasoning_effort_is_set() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": ["claude-sonnet-4"],
+                "reasoning_effort": "high"
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("pi effort plan");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(
+            ops[1]["edits"],
+            json!([
+                {"keys": ["defaultProvider"], "value": "zenpie"},
+                {"keys": ["defaultModel"], "value": "claude-sonnet-4"},
+                {"keys": ["defaultThinkingLevel"], "value": "high"}
+            ])
         );
     }
 }

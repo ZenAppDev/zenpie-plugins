@@ -28,17 +28,23 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         let models: Map<String, Value> = resolved
             .iter()
             .map(|m| {
-                (
-                    m.id.clone(),
-                    json!({
-                        "name": m.label,
-                        "capabilities": {
-                            "tools": true,
-                            "input": ["text"],
-                            "output": ["text"],
-                        },
-                    }),
-                )
+                let mut model_obj = json!({
+                    "name": m.label,
+                    "capabilities": {
+                        "tools": true,
+                        "input": ["text"],
+                        "output": ["text"],
+                    },
+                });
+                if !m.reasoning_efforts.is_empty() {
+                    let variants: Map<String, Value> = m
+                        .reasoning_efforts
+                        .iter()
+                        .map(|effort| (effort.clone(), json!({"reasoningEffort": effort})))
+                        .collect();
+                    model_obj["variants"] = Value::Object(variants);
+                }
+                (m.id.clone(), model_obj)
             })
             .collect();
         let provider_obj = json!({
@@ -59,10 +65,11 @@ fn config(gw: &Gateway) -> Vec<Entry> {
             edits.push(entry(&["provider", "zenpie"], Value::Null));
         }
         if let Some(default_model) = resolved.first() {
-            edits.push(entry(
-                &["model"],
-                json!(format!("zenpie/{}", default_model.id)),
-            ));
+            let model_ref = match &gw.reasoning_effort {
+                Some(effort) => format!("zenpie/{}#{effort}", default_model.id),
+                None => format!("zenpie/{}", default_model.id),
+            };
+            edits.push(entry(&["model"], json!(model_ref)));
         }
     }
     if gw.sync_mcp {
@@ -375,6 +382,46 @@ mod tests {
         assert_eq!(
             edits[2],
             json!({"keys": ["model"], "value": "zenpie/anthropic/claude-sonnet-4"})
+        );
+    }
+
+    #[test]
+    fn emits_model_variants_and_effort_suffix_for_opencode() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": ["anthropic/claude-sonnet-4", "openai/gpt-4o-mini"],
+                "reasoning_effort": "high",
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "display_name": "claude-sonnet-4 (Anthropic)",
+                        "reasoning_efforts": ["low", "medium", "high", "max"]
+                    },
+                    {
+                        "id": "openai/gpt-4o-mini",
+                        "display_name": "gpt-4o-mini (OpenAI)"
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("opencode effort plan");
+        let edits = p["operations"][0]["edits"].as_array().expect("edits");
+        let models = &edits[0]["value"]["models"];
+        assert_eq!(
+            models["anthropic/claude-sonnet-4"]["variants"],
+            json!({
+                "low": {"reasoningEffort": "low"},
+                "medium": {"reasoningEffort": "medium"},
+                "high": {"reasoningEffort": "high"},
+                "max": {"reasoningEffort": "max"}
+            })
+        );
+        assert!(models["openai/gpt-4o-mini"].get("variants").is_none());
+        assert_eq!(
+            edits[2],
+            json!({"keys": ["model"], "value": "zenpie/anthropic/claude-sonnet-4#high"})
         );
     }
 }
