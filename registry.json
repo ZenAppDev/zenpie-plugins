@@ -1,31 +1,6 @@
 {
   "plugins": [
     {
-      "abi_version": "1.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-hub-v1.0.0",
-      "decl_version": "1.0",
-      "description": "Official exclusive MxN protocol translator for OpenAI Chat, OpenAI Responses, Anthropic, and Gemini (non-streaming and streaming SSE).",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-hub-v1.0.0/protocol-hub-1.0.0.zenpie-plugin",
-      "id": "protocol-hub",
-      "kind": "wasm",
-      "min_host_version": "0.4.2",
-      "name": "Protocol Hub",
-      "path": "core/protocol-hub",
-      "published_at": "2026-12-09T08:03:33Z",
-      "sha256": "7218b5cffb34b49bf66c9ae5043fbe6c5659865e5cb63b92949e5c15e5fd0446",
-      "slots": [
-        {
-          "cardinality": "exclusive",
-          "slot": "protocol"
-        }
-      ],
-      "tag": "protocol-hub-v1.0.0",
-      "targets": [
-        "*"
-      ],
-      "version": "1.0.0"
-    },
-    {
       "abi_version": "1.0",
       "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v1.1.0",
       "decl_version": "1.0",
@@ -357,7 +332,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 11,
+  "revision": 12,
   "schema_version": 1,
-  "updated_at": "2026-12-09T10:51:23Z"
+  "updated_at": "2026-12-09T14:30:00Z"
 }

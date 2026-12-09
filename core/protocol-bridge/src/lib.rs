@@ -1,4 +1,4 @@
-//! `protocol-hub`：ZenPie 官方 M×N 模型协议转换独占插件（`protocol` 槽位，`ABI 1.1`）。
+//! `protocol-bridge`：ZenPie 官方 M×N 模型协议转换独占插件（`protocol` 槽位，`ABI 1.1`）。
 //!
 //! 内部采用星型架构 `M → Canonical IR → N`，完整支持：
 //! - `openai_chat`（`POST /v1/chat/completions`）
@@ -572,7 +572,7 @@ fn wasm_describe(_: Value) -> Option<Value> {
 
 fn wasm_unsupported(_: Value) -> Option<Value> {
     result(Err(PluginError::unsupported(
-        "protocol-hub 没有独立界面动作；请在「模型与路由」中调整降级模式",
+        "protocol-bridge 没有独立界面动作；请在「模型与路由」中调整降级模式",
     )))
 }
 
