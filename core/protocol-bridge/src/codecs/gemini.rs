@@ -35,6 +35,24 @@ fn is_gemini_2_5_pro(model: &str) -> bool {
     bare.contains("gemini-2.5-pro")
 }
 
+/// 规范化并校验 Gemini `inlineData` 官方支持的图片 MIME（`image/jpg` 归一化为 `image/jpeg`）。
+fn normalize_gemini_image_mime(media_type: &str) -> Option<&'static str> {
+    let base = media_type
+        .split(';')
+        .next()
+        .unwrap_or(media_type)
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "image/jpg" | "image/jpeg" => Some("image/jpeg"),
+        "image/png" => Some("image/png"),
+        "image/webp" => Some("image/webp"),
+        "image/heic" => Some("image/heic"),
+        "image/heif" => Some("image/heif"),
+        _ => None,
+    }
+}
+
 /// Gemini 函数名必须以字母或下划线开头；以数字/符号开头或自身以 `_x_` 开头时加 `_x_` 前缀，确保单射可逆。
 fn gemini_func_name(name: &str) -> String {
     if name.starts_with(GEMINI_NAME_LEAD) {
@@ -1365,12 +1383,24 @@ pub fn encode_request(
                 }
                 CanonicalPart::Image(src) => match src {
                     ImageSource::Base64 { media_type, data } => {
-                        normal_parts.push(json!({
-                            "inlineData": {
-                                "mimeType": media_type,
-                                "data": data,
-                            }
-                        }));
+                        if let Some(norm_mime) = normalize_gemini_image_mime(media_type) {
+                            normal_parts.push(json!({
+                                "inlineData": {
+                                    "mimeType": norm_mime,
+                                    "data": data,
+                                }
+                            }));
+                        } else {
+                            warnings.warn_or_reject(
+                                "dropped:unsupported_image_mime",
+                                &format!(
+                                    "gemini inlineData supports PNG, JPEG, WEBP, HEIC, and HEIF images only (got `{media_type}`)"
+                                ),
+                            )?;
+                            normal_parts.push(
+                                json!({"text": format!("[unsupported image: {media_type}]")}),
+                            );
+                        }
                     }
                     ImageSource::Url(u) => {
                         warnings.warn_or_reject(
@@ -1500,12 +1530,24 @@ pub fn encode_request(
                     for im in images {
                         match im {
                             ImageSource::Base64 { media_type, data } => {
-                                fr_parts.push(json!({
-                                    "inlineData": {
-                                        "mimeType": media_type,
-                                        "data": data,
-                                    }
-                                }));
+                                if let Some(norm_mime) = normalize_gemini_image_mime(media_type) {
+                                    fr_parts.push(json!({
+                                        "inlineData": {
+                                            "mimeType": norm_mime,
+                                            "data": data,
+                                        }
+                                    }));
+                                } else {
+                                    warnings.warn_or_reject(
+                                        "dropped:unsupported_image_mime",
+                                        &format!(
+                                            "gemini inlineData supports PNG, JPEG, WEBP, HEIC, and HEIF images only (got `{media_type}`)"
+                                        ),
+                                    )?;
+                                    deferred_tool_notes.push(json!({
+                                        "text": format!("[unsupported image: {media_type}]")
+                                    }));
+                                }
                             }
                             ImageSource::Url(u) => {
                                 warnings.warn_or_reject(
@@ -1624,24 +1666,32 @@ pub fn encode_request(
                         }
                     }
                     "low" => "low",
-                    "medium" => {
-                        if supports_medium {
-                            "medium"
-                        } else {
-                            "high"
-                        }
-                    }
-                    "xhigh" | "max" if generation >= 4 => "xhigh",
+                    "medium" if supports_medium => "medium",
+                    // Gemini 3 / 4+ 官方 thinkingLevel 仅支持 minimal | low | medium | high（无 xhigh 枚举）
                     _ => "high",
                 };
                 tc["thinkingLevel"] = json!(level);
             } else {
-                tc["thinkingBudget"] = json!(th.effective_budget());
+                let raw_budget = th.effective_budget();
+                let clamped = if is_gemini_2_5_pro(&req.model) {
+                    raw_budget.clamp(128, 32_768)
+                } else if lower_model.contains("flash-lite") {
+                    raw_budget.clamp(512, 24_576)
+                } else {
+                    raw_budget.clamp(1, 24_576)
+                };
+                tc["thinkingBudget"] = json!(clamped);
             }
             gen_cfg.insert("thinkingConfig".into(), tc);
         } else if generation >= 3 {
             let level = if is_flash { "minimal" } else { "low" };
-            gen_cfg.insert("thinkingConfig".into(), json!({"thinkingLevel": level}));
+            gen_cfg.insert(
+                "thinkingConfig".into(),
+                json!({
+                    "includeThoughts": false,
+                    "thinkingLevel": level,
+                }),
+            );
         } else if is_gemini_2_5_pro(&req.model) {
             // Gemini 2.5 Pro 强制思考模式，budget=0 会报 400，最低合法值为 128
             gen_cfg.insert("thinkingConfig".into(), json!({"thinkingBudget": 128}));

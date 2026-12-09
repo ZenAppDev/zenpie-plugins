@@ -30,6 +30,40 @@ enum ResponsesReasoningTier {
     Compatible,
 }
 
+/// 解析 `gpt-<major>[.<minor>]` 版本号（兼容 `provider/gpt-6.2-codex` 前缀）。
+fn parse_gpt_version(model: &str) -> Option<(u32, u32)> {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let rest = bare.strip_prefix("gpt-")?;
+    let end_major = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if end_major == 0 {
+        return None;
+    }
+    let major: u32 = rest[..end_major].parse().ok()?;
+    let after_major = &rest[end_major..];
+    if after_major.is_empty() || after_major.starts_with('-') {
+        return Some((major, 0));
+    }
+    if let Some(after_dot) = after_major.strip_prefix('.') {
+        let end_minor = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if end_minor == 0 {
+            return None;
+        }
+        let minor: u32 = after_dot[..end_minor].parse().ok()?;
+        let tail = &after_dot[end_minor..];
+        if tail.is_empty() || tail.starts_with('-') || tail.starts_with('.') {
+            return Some((major, minor));
+        }
+    }
+    None
+}
+
+/// 自 GPT-6.2 起，OpenAI 将顶层 `instructions` 拼接在 `input` 之后并按未缓存输入计费；
+/// 需改将系统指令作为首条 `role: "developer"` 消息放入 `input[0]` 以保护前缀 Prompt Cache。
+fn instructions_after_input(model: &str) -> bool {
+    parse_gpt_version(model).is_some_and(|(major, minor)| major > 6 || (major == 6 && minor >= 2))
+}
+
 fn responses_reasoning_tier(model: &str) -> ResponsesReasoningTier {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
@@ -52,7 +86,10 @@ fn responses_reasoning_tier(model: &str) -> ResponsesReasoningTier {
     {
         return ResponsesReasoningTier::Fixed;
     }
-    if bare.starts_with("gpt-5") || bare.starts_with("gpt-6") {
+    if bare.starts_with("gpt-5")
+        || bare.starts_with("gpt-6")
+        || parse_gpt_version(bare).is_some_and(|(major, _)| major >= 5)
+    {
         return ResponsesReasoningTier::Adaptive;
     }
     ResponsesReasoningTier::Compatible
@@ -529,6 +566,25 @@ pub fn decode_request(
     })
 }
 
+fn strip_encrypted_schema_marks(val: &mut Value) {
+    match val {
+        Value::Object(m) => {
+            if m.get("encrypted").is_some_and(Value::is_boolean) {
+                m.remove("encrypted");
+            }
+            for v in m.values_mut() {
+                strip_encrypted_schema_marks(v);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                strip_encrypted_schema_marks(v);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn decode_function_tool(t: &Value, namespace: Option<&str>) -> Option<CanonicalTool> {
     let raw_name = t.get("name").and_then(Value::as_str)?;
     let name = match namespace {
@@ -539,10 +595,11 @@ fn decode_function_tool(t: &Value, namespace: Option<&str>) -> Option<CanonicalT
         .get("description")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let parameters = t
+    let mut parameters = t
         .get("parameters")
         .cloned()
         .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+    strip_encrypted_schema_marks(&mut parameters);
     let strict = t.get("strict").and_then(Value::as_bool);
     let responses_shape = namespace.map(|ns| ResponsesToolShape {
         is_custom: false,
@@ -717,6 +774,15 @@ fn decode_input_file(item: &Value) -> Option<FileSource> {
             filename,
         });
     }
+    let file_id = get_non_empty_str_val(item, &["file_id"])
+        .or_else(|| nested.and_then(|f| get_non_empty_str_val(f, &["file_id"])));
+    if let Some(fid) = file_id {
+        return Some(FileSource::Url {
+            media_type: filename.as_deref().map(|n| infer_media_type(Some(n))),
+            url: fid.to_string(),
+            filename,
+        });
+    }
     let file_url = get_non_empty_str_val(item, &["file_url"])
         .or_else(|| nested.and_then(|f| get_non_empty_str_val(f, &["file_url"])));
     file_url.map(|u| FileSource::Url {
@@ -849,6 +915,7 @@ pub fn encode_request(
     warnings: &mut WarningSink,
 ) -> Result<Value, PluginError> {
     let mut input_items = Vec::new();
+    let mut has_sealed_reasoning = false;
     for msg in &req.messages {
         match msg.role {
             Role::Tool => {
@@ -885,9 +952,12 @@ pub fn encode_request(
                             }
                         }
                         CanonicalPart::Thinking {
-                            signature, sealed, ..
+                            signature,
+                            signature_protocol,
+                            sealed,
+                            ..
                         } => {
-                            // 仅回传 OpenAI Responses 原生（且 content 为空）的 sealed reasoning 项；
+                            // 仅回传 OpenAI Responses 原生（且清除 content / status）的 sealed reasoning 项；
                             // 绝不把跨厂商思考文本伪造成无 id / 无 encrypted_content 的 reasoning 项（OpenAI 400）。
                             if let Some(s) = sealed
                                 && s.protocol == ProtocolKind::OpenAiResponses
@@ -895,8 +965,26 @@ pub fn encode_request(
                                 let mut clean = s.raw.clone();
                                 if let Some(m) = clean.as_object_mut() {
                                     m.remove("content");
+                                    m.remove("status");
                                 }
                                 sealed_reasoning.push(clean);
+                                has_sealed_reasoning = true;
+                                continue;
+                            }
+                            if *signature_protocol == Some(ProtocolKind::OpenAiResponses)
+                                && let Some(sig) = signature.as_deref()
+                                && let Ok(mut clean) = serde_json::from_str::<Value>(sig)
+                                && clean
+                                    .get("encrypted_content")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|e| !e.is_empty())
+                            {
+                                if let Some(m) = clean.as_object_mut() {
+                                    m.remove("content");
+                                    m.remove("status");
+                                }
+                                sealed_reasoning.push(clean);
+                                has_sealed_reasoning = true;
                                 continue;
                             }
                             if signature.is_some() {
@@ -963,6 +1051,16 @@ pub fn encode_request(
                                     "file_data": format!("data:{media_type};base64,{data}"),
                                 }));
                             }
+                            FileSource::Url { url, filename, .. } if url.starts_with("file-") => {
+                                let mut part = json!({
+                                    "type": "input_file",
+                                    "file_id": url,
+                                });
+                                if let Some(f) = filename {
+                                    part["filename"] = json!(f);
+                                }
+                                content_parts.push(part);
+                            }
                             FileSource::Url { url, .. }
                                 if url.starts_with("https://") || url.starts_with("http://") =>
                             {
@@ -972,7 +1070,10 @@ pub fn encode_request(
                                 }));
                             }
                             _ => {
-                                warnings.note("degraded:file_attachment");
+                                warnings.warn_or_reject(
+                                    "degraded:file_attachment",
+                                    "openai_responses natively supports base64 PDF, file_id, and http(s) file_url attachments only",
+                                )?;
                                 content_parts.push(json!({
                                     "type": "input_text",
                                     "text": src.attachment_text(),
@@ -1016,6 +1117,17 @@ pub fn encode_request(
     let mut input_items = pair_tool_items(input_items);
 
     let merged_sys = req.merged_system(warnings);
+    let inline_dev_sys = instructions_after_input(&req.model);
+    if inline_dev_sys && let Some(ref sys) = merged_sys {
+        input_items.insert(
+            0,
+            json!({
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": sys}],
+            }),
+        );
+    }
     if matches!(
         req.response_format,
         Some(CanonicalResponseFormat::JsonObject)
@@ -1032,7 +1144,7 @@ pub fn encode_request(
                 arr.push(json!({"type": "input_text", "text": note}));
             } else {
                 input_items.insert(
-                    0,
+                    usize::from(inline_dev_sys && merged_sys.is_some()),
                     json!({
                         "type": "message",
                         "role": "developer",
@@ -1048,7 +1160,7 @@ pub fn encode_request(
     body.insert("input".into(), Value::Array(input_items));
     body.insert("stream".into(), json!(req.stream));
     body.insert("store".into(), json!(false));
-    if let Some(sys) = merged_sys {
+    if !inline_dev_sys && let Some(sys) = merged_sys {
         body.insert("instructions".into(), json!(sys));
     }
     if let Some(m) = req.max_tokens {
@@ -1059,6 +1171,9 @@ pub fn encode_request(
     let reasoning_active = reasoning_tier == ResponsesReasoningTier::Fixed
         || (reasoning_tier == ResponsesReasoningTier::Adaptive
             && req.thinking.as_ref().is_some_and(|th| th.enabled));
+    if reasoning_active || has_sealed_reasoning {
+        body.insert("include".into(), json!(["reasoning.encrypted_content"]));
+    }
     if !reasoning_active {
         if let Some(t) = req.temperature {
             body.insert("temperature".into(), json!(t));
@@ -1513,14 +1628,57 @@ pub fn encode_response(
             CanonicalPart::Thinking {
                 text,
                 signature,
+                signature_protocol,
                 sealed,
-                ..
             } => {
                 flush_text(&mut output, &mut text_parts, &mut msg_seq);
-                if let Some(s) = sealed
-                    && s.protocol == ProtocolKind::OpenAiResponses
-                {
-                    output.push(s.raw.clone());
+                let sealed_val = sealed
+                    .as_ref()
+                    .filter(|s| s.protocol == ProtocolKind::OpenAiResponses)
+                    .map(|s| s.raw.clone())
+                    .or_else(|| {
+                        (*signature_protocol == Some(ProtocolKind::OpenAiResponses))
+                            .then(|| {
+                                signature
+                                    .as_deref()
+                                    .and_then(|sig| serde_json::from_str::<Value>(sig).ok())
+                            })
+                            .flatten()
+                            .filter(|v| {
+                                v.get("encrypted_content")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|e| !e.is_empty())
+                            })
+                    });
+                if let Some(mut raw_out) = sealed_val {
+                    if let Some(m) = raw_out.as_object_mut() {
+                        m.remove("content");
+                        let default_id = format!("rs_{}", output.len());
+                        if !m
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.is_empty())
+                        {
+                            m.insert("id".into(), json!(default_id));
+                        }
+                        m.insert("type".into(), json!("reasoning"));
+                        m.insert("status".into(), json!("completed"));
+                        let has_summary = m
+                            .get("summary")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| !a.is_empty());
+                        if !has_summary {
+                            if text.is_empty() {
+                                m.insert("summary".into(), json!([]));
+                            } else {
+                                m.insert(
+                                    "summary".into(),
+                                    json!([{"type": "summary_text", "text": text}]),
+                                );
+                            }
+                        }
+                    }
+                    output.push(raw_out);
                     continue;
                 }
                 if signature.is_some() {
@@ -1557,13 +1715,14 @@ pub fn encode_response(
                 ..
             } => {
                 flush_text(&mut output, &mut text_parts, &mut msg_seq);
+                let bounded_id = bound_call_id(id);
                 if let Some(shape) = meta.responses_tools.get(name) {
                     if shape.is_custom {
                         let mut item = json!({
                             "id": format!("ct_{}", output.len()),
                             "type": "custom_tool_call",
                             "status": "completed",
-                            "call_id": id,
+                            "call_id": bounded_id,
                             "name": shape.raw_name,
                             "input": extract_custom_tool_input_from_value(arguments),
                         });
@@ -1576,12 +1735,13 @@ pub fn encode_response(
                             "id": format!("fc_{}", output.len()),
                             "type": "function_call",
                             "status": "completed",
-                            "call_id": id,
+                            "call_id": bounded_id,
                             "name": shape.raw_name,
                             "arguments": arguments_to_string(arguments),
                         });
                         if let Some(ns) = &shape.namespace {
                             item["namespace"] = json!(ns);
+                            item["encrypted_function_args"] = json!([]);
                         }
                         output.push(item);
                     }
@@ -1590,7 +1750,7 @@ pub fn encode_response(
                         "id": format!("fc_{}", output.len()),
                         "type": "function_call",
                         "status": "completed",
-                        "call_id": id,
+                        "call_id": bounded_id,
                         "name": name,
                         "arguments": arguments_to_string(arguments),
                     }));
@@ -1697,6 +1857,7 @@ pub struct StreamDecoder {
     had_tool: bool,
     thought_has_text: bool,
     item_streamed_text: BTreeSet<String>,
+    item_streamed_reasoning: BTreeSet<String>,
     item_to_tool_index: BTreeMap<String, usize>,
     output_index_to_tool: BTreeMap<usize, usize>,
     tool_streamed_args: BTreeSet<usize>,
@@ -1713,6 +1874,33 @@ impl StreamDecoder {
             let oi = v.get("output_index").and_then(Value::as_u64).unwrap_or(0);
             format!("oi:{oi}:{content_idx}")
         }
+    }
+
+    fn mark_reasoning_streamed(&mut self, v: &Value, item: Option<&Value>) {
+        if let Some(iid) = item
+            .and_then(|it| get_non_empty_str_val(it, &["id"]))
+            .or_else(|| get_non_empty_str_val(v, &["item_id"]))
+        {
+            self.item_streamed_reasoning.insert(format!("id:{iid}"));
+        }
+        if let Some(oi) = v.get("output_index").and_then(Value::as_u64) {
+            self.item_streamed_reasoning.insert(format!("oi:{oi}"));
+        }
+    }
+
+    fn has_reasoning_streamed(&self, v: &Value, item: &Value) -> bool {
+        if let Some(iid) =
+            get_non_empty_str_val(item, &["id"]).or_else(|| get_non_empty_str_val(v, &["item_id"]))
+            && self.item_streamed_reasoning.contains(&format!("id:{iid}"))
+        {
+            return true;
+        }
+        if let Some(oi) = v.get("output_index").and_then(Value::as_u64)
+            && self.item_streamed_reasoning.contains(&format!("oi:{oi}"))
+        {
+            return true;
+        }
+        false
     }
 
     fn resolve_tool_index(&self, v: &Value) -> Option<usize> {
@@ -1794,6 +1982,7 @@ impl StreamDecoder {
                 if let Some(d) = v.get("delta").and_then(Value::as_str)
                     && !d.is_empty()
                 {
+                    self.mark_reasoning_streamed(&v, None);
                     if ev_type == "response.reasoning_summary_text.delta" {
                         self.thought_has_text = true;
                     }
@@ -1904,7 +2093,30 @@ impl StreamDecoder {
             "response.output_item.done" => {
                 let item = v.get("item").unwrap_or(&Value::Null);
                 let ity = item.get("type").and_then(Value::as_str).unwrap_or("");
-                if matches!(ity, "function_call" | "custom_tool_call") {
+                if ity == "reasoning" {
+                    if !self.has_reasoning_streamed(&v, item) {
+                        let text = extract_reasoning_text(item);
+                        if !text.is_empty() {
+                            self.mark_reasoning_streamed(&v, Some(item));
+                            events.push(CanonicalStreamEvent::ThinkingDelta(text));
+                        }
+                    }
+                    if item
+                        .get("encrypted_content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                    {
+                        let mut clean_item = item.clone();
+                        if let Some(m) = clean_item.as_object_mut() {
+                            m.remove("content");
+                            m.remove("status");
+                        }
+                        events.push(CanonicalStreamEvent::ThinkingSignatureDelta {
+                            protocol: ProtocolKind::OpenAiResponses,
+                            signature: clean_item.to_string(),
+                        });
+                    }
+                } else if matches!(ity, "function_call" | "custom_tool_call") {
                     let existing = get_non_empty_str_val(item, &["id"])
                         .and_then(|id| self.item_to_tool_index.get(id).copied())
                         .or_else(|| self.resolve_tool_index(&v));
@@ -2083,6 +2295,7 @@ enum ActiveItem {
         output_index: usize,
         item_id: String,
         text: String,
+        encrypted_content: Option<String>,
     },
     Message {
         output_index: usize,
@@ -2204,6 +2417,7 @@ impl StreamEncoder {
                 output_index,
                 item_id,
                 text,
+                encrypted_content,
             } => {
                 self.emit_event(
                     out,
@@ -2226,12 +2440,15 @@ impl StreamEncoder {
                         "part": part,
                     }),
                 );
-                let item = json!({
+                let mut item = json!({
                     "id": item_id,
                     "type": "reasoning",
                     "status": "completed",
                     "summary": [part],
                 });
+                if let Some(enc) = encrypted_content {
+                    item["encrypted_content"] = json!(enc);
+                }
                 self.emit_event(
                     out,
                     "response.output_item.done",
@@ -2362,6 +2579,7 @@ impl StreamEncoder {
                     });
                     if let Some(ns) = &namespace {
                         done_ev["namespace"] = json!(ns);
+                        done_ev["encrypted_function_args"] = json!([]);
                     }
                     self.emit_event(out, "response.function_call_arguments.done", done_ev);
                     let mut item = json!({
@@ -2374,6 +2592,7 @@ impl StreamEncoder {
                     });
                     if let Some(ns) = &namespace {
                         item["namespace"] = json!(ns);
+                        item["encrypted_function_args"] = json!([]);
                     }
                     self.emit_event(
                         out,
@@ -2386,35 +2605,45 @@ impl StreamEncoder {
         }
     }
 
+    fn activate_pending_tool(
+        &mut self,
+        tool_idx: usize,
+        pending: PendingTool,
+        out: &mut Vec<Vec<u8>>,
+    ) -> bool {
+        self.open_tool_item(tool_idx, pending.call_id, pending.name, out);
+        if !pending.args.is_empty()
+            && let Some(ActiveItem::ToolCall {
+                output_index,
+                item_id,
+                is_custom,
+                args,
+                ..
+            }) = self.active.as_mut()
+        {
+            args.push_str(&pending.args);
+            if !*is_custom {
+                let oi = *output_index;
+                let iid = item_id.clone();
+                self.emit_event(
+                    out,
+                    "response.function_call_arguments.delta",
+                    json!({
+                        "item_id": iid,
+                        "output_index": oi,
+                        "delta": pending.args,
+                    }),
+                );
+            }
+        }
+        pending.ended
+    }
+
     fn flush_queued_tools(&mut self, out: &mut Vec<Vec<u8>>) {
         let keys: Vec<usize> = self.queued_tools.keys().copied().collect();
         for tool_idx in keys {
             if let Some(pending) = self.queued_tools.remove(&tool_idx) {
-                self.open_tool_item(tool_idx, pending.call_id, pending.name, out);
-                if !pending.args.is_empty()
-                    && let Some(ActiveItem::ToolCall {
-                        output_index,
-                        item_id,
-                        is_custom,
-                        args,
-                        ..
-                    }) = self.active.as_mut()
-                {
-                    args.push_str(&pending.args);
-                    if !*is_custom {
-                        let oi = *output_index;
-                        let iid = item_id.clone();
-                        self.emit_event(
-                            out,
-                            "response.function_call_arguments.delta",
-                            json!({
-                                "item_id": iid,
-                                "output_index": oi,
-                                "delta": pending.args,
-                            }),
-                        );
-                    }
-                }
+                self.activate_pending_tool(tool_idx, pending, out);
                 self.close_active(out);
             }
         }
@@ -2428,6 +2657,7 @@ impl StreamEncoder {
         out: &mut Vec<Vec<u8>>,
     ) {
         self.close_active(out);
+        let call_id = bound_call_id(&call_id);
         let output_index = self.next_output_index;
         self.next_output_index += 1;
         let shape = self.responses_tools.get(&ir_name).cloned();
@@ -2460,6 +2690,9 @@ impl StreamEncoder {
         };
         if let Some(ns) = &namespace {
             added_item["namespace"] = json!(ns);
+            if !is_custom {
+                added_item["encrypted_function_args"] = json!([]);
+            }
         }
         self.emit_event(
             out,
@@ -2538,12 +2771,14 @@ impl StreamEncoder {
                         output_index,
                         item_id,
                         text: String::new(),
+                        encrypted_content: None,
                     });
                 }
                 if let Some(ActiveItem::Thinking {
                     output_index,
                     item_id,
                     text,
+                    ..
                 }) = self.active.as_mut()
                 {
                     text.push_str(&t);
@@ -2561,7 +2796,79 @@ impl StreamEncoder {
                     );
                 }
             }
-            CanonicalStreamEvent::ThinkingSignatureDelta { .. } => {}
+            CanonicalStreamEvent::ThinkingSignatureDelta {
+                protocol,
+                signature,
+            } => {
+                if protocol != ProtocolKind::OpenAiResponses || signature.trim().is_empty() {
+                    return out;
+                }
+                let parsed = serde_json::from_str::<Value>(&signature).ok();
+                let enc = if let Some(ref obj) = parsed {
+                    obj.get("encrypted_content")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                } else if !signature.trim().starts_with('{') {
+                    Some(signature.trim().to_string())
+                } else {
+                    None
+                };
+                let Some(enc) = enc else {
+                    return out;
+                };
+                if let Some(ActiveItem::Thinking {
+                    encrypted_content, ..
+                }) = self.active.as_mut()
+                {
+                    *encrypted_content = Some(enc);
+                    self.close_active(&mut out);
+                } else {
+                    self.ensure_created(&mut out);
+                    self.close_active(&mut out);
+                    self.flush_queued_tools(&mut out);
+                    let output_index = self.next_output_index;
+                    self.next_output_index += 1;
+                    let item_id = parsed
+                        .as_ref()
+                        .and_then(|v| get_non_empty_str_val(v, &["id"]))
+                        .filter(|id| id.starts_with("rs_"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("rs_{output_index}"));
+                    let summary = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("summary"))
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    self.emit_event(
+                        &mut out,
+                        "response.output_item.added",
+                        json!({
+                            "output_index": output_index,
+                            "item": {
+                                "id": item_id,
+                                "type": "reasoning",
+                                "status": "in_progress",
+                                "summary": [],
+                            }
+                        }),
+                    );
+                    let done_item = json!({
+                        "id": item_id,
+                        "type": "reasoning",
+                        "status": "completed",
+                        "summary": summary,
+                        "encrypted_content": enc,
+                    });
+                    self.emit_event(
+                        &mut out,
+                        "response.output_item.done",
+                        json!({"output_index": output_index, "item": done_item}),
+                    );
+                    self.completed_output.push(done_item);
+                }
+            }
             CanonicalStreamEvent::TextDelta(t) => {
                 if t.is_empty() {
                     return out;
@@ -2702,29 +3009,7 @@ impl StreamEncoder {
                         let Some(pending) = self.queued_tools.remove(&next_idx) else {
                             break;
                         };
-                        self.open_tool_item(next_idx, pending.call_id, pending.name, &mut out);
-                        if !pending.args.is_empty()
-                            && let Some(ActiveItem::ToolCall {
-                                output_index,
-                                item_id,
-                                args,
-                                ..
-                            }) = self.active.as_mut()
-                        {
-                            args.push_str(&pending.args);
-                            let oi = *output_index;
-                            let iid = item_id.clone();
-                            self.emit_event(
-                                &mut out,
-                                "response.function_call_arguments.delta",
-                                json!({
-                                    "item_id": iid,
-                                    "output_index": oi,
-                                    "delta": pending.args,
-                                }),
-                            );
-                        }
-                        if pending.ended {
+                        if self.activate_pending_tool(next_idx, pending, &mut out) {
                             self.close_active(&mut out);
                         } else {
                             break;
