@@ -9,14 +9,24 @@ use serde_json::json;
 use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
 
 fn mcp(gw: &Gateway) -> Vec<Entry> {
+    if !gw.sync_mcp {
+        return Vec::new();
+    }
     let mut server = json!({"type": "http", "url": gw.mcp});
     if let Some(b) = gw.bearer() {
         server["headers"] = json!({"Authorization": b});
     }
-    vec![entry(&["mcpServers", "zenpie"], server)]
+    if gw.full_takeover {
+        vec![entry(&["mcpServers"], json!({"zenpie": server}))]
+    } else {
+        vec![entry(&["mcpServers", "zenpie"], server)]
+    }
 }
 
 fn settings(gw: &Gateway) -> Vec<Entry> {
+    if !gw.sync_models {
+        return Vec::new();
+    }
     let mut v = vec![entry(&["env", "ANTHROPIC_BASE_URL"], json!(gw.base))];
     if let Some(k) = &gw.key {
         v.push(entry(&["env", "ANTHROPIC_AUTH_TOKEN"], json!(k)));

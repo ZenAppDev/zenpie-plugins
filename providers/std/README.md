@@ -14,7 +14,8 @@ Multi-instance standard LLM provider bundle for ZenPie (`slot = "provider"`, `ca
 
 ### Key Capabilities
 
-- **Multi-key `KeyPool` scheduling (`SettingType::KeyPool`)**: Configure multiple encrypted API keys per provider with `random`, `round_robin`, or `failover` selection, per-key health probes, and automatic cooldown on `429`/`5xx` responses.
+- **Multi-key `KeyPool` scheduling (`SettingType::KeyPool`) & custom instances**: Configure multiple encrypted API keys per built-in (`openai`, `anthropic`, `gemini`) or custom OpenAI/Anthropic/Gemini-compatible instance with `random`, `round_robin`, or `failover` selection, per-key health probes, and automatic cooldown on `429`/`5xx` responses.
+- **Live upstream model discovery (`provider.models`)**: Fetches live model catalogs across OpenAI/Anthropic (`/models` `data[]`), Gemini OpenAI-compat, and Gemini native (`/v1beta/models` `models[]` with `x-goog-api-key`), normalizing model IDs, capabilities, and protocol tags.
 - **Zero-copy streaming pass-through & native header preservation**: Returns the host `BodyHandle` from `http-send` directly to `zenpied`'s `axum` inference plane with minimal latency overhead, stripping only gateway credentials and hop-by-hop headers while preserving the native agent's `User-Agent` and protocol headers verbatim.
 - **Strict host-enforced allowlist**: Outbound traffic is routed through the host's pure-Rust `reqwest` client and restricted strictly to `api.openai.com`, `api.anthropic.com`, and `generativelanguage.googleapis.com`.
 

@@ -5,11 +5,19 @@
 //!
 //! ```json
 //! {
-//!   "servers": [{"id": "context7", "label": "Context7", "url": "https://mcp.context7.com/mcp", "auth_pool": null}],
+//!   "servers": [
+//!     {
+//!       "id": "context7",
+//!       "label": "Context7",
+//!       "url": "https://mcp.context7.com/mcp",
+//!       "auth_pool": null,
+//!       "auth_headers": [{"name": "context7_api_key", "pool": "mcp-context7-0", "bearer": false}]
+//!     }
+//!   ],
 //!   "search": {"sources": [{"id": "anysearch", "kind": "anysearch"}, {"id": "tavily", "kind": "tavily"}]},
 //!   "assignments": [
 //!     {"id": "context7", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"},
-//!     {"id": "web_search", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}
+//!     {"id": "web_search", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}
 //!   ]
 //! }
 //! ```
@@ -31,10 +39,20 @@
 
 use serde_json::{Value, json};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
-use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::str_of;
 
 pub mod search;
+
+/// 上游 MCP 服务的一条鉴权请求头声明（引用的 KeyPool 由宿主加密保管）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthHeader {
+    /// 请求头名称（如 `authorization`、`context7_api_key`、`x-api-key`）。
+    pub name: String,
+    /// KeyPool 名称。
+    pub pool: String,
+    /// 是否自动附加 `Bearer ` 前缀。
+    pub bearer: bool,
+}
 
 /// 一个上游 MCP 服务。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,8 +63,47 @@ pub struct Server {
     pub label: String,
     /// Streamable HTTP 端点。
     pub url: String,
-    /// 鉴权 KeyPool（`Authorization: Bearer`）。
+    /// 鉴权 KeyPool（`Authorization: Bearer`，向下兼容单头配置）。
     pub auth_pool: Option<String>,
+    /// 多请求头鉴权声明（支持自定义请求头名及可选 `Bearer ` 前缀）。
+    pub auth_headers: Vec<AuthHeader>,
+}
+
+impl Server {
+    /// 归一化后的全部鉴权请求头（同时兼容 `auth_headers` 与旧版 `auth_pool`，且不重复发送 `authorization`）。
+    pub fn resolved_auth_headers(&self) -> Vec<AuthHeader> {
+        let mut out = Vec::new();
+        let mut has_authorization = false;
+        for h in &self.auth_headers {
+            let name = h.name.trim().to_ascii_lowercase();
+            let pool = h.pool.trim();
+            if name.is_empty() || pool.is_empty() {
+                continue;
+            }
+            if name == "authorization" {
+                has_authorization = true;
+            }
+            out.push(AuthHeader {
+                name,
+                pool: pool.to_string(),
+                bearer: h.bearer,
+            });
+        }
+        if let Some(pool) = self
+            .auth_pool
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            && !has_authorization
+        {
+            out.push(AuthHeader {
+                name: "authorization".to_string(),
+                pool: pool.to_string(),
+                bearer: true,
+            });
+        }
+        out
+    }
 }
 
 /// 对等节点分配记录 id 的前缀。
@@ -69,6 +126,37 @@ pub fn servers(settings: &Value) -> Vec<Server> {
                     if search::is_builtin(&id) || id.starts_with(PEER_PREFIX) {
                         return None;
                     }
+                    let auth_headers = s
+                        .get("auth_headers")
+                        .and_then(Value::as_array)
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|item| {
+                                    let name = item
+                                        .get("name")
+                                        .and_then(Value::as_str)?
+                                        .trim()
+                                        .to_ascii_lowercase();
+                                    let pool = item
+                                        .get("pool")
+                                        .and_then(Value::as_str)?
+                                        .trim()
+                                        .to_string();
+                                    if name.is_empty() || pool.is_empty() {
+                                        return None;
+                                    }
+                                    Some(AuthHeader {
+                                        name,
+                                        pool,
+                                        bearer: item
+                                            .get("bearer")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     Some(Server {
                         label: s
                             .get("label")
@@ -79,7 +167,10 @@ pub fn servers(settings: &Value) -> Vec<Server> {
                         auth_pool: s
                             .get("auth_pool")
                             .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
                             .map(str::to_string),
+                        auth_headers,
                         id,
                     })
                 })
@@ -336,18 +427,15 @@ zenpie_plugin::export!("mcp-hub", "load-tool-schema", load_tool_schema);
 zenpie_plugin::export!("mcp-hub", "call-tool", call_tool);
 zenpie_plugin::export!("ui-decl", "describe", ui_describe);
 zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", unsupported);
-
-fn unsupported(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported("mcp-hub 没有界面动作")))
-}
+zenpie_plugin::export!("ui-decl", "invoke-action", invoke_action);
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
+    use zenpie_plugin::{PluginError, result};
     use zenpie_plugins_kit::wasm::{http, settings};
-    use zenpie_plugins_kit::{header, header_value};
+    use zenpie_plugins_kit::{header, header_value, key_outcome, retry_after_ms};
 
     /// 一次 JSON-RPC 往返（含 initialize 会话）。
     fn rpc(server: &Server, method: &str, params: Value) -> Result<Value, PluginError> {
@@ -355,11 +443,23 @@ mod wasm {
             header("content-type", "application/json"),
             header("accept", "application/json, text/event-stream"),
         ];
-        if let Some(pool) = &server.auth_pool {
-            let (key_id, secret) = host::keypool_acquire(pool)?;
-            base.push(header("authorization", &format!("Bearer {secret}")));
-            host::keypool_report(pool, &key_id, "ok", None);
+        let mut leases: Vec<(String, String)> = Vec::new();
+        for auth in server.resolved_auth_headers() {
+            let (key_id, secret) = host::keypool_acquire(&auth.pool)?;
+            let value = if auth.bearer {
+                format!("Bearer {secret}")
+            } else {
+                secret
+            };
+            base.push(header(&auth.name, &value));
+            leases.push((auth.pool, key_id));
         }
+        let report_leases = |status: u16, resp_headers: &Value| {
+            let (outcome, retry_after) = key_outcome(status, retry_after_ms(resp_headers));
+            for (pool, key_id) in &leases {
+                host::keypool_report(pool, key_id, outcome, retry_after);
+            }
+        };
         let send =
             |headers: Vec<Value>, body: Value| -> Result<(u16, Value, Vec<u8>), PluginError> {
                 http(
@@ -371,14 +471,25 @@ mod wasm {
                 )
             };
         let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "zenpie-mcp-hub", "version": "0.1.0"}
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "zenpie-mcp-hub", "version": env!("CARGO_PKG_VERSION")}
         }});
-        let (status, h, _) = send(base.clone(), init)?;
+        let (status, h, _) = match send(base.clone(), init) {
+            Ok(resp) => resp,
+            Err(e) => {
+                report_leases(503, &Value::Null);
+                return Err(e);
+            }
+        };
         if status >= 400 {
-            return Err(PluginError::internal(format!(
-                "{} initialize 返回 {status}",
-                server.id
-            )));
+            report_leases(status, &h);
+            return Err(PluginError::new(
+                if status == 401 || status == 403 {
+                    "unauthorized"
+                } else {
+                    "internal"
+                },
+                format!("{} initialize 返回 {status}", server.id),
+            ));
         }
         let mut headers = base;
         if let Some(sid) = header_value(&h, "mcp-session-id") {
@@ -388,15 +499,26 @@ mod wasm {
             headers.clone(),
             json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
         );
-        let (status, _, raw) = send(
+        let (status, resp_h, raw) = match send(
             headers,
             json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
-        )?;
+        ) {
+            Ok(resp) => resp,
+            Err(e) => {
+                report_leases(503, &Value::Null);
+                return Err(e);
+            }
+        };
+        report_leases(status, &resp_h);
         if status >= 400 {
-            return Err(PluginError::internal(format!(
-                "{} {method} 返回 {status}",
-                server.id
-            )));
+            return Err(PluginError::new(
+                if status == 401 || status == 403 {
+                    "unauthorized"
+                } else {
+                    "internal"
+                },
+                format!("{} {method} 返回 {status}", server.id),
+            ));
         }
         let v =
             parse_rpc_body(&raw).ok_or_else(|| PluginError::internal("上游响应不是 JSON-RPC"))?;
@@ -526,10 +648,33 @@ mod wasm {
     pub fn ui_describe(_: Value) -> Option<Value> {
         result(Ok(describe(&settings("default"))))
     }
+
+    pub fn invoke_action(args: Value) -> Option<Value> {
+        let action = str_of(&args, "action");
+        match action {
+            "registry-capabilities" => result(Ok(json!({"registry_http": true}))),
+            "test-server" => {
+                let server_id = str_of(&args, "server_id");
+                let s = settings("default");
+                let Some(server) = servers(&s).into_iter().find(|sv| sv.id == server_id) else {
+                    return result(Err(PluginError::invalid_input(format!(
+                        "未知 MCP 服务 `{server_id}`"
+                    ))));
+                };
+                result(rpc(&server, "tools/list", json!({})).map(|r| {
+                    let tool_count = r.get("tools").and_then(Value::as_array).map_or(0, Vec::len);
+                    json!({"tool_count": tool_count})
+                }))
+            }
+            _ => result(Err(PluginError::unsupported(format!(
+                "mcp-hub 不支持界面动作 `{action}`"
+            )))),
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{call_tool, discover_catalog, load_tool_schema, ui_describe};
+use wasm::{call_tool, discover_catalog, invoke_action, load_tool_schema, ui_describe};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn discover_catalog(_: Value) -> Option<Value> {
@@ -545,6 +690,10 @@ fn call_tool(_: Value) -> Option<Value> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn ui_describe(_: Value) -> Option<Value> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn invoke_action(_: Value) -> Option<Value> {
     None
 }
 
@@ -703,5 +852,109 @@ mod tests {
     fn upstream_servers_cannot_squat_peer_prefix() {
         let s = json!({"servers": [{"id": "peer:corp-gpu", "url": "https://x"}]});
         assert!(servers(&s).is_empty());
+    }
+
+    #[test]
+    fn server_auth_headers_support_custom_headers_and_deduplicate_legacy_auth_pool() {
+        let s = json!({
+            "servers": [
+                {
+                    "id": "legacy",
+                    "url": "https://mcp.example.com/a",
+                    "auth_pool": "legacy"
+                },
+                {
+                    "id": "custom",
+                    "url": "https://mcp.context7.com/mcp",
+                    "auth_headers": [
+                        {"name": "CONTEXT7_API_KEY", "pool": "mcp-custom-0", "bearer": false},
+                        {"name": "X-Tenant", "pool": "mcp-custom-1", "bearer": false}
+                    ]
+                },
+                {
+                    "id": "both",
+                    "url": "https://mcp.example.com/b",
+                    "auth_pool": "both",
+                    "auth_headers": [
+                        {"name": "Authorization", "pool": "both", "bearer": true}
+                    ]
+                }
+            ]
+        });
+        let list = servers(&s);
+        assert_eq!(list.len(), 3);
+        assert_eq!(
+            list[0].resolved_auth_headers(),
+            vec![AuthHeader {
+                name: "authorization".into(),
+                pool: "legacy".into(),
+                bearer: true,
+            }]
+        );
+        assert_eq!(
+            list[1].resolved_auth_headers(),
+            vec![
+                AuthHeader {
+                    name: "context7_api_key".into(),
+                    pool: "mcp-custom-0".into(),
+                    bearer: false,
+                },
+                AuthHeader {
+                    name: "x-tenant".into(),
+                    pool: "mcp-custom-1".into(),
+                    bearer: false,
+                }
+            ]
+        );
+        assert_eq!(
+            list[2].resolved_auth_headers(),
+            vec![AuthHeader {
+                name: "authorization".into(),
+                pool: "both".into(),
+                bearer: true,
+            }],
+            "auth_pool 与 auth_headers 同指 authorization 时不得重复发送"
+        );
+    }
+
+    #[test]
+    fn builtin_web_search_and_fetch_follow_user_static_or_dynamic_load_mode() {
+        let s = json!({
+            "search": {"sources": [{"id": "anysearch", "kind": "anysearch"}]},
+            "assignments": [
+                {"id": "web_search", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"},
+                {"id": "fetch", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}
+            ]
+        });
+        let vis = search::visible_tools(&s, Some("claude"));
+        assert_eq!(
+            vis,
+            vec![
+                (search::WEB_SEARCH, LoadMode::Dynamic),
+                (search::FETCH, LoadMode::Static)
+            ]
+        );
+        let ws_entry = search::entry(search::WEB_SEARCH, LoadMode::Dynamic);
+        assert_eq!(ws_entry["load_mode"], "dynamic");
+        assert!(
+            ws_entry.get("input_schema").is_none(),
+            "动态模式下不直出 Schema，等待 zenpie_find_tools 命中后按需展开"
+        );
+        let fetch_entry = search::entry(search::FETCH, LoadMode::Static);
+        assert_eq!(fetch_entry["load_mode"], "static");
+        assert!(
+            fetch_entry.get("input_schema").is_some(),
+            "静态模式下直接在 tools/list 暴露完整 Schema"
+        );
+        assert!(
+            search::entry(search::FETCH, LoadMode::Dynamic)
+                .get("input_schema")
+                .is_none()
+        );
+        assert!(
+            search::description(search::FETCH)
+                .to_lowercase()
+                .contains("web_fetch")
+        );
     }
 }
