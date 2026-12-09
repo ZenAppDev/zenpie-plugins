@@ -1,4 +1,8 @@
-//! ZenMux 管理接口额度 / 余额响应归一化（与 `magpie-zenmux/src/usage.mjs` 对齐）。
+//! ZenMux 管理接口额度 / 余额响应归一化（与 ZenMux 官方 Management API 文档及 `magpie-zenmux/src/usage.mjs` 对齐）。
+//!
+//! 端点（均需个人 Management API Key，`Authorization: Bearer <sk-mg-v1-... | sk-mgmt-...>`）：
+//! - Builder Plan：`GET https://zenmux.ai/api/v1/management/subscription/detail`
+//! - Pay As You Go：`GET https://zenmux.ai/api/v1/management/payg/balance`
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
@@ -13,10 +17,17 @@ fn non_negative_number(v: &Value, key: &str) -> Option<f64> {
     finite_number(v, key).filter(|n| *n >= 0.0)
 }
 
+fn non_empty_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 fn non_empty_timestamp(v: &Value, key: &str) -> Value {
-    match v.get(key).and_then(Value::as_str).map(str::trim) {
-        Some(ts) if !ts.is_empty() => json!(ts),
-        _ => Value::Null,
+    match non_empty_str(v, key) {
+        Some(ts) => json!(ts),
+        None => Value::Null,
     }
 }
 
@@ -43,21 +54,21 @@ fn normalize_window(window: &Value, name: &str) -> Result<Value, PluginError> {
     };
     Ok(json!({
         "name": name,
-        "used": window["used_flows"],
-        "limit": window["max_flows"],
+        "used": used,
+        "limit": limit,
         "usage_percent": usage_percent,
         "resets_at": non_empty_timestamp(window, "resets_at"),
     }))
 }
 
-/// 管理接口的 `data` → 归一化额度视图。
+/// 管理接口的 `data` → ZenPie 归一化额度视图（`ProviderQuotaSnapshot` 契约）。
 ///
 /// - Builder：`{plan, label, tier, account_status, healthy, warning?, expires_at, effective_usd_per_flow, unit: "Flows", windows: [...]}`
-/// - PAYG：`{plan, label, currency: "usd", balance, display, top_up, bonus, windows: []}`
+/// - PAYG：`{plan, label, currency: "usd", balance, display, top_up, bonus, healthy?, warning?, windows: []}`
 pub fn quota_view(plan: &Plan, data: &Value) -> Result<Value, PluginError> {
     if plan.id == PAYG.id {
         let incomplete = || PluginError::internal("ZenMux 余额响应不完整");
-        if data.get("currency").and_then(Value::as_str) != Some("usd") {
+        if !non_empty_str(data, "currency").is_some_and(|c| c.eq_ignore_ascii_case("usd")) {
             return Err(incomplete());
         }
         let total = finite_number(data, "total_credits").ok_or_else(incomplete)?;
@@ -66,16 +77,21 @@ pub fn quota_view(plan: &Plan, data: &Value) -> Result<Value, PluginError> {
         } else {
             format!("${total:.4}")
         };
-        return Ok(json!({
+        let mut out = json!({
             "plan": plan.id,
             "label": plan.label,
             "currency": "usd",
-            "balance": data["total_credits"],
+            "balance": total,
             "display": display,
-            "top_up": data.get("top_up_credits"),
-            "bonus": data.get("bonus_credits"),
+            "top_up": finite_number(data, "top_up_credits"),
+            "bonus": finite_number(data, "bonus_credits"),
             "windows": [],
-        }));
+        });
+        if total < 0.0 {
+            out["healthy"] = json!(false);
+            out["warning"] = json!("ZenMux Pay As You Go 账户余额已透支，请前往控制台充值");
+        }
+        return Ok(out);
     }
 
     let incomplete = || PluginError::internal("ZenMux 订阅额度响应不完整");
@@ -98,24 +114,28 @@ pub fn quota_view(plan: &Plan, data: &Value) -> Result<Value, PluginError> {
     if let Some(limit) = non_negative_number(
         data.pointer("/quota_monthly").unwrap_or(&Value::Null),
         "max_flows",
-    ) {
+    )
+    .filter(|n| *n > 0.0)
+    {
         windows.push(
             json!({"name": "本月", "used": Value::Null, "limit": limit, "resets_at": Value::Null}),
         );
     }
 
-    let account_status = data.get("account_status");
-    let unhealthy = account_status
-        .and_then(Value::as_str)
-        .is_some_and(|s| s != "healthy");
+    let account_status = non_empty_str(data, "account_status");
+    let unhealthy = account_status.is_some_and(|s| !s.eq_ignore_ascii_case("healthy"));
     let mut out = json!({
         "plan": plan.id,
         "label": plan.label,
         "tier": tier,
         "account_status": account_status,
         "healthy": !unhealthy,
-        "expires_at": data.pointer("/plan/expires_at").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
-        "effective_usd_per_flow": data.get("effective_usd_per_flow"),
+        "expires_at": data
+            .pointer("/plan/expires_at")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        "effective_usd_per_flow": finite_number(data, "effective_usd_per_flow"),
         "unit": "Flows",
         "windows": windows,
     });
