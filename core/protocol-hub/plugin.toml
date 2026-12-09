@@ -1,0 +1,28 @@
+schema_version = 1
+id = "protocol-hub"
+name = "Protocol Hub"
+version = "1.0.0"
+abi_version = "1.1"
+decl_version = "1.0"
+min_host_version = "0.4.2"
+kind = "wasm"
+activation = "eager"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Official exclusive MxN protocol translator for OpenAI Chat, OpenAI Responses, Anthropic, and Gemini (non-streaming and streaming SSE)."
+
+[[modules]]
+slot = "protocol"
+name = "default"
+cardinality = "exclusive"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "Protocol Hub"
+
+[capabilities]
+http_allow_hosts = []
+use_slots = []
+storage = false
+agent_paths = []
+probe_binaries = []

@@ -1,0 +1,17 @@
+# Protocol Hub (`protocol-hub`)
+
+ZenPie 官方 M×N 模型协议转换独占插件（`slot = "protocol"`，`abi_version = "1.1"`，纯 Rust `wasm32-unknown-unknown`，零网络权限 `http_allow_hosts = []`）。
+
+## 支持协议矩阵（4 × 4 = 12 条跨协议路径）
+
+- `openai_chat`（`POST /v1/chat/completions`）
+- `openai_responses`（`POST /v1/responses`）
+- `anthropic`（`POST /v1/messages`）
+- `gemini`（`POST /v1beta/models/{model}:generateContent` / `:streamGenerateContent?alt=sse`）
+
+## 核心特性
+
+- 内部星型架构：`M → Canonical IR → N`，支持文本、系统指令、多轮对话、图片多模态、Tool Definition / Call / Result、Thinking / Reasoning、Structured Output、Usage 与 Finish Reason；
+- 增量流式 SSE 状态机：经宿主 `early-return` 与 `BodyHandle` 管道逐事件实时转换，零全量缓冲；
+- `best_effort`（保留主语义并输出结构化 `warnings`）与 `strict`（遇到不可无损表达字段返回 `invalid-input` / HTTP `400`）双降级策略；
+- 最终非 2xx 上游错误体规范化映射为入站协议标准错误结构。

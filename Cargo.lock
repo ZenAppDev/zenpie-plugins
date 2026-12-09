@@ -981,6 +981,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocol-hub"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
 name = "provider-copilot"
 version = "1.0.0"
 dependencies = [
@@ -2123,13 +2132,13 @@ dependencies = [
 
 [[package]]
 name = "zenpie-abi"
-version = "1.0.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#8efb82a9112248717bc8aa8f3965ccce7b79a649"
+version = "1.1.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 
 [[package]]
 name = "zenpie-core"
-version = "0.4.1"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#8efb82a9112248717bc8aa8f3965ccce7b79a649"
+version = "0.4.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -2152,7 +2161,7 @@ dependencies = [
 [[package]]
 name = "zenpie-decl"
 version = "1.0.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#8efb82a9112248717bc8aa8f3965ccce7b79a649"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 dependencies = [
  "serde",
  "serde_json",
@@ -2161,8 +2170,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.4.1"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#8efb82a9112248717bc8aa8f3965ccce7b79a649"
+version = "0.4.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 dependencies = [
  "arc-swap",
  "base64",
@@ -2187,8 +2196,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "1.0.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#8efb82a9112248717bc8aa8f3965ccce7b79a649"
+version = "1.1.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -2204,8 +2213,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.4.1"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#8efb82a9112248717bc8aa8f3965ccce7b79a649"
+version = "0.4.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 dependencies = [
  "aes-gcm",
  "base64",

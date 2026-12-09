@@ -14,7 +14,7 @@ ZenPie enforces **slot cardinality** natively in the loader (`zenpie-host` / `ze
 
 | Cardinality | Behavior | Slots | UI Placement |
 | --- | --- | --- | --- |
-| **`exclusive`** (独占总控) | Multiple packages may be installed, but **at most 1 plugin may be active per slot** globally. Switching swaps atomically. | `router`, `mcp`, `skills` | Control hubs (`mcp`, `skills`) mount 1 entry in the left **Capability Center** sidebar; `router` mounts in **Models & Routing**. MCP (including built-in `web_search` / `fetch` tools) and Skills hubs are now built into ZenPie Core, while the `mcp` and `skills` slots remain open for optional third-party overrides. |
+| **`exclusive`** (独占总控) | Multiple packages may be installed, but **at most 1 plugin may be active per slot** globally. Switching swaps atomically. | `router`, `protocol`, `mcp`, `skills` | Control hubs (`mcp`, `skills`) mount 1 entry in the left **Capability Center** sidebar; `router` and `protocol` mount in **Models & Routing**. MCP (including built-in `web_search` / `fetch` tools) and Skills hubs are now built into ZenPie Core, while the `mcp` and `skills` slots remain open for optional third-party overrides. |
 | **`multi`** (多例扩展) | **0..N plugins** may run concurrently in the same slot. | `provider`, `agent`, `middleware`, `observer` | Aggregated into fixed **Models & Routing** or **Agent Access** workspaces (never cluttering the main sidebar). |
 
 Plugins never call each other directly. Cross-plugin collaboration goes through the host **Capability Slot Bus**, gated strictly by `[capabilities].use_slots` in `plugin.toml`.
@@ -27,8 +27,9 @@ Plugins are organized by category directory while preserving canonical plugin ID
 
 ```text
 zenpie-plugins/
-├── core/                  # Exclusive control hubs (router; MCP & Skills hubs are now built into ZenPie Core)
-│   └── router-core/       # id = "router-core"
+├── core/                  # Exclusive control hubs (router, protocol; MCP & Skills hubs are now built into ZenPie Core)
+│   ├── router-core/       # id = "router-core"
+│   └── protocol-hub/      # id = "protocol-hub" (MxN OpenAI/Anthropic/Gemini translator)
 ├── providers/             # Multi-instance model & subscription providers
 │   ├── std/               # id = "provider-std" (openai, anthropic, gemini)
 │   ├── copilot/           # id = "provider-copilot" (GitHub Copilot OAuth)
@@ -61,7 +62,8 @@ All released plugins are indexed in [`registry.json`](./registry.json):
 
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `router-core` | [`core/router-core`](./core/router-core) | `router` | `eager` | `zenpied` | Routing engine supporting `random`, `round_robin`, and `failover` scheduling with automatic cooldown recovery |
+| `router-core` | [`core/router-core`](./core/router-core) | `router` | `eager` | `zenpied` | Routing engine supporting `random`, `round_robin`, and `failover` scheduling, two-tier cross-protocol fallback, and automatic cooldown recovery |
+| `protocol-hub` | [`core/protocol-hub`](./core/protocol-hub) | `protocol` | `eager` | `zenpied` | Official exclusive MxN protocol translator for OpenAI Chat/Responses, Anthropic, and Gemini (non-streaming and streaming SSE) |
 
 > **Note:** The former `mcp-hub` (`core/mcp-hub`) and `skills-hub` (`core/skills-hub`) plugins have been retired — MCP aggregation (including built-in `web_search` / `fetch`) and Skills management are now built directly into ZenPie Core (`zenpied` and `zenpie-agent`). The exclusive `mcp` and `skills` ABI slots remain available if you want to install a custom replacement hub plugin.
 
@@ -120,7 +122,7 @@ All plugins and host crates stay 100% pure Rust. Do **not** depend on crates req
 
 ### Build & Package
 
-All 13 official plugins version at `1.0.0` (`abi_version = "1.0"`, `decl_version = "1.0"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
+Official plugins use independent versions (`abi_version = "1.0"` / `"1.1"`, `decl_version = "1.0"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
 
 ```bash
 cargo test --workspace            # native unit tests of plugin logic
@@ -151,7 +153,7 @@ ZenPie intentionally **does not require cryptographic plugin signing**. Trust an
 
 1. **Source Repository URL** — explicit GitHub repository provenance.
 2. **SHA-256 Digest Verification** — pinned content checksum for every package and binary.
-3. **Explicit Capability Confirmation** — users review and confirm `plugin.toml` `[capabilities]` (`http_allow_hosts`, `use_slots`, `storage`, `agent_paths`, `probe_binaries`) before activation, and re-confirm whenever capabilities expand or the SHA-256 digest changes.
+3. **Explicit Capability Confirmation** — users review and confirm `plugin.toml` `[capabilities]` (`http_allow_hosts`, `allow_private_network`, `use_slots`, `storage`, `agent_paths`, `probe_binaries`) before activation, and re-confirm whenever capabilities expand or the SHA-256 digest changes.
 
 ### Option A: Submit a PR to `ZenAppDev/zenpie-plugins`
 
