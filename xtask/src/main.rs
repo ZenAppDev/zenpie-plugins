@@ -157,7 +157,7 @@ fn check() -> Result<(), String> {
             continue;
         }
         let expected_cat = match p.manifest.primary_slot().map(|s| s.as_str()) {
-            Some("router" | "mcp" | "skills") => "core",
+            Some("router" | "mcp" | "skills" | "protocol") => "core",
             Some("provider") => "providers",
             Some("agent") => "agents",
             Some("middleware") => "middleware",
