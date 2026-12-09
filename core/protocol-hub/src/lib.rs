@@ -31,16 +31,15 @@ pub fn capabilities_json() -> Value {
             pairs.push(json!({
                 "from": from.as_str(),
                 "to": to.as_str(),
-                "stream": true,
-                "tools": true,
-                "thinking": true,
-                "multimodal": true,
+                "streaming": true,
             }));
         }
     }
     json!({
+        "schema_version": 1,
+        "protocols": ProtocolKind::ALL.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
         "pairs": pairs,
-        "lossy_modes": ["best_effort", "strict"],
+        "supports_strict": true,
     })
 }
 
@@ -78,7 +77,8 @@ pub fn translate_request_pure(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let target_model = ctx
-        .get("target_model")
+        .get("upstream_model")
+        .or_else(|| ctx.get("target_model"))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or(inbound_model);
@@ -708,12 +708,13 @@ mod tests {
     #[test]
     fn capabilities_declares_all_12_cross_protocol_pairs() {
         let caps = capabilities_json();
+        assert_eq!(caps["schema_version"], 1);
+        assert_eq!(caps["supports_strict"], true);
         let pairs = caps["pairs"].as_array().expect("pairs");
         assert_eq!(pairs.len(), 12);
         for p in pairs {
             assert_ne!(p["from"], p["to"]);
-            assert_eq!(p["stream"], true);
-            assert_eq!(p["tools"], true);
+            assert_eq!(p["streaming"], true);
         }
     }
 
