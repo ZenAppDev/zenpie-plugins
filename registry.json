@@ -1,29 +1,54 @@
 {
   "plugins": [
     {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v1.1.0",
+      "abi_version": "1.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v1.0.0",
       "decl_version": "1.0",
-      "description": "Exclusive router for OpenAI Chat/Responses, Anthropic, and Gemini protocols with two-tier cross-protocol fallback, failover/round-robin/random scheduling, peer candidates, and aliases.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v1.1.0/router-core-1.1.0.zenpie-plugin",
+      "description": "Official exclusive MxN protocol translator for OpenAI Chat, OpenAI Responses, Anthropic, and Gemini (non-streaming and streaming SSE).",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v1.0.0/protocol-bridge-1.0.0.zenpie-plugin",
+      "id": "protocol-bridge",
+      "kind": "wasm",
+      "min_host_version": "0.4.2",
+      "name": "Protocol Bridge",
+      "path": "core/protocol-bridge",
+      "published_at": "2026-12-09T15:00:30Z",
+      "sha256": "5f5ebe76b284b6a2ab7658e161ece1518ec3dc20d4f4e08213a96eda4787205b",
+      "slots": [
+        {
+          "cardinality": "exclusive",
+          "slot": "protocol"
+        }
+      ],
+      "tag": "protocol-bridge-v1.0.0",
+      "targets": [
+        "*"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v1.2.0",
+      "decl_version": "1.0",
+      "description": "Exclusive router for OpenAI/Anthropic/Gemini with two-tier cross-protocol fallback, failover/round-robin/random scheduling, peers, aliases, dynamic decision routing, and session affinity.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v1.2.0/router-core-1.2.0.zenpie-plugin",
       "id": "router-core",
       "kind": "wasm",
       "min_host_version": "0.3.0",
       "name": "Router Core",
       "path": "core/router-core",
-      "published_at": "2026-12-09T08:03:33Z",
-      "sha256": "65a6e5bb6fd4faa977e5e9e3db1b7ae0cda4c35f1ef015328feb1eb4b426d5ee",
+      "published_at": "2026-12-09T15:00:30Z",
+      "sha256": "1e0b911bb8df173c748ca0b9fa7eafbbb708ce5e7526b8836d71a58404b5e4cc",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "router"
         }
       ],
-      "tag": "router-core-v1.1.0",
+      "tag": "router-core-v1.2.0",
       "targets": [
         "*"
       ],
-      "version": "1.1.0"
+      "version": "1.2.0"
     },
     {
       "abi_version": "1.0",
@@ -329,10 +354,36 @@
         "*"
       ],
       "version": "1.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v1.0.0",
+      "decl_version": "1.0",
+      "description": "Replaces secrets, emails, phone and ID numbers, user names, host names, IP/MAC addresses, custom words and patterns in inference requests with placeholders and restores them in responses.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v1.0.0/middleware-redact-1.0.0.zenpie-plugin",
+      "id": "middleware-redact",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.4.0",
+      "name": "Request Redaction",
+      "path": "middleware/redact",
+      "published_at": "2026-12-09T15:00:30Z",
+      "sha256": "2ca8b7f9847369b9d997c57636967a62a627993ed5894e6bd7edea94de8d9eba",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "middleware"
+        }
+      ],
+      "tag": "middleware-redact-v1.0.0",
+      "targets": [
+        "*"
+      ],
+      "version": "1.0.0"
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 12,
+  "revision": 13,
   "schema_version": 1,
-  "updated_at": "2026-12-09T14:30:00Z"
+  "updated_at": "2026-12-09T15:00:30Z"
 }
