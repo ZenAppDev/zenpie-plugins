@@ -7,8 +7,8 @@ Official ZenPie `middleware` plugin (`slot = "middleware"`, `cardinality = "mult
 1. **`on-request`**: before a request leaves the gateway, sensitive values in the request body are replaced:
    - secrets, tokens, e-mail addresses, phone numbers, ID card numbers, host names, IP and MAC addresses and custom regex matches become `{{KIND_xxxxxxxx}}` placeholders (`SECRET`, `EMAIL`, `PHONE`, `IDCARD`, `HOSTNAME`, `IP`, `MAC`, `CUSTOM`; 8 lowercase letters or digits);
    - user names and custom words become made-up letter-only words of similar length, so paths still read as paths.
-   A short instruction is appended to the system prompt asking the model to copy placeholders and made-up words exactly (Anthropic `system`, OpenAI first `system`/`developer` message or a new one, Gemini `systemInstruction`).
-2. **`on-response`**: placeholders and made-up words are turned back into the original values, so the Agent sees real values. Non-streaming JSON and SSE streams are both handled. Streams are rewritten chunk by chunk through `body-new-pipe`: when a placeholder is split across stream events, the possible prefix is held back and joined with the next event; tool-call arguments (`input_json_delta`, `function.arguments`, Gemini `functionCall.args`) are restored with JSON escaping.
+   A short instruction is appended to the system prompt asking the model to copy placeholders and made-up words exactly (Anthropic `system`, OpenAI Chat Completions first `system`/`developer` message or a new one, OpenAI Responses `instructions`, Gemini `systemInstruction`).
+2. **`on-response`**: placeholders and made-up words are turned back into the original values, so the Agent sees real values. Non-streaming JSON and SSE streams are both handled. Streams are rewritten chunk by chunk through `body-new-pipe`: when a placeholder is split across stream events, the possible prefix is held back and joined with the next event; tool-call arguments (`input_json_delta`, `function.arguments`, Responses `function_call_arguments`, Gemini `functionCall.args`) are restored with JSON escaping. Inserting a held-back tail into a Responses stream shifts the `sequence_number` of later events so the numbers stay consecutive.
 
 Placeholders are an HMAC-SHA256 of the original value under a random key owned by this plugin, so the same value always maps to the same placeholder across requests. The key is created on first run and kept in the plugin's own storage.
 
@@ -16,7 +16,7 @@ Restoring only uses the mapping built for the current request (each Agent reques
 
 Because every Agent request resends the whole conversation, text fields of 256 bytes or more are cached per Wasm instance: the key is an HMAC under the plugin key of the settings fingerprint (switches, `hostnames`, `custom_words`, `custom_patterns`, known user names) plus the field text, and the value is the replaced text with the placeholder entries that field used. On a hit the field is not scanned again and its entries are merged into the current request's mapping. The cache holds at most 32 MB per instance (least recently used entries are evicted), is cleared whenever the fingerprint changes, and lives only in instance memory: it never reaches plugin storage, `middleware_meta` or logs. A request served by another instance of the plugin starts with an empty cache.
 
-Thinking blocks (Anthropic `thinking` / `redacted_thinking`, Gemini `thought` parts) are neither rewritten nor restored, because they carry signatures that upstream verifies.
+Thinking blocks (Anthropic `thinking` / `redacted_thinking`, OpenAI Responses `reasoning` items and any `encrypted_content`, Gemini `thought` parts) are neither rewritten nor restored, because they carry signatures or encrypted content that upstream verifies.
 
 ## What Is Detected
 
@@ -83,8 +83,7 @@ Every type is on unless set to `false`. Recommended pipeline entry in `gateway.j
 
 ## Limitations
 
-- Covers `/v1/messages`, `/v1/chat/completions` and Gemini `generateContent` / `streamGenerateContent`; the MCP surface is passed through.
-- The OpenAI Responses entry point, `/v1/responses` (`docs/architecture/14-protocol-translation.md` in the zenpie repository), is on zenpie `main` but not yet in a release, and its requests pass through middleware. This plugin does not handle the Responses format yet; until support is added, requests on that entry point are sent upstream without redaction.
+- Covers `/v1/messages`, `/v1/chat/completions`, `/v1/responses` and Gemini `generateContent` / `streamGenerateContent`; the MCP surface is passed through.
 - The host has no random-number import yet, so the key is derived on first run from the host-generated `request_id` (about 96 random bits) and the first request body. When a client sends its own `X-Zenpie-Request-Id`, that entropy comes from the client.
 - Gemini `streamGenerateContent` without `alt=sse` returns one JSON array; it is restored after the whole array arrives instead of incrementally.
 - If the first two requests ever handled arrive at the same time, each may create a key; the last one written to storage is kept, and the other request's response may come back with placeholders.

@@ -202,6 +202,14 @@ const OPENAI_FIELDS: [(u8, &str); 4] = [
     (4, "refusal"),
 ];
 
+/// Responses 里会还原的增量事件：(事件类型, 字段号, 是否 JSON 文本)。字段号与 OpenAI 的不冲突。
+const RESPONSES_DELTAS: [(&str, u8, bool); 4] = [
+    ("response.output_text.delta", TEXT, false),
+    ("response.function_call_arguments.delta", ARGS, true),
+    ("response.refusal.delta", 4, false),
+    ("response.custom_tool_call_input.delta", 5, false),
+];
+
 struct Pending {
     text: String,
     boundary: bool,
@@ -212,16 +220,23 @@ struct Pending {
 enum Shape {
     Anthropic,
     OpenAi,
+    Responses,
     Gemini,
 }
 
-/// 增量事件还原器（Anthropic / OpenAI / Gemini 三种流式格式按事件形状识别）。
+/// 增量事件还原器（Anthropic / OpenAI / Responses / Gemini 的流式格式按事件形状识别）。
 pub struct Stream<'a> {
     r: &'a Restore,
     pending: BTreeMap<Key, Pending>,
     shape: Option<Shape>,
     /// OpenAI / Gemini 补发 chunk 时沿用的顶层字段（id、model 等）。
     template: Value,
+    /// Responses 补发增量时沿用的事件（item_id 等），按内容段记。
+    deltas: BTreeMap<Key, Value>,
+    /// Responses 补发事件插进来后，后面事件的 `sequence_number` 要顺延的量。
+    seq_shift: u64,
+    /// 最近一个发出的 Responses 事件的 `sequence_number`。
+    last_seq: Option<u64>,
     /// 占位符形状但本次请求里找不到原文的个数。
     pub miss: u64,
 }
@@ -239,6 +254,9 @@ impl<'a> Stream<'a> {
             pending: BTreeMap::new(),
             shape: None,
             template: Value::Null,
+            deltas: BTreeMap::new(),
+            seq_shift: 0,
+            last_seq: None,
             miss: 0,
         }
     }
@@ -310,6 +328,12 @@ impl<'a> Stream<'a> {
                     v["choices"] = json!([{"index": idx, "delta": delta, "finish_reason": null}]);
                     Some((None, v))
                 }
+                Shape::Responses => {
+                    let name = RESPONSES_DELTAS.iter().find(|d| d.1 == field)?.0;
+                    let mut v = self.deltas.remove(&(idx, field, sub))?;
+                    v["delta"] = text.into();
+                    Some((Some(name), v))
+                }
                 Shape::Gemini => {
                     let mut v = self.template.clone();
                     v["candidates"] =
@@ -327,8 +351,14 @@ impl<'a> Stream<'a> {
             changed: false,
         };
         if let Some(t) = v.get("type").and_then(Value::as_str).map(str::to_string) {
-            self.shape = Some(Shape::Anthropic);
-            self.anthropic(&t, v, &mut emit);
+            if t.starts_with("response.") || (t == "error" && self.shape == Some(Shape::Responses))
+            {
+                self.shape = Some(Shape::Responses);
+                self.responses(&t, v, &mut emit);
+            } else {
+                self.shape = Some(Shape::Anthropic);
+                self.anthropic(&t, v, &mut emit);
+            }
         } else if v.get("choices").is_some_and(Value::is_array) {
             self.shape = Some(Shape::OpenAi);
             self.template = json!({});
@@ -353,7 +383,13 @@ impl<'a> Stream<'a> {
 
     /// 流结束：补发全部尾巴。
     pub fn finish(&mut self) -> Vec<(Option<&'static str>, Value)> {
-        self.flush(|_| true)
+        let mut out = self.flush(|_| true);
+        if let Some(last) = self.last_seq {
+            for (n, (_, e)) in (last + 1..).zip(&mut out) {
+                e["sequence_number"] = n.into();
+            }
+        }
+        out
     }
 
     fn set(&mut self, slot: &mut Value, key: Key, json: bool, last: bool, emit: &mut Emit) {
@@ -445,6 +481,44 @@ impl<'a> Stream<'a> {
         for ci in finished {
             emit.before.extend(self.flush(|k| k.0 == ci));
         }
+    }
+
+    fn responses(&mut self, t: &str, v: &mut Value, emit: &mut Emit) {
+        let item = v["output_index"].as_u64().unwrap_or(0);
+        if let Some(&(_, field, json)) = RESPONSES_DELTAS.iter().find(|d| d.0 == t) {
+            let key = (item, field, v["content_index"].as_u64().unwrap_or(0));
+            self.deltas.insert(key, v.clone());
+            if let Some(slot) = v.get_mut("delta") {
+                self.set(slot, key, json, false, emit);
+            }
+        } else if !t.contains("reasoning") {
+            // 推理内容和思考块一样不还原；其余事件先补发尾巴，再还原整个事件里的文本、条目和响应对象
+            match t {
+                "response.completed" | "response.failed" | "response.incomplete" | "error" => {
+                    emit.before = self.finish();
+                }
+                _ if t.ends_with(".done") => emit.before = self.flush(|k| k.0 == item),
+                _ => {}
+            }
+            self.whole(v, emit);
+        }
+        self.renumber(v, emit);
+    }
+
+    /// 补发事件插在当前事件之前，占用它的序号，后面的序号顺延，保持连续递增。
+    fn renumber(&mut self, v: &mut Value, emit: &mut Emit) {
+        let Some(n) = v.get("sequence_number").and_then(Value::as_u64) else {
+            return;
+        };
+        for (n, (_, e)) in (n + self.seq_shift..).zip(&mut emit.before) {
+            e["sequence_number"] = n.into();
+        }
+        self.seq_shift += emit.before.len() as u64;
+        if self.seq_shift > 0 {
+            v["sequence_number"] = (n + self.seq_shift).into();
+            emit.changed = true;
+        }
+        self.last_seq = Some(n + self.seq_shift);
     }
 
     fn gemini(&mut self, v: &mut Value, emit: &mut Emit) {
@@ -874,6 +948,95 @@ mod tests {
     }
 
     #[test]
+    fn responses_stream_restores_text_and_arguments_and_keeps_sequence() {
+        let full = format!("key {PH} home /Users/{FAKE}");
+        let args = r#"{"cmd":"cat {{IP_aa00bb11}}"}"#;
+        let text = |d: &str| json!({"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "delta": d});
+        let arg = |d: &str| json!({"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 2, "delta": d});
+        let mut events = vec![
+            json!({"type": "response.created", "response": {"id": "resp_1", "output": []}}),
+            json!({"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "delta": PH}),
+            text("key {{SEC"),
+            text(&format!("RET_k3j9x0aa}}}} home /Users/{}", &FAKE[..4])),
+            // 最后一段是完整假词，但后面可能还有字母，会被扣住，直到 done 之前补发
+            text(&FAKE[4..]),
+            json!({"type": "response.output_text.done", "item_id": "msg_1", "output_index": 1, "content_index": 0, "text": full}),
+            json!({"type": "response.output_item.done", "output_index": 1, "item": {"type": "message", "id": "msg_1", "content": [{"type": "output_text", "text": full}]}}),
+            arg(&args[..14]),
+            arg(&args[14..]),
+            json!({"type": "response.function_call_arguments.done", "item_id": "fc_1", "output_index": 2, "arguments": args}),
+            json!({"type": "response.completed", "response": {"id": "resp_1", "output": [
+                {"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": PH}], "encrypted_content": PH},
+                {"type": "message", "id": "msg_1", "content": [{"type": "output_text", "text": full}]},
+                {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "run", "arguments": args}
+            ]}}),
+        ];
+        for (n, e) in events.iter_mut().enumerate() {
+            e["sequence_number"] = n.into();
+        }
+        let input: String = events
+            .iter()
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+            .collect();
+        let want = format!("key {SECRET} home /Users/{USER}");
+        for chunk in [1, 7, 4096] {
+            let (out, miss) = run_sse(&input, chunk);
+            let vals = data_lines(&out);
+            let of = |t: &'static str| vals.iter().filter(move |v| v["type"] == t);
+            let deltas: String = of("response.output_text.delta")
+                .map(|v| v["delta"].as_str().unwrap())
+                .collect();
+            assert_eq!(deltas, want, "chunk={chunk}");
+            let arg_text: String = of("response.function_call_arguments.delta")
+                .map(|v| v["delta"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                serde_json::from_str::<Value>(&arg_text).unwrap()["cmd"],
+                "cat 10.4.5.6"
+            );
+            assert_eq!(
+                of("response.output_text.done").next().unwrap()["text"],
+                want
+            );
+            assert_eq!(
+                of("response.output_item.done").next().unwrap()["item"]["content"][0]["text"],
+                want
+            );
+            let done = of("response.completed").next().unwrap();
+            assert_eq!(done["response"]["output"][1]["content"][0]["text"], want);
+            assert_eq!(
+                done["response"]["output"][2]["arguments"],
+                r#"{"cmd":"cat 10.4.5.6"}"#
+            );
+            // 推理内容原样
+            assert_eq!(done["response"]["output"][0]["summary"][0]["text"], PH);
+            assert_eq!(done["response"]["output"][0]["encrypted_content"], PH);
+            assert_eq!(
+                of("response.reasoning_summary_text.delta").next().unwrap()["delta"],
+                PH
+            );
+            // 补发的增量带同一个 item_id 和 SSE 事件名，序号连续递增
+            let synth = vals.iter().position(|v| v["delta"] == USER).unwrap();
+            assert_eq!(vals[synth]["item_id"], "msg_1");
+            assert_eq!(vals[synth + 1]["type"], "response.output_text.done");
+            assert!(out.contains(&format!(
+                "event: response.output_text.delta\ndata: {}",
+                vals[synth]
+            )));
+            let seq: Vec<u64> = vals
+                .iter()
+                .map(|v| v["sequence_number"].as_u64().unwrap())
+                .collect();
+            assert_eq!(
+                seq,
+                (0..vals.len() as u64).collect::<Vec<_>>(),
+                "chunk={chunk}"
+            );
+            assert_eq!(miss, 0);
+        }
+    }
+
+    #[test]
     fn gemini_stream_merges_tail_into_final_chunk() {
         let events = vec![
             json!({"candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "at /Users/qhrv"}]}}]}),
@@ -944,6 +1107,25 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
+        assert_eq!(args["p"], SECRET);
+
+        let responses = json!({"object": "response", "output": [
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": PH}], "encrypted_content": PH},
+            {"type": "message", "content": [{"type": "output_text", "text": format!("at /Users/{FAKE}")}]},
+            {"type": "function_call", "name": "f", "arguments": format!("{{\"p\":\"{PH}\"}}")}
+        ]});
+        let out: Value = serde_json::from_slice(
+            &restore_json(&r, responses.to_string().as_bytes(), &mut miss).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["output"][0]["summary"][0]["text"], PH);
+        assert_eq!(out["output"][0]["encrypted_content"], PH);
+        assert_eq!(
+            out["output"][1]["content"][0]["text"],
+            format!("at /Users/{USER}")
+        );
+        let args: Value =
+            serde_json::from_str(out["output"][2]["arguments"].as_str().unwrap()).unwrap();
         assert_eq!(args["p"], SECRET);
 
         let gemini = json!([

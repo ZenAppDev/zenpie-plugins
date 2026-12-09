@@ -202,11 +202,13 @@ impl Settings {
     }
 }
 
-/// 覆盖的三种推理协议。
+/// 覆盖的推理协议。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Protocol {
     Anthropic,
     OpenAi,
+    /// OpenAI Responses（`/v1/responses`）。
+    Responses,
     Gemini,
 }
 
@@ -218,6 +220,8 @@ impl Protocol {
             Some(Protocol::Anthropic)
         } else if path == "/v1/chat/completions" {
             Some(Protocol::OpenAi)
+        } else if path == "/v1/responses" {
+            Some(Protocol::Responses)
         } else if path.ends_with(":generateContent") || path.ends_with(":streamGenerateContent") {
             Some(Protocol::Gemini)
         } else {
@@ -321,14 +325,17 @@ pub fn redact_body(
 /// 逐个访问可改写的字符串（回调参数为所在字段名）。
 ///
 /// 跳过：思考块（带签名，改了上游会拒）、Gemini `thought` 段与 `thoughtSignature`、
-/// 内联二进制（带 `data` 与媒体类型的对象、`data:` URI）。
+/// Responses 的 `reasoning` 项与 `encrypted_content`、内联二进制（带 `data` 与媒体类型的对象、`data:` URI）。
 pub fn walk(v: &mut Value, key: Option<&str>, f: &mut dyn FnMut(Option<&str>, &mut String)) {
     match v {
         Value::String(s) if !s.starts_with("data:") => f(key, s),
         Value::Array(a) => a.iter_mut().for_each(|x| walk(x, None, f)),
         Value::Object(m) if !is_opaque(m) => {
             for (k, x) in m.iter_mut() {
-                if k != "thoughtSignature" && k != "thought_signature" {
+                if !matches!(
+                    k.as_str(),
+                    "thoughtSignature" | "thought_signature" | "encrypted_content"
+                ) {
                     walk(x, Some(k), f);
                 }
             }
@@ -340,7 +347,7 @@ pub fn walk(v: &mut Value, key: Option<&str>, f: &mut dyn FnMut(Option<&str>, &m
 fn is_opaque(m: &Map<String, Value>) -> bool {
     matches!(
         m.get("type").and_then(Value::as_str),
-        Some("thinking" | "redacted_thinking")
+        Some("thinking" | "redacted_thinking" | "reasoning")
     ) || m.get("thought").and_then(Value::as_bool) == Some(true)
         || (m.contains_key("data")
             && ["media_type", "mime_type", "mimeType"]
@@ -378,6 +385,14 @@ fn add_note(proto: Protocol, v: &mut Value) {
                 _ => msgs.insert(0, json!({"role": "system", "content": NOTE})),
             }
         }
+        Protocol::Responses => match &mut v["instructions"] {
+            Value::String(s) => {
+                s.push_str("\n\n");
+                s.push_str(NOTE);
+            }
+            Value::Array(a) => a.push(json!({"role": "developer", "content": NOTE})),
+            other => *other = NOTE.into(),
+        },
         Protocol::Gemini => {
             let key = if v.get("system_instruction").is_some() {
                 "system_instruction"
@@ -1655,6 +1670,50 @@ mod tests {
             json!({"system": "be brief", "messages": [{"role": "user", "content": "ip 10.9.8.7"}]}),
         );
         assert_eq!(v["system"], format!("be brief\n\n{NOTE}"));
+        let (v, _) = body(
+            Protocol::Responses,
+            json!({"instructions": "be brief", "input": "ip 10.9.8.7"}),
+        );
+        assert_eq!(v["instructions"], format!("be brief\n\n{NOTE}"));
+        let (v, _) = body(Protocol::Responses, json!({"input": "ip 10.9.8.7"}));
+        assert_eq!(v["instructions"], NOTE);
+    }
+
+    #[test]
+    fn responses_body_rewrites_input_items_but_not_reasoning() {
+        let secret = made_up("sk-proj-", 24, MIXED);
+        let (v, r) = body(
+            Protocol::Responses,
+            json!({
+                "model": "gpt-test",
+                "input": [
+                    {"type": "message", "role": "user", "content": [{"type": "input_text", "text": format!("use {secret}")}]},
+                    {"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "ip 10.1.2.3"}], "encrypted_content": "gAAA 10.1.2.3"},
+                    {"type": "function_call", "call_id": "call_1", "name": "ssh", "arguments": "{\"host\":\"10.1.2.3\"}"},
+                    {"type": "function_call_output", "call_id": "call_1", "output": "connected to 10.1.2.3"}
+                ]
+            }),
+        );
+        let ip = r.map.iter().find(|(_, o)| *o == "10.1.2.3").unwrap().0;
+        let items = &v["input"];
+        assert_eq!(v["model"], "gpt-test");
+        assert!(
+            !items[0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(&secret)
+        );
+        assert_eq!(items[1]["summary"][0]["text"], "ip 10.1.2.3");
+        assert_eq!(items[1]["encrypted_content"], "gAAA 10.1.2.3");
+        let args: Value = serde_json::from_str(items[2]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(&args["host"], ip);
+        assert_eq!(items[3]["output"], format!("connected to {ip}"));
+        assert_eq!(v["instructions"], NOTE);
+        assert_eq!((r.counts["secret"], r.counts["ip"]), (1, 2));
+
+        // input 也可以是一个字符串
+        let (v, _) = body(Protocol::Responses, json!({"input": "ip 10.1.2.3"}));
+        assert_eq!(v["input"], format!("ip {ip}"));
     }
 
     #[test]
@@ -1753,6 +1812,7 @@ mod tests {
     fn protocol_by_path() {
         assert_eq!(Protocol::of("/v1/messages"), Some(Protocol::Anthropic));
         assert_eq!(Protocol::of("/v1/chat/completions"), Some(Protocol::OpenAi));
+        assert_eq!(Protocol::of("/v1/responses"), Some(Protocol::Responses));
         assert_eq!(
             Protocol::of("/v1beta/models/gemini-x:streamGenerateContent?alt=sse"),
             Some(Protocol::Gemini)
