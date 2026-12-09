@@ -6,7 +6,8 @@
 //! - `opencode.json`：
 //!   - `providers.zenpie`：使用原生包 `@opencode/ai/providers/openai-compatible`、
 //!     `settings.baseURL`（指向网关 `/v1`）、`compatibility.supportsPromptCacheKey = true`
-//!     以及带 `name` / `capabilities` 的 OpenCode V2 `models` 条目；
+//!     以及带 `name` / `capabilities`（含可选 `reasoning.effort`）、可选 `limit`（`context` / `output`）
+//!     与 V2 `variants` 数组的 OpenCode V2 `models` 条目；
 //!   - `model`：当网关返回了默认/可用模型时，设为 `"zenpie/<首项模型>"`（默认路由置顶），
 //!     让 OpenCode 启动即默认使用 ZenPie；
 //!   - `mcp.servers.zenpie`：`type = "remote"`、`url` 指向网关 `/mcp`、`oauth = false`
@@ -24,21 +25,49 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         if let Some(k) = &gw.key {
             settings["apiKey"] = json!(k);
         }
-        let models: Map<String, Value> = gw
-            .models
+        let resolved = gw.resolved_models();
+        let models: Map<String, Value> = resolved
             .iter()
             .map(|m| {
-                (
-                    m.clone(),
-                    json!({
-                        "name": m,
-                        "capabilities": {
-                            "tools": true,
-                            "input": ["text"],
-                            "output": ["text"],
-                        },
-                    }),
-                )
+                let mut capabilities = json!({
+                    "tools": true,
+                    "input": ["text"],
+                    "output": ["text"],
+                });
+                if !m.reasoning_efforts.is_empty() {
+                    capabilities["reasoning"] = json!({
+                        "supported": true,
+                        "effort": m.reasoning_efforts,
+                    });
+                }
+                let mut model_obj = json!({
+                    "name": m.label,
+                    "capabilities": capabilities,
+                });
+                let mut limit = Map::new();
+                if let Some(ctx) = m.max_tokens {
+                    limit.insert("context".to_string(), json!(ctx));
+                }
+                if let Some(out) = m.max_output_tokens {
+                    limit.insert("output".to_string(), json!(out));
+                }
+                if !limit.is_empty() {
+                    model_obj["limit"] = Value::Object(limit);
+                }
+                if !m.reasoning_efforts.is_empty() {
+                    let variants: Vec<Value> = m
+                        .reasoning_efforts
+                        .iter()
+                        .map(|effort| {
+                            json!({
+                                "id": effort,
+                                "body": {"reasoning_effort": effort},
+                            })
+                        })
+                        .collect();
+                    model_obj["variants"] = Value::Array(variants);
+                }
+                (m.id.clone(), model_obj)
             })
             .collect();
         let provider_obj = json!({
@@ -58,8 +87,12 @@ fn config(gw: &Gateway) -> Vec<Entry> {
             // 清理旧版插件写入的 OpenCode V1 键（不存在时 zenpie-edit 直接跳过）
             edits.push(entry(&["provider", "zenpie"], Value::Null));
         }
-        if let Some(default_model) = gw.models.first() {
-            edits.push(entry(&["model"], json!(format!("zenpie/{default_model}"))));
+        if let Some(default_model) = resolved.first() {
+            let model_ref = match &gw.reasoning_effort {
+                Some(effort) => format!("zenpie/{}#{effort}", default_model.id),
+                None => format!("zenpie/{}", default_model.id),
+            };
+            edits.push(entry(&["model"], json!(model_ref)));
         }
     }
     if gw.sync_mcp {
@@ -333,5 +366,133 @@ mod tests {
             .as_array()
             .expect("rows");
         assert!(rows.contains(&json!(["~/.config/opencode/opencode.json", "jsonc"])));
+    }
+
+    #[test]
+    fn model_details_emits_provider_labels_while_preserving_routing_ids() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "api_key": "zpk_oc",
+                "models": ["anthropic/claude-sonnet-4", "zenmux-builder/claude-sonnet-4"],
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "display_name": "claude-sonnet-4 (Anthropic)",
+                        "provider": "anthropic",
+                        "provider_label": "Anthropic"
+                    },
+                    {
+                        "id": "zenmux-builder/claude-sonnet-4",
+                        "provider": "zenmux-builder",
+                        "provider_label": "ZenMux Builder"
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("enriched opencode plan");
+        let edits = p["operations"][0]["edits"].as_array().expect("edits");
+        let models = &edits[0]["value"]["models"];
+        assert_eq!(
+            models["anthropic/claude-sonnet-4"]["name"],
+            "claude-sonnet-4 (Anthropic)"
+        );
+        assert_eq!(
+            models["zenmux-builder/claude-sonnet-4"]["name"],
+            "zenmux-builder/claude-sonnet-4 (ZenMux Builder)"
+        );
+        assert_eq!(
+            edits[2],
+            json!({"keys": ["model"], "value": "zenpie/anthropic/claude-sonnet-4"})
+        );
+    }
+
+    #[test]
+    fn emits_model_variants_and_effort_suffix_for_opencode() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": ["anthropic/claude-sonnet-4", "openai/gpt-4o-mini"],
+                "reasoning_effort": "high",
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "display_name": "claude-sonnet-4 (Anthropic)",
+                        "reasoning_efforts": ["low", "medium", "high", "max"]
+                    },
+                    {
+                        "id": "openai/gpt-4o-mini",
+                        "display_name": "gpt-4o-mini (OpenAI)"
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("opencode effort plan");
+        let edits = p["operations"][0]["edits"].as_array().expect("edits");
+        let models = &edits[0]["value"]["models"];
+        assert_eq!(
+            models["anthropic/claude-sonnet-4"]["capabilities"]["reasoning"],
+            json!({
+                "supported": true,
+                "effort": ["low", "medium", "high", "max"]
+            })
+        );
+        assert_eq!(
+            models["anthropic/claude-sonnet-4"]["variants"],
+            json!([
+                {"id": "low", "body": {"reasoning_effort": "low"}},
+                {"id": "medium", "body": {"reasoning_effort": "medium"}},
+                {"id": "high", "body": {"reasoning_effort": "high"}},
+                {"id": "max", "body": {"reasoning_effort": "max"}}
+            ])
+        );
+        assert!(
+            models["openai/gpt-4o-mini"]["capabilities"]
+                .get("reasoning")
+                .is_none()
+        );
+        assert!(models["openai/gpt-4o-mini"].get("variants").is_none());
+        assert_eq!(
+            edits[2],
+            json!({"keys": ["model"], "value": "zenpie/anthropic/claude-sonnet-4#high"})
+        );
+    }
+
+    #[test]
+    fn emits_model_token_limits_for_opencode() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": [
+                    "anthropic/claude-sonnet-4",
+                    "openai/gpt-5",
+                    "bare-model"
+                ],
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "display_name": "claude-sonnet-4 (Anthropic)",
+                        "max_tokens": 512000,
+                        "max_output_tokens": 64000
+                    },
+                    {
+                        "id": "openai/gpt-5",
+                        "max_tokens": 256000
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("opencode limits plan");
+        let edits = p["operations"][0]["edits"].as_array().expect("edits");
+        let models = &edits[0]["value"]["models"];
+        assert_eq!(
+            models["anthropic/claude-sonnet-4"]["limit"],
+            json!({"context": 512000, "output": 64000})
+        );
+        assert_eq!(models["openai/gpt-5"]["limit"], json!({"context": 256000}));
+        assert!(models["bare-model"].get("limit").is_none());
     }
 }

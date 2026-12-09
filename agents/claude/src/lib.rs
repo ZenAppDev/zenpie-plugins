@@ -5,7 +5,7 @@
 //!   `env.ANTHROPIC_AUTH_TOKEN` 为按 Agent 收窄的 API Key；
 //! - `CLAUDE.md`：受管区块；`skills/`：静态模式技能的受管副本。
 
-use serde_json::json;
+use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
 
 fn mcp(gw: &Gateway) -> Vec<Entry> {
@@ -34,6 +34,16 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     if let Some(m) = gw.models.first() {
         v.push(entry(&["env", "ANTHROPIC_MODEL"], json!(m)));
     }
+    if let Some(effort) = &gw.reasoning_effort {
+        if effort == "max" {
+            // Claude Code `settings.json` rejects `effortLevel: "max"`, so `max` goes through env.
+            v.push(entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], json!("max")));
+            v.push(entry(&["effortLevel"], Value::Null));
+        } else {
+            v.push(entry(&["effortLevel"], json!(effort)));
+            v.push(entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], Value::Null));
+        }
+    }
     v
 }
 
@@ -42,6 +52,8 @@ const ENV_OWNED: &[&[&str]] = &[
     &["env", "ANTHROPIC_BASE_URL"],
     &["env", "ANTHROPIC_AUTH_TOKEN"],
     &["env", "ANTHROPIC_MODEL"],
+    &["env", "CLAUDE_CODE_EFFORT_LEVEL"],
+    &["effortLevel"],
 ];
 
 /// Claude Code 接入描述。
@@ -89,3 +101,84 @@ pub static PROFILE: Profile = Profile {
 };
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use zenpie_plugins_kit::agent::plan;
+
+    use super::PROFILE;
+
+    #[test]
+    fn syncs_effort_level_via_settings_or_env_for_max() {
+        // Without reasoning_effort: backward-compatible, omits effort keys.
+        let legacy = plan(
+            &PROFILE,
+            &json!({
+                "scope": "global",
+                "gateway": {
+                    "base_url": "http://127.0.0.1:3625",
+                    "api_key": "zpk_c",
+                    "models": ["claude-sonnet-4"]
+                }
+            }),
+            false,
+        )
+        .expect("legacy claude plan");
+        let legacy_edits = legacy["operations"][1]["edits"].as_array().expect("edits");
+        assert!(
+            !legacy_edits
+                .iter()
+                .any(|e| e["keys"] == json!(["effortLevel"]))
+        );
+        assert!(
+            !legacy_edits
+                .iter()
+                .any(|e| e["keys"] == json!(["env", "CLAUDE_CODE_EFFORT_LEVEL"]))
+        );
+
+        // low / medium / high / xhigh -> top-level effortLevel
+        let high = plan(
+            &PROFILE,
+            &json!({
+                "scope": "global",
+                "gateway": {
+                    "base_url": "http://127.0.0.1:3625",
+                    "models": ["claude-sonnet-4"],
+                    "reasoning_effort": "high"
+                }
+            }),
+            false,
+        )
+        .expect("high claude plan");
+        let high_edits = high["operations"][1]["edits"].as_array().expect("edits");
+        assert!(high_edits.contains(&json!({"keys": ["effortLevel"], "value": "high"})));
+        assert!(high_edits.contains(&json!({
+            "keys": ["env", "CLAUDE_CODE_EFFORT_LEVEL"],
+            "value": null
+        })));
+
+        // max -> env.CLAUDE_CODE_EFFORT_LEVEL
+        let max_plan = plan(
+            &PROFILE,
+            &json!({
+                "scope": "global",
+                "gateway": {
+                    "base_url": "http://127.0.0.1:3625",
+                    "models": ["claude-opus-4"],
+                    "reasoning_effort": "max"
+                }
+            }),
+            false,
+        )
+        .expect("max claude plan");
+        let max_edits = max_plan["operations"][1]["edits"]
+            .as_array()
+            .expect("edits");
+        assert!(max_edits.contains(&json!({
+            "keys": ["env", "CLAUDE_CODE_EFFORT_LEVEL"],
+            "value": "max"
+        })));
+        assert!(max_edits.contains(&json!({"keys": ["effortLevel"], "value": null})));
+    }
+}

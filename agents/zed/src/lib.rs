@@ -12,15 +12,15 @@ use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entr
 fn settings(gw: &Gateway) -> Vec<Entry> {
     let mut v = Vec::new();
     if gw.sync_models {
-        let models: Vec<Value> = gw
-            .models
+        let resolved = gw.resolved_models();
+        let models: Vec<Value> = resolved
             .iter()
             .map(|m| {
                 json!({
-                    "name": m,
-                    "display_name": m,
-                    "max_tokens": 128000,
-                    "max_output_tokens": 16384,
+                    "name": m.id,
+                    "display_name": m.label,
+                    "max_tokens": m.max_tokens.unwrap_or(128000),
+                    "max_output_tokens": m.max_output_tokens.unwrap_or(16384),
                     "capabilities": {
                         "tools": true,
                         "images": true,
@@ -43,12 +43,12 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
                 entry_val,
             ));
         }
-        if let Some(default_model) = gw.models.first() {
+        if let Some(default_model) = resolved.first() {
             v.push(entry(
                 &["agent", "default_model"],
                 json!({
                     "provider": "ZenPie",
-                    "model": default_model,
+                    "model": default_model.id,
                 }),
             ));
         }
@@ -192,5 +192,59 @@ mod tests {
                 && op["path"] == "$CONFIG_DIR/zed/AGENTS.md"
                 && op["body"].is_null()
         }));
+    }
+
+    #[test]
+    fn model_details_sets_display_name_and_real_token_limits_for_zed() {
+        let sync_plan = plan(
+            &PROFILE,
+            &json!({
+                "scope": "global",
+                "gateway": {
+                    "base_url": "http://127.0.0.1:3625",
+                    "models": ["anthropic/claude-sonnet-4", "zenmux-builder/claude-sonnet-4"],
+                    "model_details": [
+                        {
+                            "id": "anthropic/claude-sonnet-4",
+                            "display_name": "claude-sonnet-4 (Anthropic)",
+                            "provider": "anthropic",
+                            "provider_label": "Anthropic",
+                            "max_tokens": 200000,
+                            "max_output_tokens": 64000
+                        },
+                        {
+                            "id": "zenmux-builder/claude-sonnet-4",
+                            "provider": "zenmux-builder",
+                            "provider_label": "ZenMux Builder"
+                        }
+                    ]
+                }
+            }),
+            false,
+        )
+        .expect("zed enriched plan");
+        let ops = sync_plan["operations"].as_array().expect("operations");
+        let edits = ops[0]["edits"].as_array().expect("edits");
+        let models = edits[0]["value"]["available_models"]
+            .as_array()
+            .expect("available_models");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["name"], "anthropic/claude-sonnet-4");
+        assert_eq!(models[0]["display_name"], "claude-sonnet-4 (Anthropic)");
+        assert_eq!(models[0]["max_tokens"], 200000);
+        assert_eq!(models[0]["max_output_tokens"], 64000);
+
+        assert_eq!(models[1]["name"], "zenmux-builder/claude-sonnet-4");
+        assert_eq!(
+            models[1]["display_name"],
+            "zenmux-builder/claude-sonnet-4 (ZenMux Builder)"
+        );
+        assert_eq!(models[1]["max_tokens"], 128000);
+        assert_eq!(models[1]["max_output_tokens"], 16384);
+
+        assert_eq!(
+            edits[1]["value"],
+            json!({"provider": "ZenPie", "model": "anthropic/claude-sonnet-4"})
+        );
     }
 }

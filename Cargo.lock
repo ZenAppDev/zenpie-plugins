@@ -870,16 +870,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "mcp-hub"
-version = "1.0.0"
-dependencies = [
- "serde_json",
- "zenpie-decl",
- "zenpie-plugin",
- "zenpie-plugins-kit",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1426,16 +1416,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "skills-hub"
-version = "1.0.0"
-dependencies = [
- "serde_json",
- "zenpie-decl",
- "zenpie-plugin",
- "zenpie-plugins-kit",
-]
 
 [[package]]
 name = "slab"
@@ -2152,13 +2132,13 @@ dependencies = [
 
 [[package]]
 name = "zenpie-abi"
-version = "1.0.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
+version = "1.1.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 
 [[package]]
 name = "zenpie-core"
-version = "0.4.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
+version = "0.4.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -2181,7 +2161,7 @@ dependencies = [
 [[package]]
 name = "zenpie-decl"
 version = "1.0.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 dependencies = [
  "serde",
  "serde_json",
@@ -2190,8 +2170,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.4.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
+version = "0.4.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 dependencies = [
  "arc-swap",
  "base64",
@@ -2216,8 +2196,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "1.0.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
+version = "1.1.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -2233,8 +2213,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.4.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
+version = "0.4.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#2ea97cd0c8c025ecd871f2115b1febf1aa740dfd"
 dependencies = [
  "aes-gcm",
  "base64",

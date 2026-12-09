@@ -24,8 +24,8 @@ description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插�
 | 槽位 `slot` | 基数 | 目录 | id 约定 | 运行宿主 | 参考实现 |
 | --- | --- | --- | --- | --- | --- |
 | `router` | exclusive | `core/<name>/` | 无前缀，如 `router-core` | zenpied | `core/router-core` |
-| `mcp` | exclusive | `core/<name>/` | 如 `mcp-hub` | zenpied | `core/mcp-hub` |
-| `skills` | exclusive | `core/<name>/` | 如 `skills-hub` | zenpie-agent | `core/skills-hub` |
+| `mcp` | exclusive | `core/<name>/` | 如 `mcp-<name>` | zenpied | 宿主内置默认实现（可选社区覆写） |
+| `skills` | exclusive | `core/<name>/` | 如 `skills-<name>` | zenpie-agent | 宿主内置默认实现（可选社区覆写） |
 | `provider` | multi | `providers/<name>/` | `provider-<name>` | zenpied | `providers/std`（API Key）、`providers/copilot`（OAuth 设备码） |
 | `agent` | multi | `agents/<name>/` | `agent-<name>` | zenpie-agent | `agents/dsh`（最小）、`agents/claude` |
 | `middleware` | multi | `middleware/<name>/` | `middleware-<name>` | zenpied | 暂无 |

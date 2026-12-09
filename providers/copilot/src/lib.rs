@@ -178,17 +178,48 @@ pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
                 .get("vision")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let reasoning = supports
+            let adaptive_thinking = supports
                 .get("adaptive_thinking")
                 .and_then(Value::as_bool)
-                .or_else(|| supports.get("thinking").and_then(Value::as_bool))
-                .or_else(|| {
-                    supports
-                        .get("reasoning_effort")
-                        .and_then(Value::as_array)
-                        .map(|a| !a.is_empty())
-                })
                 .unwrap_or(false);
+            let thinking = supports
+                .get("thinking")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let explicit_efforts: Vec<String> = supports
+                .get("reasoning_effort")
+                .or_else(|| supports.get("reasoning_efforts"))
+                .or_else(|| obj.get("reasoning_efforts"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    let mut list = Vec::new();
+                    for item in arr {
+                        if let Some(raw) = item.as_str() {
+                            let norm = raw.trim().to_ascii_lowercase();
+                            if !norm.is_empty() && !list.contains(&norm) {
+                                list.push(norm);
+                            }
+                        }
+                    }
+                    list
+                })
+                .unwrap_or_default();
+            let reasoning_efforts: Vec<String> = if !explicit_efforts.is_empty() {
+                explicit_efforts
+            } else if adaptive_thinking {
+                ["low", "medium", "high", "max"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            } else if thinking {
+                ["low", "medium", "high"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let reasoning = adaptive_thinking || thinking || !reasoning_efforts.is_empty();
             entry.insert(
                 "capabilities".into(),
                 json!({
@@ -198,6 +229,18 @@ pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
                     "output": { "text": true },
                 }),
             );
+            if !reasoning_efforts.is_empty() {
+                entry.insert("reasoning_efforts".into(), json!(reasoning_efforts));
+            }
+            if let Some(default_effort) = supports
+                .get("default_reasoning_effort")
+                .or_else(|| obj.get("default_reasoning_effort"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+            {
+                entry.insert("default_reasoning_effort".into(), json!(default_effort));
+            }
         }
         out.push(Value::Object(entry));
     }
@@ -559,7 +602,71 @@ mod tests {
             json!({"context": 128000, "output": 16384})
         );
         assert_eq!(models[0]["capabilities"]["input"]["image"], json!(true));
+        assert!(models[0].get("reasoning_efforts").is_none());
         assert_eq!(models[1]["capabilities"]["reasoning"], json!(true));
+        assert_eq!(
+            models[1]["reasoning_efforts"],
+            json!(["low", "medium", "high"])
+        );
         assert_eq!(models[2]["protocols"], json!(["openai"]));
+    }
+
+    #[test]
+    fn parse_models_emits_real_reasoning_efforts_from_copilot_capabilities() {
+        let body = json!({
+            "data": [
+                {
+                    "id": "gpt-5",
+                    "name": "GPT-5",
+                    "capabilities": {
+                        "type": "chat",
+                        "supports": {
+                            "tool_calls": true,
+                            "reasoning_effort": ["Low", "medium", "high", "xhigh", "high"],
+                            "default_reasoning_effort": "Medium"
+                        }
+                    }
+                },
+                {
+                    "id": "claude-opus-4.6",
+                    "name": "Claude Opus 4.6",
+                    "capabilities": {
+                        "type": "chat",
+                        "supports": {
+                            "tool_calls": true,
+                            "adaptive_thinking": true
+                        }
+                    }
+                },
+                {
+                    "id": "gpt-4o",
+                    "name": "GPT-4o",
+                    "capabilities": {
+                        "type": "chat",
+                        "supports": {
+                            "tool_calls": true,
+                            "adaptive_thinking": false,
+                            "thinking": false
+                        }
+                    }
+                }
+            ]
+        });
+        let models = parse_models_response(&body).expect("parse ok");
+        assert_eq!(models[0]["capabilities"]["reasoning"], json!(true));
+        assert_eq!(
+            models[0]["reasoning_efforts"],
+            json!(["low", "medium", "high", "xhigh"])
+        );
+        assert_eq!(models[0]["default_reasoning_effort"], json!("medium"));
+
+        assert_eq!(models[1]["capabilities"]["reasoning"], json!(true));
+        assert_eq!(
+            models[1]["reasoning_efforts"],
+            json!(["low", "medium", "high", "max"])
+        );
+
+        assert_eq!(models[2]["capabilities"]["reasoning"], json!(false));
+        assert!(models[2].get("reasoning_efforts").is_none());
     }
 }

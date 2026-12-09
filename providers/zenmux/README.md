@@ -15,12 +15,12 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 
 | 导出 | 行为 |
 | --- | --- |
-| `list-providers` | 列出上表两个 provider，协议 `openai` + `anthropic` + `gemini`，鉴权 `api_key` |
+| `list-providers` | 列出上表两个 provider，协议 `openai` + `anthropic` + `gemini`，鉴权 `api_key`，并通用声明 `quota_supported: true`、`quota_pool: "zenmux-management"` 及 `extra_pools`（独立 Management Key 池元数据），供宿主与桌面端无硬编码渲染第二把密钥入口 |
 | `call` | 网关同协议直通（见下表，仅接受 `POST`）。请求体与响应体句柄原样交回，字节不进 Wasm 线性内存，流式 SSE 与工具调用不受影响 |
 | `models` | 合并 `GET https://zenmux.ai/api/v1/models`（带推理 Key）与 `GET https://zenmux.ai/api/frontend/model/available/list`（公开接口，**不发 Key**），只保留输出模态含 `text` 且支持本插件已接入协议的模型，附带 `supported_apis`、`protocols`、`preferred_api`、`preferred_protocol`、`limit`、归一化 `capabilities`，PAYG 额外附带统一 USD/M token `cost`；前端详情不可用时自动降级到 `/api/v1/models` |
-| `quota` | 用管理 Key 查 Builder 订阅额度或 PAYG 余额，输出归一化视图 |
+| `quota` | 用独立管理 Key（`sk-mg-v1-` 或 `sk-mgmt-`，存放在 KeyPool `zenmux-management`）查 Builder 订阅额度（`GET /api/v1/management/subscription/detail`）或 PAYG 余额（`GET /api/v1/management/payg/balance`），输出 ZenPie 归一化视图；未配置管理 Key 时返回可操作提示（宿主归类为 `unconfigured`），不影响推理 |
 | `authorize` / `finish` / `refresh` | 不支持（`unsupported`）：纯 API Key，凭据由宿主 KeyPool 管理 |
-| `ui-decl` | 只读的 `form_settings` 设置页，说明两种计费方式、KeyPool 与上游地址 |
+| `ui-decl` | `form_settings` 说明页 + `zenpie-decl 1.1` 增量 `config_schema`（通过 `FieldKind::Secret` 声明 `zenmux-builder`、`zenmux-payg`、`zenmux-management` 三个加密 KeyPool） |
 
 ### 网关入口与上游
 
@@ -70,7 +70,7 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 1. 在 ZenMux 控制台创建 API Key。Builder Plan 的 Key 以 `sk-subs-` 或 `sk-ss-v1-` 开头，PAYG 的 Key 以 `sk-payg-` 或 `sk-ai-v1-` 开头。
 2. 在「模型与路由」打开对应的 provider，把 Key 加进它的 KeyPool（`provider-zenmux/zenmux-builder` 或 `provider-zenmux/zenmux-payg`）。一个池可以放多把 Key，调度策略（`random` / `round_robin` / `failover`）在 KeyPool 设置里选。
 3. 在 `router-core` 里把路由指向这个 provider（示例见下）。
-4. （可选，只为了查额度）把管理 Key（`sk-mgmt-` 开头）加进 KeyPool `provider-zenmux/zenmux-management`。不配不影响推理。
+4. （可选，只为了查用量/额度）在 [ZenMux Management API Key 控制台](https://zenmux.ai/platform/management) 创建个人管理 Key（`sk-mg-v1-` 或 `sk-mgmt-` 开头），通过桌面端供应商卡片的「配额 Key」或插件检查器加入独立 KeyPool `provider-zenmux/zenmux-management`（也在 `plugin.toml` 的 `[[key_pools]]`、`list-providers` 的 `quota_pool`/`extra_pools` 与 `ui-decl` 的 `config_schema` 中通用声明）。不配管理 Key 完全不影响推理。
 5. （可选）在插件 `default` 模块设置里配置按计费方式的模型白名单（不配置时 `models` 返回全部可用对话模型）：
 
 ```json
@@ -106,10 +106,10 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 - 排在前面的候选不可用时由网关顺延：Builder 的 Key 额度用完（`402`）后会进入冷却，之后的请求自动落到排在后面的 PAYG 候选。
 - 客户端照常调用网关：`model` 填路由组名或别名，鉴权用 ZenPie 网关自己的 Key。
 
-`quota` 的输出（宿主界面接线后可查看）：
+`quota` 的输出（对应 ZenPie `ProviderQuotaSnapshot` 契约，经 `GET /api/v1/providers/quota` 展示在桌面端「配额与用量」页）：
 
-- Builder：`{plan, label, tier, account_status, healthy, warning?, expires_at, effective_usd_per_flow, unit: "Flows", windows: [{name, used, limit, usage_percent, resets_at, remaining_resets?}]}`，窗口为 5 小时 / 7 天 / 本月。
-- PAYG：`{plan, label, currency: "usd", balance, display, top_up, bonus, windows: []}`。
+- Builder（`GET https://zenmux.ai/api/v1/management/subscription/detail`）：`{plan, label, tier, account_status, healthy, warning?, expires_at, effective_usd_per_flow, unit: "Flows", windows: [{name, used, limit, usage_percent, resets_at, remaining_resets?}]}`，窗口为 5 小时 / 7 天 / 本月（月度上限 > 0 时显示）。
+- PAYG（`GET https://zenmux.ai/api/v1/management/payg/balance`）：`{plan, label, currency: "usd", balance, display, top_up, bonus, healthy?, warning?, windows: []}`（余额为负时自动标记 `healthy: false` 与透支提示）。
 
 ## Capabilities & Safety
 
@@ -127,7 +127,7 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 ## 已知边界
 
 - 插件做同协议零拷贝直通，不做跨协议转换；只支持某种协议的模型（如仅支持 `gemini` 的图像对话模型）请使用对应协议入口。
-- `list-providers` / `models` / `quota` 已导出，待宿主界面接线后展示。
+- `list-providers`、`models` 与 `quota` 已与 ZenPie 管理面和桌面端完整对接；未配置 `zenmux-management` 管理 Key 时 `quota` 返回 `invalid-input` / `needs-reauth`（宿主归类为 `unconfigured`），不阻断推理。
 - 没有「每池并发上限」：Builder Plan 的上游限速为 10–15 RPM，超限表现为 `429` 冷却 5 秒；需要更平稳时在池里多放几把 Key。
 - 纯视频（`veo` / `videos`）、纯生图（`imagen`）、Embedding、Decision（`systemone`）模型网关没有对应入口，`models` 不列出它们。
 

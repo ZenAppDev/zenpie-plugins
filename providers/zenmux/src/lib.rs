@@ -22,7 +22,7 @@
 //! - `models`：合并 `GET /api/v1/models`（带推理 Key）与 `GET /api/frontend/model/available/list`（无鉴权），
 //!   只保留本插件可服务的文本/多模态对话模型，附带 `supported_apis`、`protocols`、`preferred_api`、
 //!   `limit`、归一化 `capabilities` 与 PAYG `cost`；支持模块设置里的可选按计划模型白名单。
-//! - `quota`：用管理 Key（`sk-mgmt-`，放在 KeyPool `zenmux-management`）查 Builder 订阅额度或 PAYG 余额；
+//! - `quota`：用管理 Key（`sk-mg-v1-` 或 `sk-mgmt-`，放在独立 KeyPool `zenmux-management`）查 Builder 订阅额度或 PAYG 余额；
 //!   不配管理 Key 不影响推理。
 
 pub mod catalog;
@@ -104,8 +104,16 @@ pub const PLANS: [Plan; 2] = [BUILDER, PAYG];
 
 /// 存放管理 Key 的 KeyPool，两套计费方式共用，只用于 `quota`。
 pub const MANAGEMENT_POOL: &str = "zenmux-management";
-/// 管理 Key 的前缀。
-pub const MANAGEMENT_KEY_PREFIX: &str = "sk-mgmt-";
+/// ZenMux 官方文档主推的管理 Key 前缀（个人账户创建于控制台 Management API Key 页面）。
+pub const MANAGEMENT_KEY_PREFIX: &str = "sk-mg-v1-";
+/// 支持的管理 Key 前缀集合（同时兼容官方文档 `sk-mg-v1-` 与 `sk-mgmt-`）。
+pub const MANAGEMENT_KEY_PREFIXES: &[&str] = &["sk-mg-v1-", "sk-mgmt-"];
+/// ZenMux Builder Plan 控制台地址。
+pub const SUBSCRIPTION_CONSOLE_URL: &str = "https://zenmux.ai/platform/subscription";
+/// ZenMux Pay As You Go 控制台地址。
+pub const PAYG_CONSOLE_URL: &str = "https://zenmux.ai/platform/pay-as-you-go";
+/// ZenMux Management API Key 控制台地址。
+pub const MANAGEMENT_CONSOLE_URL: &str = "https://zenmux.ai/platform/management";
 
 /// 不转发给上游的请求头：客户端自带的凭据，以及宿主保留头（`http-send` 遇到会直接拒绝）。
 pub const STRIPPED_HEADERS: &[&str] = &[
@@ -172,22 +180,81 @@ pub fn check_key(plan: &Plan, secret: &str) -> Result<String, PluginError> {
     }
 }
 
-/// 校验管理 Key，返回去掉首尾空白后的 Key。
+/// 校验管理 Key（支持 `sk-mg-v1-` 与 `sk-mgmt-` 前缀），返回去掉首尾空白后的 Key。
 pub fn check_management_key(secret: &str) -> Result<String, PluginError> {
     let key = secret.trim();
-    if has_valid_key_format(key, &[MANAGEMENT_KEY_PREFIX]) {
+    if has_valid_key_format(key, MANAGEMENT_KEY_PREFIXES) {
         Ok(key.to_string())
     } else {
         Err(PluginError::new(
             "unauthorized",
-            format!("ZenMux 管理 Key 需要以 {MANAGEMENT_KEY_PREFIX} 开头"),
+            format!(
+                "ZenMux 管理 Key 需要以 {} 开头",
+                MANAGEMENT_KEY_PREFIXES.join(" 或 ")
+            ),
         ))
     }
 }
 
-/// 设置页声明（FormSettings 模板）：只读说明，凭据一律在宿主的 KeyPool 界面管理。
+/// 解析 `provider.quota` 应当读取的管理 KeyPool 名称。
+///
+/// 缺省为 [`MANAGEMENT_POOL`]（`zenmux-management`）。若宿主经 `cred.pool` 显式传入了自定义管理池名则遵循它；
+/// 若传入的是推理计划池（`zenmux-builder` / `zenmux-payg`，例如旧版宿主未识别 `quota_pool`），则安全回退到
+/// [`MANAGEMENT_POOL`]，绝不误取推理 Key 并将其标为失效。
+pub fn quota_pool_of(args: &Value) -> String {
+    let pool = zenpie_plugins_kit::str_of(&args["cred"], "pool").trim();
+    if pool.is_empty() || PLANS.iter().any(|p| p.id == pool) {
+        MANAGEMENT_POOL.to_string()
+    } else {
+        pool.to_string()
+    }
+}
+
+/// 独立附加 KeyPool 通用声明：让 Core / 桌面端无需硬编码 `"zenmux"` 即可渲染第二把加密密钥入口。
+pub fn extra_pools_payload() -> Value {
+    json!([
+        {
+            "pool": MANAGEMENT_POOL,
+            "label": "Management Key（用量/配额查询）",
+            "description": format!(
+                "ZenMux 独立管理密钥（{} 开头），仅用于查询订阅额度与 PAYG 余额，不参与推理调用",
+                MANAGEMENT_KEY_PREFIXES.join(" 或 ")
+            ),
+            "purpose": "quota",
+            "optional": true,
+            "prefixes": MANAGEMENT_KEY_PREFIXES,
+            "console_url": MANAGEMENT_CONSOLE_URL,
+        }
+    ])
+}
+
+/// `provider.list-providers` 返回值（纯函数）：同时暴露 `quota_supported`、`quota_pool` 与通用 `extra_pools`。
+pub fn providers_payload() -> Value {
+    let extra_pools = extra_pools_payload();
+    Value::Array(
+        PLANS
+            .iter()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.label,
+                    "kind": "zenmux",
+                    "protocols": PROTOCOLS,
+                    "auth": ["api_key"],
+                    "quota_supported": true,
+                    "quota_pool": MANAGEMENT_POOL,
+                    "extra_pools": extra_pools,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// 设置页声明（`form_settings` 1.0 视图 + `zenpie-decl 1.1` 增量 `config_schema`）：
+/// 凭据一律在宿主的 KeyPool 加密管理，不落明文到插件设置。
 pub fn describe() -> Value {
     let key_pool = |id: &str| format!("provider-zenmux/{id}");
+    let mgmt_prefixes = MANAGEMENT_KEY_PREFIXES.join(" / ");
     json!({
         "layout": "form_settings",
         "nodes": [
@@ -208,10 +275,50 @@ pub fn describe() -> Value {
                 ]}
             ]},
             {"type": "section", "title": "额度查询（可选）", "children": [
-                {"type": "key_value", "label": "管理 Key",
-                 "value": format!("{MANAGEMENT_KEY_PREFIX} 开头，加进 KeyPool {}；只用于查额度，不参与推理", key_pool(MANAGEMENT_POOL))}
+                {"type": "key_value", "label": "管理 Key（Management API Key）",
+                 "value": format!("{mgmt_prefixes} 开头，加进 KeyPool {}；仅用于查询订阅额度与 PAYG 余额，不参与推理调用", key_pool(MANAGEMENT_POOL))},
+                {"type": "link", "label": "ZenMux Management API Key 控制台", "url": MANAGEMENT_CONSOLE_URL},
+                {"type": "link", "label": "ZenMux Builder Plan 控制台", "url": SUBSCRIPTION_CONSOLE_URL},
+                {"type": "link", "label": "ZenMux Pay As You Go 控制台", "url": PAYG_CONSOLE_URL}
             ]}
-        ]
+        ],
+        "config_schema": {
+            "title": "ZenMux 凭据与额度配置",
+            "description": "推理 Key 按计费方式隔离，Management Key 仅用于查询订阅额度与 PAYG 余额，不参与推理调用。",
+            "module": "default",
+            "fields": [
+                {
+                    "key": "builder_api_key",
+                    "label": "Builder Plan API Key",
+                    "description": format!("订阅制推理密钥（{} 开头），按 Flows 计费。", BUILDER.key_prefixes.join(" 或 ")),
+                    "group": "推理凭据（按计费隔离）",
+                    "kind": { "type": "secret", "pool": BUILDER.id },
+                    "required": false,
+                    "placeholder": "sk-ss-v1-..."
+                },
+                {
+                    "key": "payg_api_key",
+                    "label": "Pay As You Go API Key",
+                    "description": format!("按量付费推理密钥（{} 开头），按 token 计费。", PAYG.key_prefixes.join(" 或 ")),
+                    "group": "推理凭据（按计费隔离）",
+                    "kind": { "type": "secret", "pool": PAYG.id },
+                    "required": false,
+                    "placeholder": "sk-ai-v1-..."
+                },
+                {
+                    "key": "management_key",
+                    "label": "Management Key（用量/配额查询）",
+                    "description": format!(
+                        "ZenMux 独立管理密钥（{} 开头），仅用于查询 Builder 订阅额度与 PAYG 余额，不参与推理调用；不配置不影响推理。",
+                        MANAGEMENT_KEY_PREFIXES.join(" 或 ")
+                    ),
+                    "group": "用量与配额（可选）",
+                    "kind": { "type": "secret", "pool": MANAGEMENT_POOL },
+                    "required": false,
+                    "placeholder": "sk-mg-v1-..."
+                }
+            ]
+        }
     })
 }
 
@@ -330,20 +437,7 @@ mod wasm {
     }
 
     pub fn list_providers(_: Value) -> Option<Value> {
-        result(Ok(Value::Array(
-            PLANS
-                .iter()
-                .map(|p| {
-                    json!({
-                        "id": p.id,
-                        "name": p.label,
-                        "kind": "zenmux",
-                        "protocols": PROTOCOLS,
-                        "auth": ["api_key"],
-                    })
-                })
-                .collect(),
-        )))
+        result(Ok(providers_payload()))
     }
 
     pub fn models(args: Value) -> Option<Value> {
@@ -465,22 +559,38 @@ mod wasm {
         })())
     }
 
+    /// 从管理接口错误体提取人类可读的错误摘要（支持 `{message}` 与 `{error: {message}}`）。
+    fn management_error_detail(body: &[u8]) -> Option<String> {
+        let v: Value = serde_json::from_slice(body).ok()?;
+        let msg = v
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| v.pointer("/error/message").and_then(Value::as_str))?
+            .trim();
+        (!msg.is_empty()).then(|| msg.to_string())
+    }
+
     pub fn quota(args: Value) -> Option<Value> {
         result((|| {
             let plan = plan_of(&args)?;
-            let (key_id, secret) = acquire(MANAGEMENT_POOL).map_err(|e| {
-                if e.code == "invalid-input" {
-                    PluginError::invalid_input(format!(
-                        "查看额度需要 ZenMux 管理 Key（{MANAGEMENT_KEY_PREFIX} 开头）：请把它加进 KeyPool `{MANAGEMENT_POOL}`；它不参与推理，可以不配"
-                    ))
-                } else {
-                    e
-                }
+            let pool = quota_pool_of(&args);
+            let prefixes = MANAGEMENT_KEY_PREFIXES.join(" 或 ");
+            let (key_id, secret) = acquire(&pool).map_err(|e| match e.code.as_str() {
+                "invalid-input" => PluginError::invalid_input(format!(
+                    "查看额度需要 ZenMux 管理 Key（{prefixes} 开头）：请把它加进 KeyPool `{pool}`（可在 {MANAGEMENT_CONSOLE_URL} 创建）；它不参与推理，可以不配"
+                )),
+                "needs-reauth" => PluginError::new(
+                    "needs-reauth",
+                    format!(
+                        "KeyPool `{pool}` 当前没有可用的 ZenMux 管理 Key（{prefixes} 开头）：请前往 {MANAGEMENT_CONSOLE_URL} 创建或更新管理 Key；它不参与推理，不影响模型调用"
+                    ),
+                ),
+                _ => e,
             })?;
             let key = match check_management_key(&secret) {
                 Ok(key) => key,
                 Err(e) => {
-                    host::keypool_report(MANAGEMENT_POOL, &key_id, "unauthorized", None);
+                    host::keypool_report(&pool, &key_id, "unauthorized", None);
                     return Err(e);
                 }
             };
@@ -493,13 +603,14 @@ mod wasm {
             ) {
                 Ok(resp) => resp,
                 Err(e) => {
-                    report_send_failure(MANAGEMENT_POOL, &key_id, &e);
+                    report_send_failure(&pool, &key_id, &e);
                     return Err(e);
                 }
             };
             let (outcome, retry) = management_key_outcome(status, retry_after_ms(&headers));
-            host::keypool_report(MANAGEMENT_POOL, &key_id, outcome, retry);
+            host::keypool_report(&pool, &key_id, outcome, retry);
             if status >= 400 {
+                let detail = management_error_detail(&body);
                 return Err(match outcome {
                     "unauthorized" => {
                         PluginError::new("unauthorized", "ZenMux 管理 Key 无效或已被吊销")
@@ -507,13 +618,16 @@ mod wasm {
                     "rate-limited" => {
                         PluginError::quota_exhausted("ZenMux 管理接口限流，请稍后再试", retry)
                     }
-                    _ => PluginError::internal(format!("查询 ZenMux 额度失败：上游返回 {status}")),
+                    _ => PluginError::internal(match detail {
+                        Some(msg) => format!("查询 ZenMux 额度失败：上游返回 {status}（{msg}）"),
+                        None => format!("查询 ZenMux 额度失败：上游返回 {status}"),
+                    }),
                 });
             }
             let v: Value = serde_json::from_slice(&body)
                 .map_err(|_| PluginError::internal("ZenMux 额度响应不是合法 JSON"))?;
             if v.get("success") == Some(&Value::Bool(false)) {
-                let message = str_of(&v, "message");
+                let message = str_of(&v, "message").trim();
                 return Err(PluginError::internal(if message.is_empty() {
                     "查询 ZenMux 额度失败".to_string()
                 } else {
@@ -569,7 +683,7 @@ mod tests {
             PLANS
                 .iter()
                 .flat_map(|p| p.key_prefixes.iter())
-                .chain([&MANAGEMENT_KEY_PREFIX])
+                .chain(MANAGEMENT_KEY_PREFIXES.iter())
         };
         for a in all() {
             for b in all() {
@@ -603,17 +717,110 @@ mod tests {
             "sk-payg-abc def",
             "sk-payg-abc\r\nx: 1",
             "sk-subs-abc",
+            "sk-mg-v1-abc",
             "sk-mgmt-abc",
         ] {
             assert!(check_key(&PAYG, malformed).is_err(), "{malformed:?}");
         }
-        assert!(check_management_key(" sk-mgmt-xyz_123-A ").is_ok());
-        for malformed in ["sk-payg-xyz", "sk-mgmt-", "sk-mgmt-bad key"] {
-            assert_eq!(
-                check_management_key(malformed).expect_err(malformed).code,
-                "unauthorized"
+        assert_eq!(
+            check_management_key(" sk-mg-v1-xyz_123-A ").as_deref(),
+            Ok("sk-mg-v1-xyz_123-A")
+        );
+        assert_eq!(
+            check_management_key(" sk-mgmt-xyz_123-A ").as_deref(),
+            Ok("sk-mgmt-xyz_123-A")
+        );
+        for malformed in [
+            "",
+            "sk-payg-xyz",
+            "sk-ai-v1-xyz",
+            "sk-subs-xyz",
+            "sk-ss-v1-xyz",
+            "sk-mg-v1-",
+            "sk-mgmt-",
+            "sk-mg-v1-bad key",
+            "sk-mgmt-bad key",
+        ] {
+            let err = check_management_key(malformed).expect_err(malformed);
+            assert_eq!(err.code, "unauthorized", "{malformed:?}");
+            assert!(
+                err.message.contains("sk-mg-v1-") && err.message.contains("sk-mgmt-"),
+                "{}",
+                err.message
             );
         }
+    }
+
+    #[test]
+    fn providers_payload_exposes_quota_pool_and_generic_extra_pools() {
+        let payload = providers_payload();
+        let list = payload.as_array().expect("providers array");
+        assert_eq!(list.len(), 2);
+        for (item, plan) in list.iter().zip(PLANS.iter()) {
+            assert_eq!(item["id"], plan.id);
+            assert_eq!(item["name"], plan.label);
+            assert_eq!(item["kind"], "zenmux");
+            assert_eq!(item["protocols"], json!(["openai", "anthropic", "gemini"]));
+            assert_eq!(item["auth"], json!(["api_key"]));
+            assert_eq!(item["quota_supported"], true);
+            assert_eq!(item["quota_pool"], MANAGEMENT_POOL);
+
+            let extra = item["extra_pools"].as_array().expect("extra_pools array");
+            assert_eq!(extra.len(), 1);
+            assert_eq!(extra[0]["pool"], MANAGEMENT_POOL);
+            assert_eq!(extra[0]["purpose"], "quota");
+            assert_eq!(extra[0]["optional"], true);
+            assert!(
+                extra[0]["label"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+            );
+            assert!(
+                extra[0]["description"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("sk-mg-v1-") && s.contains("sk-mgmt-"))
+            );
+            assert_eq!(extra[0]["prefixes"], json!(["sk-mg-v1-", "sk-mgmt-"]));
+            assert_eq!(extra[0]["console_url"], MANAGEMENT_CONSOLE_URL);
+        }
+    }
+
+    #[test]
+    fn quota_pool_of_isolates_management_pool_from_inference_pools() {
+        assert_eq!(
+            quota_pool_of(&json!({"provider-id": "zenmux-builder"})),
+            MANAGEMENT_POOL
+        );
+        assert_eq!(
+            quota_pool_of(&json!({
+                "provider-id": "zenmux-builder",
+                "cred": {"pool": "zenmux-management"}
+            })),
+            MANAGEMENT_POOL
+        );
+        // 旧版宿主未识别 quota_pool 时传入推理池名：强制回退管理池，不碰推理 Key
+        assert_eq!(
+            quota_pool_of(&json!({
+                "provider-id": "zenmux-builder",
+                "cred": {"pool": "zenmux-builder"}
+            })),
+            MANAGEMENT_POOL
+        );
+        assert_eq!(
+            quota_pool_of(&json!({
+                "provider-id": "zenmux-payg",
+                "cred": {"pool": "zenmux-payg"}
+            })),
+            MANAGEMENT_POOL
+        );
+        // 显式指定自定义管理池（非推理池）时原样使用
+        assert_eq!(
+            quota_pool_of(&json!({
+                "provider-id": "zenmux-payg",
+                "cred": {"pool": "team-zenmux-mgr"}
+            })),
+            "team-zenmux-mgr"
+        );
     }
 
     #[test]
@@ -1221,24 +1428,45 @@ mod tests {
             json!({"name": "本月", "used": null, "limit": 34560.0, "resets_at": null})
         );
 
-        // 非健康账户带 warning，且缺 usage_percentage 时按 used/limit 计算百分比
-        let mut unhealthy_data = data.clone();
-        unhealthy_data["account_status"] = json!("suspended");
-        unhealthy_data["quota_5_hour"]
-            .as_object_mut()
-            .expect("obj")
-            .remove("usage_percentage");
-        let unhealthy = quota_view(&BUILDER, &unhealthy_data).expect("unhealthy");
-        assert_eq!(unhealthy["healthy"], false);
-        assert!(unhealthy["warning"].as_str().is_some_and(|s| !s.is_empty()));
-        assert!(
-            (unhealthy["windows"][0]["usage_percent"]
-                .as_f64()
-                .expect("pct")
-                - (57.2 / 800.0 * 100.0))
-                .abs()
-                < 1e-6
-        );
+        // 非健康账户带 warning（覆盖官方文档全部异常状态），且缺 usage_percentage 时按 used/limit 计算百分比
+        for status in ["monitored", "abusive", "suspended", "banned"] {
+            let mut unhealthy_data = data.clone();
+            unhealthy_data["account_status"] = json!(status);
+            unhealthy_data["quota_5_hour"]
+                .as_object_mut()
+                .expect("obj")
+                .remove("usage_percentage");
+            let unhealthy = quota_view(&BUILDER, &unhealthy_data).expect("unhealthy");
+            assert_eq!(unhealthy["healthy"], false, "{status}");
+            assert_eq!(unhealthy["account_status"], status);
+            assert!(unhealthy["warning"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(
+                (unhealthy["windows"][0]["usage_percent"]
+                    .as_f64()
+                    .expect("pct")
+                    - (57.2 / 800.0 * 100.0))
+                    .abs()
+                    < 1e-6
+            );
+        }
+
+        // Free 套餐：无 expires_at / 窗口尚未启动（resets_at 为 null）/ remaining_resets 为 0 / 无有效月度上限
+        let free_data = json!({
+            "plan": {"tier": "free", "amount_usd": 0, "interval": "month", "expires_at": null},
+            "currency": "usd",
+            "account_status": "healthy",
+            "quota_5_hour": {"usage_percentage": 0.0, "resets_at": null, "remaining_resets": 0, "max_flows": 5, "used_flows": 0},
+            "quota_7_day": {"usage_percentage": 0.0, "resets_at": null, "max_flows": 20, "used_flows": 0},
+            "quota_monthly": {"max_flows": 0}
+        });
+        let free = quota_view(&BUILDER, &free_data).expect("free");
+        assert_eq!(free["tier"], "free");
+        assert_eq!(free["healthy"], true);
+        assert!(free["expires_at"].is_null());
+        let fw = free["windows"].as_array().expect("free windows");
+        assert_eq!(fw.len(), 2, "月度 max_flows == 0 时不展示冗余本月上限行");
+        assert!(fw[0]["resets_at"].is_null());
+        assert_eq!(fw[0]["remaining_resets"], 0);
 
         // 空白 tier / 非法 usage_percentage / 缺窗口一律拒绝
         assert!(quota_view(&BUILDER, &json!({"plan": {"tier": "   "}})).is_err());
@@ -1249,7 +1477,7 @@ mod tests {
         assert_eq!(err.code, "internal");
         assert!(quota_view(&BUILDER, &Value::Null).is_err());
 
-        // PAYG 余额校验 currency == "usd" 且允许有限负数透支
+        // PAYG 余额校验 currency == "usd"（大小写不敏感）且允许有限负数透支并标记告警
         let payg = quota_view(
             &PAYG,
             &json!({"currency": "usd", "total_credits": 482.74, "top_up_credits": 35.0, "bonus_credits": 447.74}),
@@ -1262,10 +1490,23 @@ mod tests {
                 "balance": 482.74, "display": "$482.7400", "top_up": 35.0, "bonus": 447.74, "windows": []
             })
         );
+        let payg_upper = quota_view(&PAYG, &json!({"currency": "USD", "total_credits": 12.5}))
+            .expect("uppercase USD");
+        assert_eq!(payg_upper["currency"], "usd");
+        assert_eq!(payg_upper["display"], "$12.5000");
+        assert!(payg_upper["top_up"].is_null());
+        assert!(payg_upper["bonus"].is_null());
+
         let overdraft = quota_view(&PAYG, &json!({"currency": "usd", "total_credits": -1.25}))
             .expect("overdraft");
         assert_eq!(overdraft["balance"], -1.25);
         assert_eq!(overdraft["display"], "-$1.2500");
+        assert_eq!(overdraft["healthy"], false);
+        assert!(
+            overdraft["warning"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+        );
         assert!(quota_view(&PAYG, &json!({"currency": "usd"})).is_err());
         assert!(quota_view(&PAYG, &json!({"currency": "cny", "total_credits": 10.0})).is_err());
         assert!(quota_view(&PAYG, &json!({"total_credits": 10.0})).is_err());
@@ -1292,11 +1533,48 @@ mod tests {
                 }
             }
         }
+        // zenpie-decl 1.1 增量 config_schema 自查：确保字段键与 Secret pool 符合宿主校验不变量
+        let schema = page["config_schema"]
+            .as_object()
+            .expect("config_schema 存在");
+        assert_eq!(schema["module"], "default");
+        let fields = schema["fields"].as_array().expect("fields array");
+        assert_eq!(fields.len(), 3);
+        let is_safe_key = |k: &str| {
+            let b = k.as_bytes();
+            (1..=64).contains(&b.len())
+                && b[0].is_ascii_alphanumeric()
+                && b.iter()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+        };
+        let is_safe_pool = |p: &str| {
+            let b = p.as_bytes();
+            (1..=64).contains(&b.len())
+                && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+                && b.iter().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.')
+                })
+        };
+        let mut pools = Vec::new();
+        for f in fields {
+            let key = f["key"].as_str().expect("field key");
+            assert!(is_safe_key(key), "非法字段键 {key}");
+            assert_eq!(f["kind"]["type"], "secret");
+            let pool = f["kind"]["pool"].as_str().expect("secret pool");
+            assert!(is_safe_pool(pool), "非法 KeyPool 名称 {pool}");
+            assert_eq!(f["required"], false);
+            pools.push(pool);
+        }
+        assert_eq!(pools, [BUILDER.id, PAYG.id, MANAGEMENT_POOL]);
+
         let text = page.to_string();
         for expected in [
             "zenmux-builder",
             "zenmux-payg",
             "provider-zenmux/zenmux-management",
+            "sk-mg-v1-",
+            "sk-mgmt-",
+            MANAGEMENT_CONSOLE_URL,
             CHAT_URL,
             RESPONSES_URL,
             MESSAGES_URL,
@@ -1304,5 +1582,22 @@ mod tests {
         ] {
             assert!(text.contains(expected), "设置页应提到 {expected}");
         }
+    }
+
+    #[test]
+    fn manifest_self_check_declares_management_key_pool_and_passes_stage0() {
+        let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin.toml");
+        let raw = std::fs::read_to_string(&manifest_path).expect("读取 plugin.toml");
+        let manifest = zenpie_host::Manifest::parse(&raw).expect("解析 plugin.toml");
+        manifest
+            .validate(&zenpie_host::HostPolicy::default())
+            .expect("plugin.toml 通过 Stage 0 校验");
+        assert_eq!(manifest.id, "provider-zenmux");
+        assert_eq!(manifest.capabilities.http_allow_hosts, vec!["zenmux.ai"]);
+        assert!(raw.contains("[[key_pools]]"));
+        assert!(raw.contains("pool = \"zenmux-management\""));
+        assert!(raw.contains("purpose = \"quota\""));
+        assert!(raw.contains("optional = true"));
+        assert!(raw.contains("sk-mg-v1-"));
     }
 }

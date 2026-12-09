@@ -72,19 +72,24 @@ async fn stage4_accepts_the_real_manifest_and_lists_both_plans() {
         .provider("list-providers", json!({}))
         .await
         .expect("list-providers");
-    assert_eq!(
-        listed,
-        json!([
-            {
-                "id": "zenmux-builder", "name": "ZenMux Builder Plan", "kind": "zenmux",
-                "protocols": ["openai", "anthropic", "gemini"], "auth": ["api_key"],
-            },
-            {
-                "id": "zenmux-payg", "name": "ZenMux Pay As You Go", "kind": "zenmux",
-                "protocols": ["openai", "anthropic", "gemini"], "auth": ["api_key"],
-            }
-        ])
-    );
+    assert_eq!(listed, provider_zenmux::providers_payload());
+    let items = listed.as_array().expect("providers array");
+    assert_eq!(items.len(), 2);
+    for (item, id, name) in [
+        (&items[0], BUILDER, "ZenMux Builder Plan"),
+        (&items[1], PAYG, "ZenMux Pay As You Go"),
+    ] {
+        assert_eq!(item["id"], id);
+        assert_eq!(item["name"], name);
+        assert_eq!(item["kind"], "zenmux");
+        assert_eq!(item["protocols"], json!(["openai", "anthropic", "gemini"]));
+        assert_eq!(item["auth"], json!(["api_key"]));
+        assert_eq!(item["quota_supported"], true);
+        assert_eq!(item["quota_pool"], MANAGEMENT);
+        assert_eq!(item["extra_pools"][0]["pool"], MANAGEMENT);
+        assert_eq!(item["extra_pools"][0]["purpose"], "quota");
+        assert_eq!(item["extra_pools"][0]["optional"], true);
+    }
 
     // 纯 API Key：没有 OAuth 流程可走，设置页也没有可调用的动作
     for function in ["authorize", "finish", "refresh"] {
@@ -110,6 +115,11 @@ async fn describe_page_survives_the_abi_roundtrip() {
         described,
         provider_zenmux::describe(),
         "导出的设置页应与纯函数逐字段一致"
+    );
+    assert_eq!(
+        described["config_schema"]["fields"][2]["kind"],
+        json!({"type": "secret", "pool": MANAGEMENT}),
+        "zenpie-decl 1.1 config_schema 应通过 ABI 完整透出管理 KeyPool"
     );
     let rendered = fx
         .call("ui-decl", "render-view", json!({}))
@@ -723,57 +733,104 @@ async fn models_merges_catalog_and_details_without_leaking_key_to_frontend() {
 
 #[tokio::test]
 async fn quota_uses_the_management_key() {
-    let fx = Fixture::new(&[(MANAGEMENT, "sk-mgmt-1")]);
-    fx.http.push(Reply::json(
-        200,
-        &json!({"success": true, "data": {
-            "plan": {"tier": "ultra", "expires_at": "2026-04-12T08:26:56.000Z"},
-            "account_status": "healthy",
-            "quota_5_hour": {"max_flows": 800, "used_flows": 57.2, "resets_at": "2026-03-24T08:35:09.000Z", "remaining_resets": 1},
-            "quota_7_day": {"max_flows": 6182, "used_flows": 416.11, "resets_at": "2026-03-26T02:15:05.000Z"},
-            "quota_monthly": {"max_flows": 34560}
-        }}),
-    ));
-    fx.http.push(Reply::json(
-        200,
-        &json!({"success": true, "data": {"currency": "usd", "total_credits": 482.74, "top_up_credits": 35.0, "bonus_credits": 447.74}}),
-    ));
+    let builder_reply = || {
+        Reply::json(
+            200,
+            &json!({"success": true, "data": {
+                "plan": {"tier": "ultra", "expires_at": "2026-04-12T08:26:56.000Z"},
+                "account_status": "healthy",
+                "quota_5_hour": {"max_flows": 800, "used_flows": 57.2, "resets_at": "2026-03-24T08:35:09.000Z", "remaining_resets": 1},
+                "quota_7_day": {"max_flows": 6182, "used_flows": 416.11, "resets_at": "2026-03-26T02:15:05.000Z"},
+                "quota_monthly": {"max_flows": 34560}
+            }}),
+        )
+    };
+    let payg_reply = || {
+        Reply::json(
+            200,
+            &json!({"success": true, "data": {"currency": "usd", "total_credits": 482.74, "top_up_credits": 35.0, "bonus_credits": 447.74}}),
+        )
+    };
 
-    let builder = fx
-        .provider("quota", args(BUILDER))
-        .await
-        .expect("builder quota");
-    assert_eq!(builder["tier"], "ultra");
-    assert_eq!(builder["unit"], "Flows");
-    assert_eq!(builder["windows"].as_array().expect("windows").len(), 3);
-    let payg = fx.provider("quota", args(PAYG)).await.expect("payg quota");
-    assert_eq!(payg["balance"], 482.74);
+    // 同时支持官方主推的 sk-mg-v1- 与 sk-mgmt- 两种管理 Key 前缀，且忽略宿主误传的推理池名
+    for mgmt_key in ["sk-mg-v1-official_1", "sk-mgmt-legacy_1"] {
+        let fx = Fixture::new(&[(BUILDER, BUILDER_KEY), (MANAGEMENT, mgmt_key)]);
+        fx.http.push(builder_reply());
+        fx.http.push(payg_reply());
+        fx.http.push(builder_reply());
 
-    let sent = fx.http.sent();
-    let urls: Vec<&str> = sent.iter().map(|r| r.url.as_str()).collect();
-    assert_eq!(
-        urls,
-        [
-            "https://zenmux.ai/api/v1/management/subscription/detail",
-            "https://zenmux.ai/api/v1/management/payg/balance",
-        ]
-    );
-    for req in &sent {
-        assert_eq!(req.method, "GET");
+        let builder = fx
+            .provider(
+                "quota",
+                json!({"provider-id": BUILDER, "cred": {"pool": MANAGEMENT}}),
+            )
+            .await
+            .expect("builder quota");
+        assert_eq!(builder["tier"], "ultra");
+        assert_eq!(builder["unit"], "Flows");
+        assert_eq!(builder["windows"].as_array().expect("windows").len(), 3);
+
+        let payg = fx.provider("quota", args(PAYG)).await.expect("payg quota");
+        assert_eq!(payg["balance"], 482.74);
+
+        // 旧版宿主误把推理池名传进 cred.pool：回退到 zenmux-management，绝不碰推理 Key
+        let legacy_cred = fx
+            .provider(
+                "quota",
+                json!({"provider-id": BUILDER, "cred": {"pool": BUILDER}}),
+            )
+            .await
+            .expect("legacy cred fallback");
+        assert_eq!(legacy_cred["tier"], "ultra");
+
+        let sent = fx.http.sent();
+        let urls: Vec<&str> = sent.iter().map(|r| r.url.as_str()).collect();
         assert_eq!(
-            req.header("authorization"),
-            Some("Bearer sk-mgmt-1"),
-            "用管理 Key，不是推理 Key"
+            urls,
+            [
+                "https://zenmux.ai/api/v1/management/subscription/detail",
+                "https://zenmux.ai/api/v1/management/payg/balance",
+                "https://zenmux.ai/api/v1/management/subscription/detail",
+            ]
         );
+        let expected_auth = format!("Bearer {mgmt_key}");
+        for req in &sent {
+            assert_eq!(req.method, "GET");
+            assert_eq!(
+                req.header("authorization"),
+                Some(expected_auth.as_str()),
+                "用管理 Key，不是推理 Key"
+            );
+        }
+        assert_eq!(fx.health(MANAGEMENT), vec![Health::Healthy]);
+        assert_eq!(fx.health(BUILDER), vec![Health::Healthy]);
     }
-    assert_eq!(fx.health(MANAGEMENT), vec![Health::Healthy]);
 
-    // 没配管理 Key：给出可操作的提示，不发请求
+    // 显式指定自定义管理池（非推理池）时正常取用并回报到该池
+    let fx = Fixture::new(&[("team-mgmt", "sk-mg-v1-team")]);
+    fx.http.push(payg_reply());
+    let team = fx
+        .provider(
+            "quota",
+            json!({"provider-id": PAYG, "cred": {"pool": "team-mgmt"}}),
+        )
+        .await
+        .expect("custom management pool");
+    assert_eq!(team["balance"], 482.74);
+    assert_eq!(
+        fx.http.sent()[0].header("authorization"),
+        Some("Bearer sk-mg-v1-team")
+    );
+    assert_eq!(fx.health("team-mgmt"), vec![Health::Healthy]);
+
+    // 没配管理 Key：给出可操作的提示，不发请求，且完全不影响推理
     let fx = Fixture::new(&[(PAYG, PAYG_KEY)]);
     let err = fx.provider("quota", args(PAYG)).await.expect_err("quota");
     assert_eq!(err.code, ErrorCode::InvalidInput);
     assert!(
-        err.message.contains("sk-mgmt-") && err.message.contains(MANAGEMENT),
+        err.message.contains("sk-mg-v1-")
+            && err.message.contains("sk-mgmt-")
+            && err.message.contains(MANAGEMENT),
         "{}",
         err.message
     );
@@ -783,16 +840,35 @@ async fn quota_uses_the_management_key() {
         vec![Health::Healthy],
         "推理 Key 不参与查额度"
     );
+    fx.http.push(Reply::ok(b"{}".to_vec()));
+    assert_eq!(
+        chat(&fx, PAYG)
+            .await
+            .expect("无管理 Key 时推理不受影响")
+            .status,
+        200
+    );
 
-    // 管理池里放的不是管理 Key
+    // 管理池里放的不是管理 Key：标记失效，再次查询时返回 needs-reauth（宿主归类为 unconfigured）
     let fx = Fixture::new(&[(MANAGEMENT, PAYG_KEY)]);
     let err = fx.provider("quota", args(PAYG)).await.expect_err("quota");
     assert_eq!(err.code, ErrorCode::Unauthorized);
     assert!(fx.http.sent().is_empty());
     assert_eq!(fx.health(MANAGEMENT), vec![Health::Invalid]);
+    let err = fx
+        .provider("quota", args(PAYG))
+        .await
+        .expect_err("empty valid management keys");
+    assert_eq!(err.code, ErrorCode::NeedsReauth);
+    assert!(
+        err.message.contains("sk-mg-v1-") && err.message.contains(MANAGEMENT),
+        "{}",
+        err.message
+    );
+    assert!(fx.http.sent().is_empty());
 
     // 管理接口的 403（即使没有 error.type）也代表管理 Key 无权或已吊销：标记失效
-    let fx = Fixture::new(&[(MANAGEMENT, "sk-mgmt-1")]);
+    let fx = Fixture::new(&[(MANAGEMENT, "sk-mg-v1-bad")]);
     fx.http.push(Reply::raw(
         403,
         &[br#"{"success":false,"message":"invalid management key"}"#],
@@ -802,7 +878,7 @@ async fn quota_uses_the_management_key() {
     assert_eq!(fx.health(MANAGEMENT), vec![Health::Invalid]);
 
     // 管理接口的 422 是限流：报额度问题，管理 Key 冷却并保留 Retry-After
-    let fx = Fixture::new(&[(MANAGEMENT, "sk-mgmt-1")]);
+    let fx = Fixture::new(&[(MANAGEMENT, "sk-mg-v1-1")]);
     fx.http.push(
         Reply::raw(422, &[br#"{"success":false,"message":"rate limited"}"#])
             .with_header("retry-after", "11"),
@@ -814,6 +890,34 @@ async fn quota_uses_the_management_key() {
     );
     assert_eq!(fx.health(MANAGEMENT), vec![Health::Cooldown]);
     assert_eq!(fx.cooldown_left(MANAGEMENT), Some(Duration::from_secs(11)));
+
+    // 管理接口 500：带上游消息摘要并冷却管理 Key；200 + success=false：透出消息但不惩罚管理 Key
+    let fx = Fixture::new(&[(MANAGEMENT, "sk-mg-v1-1")]);
+    fx.http.push(Reply::json(
+        500,
+        &json!({"success": false, "message": "upstream busy"}),
+    ));
+    let err = fx.provider("quota", args(PAYG)).await.expect_err("500");
+    assert_eq!(err.code, ErrorCode::Internal);
+    assert!(err.message.contains("upstream busy"), "{}", err.message);
+    assert_eq!(fx.health(MANAGEMENT), vec![Health::Cooldown]);
+
+    let fx = Fixture::new(&[(MANAGEMENT, "sk-mg-v1-1")]);
+    fx.http.push(Reply::json(
+        200,
+        &json!({"success": false, "message": "subscription not found"}),
+    ));
+    let err = fx
+        .provider("quota", args(BUILDER))
+        .await
+        .expect_err("success false");
+    assert_eq!(err.code, ErrorCode::Internal);
+    assert!(
+        err.message.contains("subscription not found"),
+        "{}",
+        err.message
+    );
+    assert_eq!(fx.health(MANAGEMENT), vec![Health::Healthy]);
 }
 
 #[tokio::test]

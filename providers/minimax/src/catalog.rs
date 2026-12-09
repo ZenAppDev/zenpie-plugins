@@ -162,6 +162,23 @@ fn positive_u64(value: Option<&Value>, fallback: u64) -> u64 {
         .unwrap_or(fallback)
 }
 
+fn normalize_efforts(val: Option<&Value>) -> Vec<String> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(raw) = item.as_str() else {
+            continue;
+        };
+        let norm = raw.trim().to_ascii_lowercase();
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
 /// 将 `/v1/models` 响应转换为归一化对话模型目录，保留上游顺序与原始字段。
 pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
     if allowlist.is_some_and(<[String]>::is_empty) {
@@ -257,8 +274,49 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
         obj.insert("preferred_api".into(), json!(preferred_api));
         obj.insert("preferred_protocol".into(), json!(preferred_protocol));
 
+        let upstream_efforts = normalize_efforts(
+            obj.get("reasoning_efforts")
+                .or_else(|| obj.get("supported_reasoning_efforts")),
+        );
+        if !upstream_efforts.is_empty() {
+            obj.insert("reasoning_efforts".into(), json!(upstream_efforts));
+        }
+        if let Some(default_effort) = obj
+            .get("default_reasoning_effort")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("default_reasoning_effort".into(), json!(default_effort));
+        }
+
         out.push(Value::Object(obj));
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_upstream_reasoning_efforts_and_default_effort() {
+        let body = json!({
+            "data": [
+                {
+                    "id": "MiniMax-M4",
+                    "supported_reasoning_efforts": ["Low", "high", "max"],
+                    "default_reasoning_effort": "High"
+                },
+                {
+                    "id": "MiniMax-M2.7"
+                }
+            ]
+        });
+        let out = catalog_models(&body, None);
+        assert_eq!(out[0]["reasoning_efforts"], json!(["low", "high", "max"]));
+        assert_eq!(out[0]["default_reasoning_effort"], json!("high"));
+        assert!(out[1].get("reasoning_efforts").is_none());
+    }
 }

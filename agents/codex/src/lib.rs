@@ -17,6 +17,9 @@ fn config(gw: &Gateway) -> Vec<Entry> {
             if let Some(m) = gw.models.first() {
                 v.push(entry(&["model"], json!(m)));
             }
+            if let Some(effort) = &gw.reasoning_effort {
+                v.push(entry(&["model_reasoning_effort"], json!(effort)));
+            }
         }
         v.push(entry(
             &["model_providers", "zenpie", "name"],
@@ -36,6 +39,12 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         ));
         if let Some(m) = gw.models.first() {
             v.push(entry(&["profiles", "zenpie", "model"], json!(m)));
+        }
+        if let Some(effort) = &gw.reasoning_effort {
+            v.push(entry(
+                &["profiles", "zenpie", "model_reasoning_effort"],
+                json!(effort),
+            ));
         }
         if let Some(b) = gw.bearer() {
             v.push(entry(
@@ -94,3 +103,83 @@ pub static PROFILE: Profile = Profile {
 };
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use zenpie_plugins_kit::agent::plan;
+
+    use super::PROFILE;
+
+    #[test]
+    fn writes_model_reasoning_effort_in_profile_and_full_takeover() {
+        let legacy = plan(
+            &PROFILE,
+            &json!({
+                "scope": "global",
+                "gateway": {
+                    "base_url": "http://127.0.0.1:3625",
+                    "models": ["gpt-5"]
+                }
+            }),
+            false,
+        )
+        .expect("legacy codex plan");
+        let legacy_edits = legacy["operations"][0]["edits"].as_array().expect("edits");
+        assert!(
+            !legacy_edits
+                .iter()
+                .any(|e| e["keys"] == json!(["profiles", "zenpie", "model_reasoning_effort"]))
+        );
+
+        let merge = plan(
+            &PROFILE,
+            &json!({
+                "scope": "global",
+                "gateway": {
+                    "base_url": "http://127.0.0.1:3625",
+                    "models": ["gpt-5"],
+                    "reasoning_effort": "high"
+                }
+            }),
+            false,
+        )
+        .expect("merge codex plan");
+        let merge_edits = merge["operations"][0]["edits"].as_array().expect("edits");
+        assert!(merge_edits.contains(&json!({
+            "keys": ["profiles", "zenpie", "model_reasoning_effort"],
+            "value": "high"
+        })));
+        assert!(
+            !merge_edits
+                .iter()
+                .any(|e| e["keys"] == json!(["model_reasoning_effort"]))
+        );
+
+        let takeover = plan(
+            &PROFILE,
+            &json!({
+                "scope": "global",
+                "mode": "full_takeover",
+                "gateway": {
+                    "base_url": "http://127.0.0.1:3625",
+                    "models": ["gpt-5"],
+                    "reasoning_effort": "xhigh"
+                }
+            }),
+            false,
+        )
+        .expect("takeover codex plan");
+        let takeover_edits = takeover["operations"][0]["edits"]
+            .as_array()
+            .expect("edits");
+        assert!(takeover_edits.contains(&json!({
+            "keys": ["model_reasoning_effort"],
+            "value": "xhigh"
+        })));
+        assert!(takeover_edits.contains(&json!({
+            "keys": ["profiles", "zenpie", "model_reasoning_effort"],
+            "value": "xhigh"
+        })));
+    }
+}

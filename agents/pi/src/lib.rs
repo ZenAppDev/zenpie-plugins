@@ -1,15 +1,15 @@
 //! `agent-pi`：Pi Agent 接入（Plan-Only）。
 //!
 //! 对齐 Pi 1.0+（`@earendil-works/pi-coding-agent` / `pi.dev`）官方 Schema：
-//! - `~/.pi/agent/models.json`：`providers.zenpie`（OpenAI 兼容，指向网关 `/v1`，带模型目录、
-//!   占位/转义后的 `apiKey` 以及 `compat` 会话亲和与缓存键开关）；
+//! - `~/.pi/agent/models.json`：`providers.zenpie`（OpenAI 兼容，指向网关 `/v1`，带模型目录
+//!   与可选 `contextWindow` / `maxTokens` 上限、占位/转义后的 `apiKey` 以及 `compat` 会话亲和与缓存键开关）；
 //! - `~/.pi/agent/settings.json` / `$WORKSPACE/.pi/settings.json`：`defaultProvider = "zenpie"`，
-//!   有模型时同时设 `defaultModel`；
+//!   有模型时同时设 `defaultModel`，配置了思考强度时同步 `defaultThinkingLevel`；
 //! - `~/.pi/agent/mcp.json` / `$WORKSPACE/.pi/mcp.json`：Pi 原生内置 MCP 配置，写 `mcpServers.zenpie`
 //!   指向网关 `/mcp`（Streamable HTTP；携带 `Authorization` 头时自动跳过 OAuth）；
 //! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本。
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
 
 /// Pi 对 `models.json` 的 `apiKey` 与 `mcp.json` 的 `headers` 统一使用同一套配置值解析器，
@@ -28,7 +28,24 @@ fn models(gw: &Gateway) -> Vec<Entry> {
     if !gw.sync_models {
         return Vec::new();
     }
-    let list: Vec<Value> = gw.models.iter().map(|m| json!({"id": m})).collect();
+    let list: Vec<Value> = gw
+        .resolved_models()
+        .into_iter()
+        .map(|m| {
+            let mut obj = Map::new();
+            obj.insert("id".to_string(), json!(m.id));
+            if m.label != m.id {
+                obj.insert("name".to_string(), json!(m.label));
+            }
+            if let Some(ctx) = m.max_tokens {
+                obj.insert("contextWindow".to_string(), json!(ctx));
+            }
+            if let Some(out) = m.max_output_tokens {
+                obj.insert("maxTokens".to_string(), json!(out));
+            }
+            Value::Object(obj)
+        })
+        .collect();
     // Pi 要求自定义 provider 必须配置可用认证（无 apiKey 时 provider-composer 报
     // "no authentication method configured"，模型不会出现在 /model 中）；本地无鉴权网关时
     // 按 Pi 官方 Ollama/本地端点约定写入占位 apiKey。
@@ -59,8 +76,11 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
         return Vec::new();
     }
     let mut v = vec![entry(&["defaultProvider"], json!("zenpie"))];
-    if let Some(m) = gw.models.first() {
-        v.push(entry(&["defaultModel"], json!(m)));
+    if let Some(m) = gw.resolved_models().first() {
+        v.push(entry(&["defaultModel"], json!(m.id)));
+    }
+    if let Some(effort) = &gw.reasoning_effort {
+        v.push(entry(&["defaultThinkingLevel"], json!(effort)));
     }
     v
 }
@@ -84,7 +104,11 @@ fn mcp(gw: &Gateway) -> Vec<Entry> {
 }
 
 const MODELS_OWNED: &[&[&str]] = &[&["providers", "zenpie"]];
-const SETTINGS_OWNED: &[&[&str]] = &[&["defaultProvider"], &["defaultModel"]];
+const SETTINGS_OWNED: &[&[&str]] = &[
+    &["defaultProvider"],
+    &["defaultModel"],
+    &["defaultThinkingLevel"],
+];
 const MCP_OWNED: &[&[&str]] = &[&["mcpServers", "zenpie"]];
 
 /// Pi Agent 接入描述。
@@ -300,7 +324,11 @@ mod tests {
         assert_eq!(uops[0]["path"], "$WORKSPACE/.pi/settings.json");
         assert_eq!(
             uops[0]["edits"],
-            json!([{"keys": ["defaultProvider"]}, {"keys": ["defaultModel"]}])
+            json!([
+                {"keys": ["defaultProvider"]},
+                {"keys": ["defaultModel"]},
+                {"keys": ["defaultThinkingLevel"]}
+            ])
         );
         assert_eq!(uops[1]["path"], "$WORKSPACE/.pi/mcp.json");
         assert_eq!(
@@ -327,7 +355,11 @@ mod tests {
         assert_eq!(ops[1]["path"], "~/.pi/agent/settings.json");
         assert_eq!(
             ops[1]["edits"],
-            json!([{"keys": ["defaultProvider"]}, {"keys": ["defaultModel"]}])
+            json!([
+                {"keys": ["defaultProvider"]},
+                {"keys": ["defaultModel"]},
+                {"keys": ["defaultThinkingLevel"]}
+            ])
         );
         assert_eq!(ops[2]["path"], "~/.pi/agent/mcp.json");
         assert_eq!(ops[2]["edits"], json!([{"keys": ["mcpServers", "zenpie"]}]));
@@ -345,5 +377,117 @@ mod tests {
             .as_array()
             .expect("rows");
         assert!(rows.contains(&json!(["~/.pi/agent/mcp.json", "jsonc"])));
+    }
+
+    #[test]
+    fn model_details_writes_provider_display_names_for_pi() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "api_key": "zpk_pi",
+                "models": [
+                    "anthropic/claude-sonnet-4",
+                    "zenmux-builder/claude-sonnet-4",
+                    "bare-model"
+                ],
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "display_name": "claude-sonnet-4 (Anthropic)",
+                        "provider": "anthropic",
+                        "provider_label": "Anthropic"
+                    },
+                    {
+                        "id": "zenmux-builder/claude-sonnet-4",
+                        "provider": "zenmux-builder",
+                        "provider_label": "ZenMux Builder"
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("enriched pi plan");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(
+            ops[0]["edits"][0]["value"]["models"],
+            json!([
+                {"id": "anthropic/claude-sonnet-4", "name": "claude-sonnet-4 (Anthropic)"},
+                {"id": "zenmux-builder/claude-sonnet-4", "name": "zenmux-builder/claude-sonnet-4 (ZenMux Builder)"},
+                {"id": "bare-model"}
+            ])
+        );
+        assert_eq!(
+            ops[1]["edits"][1],
+            json!({"keys": ["defaultModel"], "value": "anthropic/claude-sonnet-4"})
+        );
+    }
+
+    #[test]
+    fn writes_default_thinking_level_when_reasoning_effort_is_set() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": ["claude-sonnet-4"],
+                "reasoning_effort": "high"
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("pi effort plan");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(
+            ops[1]["edits"],
+            json!([
+                {"keys": ["defaultProvider"], "value": "zenpie"},
+                {"keys": ["defaultModel"], "value": "claude-sonnet-4"},
+                {"keys": ["defaultThinkingLevel"], "value": "high"}
+            ])
+        );
+    }
+
+    #[test]
+    fn model_details_writes_context_window_and_max_tokens_for_pi() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": [
+                    "anthropic/claude-sonnet-4",
+                    "openai/gpt-5",
+                    "bare-model"
+                ],
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "display_name": "claude-sonnet-4 (Anthropic)",
+                        "max_tokens": 512000,
+                        "max_output_tokens": 64000
+                    },
+                    {
+                        "id": "openai/gpt-5",
+                        "max_tokens": 256000
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("pi limits plan");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(
+            ops[0]["edits"][0]["value"]["models"],
+            json!([
+                {
+                    "id": "anthropic/claude-sonnet-4",
+                    "name": "claude-sonnet-4 (Anthropic)",
+                    "contextWindow": 512000,
+                    "maxTokens": 64000
+                },
+                {
+                    "id": "openai/gpt-5",
+                    "contextWindow": 256000
+                },
+                {
+                    "id": "bare-model"
+                }
+            ])
+        );
     }
 }

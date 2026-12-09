@@ -148,6 +148,50 @@ impl Instance {
     }
 }
 
+fn normalize_efforts(val: Option<&Value>) -> Vec<String> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(raw) = item.as_str() else {
+            continue;
+        };
+        let norm = raw.trim().to_ascii_lowercase();
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn attach_reasoning_metadata(src: &Map<String, Value>, entry: &mut Map<String, Value>) {
+    let efforts = normalize_efforts(
+        src.get("reasoning_efforts")
+            .or_else(|| src.get("supported_reasoning_efforts"))
+            .or_else(|| {
+                src.get("capabilities")
+                    .and_then(|c| c.get("reasoning_efforts"))
+            }),
+    );
+    if !efforts.is_empty() {
+        entry.insert("reasoning_efforts".into(), json!(efforts));
+    } else if src.get("thinking").and_then(Value::as_bool) == Some(true) {
+        entry.insert("reasoning_efforts".into(), json!(["low", "medium", "high"]));
+        entry
+            .entry("capabilities")
+            .or_insert_with(|| json!({"reasoning": true}));
+    }
+    if let Some(default_effort) = src
+        .get("default_reasoning_effort")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        entry.insert("default_reasoning_effort".into(), json!(default_effort));
+    }
+}
+
 /// 过滤明显不是对话补全的模型（向量 / 语音 / 生图 / 审核 / 旧补全基座），保留所有未知未来模型。
 fn is_non_chat_model(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
@@ -220,6 +264,7 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
             }
             entry.entry("object").or_insert_with(|| json!("model"));
             entry.insert("protocols".into(), protocols.clone());
+            attach_reasoning_metadata(obj, &mut entry);
             out.push(Value::Object(entry));
         }
         return Ok(out);
@@ -278,6 +323,7 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
             if !limit.is_empty() {
                 entry.insert("limit".into(), Value::Object(limit));
             }
+            attach_reasoning_metadata(obj, &mut entry);
             out.push(Value::Object(entry));
         }
         return Ok(out);
@@ -717,5 +763,62 @@ mod tests {
             native_models[0]["limit"],
             json!({"context": 1048576, "output": 65536})
         );
+    }
+
+    #[test]
+    fn preserves_reasoning_efforts_across_openai_anthropic_and_gemini() {
+        let oa = builtin("openai").expect("openai");
+        let oa_models = parse_models_response(
+            &oa,
+            &json!({
+                "data": [
+                    {
+                        "id": "o3",
+                        "supported_reasoning_efforts": ["Low", "medium", "high"],
+                        "default_reasoning_effort": "Medium"
+                    },
+                    {"id": "gpt-4o-mini"}
+                ]
+            }),
+        )
+        .expect("openai");
+        assert_eq!(
+            oa_models[0]["reasoning_efforts"],
+            json!(["low", "medium", "high"])
+        );
+        assert_eq!(oa_models[0]["default_reasoning_effort"], json!("medium"));
+        assert!(oa_models[1].get("reasoning_efforts").is_none());
+
+        let gm_native = Instance {
+            id: "gemini".into(),
+            kind: "gemini".into(),
+            base_url: "https://generativelanguage.googleapis.com".into(),
+        };
+        let gm_models = parse_models_response(
+            &gm_native,
+            &json!({
+                "models": [
+                    {
+                        "name": "models/gemini-2.5-pro",
+                        "displayName": "Gemini 2.5 Pro",
+                        "thinking": true,
+                        "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                        "name": "models/gemini-2.0-flash",
+                        "displayName": "Gemini 2.0 Flash",
+                        "thinking": false,
+                        "supportedGenerationMethods": ["generateContent"]
+                    }
+                ]
+            }),
+        )
+        .expect("gemini");
+        assert_eq!(
+            gm_models[0]["reasoning_efforts"],
+            json!(["low", "medium", "high"])
+        );
+        assert_eq!(gm_models[0]["capabilities"]["reasoning"], json!(true));
+        assert!(gm_models[1].get("reasoning_efforts").is_none());
     }
 }
