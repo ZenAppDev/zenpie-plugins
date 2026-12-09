@@ -1,15 +1,15 @@
 //! `agent-pi`：Pi Agent 接入（Plan-Only）。
 //!
 //! 对齐 Pi 1.0+（`@earendil-works/pi-coding-agent` / `pi.dev`）官方 Schema：
-//! - `~/.pi/agent/models.json`：`providers.zenpie`（OpenAI 兼容，指向网关 `/v1`，带模型目录、
-//!   占位/转义后的 `apiKey` 以及 `compat` 会话亲和与缓存键开关）；
+//! - `~/.pi/agent/models.json`：`providers.zenpie`（OpenAI 兼容，指向网关 `/v1`，带模型目录
+//!   与可选 `contextWindow` / `maxTokens` 上限、占位/转义后的 `apiKey` 以及 `compat` 会话亲和与缓存键开关）；
 //! - `~/.pi/agent/settings.json` / `$WORKSPACE/.pi/settings.json`：`defaultProvider = "zenpie"`，
-//!   有模型时同时设 `defaultModel`；
+//!   有模型时同时设 `defaultModel`，配置了思考强度时同步 `defaultThinkingLevel`；
 //! - `~/.pi/agent/mcp.json` / `$WORKSPACE/.pi/mcp.json`：Pi 原生内置 MCP 配置，写 `mcpServers.zenpie`
 //!   指向网关 `/mcp`（Streamable HTTP；携带 `Authorization` 头时自动跳过 OAuth）；
 //! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本。
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
 
 /// Pi 对 `models.json` 的 `apiKey` 与 `mcp.json` 的 `headers` 统一使用同一套配置值解析器，
@@ -32,11 +32,18 @@ fn models(gw: &Gateway) -> Vec<Entry> {
         .resolved_models()
         .into_iter()
         .map(|m| {
+            let mut obj = Map::new();
+            obj.insert("id".to_string(), json!(m.id));
             if m.label != m.id {
-                json!({"id": m.id, "name": m.label})
-            } else {
-                json!({"id": m.id})
+                obj.insert("name".to_string(), json!(m.label));
             }
+            if let Some(ctx) = m.max_tokens {
+                obj.insert("contextWindow".to_string(), json!(ctx));
+            }
+            if let Some(out) = m.max_output_tokens {
+                obj.insert("maxTokens".to_string(), json!(out));
+            }
+            Value::Object(obj)
         })
         .collect();
     // Pi 要求自定义 provider 必须配置可用认证（无 apiKey 时 provider-composer 报
@@ -433,6 +440,53 @@ mod tests {
                 {"keys": ["defaultProvider"], "value": "zenpie"},
                 {"keys": ["defaultModel"], "value": "claude-sonnet-4"},
                 {"keys": ["defaultThinkingLevel"], "value": "high"}
+            ])
+        );
+    }
+
+    #[test]
+    fn model_details_writes_context_window_and_max_tokens_for_pi() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": [
+                    "anthropic/claude-sonnet-4",
+                    "openai/gpt-5",
+                    "bare-model"
+                ],
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "display_name": "claude-sonnet-4 (Anthropic)",
+                        "max_tokens": 512000,
+                        "max_output_tokens": 64000
+                    },
+                    {
+                        "id": "openai/gpt-5",
+                        "max_tokens": 256000
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("pi limits plan");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(
+            ops[0]["edits"][0]["value"]["models"],
+            json!([
+                {
+                    "id": "anthropic/claude-sonnet-4",
+                    "name": "claude-sonnet-4 (Anthropic)",
+                    "contextWindow": 512000,
+                    "maxTokens": 64000
+                },
+                {
+                    "id": "openai/gpt-5",
+                    "contextWindow": 256000
+                },
+                {
+                    "id": "bare-model"
+                }
             ])
         );
     }
