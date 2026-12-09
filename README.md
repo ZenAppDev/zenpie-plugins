@@ -129,7 +129,7 @@ All plugins and host crates stay 100% pure Rust. Do **not** depend on crates req
 
 ### Build & Package
 
-All 16 official plugins version at `1.0.0` (`abi_version = "1.0"`, `decl_version = "1.0"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
+All 17 official plugins (`ls */*/plugin.toml | wc -l`) version at `1.0.0` or later (`decl_version = "1.0"`; `abi_version = "1.0"`, `protocol-hub` uses `"1.1"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
 
 ```bash
 cargo test --workspace            # native unit tests of plugin logic
