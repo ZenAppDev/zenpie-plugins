@@ -1,7 +1,7 @@
 schema_version = 1
 id = "agent-claude"
 name = "Claude Code Adapter"
-version = "1.0.0"
+version = "1.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
 # 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
