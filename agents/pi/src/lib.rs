@@ -28,7 +28,17 @@ fn models(gw: &Gateway) -> Vec<Entry> {
     if !gw.sync_models {
         return Vec::new();
     }
-    let list: Vec<Value> = gw.models.iter().map(|m| json!({"id": m})).collect();
+    let list: Vec<Value> = gw
+        .resolved_models()
+        .into_iter()
+        .map(|m| {
+            if m.label != m.id {
+                json!({"id": m.id, "name": m.label})
+            } else {
+                json!({"id": m.id})
+            }
+        })
+        .collect();
     // Pi 要求自定义 provider 必须配置可用认证（无 apiKey 时 provider-composer 报
     // "no authentication method configured"，模型不会出现在 /model 中）；本地无鉴权网关时
     // 按 Pi 官方 Ollama/本地端点约定写入占位 apiKey。
@@ -59,8 +69,8 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
         return Vec::new();
     }
     let mut v = vec![entry(&["defaultProvider"], json!("zenpie"))];
-    if let Some(m) = gw.models.first() {
-        v.push(entry(&["defaultModel"], json!(m)));
+    if let Some(m) = gw.resolved_models().first() {
+        v.push(entry(&["defaultModel"], json!(m.id)));
     }
     v
 }
@@ -345,5 +355,48 @@ mod tests {
             .as_array()
             .expect("rows");
         assert!(rows.contains(&json!(["~/.pi/agent/mcp.json", "jsonc"])));
+    }
+
+    #[test]
+    fn model_details_writes_provider_display_names_for_pi() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "api_key": "zpk_pi",
+                "models": [
+                    "anthropic/claude-sonnet-4",
+                    "zenmux-builder/claude-sonnet-4",
+                    "bare-model"
+                ],
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "display_name": "claude-sonnet-4 (Anthropic)",
+                        "provider": "anthropic",
+                        "provider_label": "Anthropic"
+                    },
+                    {
+                        "id": "zenmux-builder/claude-sonnet-4",
+                        "provider": "zenmux-builder",
+                        "provider_label": "ZenMux Builder"
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("enriched pi plan");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(
+            ops[0]["edits"][0]["value"]["models"],
+            json!([
+                {"id": "anthropic/claude-sonnet-4", "name": "claude-sonnet-4 (Anthropic)"},
+                {"id": "zenmux-builder/claude-sonnet-4", "name": "zenmux-builder/claude-sonnet-4 (ZenMux Builder)"},
+                {"id": "bare-model"}
+            ])
+        );
+        assert_eq!(
+            ops[1]["edits"][1],
+            json!({"keys": ["defaultModel"], "value": "anthropic/claude-sonnet-4"})
+        );
     }
 }

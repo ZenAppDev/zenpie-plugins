@@ -24,14 +24,14 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         if let Some(k) = &gw.key {
             settings["apiKey"] = json!(k);
         }
-        let models: Map<String, Value> = gw
-            .models
+        let resolved = gw.resolved_models();
+        let models: Map<String, Value> = resolved
             .iter()
             .map(|m| {
                 (
-                    m.clone(),
+                    m.id.clone(),
                     json!({
-                        "name": m,
+                        "name": m.label,
                         "capabilities": {
                             "tools": true,
                             "input": ["text"],
@@ -58,8 +58,11 @@ fn config(gw: &Gateway) -> Vec<Entry> {
             // 清理旧版插件写入的 OpenCode V1 键（不存在时 zenpie-edit 直接跳过）
             edits.push(entry(&["provider", "zenpie"], Value::Null));
         }
-        if let Some(default_model) = gw.models.first() {
-            edits.push(entry(&["model"], json!(format!("zenpie/{default_model}"))));
+        if let Some(default_model) = resolved.first() {
+            edits.push(entry(
+                &["model"],
+                json!(format!("zenpie/{}", default_model.id)),
+            ));
         }
     }
     if gw.sync_mcp {
@@ -333,5 +336,45 @@ mod tests {
             .as_array()
             .expect("rows");
         assert!(rows.contains(&json!(["~/.config/opencode/opencode.json", "jsonc"])));
+    }
+
+    #[test]
+    fn model_details_emits_provider_labels_while_preserving_routing_ids() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "api_key": "zpk_oc",
+                "models": ["anthropic/claude-sonnet-4", "zenmux-builder/claude-sonnet-4"],
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "display_name": "claude-sonnet-4 (Anthropic)",
+                        "provider": "anthropic",
+                        "provider_label": "Anthropic"
+                    },
+                    {
+                        "id": "zenmux-builder/claude-sonnet-4",
+                        "provider": "zenmux-builder",
+                        "provider_label": "ZenMux Builder"
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("enriched opencode plan");
+        let edits = p["operations"][0]["edits"].as_array().expect("edits");
+        let models = &edits[0]["value"]["models"];
+        assert_eq!(
+            models["anthropic/claude-sonnet-4"]["name"],
+            "claude-sonnet-4 (Anthropic)"
+        );
+        assert_eq!(
+            models["zenmux-builder/claude-sonnet-4"]["name"],
+            "zenmux-builder/claude-sonnet-4 (ZenMux Builder)"
+        );
+        assert_eq!(
+            edits[2],
+            json!({"keys": ["model"], "value": "zenpie/anthropic/claude-sonnet-4"})
+        );
     }
 }

@@ -12,7 +12,12 @@
 //!   "mode": "merge",
 //!   "sync_models": true,
 //!   "sync_mcp": true,
-//!   "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "zpk_..."},
+//!   "gateway": {
+//!     "base_url": "http://127.0.0.1:3625",
+//!     "api_key": "zpk_...",
+//!     "models": ["claude-sonnet-4"],
+//!     "model_details": [{"id": "claude-sonnet-4", "provider": "anthropic", "provider_label": "Anthropic"}]
+//!   },
 //!   "rules": "Use ZenPie MCP.",
 //!   "skills": [{"name": "pdf", "files": {"SKILL.md": "..."}}],
 //!   "remove_skills": ["old-skill"],
@@ -31,6 +36,87 @@
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
+/// 模型元数据（可选，经 `gateway.model_details` 传入，供 Agent 展示供应商来源与上下文上限）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelDetail {
+    /// 路由主键 / 模型 ID（传给网关推理接口的值）。
+    pub id: String,
+    /// 显式展示名（优先采用，如 `"claude-sonnet-4 (Anthropic)"`）。
+    pub display_name: Option<String>,
+    /// 供应商 ID（如 `"anthropic"`、`"zenmux-builder"`）。
+    pub provider: Option<String>,
+    /// 供应商展示名（如 `"Anthropic"`、`"ZenMux Builder"`）。
+    pub provider_label: Option<String>,
+    /// 上下文窗口上限（token）。
+    pub max_tokens: Option<u64>,
+    /// 单次最大输出上限（token）。
+    pub max_output_tokens: Option<u64>,
+}
+
+impl ModelDetail {
+    /// 解析该模型的最佳展示标签：优先 `display_name`，其次 `"{id} ({provider_label})"`，否则回退 `id`。
+    pub fn display_label(&self) -> String {
+        if let Some(name) = self
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return name.to_string();
+        }
+        if let Some(provider_label) = self
+            .provider_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return format!("{} ({provider_label})", self.id);
+        }
+        self.id.clone()
+    }
+}
+
+/// 经 [`Gateway::resolved_models`] 归一化的单条模型信息（路由 `id` 与最佳展示 `label` 分离）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedModel {
+    /// 路由主键 / 模型 ID（写入 Agent 请求字段）。
+    pub id: String,
+    /// 最佳展示名（写入 Agent UI 展示字段）。
+    pub label: String,
+    /// 供应商 ID。
+    pub provider: Option<String>,
+    /// 供应商展示名。
+    pub provider_label: Option<String>,
+    /// 上下文窗口上限（token）。
+    pub max_tokens: Option<u64>,
+    /// 单次最大输出上限（token）。
+    pub max_output_tokens: Option<u64>,
+}
+
+impl ResolvedModel {
+    fn from_detail(detail: &ModelDetail) -> Self {
+        Self {
+            id: detail.id.clone(),
+            label: detail.display_label(),
+            provider: detail.provider.clone(),
+            provider_label: detail.provider_label.clone(),
+            max_tokens: detail.max_tokens,
+            max_output_tokens: detail.max_output_tokens,
+        }
+    }
+
+    fn bare(id: String) -> Self {
+        Self {
+            label: id.clone(),
+            id,
+            provider: None,
+            provider_label: None,
+            max_tokens: None,
+            max_output_tokens: None,
+        }
+    }
+}
+
 /// 网关接入参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gateway {
@@ -44,6 +130,8 @@ pub struct Gateway {
     pub key: Option<String>,
     /// 暴露给该 Agent 的模型别名（网关路由组）。
     pub models: Vec<String>,
+    /// 可选的模型展示名、供应商来源与上下限元数据（由新版宿主经 `gateway.model_details` 传入）。
+    pub model_details: Vec<ModelDetail>,
     /// 是否同步模型与路由配置（缺省 `true`）。
     pub sync_models: bool,
     /// 是否同步 MCP 聚合网关接入（缺省 `true`）。
@@ -56,6 +144,37 @@ impl Gateway {
     /// `Bearer <key>`。
     pub fn bearer(&self) -> Option<String> {
         self.key.as_ref().map(|k| format!("Bearer {k}"))
+    }
+
+    /// 返回按 `models` 顺序（缺省时按 `model_details` 顺序）归一化后的模型列表与最佳展示标签。
+    ///
+    /// 旧版 1.0 宿主仅传 `gateway.models` 时平滑回退为裸模型 ID，保持 100% 向后兼容。
+    pub fn resolved_models(&self) -> Vec<ResolvedModel> {
+        let mut used = vec![false; self.model_details.len()];
+        let mut out = Vec::with_capacity(self.models.len().max(self.model_details.len()));
+        for id in &self.models {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((idx, detail)) = self
+                .model_details
+                .iter()
+                .enumerate()
+                .find(|(idx, d)| !used[*idx] && d.id == trimmed)
+            {
+                used[idx] = true;
+                out.push(ResolvedModel::from_detail(detail));
+            } else {
+                out.push(ResolvedModel::bare(trimmed.to_string()));
+            }
+        }
+        for (idx, detail) in self.model_details.iter().enumerate() {
+            if !used[idx] && !detail.id.trim().is_empty() {
+                out.push(ResolvedModel::from_detail(detail));
+            }
+        }
+        out
     }
 }
 
@@ -112,6 +231,38 @@ fn invalid(msg: impl Into<String>) -> PluginError {
     PluginError::invalid_input(msg)
 }
 
+fn parse_model_details(gw: &Value) -> Vec<ModelDetail> {
+    let non_empty = |obj: &Map<String, Value>, key: &str| {
+        obj.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let positive_u64 = |obj: &Map<String, Value>, key: &str| {
+        obj.get(key).and_then(Value::as_u64).filter(|&v| v > 0)
+    };
+    gw.get("model_details")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let id = non_empty(obj, "id")?;
+                    Some(ModelDetail {
+                        id,
+                        display_name: non_empty(obj, "display_name"),
+                        provider: non_empty(obj, "provider"),
+                        provider_label: non_empty(obj, "provider_label"),
+                        max_tokens: positive_u64(obj, "max_tokens"),
+                        max_output_tokens: positive_u64(obj, "max_output_tokens"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 从输入解析网关参数。
 pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
     let gw = input.get("gateway").unwrap_or(&Value::Null);
@@ -139,7 +290,7 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
     {
         return Err(invalid("gateway.api_key 含控制字符"));
     }
-    let models = gw
+    let mut models: Vec<String> = gw
         .get("models")
         .and_then(Value::as_array)
         .map(|a| {
@@ -149,6 +300,10 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
                 .collect()
         })
         .unwrap_or_default();
+    let model_details = parse_model_details(gw);
+    if models.is_empty() && !model_details.is_empty() {
+        models = model_details.iter().map(|d| d.id.clone()).collect();
+    }
     let sync_models = input
         .get("sync_models")
         .and_then(Value::as_bool)
@@ -168,6 +323,7 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
         base,
         key,
         models,
+        model_details,
         sync_models,
         sync_mcp,
         full_takeover,
@@ -623,5 +779,91 @@ mod tests {
         assert_eq!(ops[2]["kind"], "manage_owned_file");
         assert_eq!(ops[2]["path"], "~/.x/skills/private-a/SKILL.md");
         assert!(ops[2]["content"].is_null());
+    }
+
+    #[test]
+    fn resolved_models_falls_back_to_legacy_models_and_enriches_from_model_details() {
+        let legacy = gateway(&json!({
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": ["claude-sonnet-4", "gpt-5"],
+            }
+        }))
+        .expect("legacy gateway");
+        assert!(legacy.model_details.is_empty());
+        let resolved_legacy = legacy.resolved_models();
+        assert_eq!(resolved_legacy.len(), 2);
+        assert_eq!(resolved_legacy[0].id, "claude-sonnet-4");
+        assert_eq!(resolved_legacy[0].label, "claude-sonnet-4");
+        assert_eq!(resolved_legacy[1].id, "gpt-5");
+        assert_eq!(resolved_legacy[1].label, "gpt-5");
+
+        let enriched = gateway(&json!({
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": [
+                    "anthropic/claude-sonnet-4",
+                    "zenmux-builder/claude-sonnet-4",
+                    "plain-model"
+                ],
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-sonnet-4",
+                        "display_name": "claude-sonnet-4 (Anthropic)",
+                        "provider": "anthropic",
+                        "provider_label": "Anthropic",
+                        "max_tokens": 200000,
+                        "max_output_tokens": 64000
+                    },
+                    {
+                        "id": "zenmux-builder/claude-sonnet-4",
+                        "provider": "zenmux-builder",
+                        "provider_label": "ZenMux Builder"
+                    },
+                    {
+                        "id": "extra-only-in-details",
+                        "provider": "copilot",
+                        "provider_label": "GitHub Copilot"
+                    }
+                ]
+            }
+        }))
+        .expect("enriched gateway");
+        let resolved = enriched.resolved_models();
+        assert_eq!(resolved.len(), 4);
+        assert_eq!(resolved[0].id, "anthropic/claude-sonnet-4");
+        assert_eq!(resolved[0].label, "claude-sonnet-4 (Anthropic)");
+        assert_eq!(resolved[0].provider.as_deref(), Some("anthropic"));
+        assert_eq!(resolved[0].max_tokens, Some(200000));
+        assert_eq!(resolved[0].max_output_tokens, Some(64000));
+
+        assert_eq!(resolved[1].id, "zenmux-builder/claude-sonnet-4");
+        assert_eq!(
+            resolved[1].label,
+            "zenmux-builder/claude-sonnet-4 (ZenMux Builder)"
+        );
+        assert_eq!(resolved[1].provider.as_deref(), Some("zenmux-builder"));
+
+        assert_eq!(resolved[2].id, "plain-model");
+        assert_eq!(resolved[2].label, "plain-model");
+
+        assert_eq!(resolved[3].id, "extra-only-in-details");
+        assert_eq!(resolved[3].label, "extra-only-in-details (GitHub Copilot)");
+
+        // Only `model_details` provided (omitting `models`): populates both cleanly
+        let details_only = gateway(&json!({
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "model_details": [
+                    {"id": "claude-sonnet-4", "provider_label": "Anthropic"}
+                ]
+            }
+        }))
+        .expect("details-only gateway");
+        assert_eq!(details_only.models, vec!["claude-sonnet-4"]);
+        assert_eq!(
+            details_only.resolved_models()[0].label,
+            "claude-sonnet-4 (Anthropic)"
+        );
     }
 }
