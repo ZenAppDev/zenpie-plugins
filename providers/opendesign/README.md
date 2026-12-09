@@ -17,7 +17,7 @@ Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`sl
 
 | 导出 | 行为 |
 | --- | --- |
-| `list-providers` | 导出 `opendesign`，协议 `openai` + `anthropic`，鉴权 `device_code` + `api_key`，`quota_supported: true` |
+| `list-providers` | 导出 `opendesign`，协议 `openai` + `openai_responses` + `anthropic`，鉴权 `device_code` + `api_key`，`quota_supported: true` |
 | `authorize` | 调用 `POST https://amr-api.open-design.ai/api/v1/cli/device-authorizations` 发起设备码登录；将 `deviceSecret` 存入插件隔离存储，返回 `{auth_id, user_code, verification_uri, interval, expires_at?, instructions}` |
 | `finish` | 调用 `POST https://amr-api.open-design.ai/api/v1/cli/device-authorizations/{id}/token` 轮询审批状态；未批准返回 `refused`（`authorization_pending`），批准后清理临时存储并返回双 Key JSON 给宿主以 `enc:v1:` 加密入池，过期/被拒/401/404 时清理存储并返回 `needs-reauth` |
 | `refresh` | Open Design 密钥为长期有效且不轮换；对 OAuth 凭据会请求 `GET /api/v1/workspaces/current` 核验登录是否仍有效（失效返回 `needs-reauth`）；对纯 API Key 返回 `unsupported` 且不惩罚池内 Key |
@@ -33,7 +33,7 @@ Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`sl
 | 网关路径 | 协议 | 发往上游的鉴权头 | Open Design 上游 |
 | --- | --- | --- | --- |
 | `/v1/chat/completions` | `openai` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/chat/completions` |
-| `/v1/responses` | `openai` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/responses` |
+| `/v1/responses` | `openai_responses` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/responses` |
 | `/v1/messages` | `anthropic` | `x-api-key: <runtime_key>` | `https://amr-link.open-design.ai/v1/messages` |
 | `/v1/messages/count_tokens` | `anthropic` | `x-api-key: <runtime_key>` | `https://amr-link.open-design.ai/v1/messages/count_tokens` |
 

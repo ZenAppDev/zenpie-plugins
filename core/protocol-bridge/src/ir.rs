@@ -906,32 +906,46 @@ fn is_safe_anthropic_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// 将任意来源的 `tool_call_id` 无状态可逆编码为符合 Anthropic `[A-Za-z0-9_-]+` 字符集的安全 ID。
+/// 将任意来源的 `tool_call_id` 编码为符合 Anthropic `^[A-Za-z0-9_-]{1,64}$` 约束的安全 ID：
+/// - 已合法且不以 `zp_` 开头、长度 `<= 64` 时原样透传；
+/// - 含特殊字符或以 `zp_` 开头时尝试 `zp_` + URL-safe Base64 无状态可逆编码；
+/// - 若原 ID 或 Base64 转义后长度超过 64 字符，确定性回退至 64 字符哈希截断，防止突破 64 字符上限触发 400。
 pub fn encode_safe_anthropic_id(id: &str) -> String {
     if id.is_empty() {
         return "toolu_0".into();
     }
     if is_safe_anthropic_id(id) && !id.starts_with(ANTHROPIC_ID_MARK) {
-        return id.to_string();
+        if id.len() <= 64 {
+            return id.to_string();
+        }
+        return bound_call_id_max(id, 64);
     }
     let b64 = zenpie_plugins_kit::b64_encode(id.as_bytes())
         .replace('+', "-")
         .replace('/', "_")
         .trim_end_matches('=')
         .to_string();
-    format!("{ANTHROPIC_ID_MARK}{b64}")
+    let encoded = format!("{ANTHROPIC_ID_MARK}{b64}");
+    if encoded.len() <= 64 {
+        return encoded;
+    }
+    let mut bounded = hash_call_id(id, 64);
+    if let Some(rest) = bounded.strip_prefix(ANTHROPIC_ID_MARK) {
+        bounded = format!("z__{rest}");
+    }
+    bounded
 }
 
-/// 还原由 [`encode_safe_anthropic_id`] 编码的原始 `tool_call_id`；非本编码器生成的 ID 原样返回。
+/// 还原由 [`encode_safe_anthropic_id`] 编码的原始 `tool_call_id`；非本编码器生成或已回退哈希截断的 ID 原样返回。
 pub fn decode_safe_anthropic_id(id: &str) -> String {
     let Some(rest) = id.strip_prefix(ANTHROPIC_ID_MARK) else {
         return id.to_string();
     };
-    if !is_safe_anthropic_id(rest) {
+    if !is_safe_anthropic_id(rest) || rest.len() % 4 == 1 {
         return id.to_string();
     }
     let mut std_b64 = rest.replace('-', "+").replace('_', "/");
-    while std_b64.len() % 4 != 0 {
+    while !std_b64.len().is_multiple_of(4) {
         std_b64.push('=');
     }
     let Some(raw) = zenpie_plugins_kit::b64_decode(&std_b64) else {
@@ -956,6 +970,11 @@ pub fn bound_call_id_max(id: &str, max_len: usize) -> String {
     if id.len() <= max_len {
         return id.to_string();
     }
+    hash_call_id(id, max_len)
+}
+
+/// 将任意 ID 清洗为 `[A-Za-z0-9_-]` 字符集并附带 64-bit FNV-1a 摘要，总长度不超过 `max_len`。
+fn hash_call_id(id: &str, max_len: usize) -> String {
     // 64-bit FNV-1a 确定性摘要（纯 Rust 零外部依赖）
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in id.as_bytes() {

@@ -12,6 +12,8 @@ pub mod codecs;
 pub mod ir;
 #[cfg(test)]
 mod regression_tests;
+#[cfg(test)]
+mod round6_core_tests;
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
@@ -102,16 +104,21 @@ pub fn translate_request_pure(
         .map_err(|e| PluginError::internal(format!("serialize target request: {e}")))?;
     let out_url = to.endpoint_path(&effective_target_model, canonical.stream);
 
-    // 清理源协议专属头与长度头，补齐目标协议必备内容类型
-    let mut out_headers = without_headers(
-        req_headers,
-        &[
-            "content-type",
-            "content-length",
-            "anthropic-version",
-            "anthropic-beta",
-        ],
-    );
+    // 清理源协议专属头与协商/长度头，避免跨协议泄露给异构上游，并补齐目标协议必备内容类型
+    let mut strip_names = vec![
+        "content-type",
+        "content-length",
+        "accept",
+        "anthropic-version",
+        "anthropic-beta",
+    ];
+    if !matches!(to, ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses) {
+        strip_names.extend_from_slice(&["openai-beta", "openai-organization", "openai-project"]);
+    }
+    if to != ProtocolKind::Gemini {
+        strip_names.extend_from_slice(&["x-goog-api-client", "x-goog-request-params"]);
+    }
+    let mut out_headers = without_headers(req_headers, &strip_names);
     out_headers.push(header("content-type", "application/json"));
     if to == ProtocolKind::Anthropic {
         out_headers.push(header("anthropic-version", "2023-06-01"));
@@ -174,6 +181,7 @@ pub fn gather_sse_to_canonical_response(
     let mut model = meta.inbound_model.clone();
     let mut thinking_text = String::new();
     let mut thinking_sig: Option<(ProtocolKind, String)> = None;
+    let mut responses_sealed: Vec<Value> = Vec::new();
     let mut text_buf = String::new();
     let mut tools: std::collections::BTreeMap<usize, GatherTool> =
         std::collections::BTreeMap::new();
@@ -196,9 +204,25 @@ pub fn gather_sse_to_canonical_response(
                 signature,
             } => {
                 if !signature.is_empty() {
-                    match &mut thinking_sig {
-                        Some((p, existing)) if *p == protocol => existing.push_str(&signature),
-                        _ => thinking_sig = Some((protocol, signature)),
+                    if protocol == ProtocolKind::OpenAiResponses {
+                        if let Ok(mut clean) = serde_json::from_str::<Value>(&signature) {
+                            if let Some(m) = clean.as_object_mut() {
+                                m.remove("content");
+                                m.remove("status");
+                            }
+                            if clean
+                                .get("encrypted_content")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty())
+                            {
+                                responses_sealed.push(clean);
+                            }
+                        }
+                    } else {
+                        match &mut thinking_sig {
+                            Some((p, existing)) if *p == protocol => existing.push_str(&signature),
+                            _ => thinking_sig = Some((protocol, signature)),
+                        }
                     }
                 }
             }
@@ -247,7 +271,31 @@ pub fn gather_sse_to_canonical_response(
     }
 
     let mut parts = Vec::new();
-    if !thinking_text.is_empty() || thinking_sig.is_some() {
+    if !responses_sealed.is_empty() {
+        let mut iter = responses_sealed.into_iter();
+        if let Some(first_raw) = iter.next() {
+            parts.push(ir::CanonicalPart::Thinking {
+                text: thinking_text,
+                signature: None,
+                signature_protocol: None,
+                sealed: Some(ir::SealedThinking {
+                    protocol: ProtocolKind::OpenAiResponses,
+                    raw: first_raw,
+                }),
+            });
+        }
+        for extra_raw in iter {
+            parts.push(ir::CanonicalPart::Thinking {
+                text: String::new(),
+                signature: None,
+                signature_protocol: None,
+                sealed: Some(ir::SealedThinking {
+                    protocol: ProtocolKind::OpenAiResponses,
+                    raw: extra_raw,
+                }),
+            });
+        }
+    } else if !thinking_text.is_empty() || thinking_sig.is_some() {
         let (sig_proto, sig) = match thinking_sig {
             Some((p, s)) => (Some(p), Some(s)),
             None => (None, None),
@@ -333,12 +381,30 @@ pub fn translate_non_stream_to_sse_pure(
                 text,
                 signature,
                 signature_protocol,
-                ..
+                sealed,
             } => {
                 if !text.is_empty() {
                     push_ev(ir::CanonicalStreamEvent::ThinkingDelta(text));
                 }
-                if let (Some(proto), Some(sig)) =
+                if let Some(s) = sealed
+                    && s.protocol == ProtocolKind::OpenAiResponses
+                {
+                    let mut clean = s.raw;
+                    if let Some(m) = clean.as_object_mut() {
+                        m.remove("content");
+                        m.remove("status");
+                    }
+                    if clean
+                        .get("encrypted_content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|e| !e.is_empty())
+                    {
+                        push_ev(ir::CanonicalStreamEvent::ThinkingSignatureDelta {
+                            protocol: ProtocolKind::OpenAiResponses,
+                            signature: clean.to_string(),
+                        });
+                    }
+                } else if let (Some(proto), Some(sig)) =
                     (signature_protocol, signature.filter(|s| !s.is_empty()))
                 {
                     push_ev(ir::CanonicalStreamEvent::ThinkingSignatureDelta {

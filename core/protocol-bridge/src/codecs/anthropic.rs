@@ -138,6 +138,173 @@ fn claude_refuses_sampling(model: &str) -> bool {
     }
 }
 
+/// Claude 模型在显式关闭思考（`!th.enabled`）时的官方协议分流规则。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaudeThinkingOffRule {
+    /// 常规支持 `{"type": "disabled"}`。
+    Disabled,
+    /// `claude-sonnet-5-5` 拒收 `disabled`，要求发送 `{"type": "between_tools"}`。
+    BetweenTools,
+    /// `claude-opus-5-5` 及 `fable` / `mythos` 5+ 不可关闭思考：省略 `thinking` 并默认设 `effort: "low"`。
+    CannotDisable,
+}
+
+fn claude_thinking_off_rule(lower_model: &str) -> ClaudeThinkingOffRule {
+    let Some((family, major, minor)) = parse_claude_family_and_version(lower_model) else {
+        return ClaudeThinkingOffRule::Disabled;
+    };
+    match (family, major, minor) {
+        ("sonnet", 5, 5) => ClaudeThinkingOffRule::BetweenTools,
+        ("opus", 5, 5) => ClaudeThinkingOffRule::CannotDisable,
+        ("fable" | "mythos", maj, _) if maj >= 5 => ClaudeThinkingOffRule::CannotDisable,
+        _ => ClaudeThinkingOffRule::Disabled,
+    }
+}
+
+/// 识别在 Anthropic 兼容端点上始终开启思考、传 `thinking.type = "disabled"` 会触发 HTTP 400（`1210` / `2013`）的非 Claude 模型。
+fn is_always_thinking_non_claude(lower_model: &str) -> bool {
+    lower_model.contains("glm-5.3")
+        || lower_model.contains("glm-5-3")
+        || lower_model.contains("minimax-m2.7")
+        || lower_model.contains("minimax-m2-7")
+        || lower_model.contains("minimax-m3")
+}
+
+/// 识别 Moonshot / Kimi 锁死采样参数的模型家族（传非官方固定 `temperature` / `top_p` 会直接返回 HTTP 400）。
+fn is_kimi_locked_sampling_model(lower_model: &str) -> bool {
+    lower_model.contains("kimi-k2.5")
+        || lower_model.contains("kimi-k2-5")
+        || lower_model.contains("kimi-k2.6")
+        || lower_model.contains("kimi-k2-6")
+        || lower_model.contains("kimi-k2-thinking")
+        || lower_model.contains("kimi-k3")
+        || lower_model.contains("kimi-for-coding")
+}
+
+/// 剥离 Claude Code 在 `system` 首块或首行注入的每轮动态计费头
+/// （匹配 `^x-anthropic-billing-header:(\s*[A-Za-z_]+=[^;\s]*;)*\s*`），防止动态 `cch` 击穿跨厂商前缀缓存。
+fn strip_billing_header(mut s: &str) -> &str {
+    while let Some(rest) = s.strip_prefix("x-anthropic-billing-header:") {
+        let mut cur = rest;
+        let mut pairs = 0usize;
+        loop {
+            let trimmed = cur.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            let key_len = trimmed
+                .bytes()
+                .take_while(|b| b.is_ascii_alphabetic() || *b == b'_')
+                .count();
+            if key_len == 0 {
+                break;
+            }
+            let after_key = &trimmed[key_len..];
+            let Some(after_eq) = after_key.strip_prefix('=') else {
+                break;
+            };
+            let val_len = after_eq
+                .bytes()
+                .take_while(|b| *b != b';' && !b.is_ascii_whitespace())
+                .count();
+            let after_val = &after_eq[val_len..];
+            let Some(after_semi) = after_val.strip_prefix(';') else {
+                break;
+            };
+            cur = after_semi;
+            pairs += 1;
+        }
+        let after_ws = cur.trim_start_matches([' ', '\t']);
+        let line_end_only =
+            after_ws.is_empty() || after_ws.starts_with('\n') || after_ws.starts_with("\r\n");
+        if pairs == 0 && !line_end_only {
+            break;
+        }
+        let next = after_ws.trim_start_matches(['\r', '\n']);
+        if next.trim().is_empty() {
+            return "";
+        }
+        s = next;
+    }
+    s
+}
+
+/// 识别 Claude Code 延迟加载占位工具名（不应透传给下游模型）。
+fn is_deferred_placeholder_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "__deferred_tools_placeholder__" | "DeferredToolPlaceholder"
+    )
+}
+
+fn tool_loaded_text(name: &str) -> String {
+    format!("Tool {name} is loaded and can be called now.")
+}
+
+/// 从 `tool_definition` 或 `tool_addition` 内容块中提取内联工具定义。
+fn extract_inline_tool_def(block: &Value) -> Option<CanonicalTool> {
+    let ty = block.get("type").and_then(Value::as_str)?;
+    let def = match ty {
+        "tool_definition" => block
+            .get("definition")
+            .filter(|v| v.is_object())
+            .unwrap_or(block),
+        "tool_addition" => {
+            let tool_obj = block.get("tool").filter(|v| v.is_object())?;
+            let tool_ty = tool_obj.get("type").and_then(Value::as_str).unwrap_or("");
+            if tool_ty == "tool_definition" {
+                tool_obj
+                    .get("definition")
+                    .filter(|v| v.is_object())
+                    .unwrap_or(tool_obj)
+            } else if tool_obj.get("input_schema").is_some() {
+                tool_obj
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    let name = def
+        .get("name")
+        .or_else(|| def.get("tool_name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && !is_deferred_placeholder_tool(s))?;
+    let description = def
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let parameters = def
+        .get("input_schema")
+        .cloned()
+        .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+    Some(CanonicalTool {
+        name: name.to_string(),
+        description,
+        parameters,
+        strict: None,
+        responses_shape: None,
+    })
+}
+
+/// 将 Base64（兼容 URL-safe 与缺省 `=` 填充）解码为合法 UTF-8 文本，供 `text/plain` 文档块原生转换。
+fn decode_utf8_base64(data: &str) -> Option<String> {
+    let mut std_b64: String = data
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .map(|b| match b {
+            b'-' => '+',
+            b'_' => '/',
+            other => other as char,
+        })
+        .collect();
+    if std_b64.is_empty() {
+        return None;
+    }
+    while !std_b64.len().is_multiple_of(4) {
+        std_b64.push('=');
+    }
+    let raw = zenpie_plugins_kit::b64_decode(&std_b64)?;
+    String::from_utf8(raw).ok()
+}
+
 fn parse_claude_family_and_version(lower: &str) -> Option<(&'static str, u32, u32)> {
     const FAMILIES: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "mythos"];
     if !lower.contains("claude")
@@ -231,7 +398,12 @@ pub fn decode_request(
 
     let mut system = Vec::new();
     match obj.get("system") {
-        Some(Value::String(s)) if !s.is_empty() => system.push(s.clone()),
+        Some(Value::String(s)) if !s.is_empty() => {
+            let cleaned = strip_billing_header(s);
+            if !cleaned.is_empty() {
+                system.push(cleaned.to_string());
+            }
+        }
         Some(Value::Array(blocks)) => {
             for b in blocks {
                 if b.get("cache_control").is_some() {
@@ -243,7 +415,10 @@ pub fn decode_request(
                 if let Some(t) = b.get("text").and_then(Value::as_str)
                     && !t.is_empty()
                 {
-                    system.push(t.to_string());
+                    let cleaned = strip_billing_header(t);
+                    if !cleaned.is_empty() {
+                        system.push(cleaned.to_string());
+                    }
                 }
             }
         }
@@ -251,9 +426,78 @@ pub fn decode_request(
     }
 
     let mut messages = Vec::new();
+    let mut inline_tools: Vec<CanonicalTool> = Vec::new();
+    let mut turn_output_effort: Option<String> = None;
+    let mut replied = false;
     if let Some(arr) = obj.get("messages").and_then(Value::as_array) {
         for msg in arr {
+            if let Some(eff) = msg
+                .get("output_config")
+                .and_then(|oc| oc.get("effort"))
+                .and_then(Value::as_str)
+                .and_then(CanonicalThinking::normalize_effort)
+            {
+                turn_output_effort = Some(eff);
+            }
+
             let role_str = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+            if matches!(role_str, "system" | "developer") {
+                let mut sys_texts = Vec::new();
+                match msg.get("content") {
+                    Some(Value::String(s)) if !s.is_empty() => {
+                        let cleaned = strip_billing_header(s);
+                        if !cleaned.is_empty() {
+                            sys_texts.push(cleaned.to_string());
+                        }
+                    }
+                    Some(Value::Array(blocks)) => {
+                        for b in blocks {
+                            if b.get("cache_control").is_some() {
+                                warnings.warn_or_reject(
+                                    "dropped:cache_control",
+                                    "anthropic message block cache_control cannot be mapped losslessly",
+                                )?;
+                            }
+                            let ty = b.get("type").and_then(Value::as_str).unwrap_or("text");
+                            match ty {
+                                "text" => {
+                                    if let Some(t) = b.get("text").and_then(Value::as_str)
+                                        && !t.is_empty()
+                                    {
+                                        let cleaned = strip_billing_header(t);
+                                        if !cleaned.is_empty() {
+                                            sys_texts.push(cleaned.to_string());
+                                        }
+                                    }
+                                }
+                                "tool_definition" | "tool_addition" => {
+                                    if let Some(tool) = extract_inline_tool_def(b) {
+                                        inline_tools.push(tool);
+                                    }
+                                }
+                                "tool_removal" | "tool_reference" => {}
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if !sys_texts.is_empty() {
+                    if replied {
+                        let text = sys_texts.join("\n");
+                        messages.push(CanonicalMessage {
+                            role: Role::User,
+                            parts: vec![CanonicalPart::Text(format!(
+                                "<system-reminder>\n{text}\n</system-reminder>"
+                            ))],
+                        });
+                    } else {
+                        system.extend(sys_texts);
+                    }
+                }
+                continue;
+            }
+
             let role = if role_str == "assistant" {
                 Role::Assistant
             } else {
@@ -284,6 +528,40 @@ pub fn decode_request(
                             "image" => {
                                 if let Some(src) = decode_image_source(b.get("source")) {
                                     parts.push(CanonicalPart::Image(src));
+                                }
+                            }
+                            "video" => {
+                                if let Some(src) = b.get("source") {
+                                    let sty = src.get("type").and_then(Value::as_str).unwrap_or("");
+                                    let media_type = src
+                                        .get("media_type")
+                                        .and_then(Value::as_str)
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or("video/mp4");
+                                    if sty == "base64"
+                                        || (sty.is_empty() && src.get("data").is_some())
+                                    {
+                                        let data = src
+                                            .get("data")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default();
+                                        if !data.is_empty() {
+                                            parts.push(CanonicalPart::File(FileSource::Base64 {
+                                                media_type: media_type.to_string(),
+                                                data: data.to_string(),
+                                                filename: None,
+                                            }));
+                                        }
+                                    } else if (sty == "url" || sty.is_empty())
+                                        && let Some(u) = src.get("url").and_then(Value::as_str)
+                                        && !u.is_empty()
+                                    {
+                                        parts.push(CanonicalPart::File(FileSource::Url {
+                                            media_type: Some(media_type.to_string()),
+                                            url: u.to_string(),
+                                            filename: None,
+                                        }));
+                                    }
                                 }
                             }
                             "document" => {
@@ -392,8 +670,10 @@ pub fn decode_request(
                                     .and_then(Value::as_str)
                                     .unwrap_or("toolu_0");
                                 let call_id = decode_safe_anthropic_id(raw_id);
-                                let (content, images) =
-                                    extract_tool_result_content_and_images(b.get("content"));
+                                let (content, images) = extract_tool_result_content_and_images(
+                                    b.get("content"),
+                                    &mut inline_tools,
+                                );
                                 let is_error =
                                     b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                                 parts.push(CanonicalPart::ToolResult {
@@ -404,6 +684,12 @@ pub fn decode_request(
                                     is_error,
                                 });
                             }
+                            "tool_definition" | "tool_addition" => {
+                                if let Some(tool) = extract_inline_tool_def(b) {
+                                    inline_tools.push(tool);
+                                }
+                            }
+                            "tool_removal" | "tool_reference" => {}
                             _ => {}
                         }
                     }
@@ -411,14 +697,22 @@ pub fn decode_request(
                 _ => {}
             }
             if !parts.is_empty() {
+                replied = true;
                 messages.push(CanonicalMessage { role, parts });
             }
         }
     }
 
     let mut tools = Vec::new();
+    let mut seen_tools = BTreeSet::new();
     if let Some(arr) = obj.get("tools").and_then(Value::as_array) {
         for t in arr {
+            if t.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(is_deferred_placeholder_tool)
+            {
+                continue;
+            }
             if t.get("cache_control").is_some() {
                 warnings.warn_or_reject(
                     "dropped:cache_control",
@@ -437,9 +731,16 @@ pub fn decode_request(
                 )?;
                 continue;
             }
-            let Some(name) = t.get("name").and_then(Value::as_str) else {
+            let Some(name) = t
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
                 continue;
             };
+            if !seen_tools.insert(name.to_string()) {
+                continue;
+            }
             let description = t
                 .get("description")
                 .and_then(Value::as_str)
@@ -457,6 +758,11 @@ pub fn decode_request(
             });
         }
     }
+    for tool in inline_tools {
+        if seen_tools.insert(tool.name.clone()) {
+            tools.push(tool);
+        }
+    }
 
     let mut parallel_tool_calls = None;
     let tool_choice = obj.get("tool_choice").and_then(|tc| {
@@ -471,6 +777,7 @@ pub fn decode_request(
             "tool" => tc
                 .get("name")
                 .and_then(Value::as_str)
+                .filter(|n| !is_deferred_placeholder_tool(n))
                 .map(|n| CanonicalToolChoice::Named(n.to_string())),
             _ => None,
         }
@@ -496,18 +803,24 @@ pub fn decode_request(
         .and_then(|oc| oc.get("effort"))
         .and_then(Value::as_str)
         .and_then(CanonicalThinking::normalize_effort);
+    let effective_output_effort = output_effort.or(turn_output_effort);
 
     // Anthropic 官方规范：仅当顶层显式传入 `thinking` 时才控制思考开关；
-    // 未传 `thinking` 时（即使附带 `output_config.effort`，如 Claude Code 标题/快速分类请求）思考为关闭状态。
+    // 未传 `thinking` 时（即使附带 `output_config.effort`，如 Claude Code 标题/快速分类请求）思考为关闭状态；
+    // `between_tools`（Sonnet 5.5 关思考模式）与 `disabled` 均解码为 `enabled: false`。
     let thinking = obj.get("thinking").map(|t| {
         let ty = t.get("type").and_then(Value::as_str).unwrap_or("disabled");
         let enabled = matches!(ty, "enabled" | "adaptive");
         let budget_tokens = t.get("budget_tokens").and_then(Value::as_u64);
-        let effort = output_effort.clone().or_else(|| {
-            budget_tokens
-                .filter(|&b| b > 0)
-                .map(|b| CanonicalThinking::effort_for_budget(b).to_string())
-        });
+        let effort = if enabled {
+            effective_output_effort.clone().or_else(|| {
+                budget_tokens
+                    .filter(|&b| b > 0)
+                    .map(|b| CanonicalThinking::effort_for_budget(b).to_string())
+            })
+        } else {
+            effective_output_effort.clone()
+        };
         CanonicalThinking {
             enabled,
             budget_tokens,
@@ -592,7 +905,10 @@ fn encode_image_block(src: &ImageSource) -> Value {
     }
 }
 
-fn extract_tool_result_content_and_images(val: Option<&Value>) -> (String, Vec<ImageSource>) {
+fn extract_tool_result_content_and_images(
+    val: Option<&Value>,
+    inline_tools: &mut Vec<CanonicalTool>,
+) -> (String, Vec<ImageSource>) {
     match val {
         Some(Value::String(s)) => (s.clone(), Vec::new()),
         Some(Value::Array(arr)) => {
@@ -611,6 +927,23 @@ fn extract_tool_result_content_and_images(val: Option<&Value>) -> (String, Vec<I
                             images.push(src);
                         }
                     }
+                    "tool_reference" => {
+                        if let Some(name) = p
+                            .get("tool_name")
+                            .or_else(|| p.get("name"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty() && !is_deferred_placeholder_tool(s))
+                        {
+                            texts.push(tool_loaded_text(name));
+                        }
+                    }
+                    "tool_definition" | "tool_addition" => {
+                        if let Some(tool) = extract_inline_tool_def(p) {
+                            texts.push(tool_loaded_text(&tool.name));
+                            inline_tools.push(tool);
+                        }
+                    }
+                    "tool_removal" => {}
                     _ => {
                         if let Some(t) = p.get("text").and_then(Value::as_str) {
                             texts.push(t.to_string());
@@ -629,6 +962,9 @@ pub fn encode_request(
     req: &CanonicalRequest,
     warnings: &mut WarningSink,
 ) -> Result<Value, PluginError> {
+    let lower_model = req.model.trim().to_ascii_lowercase();
+    let is_deepseek = lower_model.contains("deepseek");
+    let is_minimax = lower_model.contains("minimax");
     let mut out_msgs: Vec<Value> = Vec::new();
     for msg in &req.messages {
         let role_str = match msg.role {
@@ -661,6 +997,31 @@ pub fn encode_request(
                             }
                         }));
                     }
+                    FileSource::Base64 {
+                        media_type, data, ..
+                    } if media_type
+                        .split(';')
+                        .next()
+                        .is_some_and(|m| m.trim().eq_ignore_ascii_case("text/plain"))
+                        && !data.is_empty() =>
+                    {
+                        if let Some(text) = decode_utf8_base64(data) {
+                            rest.push(json!({
+                                "type": "document",
+                                "source": {
+                                    "type": "text",
+                                    "media_type": "text/plain",
+                                    "data": text,
+                                }
+                            }));
+                        } else {
+                            warnings.warn_or_reject(
+                                "degraded:file_attachment",
+                                "anthropic natively supports PDF and plain-text document attachments only",
+                            )?;
+                            rest.push(json!({"type": "text", "text": src.attachment_text()}));
+                        }
+                    }
                     FileSource::Url {
                         media_type, url, ..
                     } if (url.starts_with("https://") || url.starts_with("http://"))
@@ -678,7 +1039,10 @@ pub fn encode_request(
                         }));
                     }
                     _ => {
-                        warnings.note("degraded:file_attachment");
+                        warnings.warn_or_reject(
+                            "degraded:file_attachment",
+                            "anthropic natively supports PDF and plain-text document attachments only",
+                        )?;
                         rest.push(json!({"type": "text", "text": src.attachment_text()}));
                     }
                 },
@@ -691,7 +1055,12 @@ pub fn encode_request(
                     if let Some(s) = sealed
                         && s.protocol == ProtocolKind::Anthropic
                     {
-                        rest.push(s.raw.clone());
+                        // DeepSeek `/anthropic` 拒收 `redacted_thinking`（HTTP 422）
+                        if is_deepseek {
+                            warnings.note("dropped:redacted_thinking");
+                        } else {
+                            rest.push(s.raw.clone());
+                        }
                         continue;
                     }
                     if *signature_protocol == Some(ProtocolKind::Anthropic)
@@ -883,6 +1252,12 @@ pub fn encode_request(
                 warnings.note("omitted:sampling_with_thinking");
             }
             if adaptive_claude {
+                if req.max_tokens.is_none() {
+                    let min_adaptive_cap = th.effective_budget().saturating_add(8192).max(16_384);
+                    if max_tokens < min_adaptive_cap {
+                        max_tokens = min_adaptive_cap;
+                    }
+                }
                 body.insert(
                     "thinking".into(),
                     json!({"type": "adaptive", "display": "summarized"}),
@@ -912,24 +1287,55 @@ pub fn encode_request(
                     json!({"type": "enabled", "budget_tokens": budget}),
                 );
             }
-        } else if !th.enabled {
-            body.insert("thinking".into(), json!({"type": "disabled"}));
+        } else if !th.enabled && !is_always_thinking_non_claude(&lower_model) {
+            match claude_thinking_off_rule(&lower_model) {
+                ClaudeThinkingOffRule::BetweenTools => {
+                    body.insert("thinking".into(), json!({"type": "between_tools"}));
+                }
+                ClaudeThinkingOffRule::CannotDisable => {
+                    let eff = match th.effort.as_deref() {
+                        Some("minimal") | Some("") | None => "low",
+                        Some(other) => other,
+                    };
+                    output_config.entry("effort").or_insert_with(|| json!(eff));
+                }
+                ClaudeThinkingOffRule::Disabled => {
+                    body.insert("thinking".into(), json!({"type": "disabled"}));
+                }
+            }
         }
+    }
+    // DeepSeek `/anthropic` 在未传 `thinking` 时默认开启思考，若目标请求未开启思考（含被安全熔断关闭）必须显式传 `disabled`
+    if is_deepseek && !thinking_enabled {
+        body.insert("thinking".into(), json!({"type": "disabled"}));
     }
 
     body.insert("max_tokens".into(), json!(max_tokens));
 
     // Anthropic 启用 thinking 时禁止传 temperature / top_p / top_k；
-    // Opus 4.7+ 与 Claude 5+ 已彻底废弃采样参数，传任意值均返回 400；
+    // Opus 4.7+ 与 Claude 5+ 已彻底废弃采样参数，Kimi K2.5+/Coding 锁死采样参数，传任意值均返回 400；
+    // MiniMax 要求 temperature 落在左开右闭 `(0.0, 1.0]`，传入 0.0 会返回 400；
     // 其余未开 thinking 的 Claude 4.1+ 禁止同时传 temperature 和 top_p，且 temperature 上限为 1.0。
     if !thinking_enabled {
         if claude_refuses_sampling(&req.model) {
             if req.temperature.is_some() || req.top_p.is_some() || req.top_k.is_some() {
                 warnings.note("omitted:sampling_deprecated_for_model");
             }
+        } else if is_kimi_locked_sampling_model(&lower_model) {
+            if req.temperature.is_some() || req.top_p.is_some() {
+                warnings.note("omitted:sampling_locked_for_model");
+            }
+            if let Some(k) = req.top_k {
+                body.insert("top_k".into(), json!(k));
+            }
         } else {
             if let Some(t) = req.temperature {
-                body.insert("temperature".into(), json!(t.clamp(0.0, 1.0)));
+                let clamped = if is_minimax {
+                    if t <= 0.0 { 0.01 } else { t.min(1.0) }
+                } else {
+                    t.clamp(0.0, 1.0)
+                };
+                body.insert("temperature".into(), json!(clamped));
                 if req.top_p.is_some() {
                     warnings.note("omitted:top_p_with_temperature");
                 }
@@ -2155,5 +2561,659 @@ impl StreamEncoder {
             },
             usage: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::LossyMode;
+
+    #[test]
+    fn v1_strips_claude_code_billing_header_across_system_shapes() {
+        let make_turn = |cch: &str| {
+            json!({
+                "model": "claude-opus-4-6",
+                "max_tokens": 1024,
+                "system": [
+                    {
+                        "type": "text",
+                        "text": format!("x-anthropic-billing-header: cc_version=2.1.114.aff; cc_entrypoint=sdk-cli; cch={cch};")
+                    },
+                    {
+                        "type": "text",
+                        "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK."
+                    },
+                    {
+                        "type": "text",
+                        "text": "Follow workspace rules."
+                    }
+                ],
+                "messages": [{"role": "user", "content": "hi"}]
+            })
+        };
+        let mut w1 = WarningSink::new(LossyMode::Strict);
+        let mut w2 = WarningSink::new(LossyMode::Strict);
+        let r1 = decode_request(&make_turn("9ebf3"), "m", false, &mut w1).unwrap();
+        let r2 = decode_request(&make_turn("0218c"), "m", false, &mut w2).unwrap();
+        assert_eq!(r1.system, r2.system);
+        assert_eq!(
+            r1.system,
+            vec![
+                "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+                "Follow workspace rules.",
+            ]
+        );
+
+        // String system with inline billing header (no newline)
+        let mut w = WarningSink::new(LossyMode::Strict);
+        let inline_req = json!({
+            "model": "m",
+            "system": "x-anthropic-billing-header: cc_version=2.1.114.aff; cch=0218c;You are <it>.",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let r_inline = decode_request(&inline_req, "m", false, &mut w).unwrap();
+        assert_eq!(r_inline.system, vec!["You are <it>."]);
+
+        // Block with leading billing line + newline(s)
+        let multiline_req = json!({
+            "model": "m",
+            "system": [{"type": "text", "text": "x-anthropic-billing-header: cch=0218c;\n\nYou are it."}],
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let r_multi = decode_request(&multiline_req, "m", false, &mut w).unwrap();
+        assert_eq!(r_multi.system, vec!["You are it."]);
+
+        // System consisting solely of the billing line -> empty system
+        let only_billing_req = json!({
+            "model": "m",
+            "system": [{"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.114.aff; cch=0218c;"}],
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let r_empty = decode_request(&only_billing_req, "m", false, &mut w).unwrap();
+        assert!(r_empty.system.is_empty());
+
+        // Mid-sentence mention, non-key=value prose, and user message content must remain untouched
+        let keep_req = json!({
+            "model": "m",
+            "system": [
+                {"type": "text", "text": "Rules mention x-anthropic-billing-header: cch=1; here"},
+                {"type": "text", "text": "x-anthropic-billing-header: is documented above"}
+            ],
+            "messages": [{"role": "user", "content": "x-anthropic-billing-header: cch=1;"}]
+        });
+        let r_keep = decode_request(&keep_req, "m", false, &mut w).unwrap();
+        assert_eq!(
+            r_keep.system,
+            vec![
+                "Rules mention x-anthropic-billing-header: cch=1; here",
+                "x-anthropic-billing-header: is documented above",
+            ]
+        );
+        assert_eq!(
+            r_keep.messages[0].parts,
+            vec![CanonicalPart::Text(
+                "x-anthropic-billing-header: cch=1;".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn v2_deferred_tools_tool_search_references_and_inline_definitions() {
+        let req_json = json!({
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 1024,
+            "tools": [
+                {
+                    "name": "__deferred_tools_placeholder__",
+                    "description": "Reserved placeholder",
+                    "input_schema": {"type": "object", "properties": {}}
+                },
+                {
+                    "name": "DeferredToolPlaceholder",
+                    "description": "Legacy placeholder",
+                    "input_schema": {"type": "object", "properties": {}}
+                },
+                {
+                    "name": "mcp__gh__get_pr",
+                    "description": "Explicit top-level schema wins",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {"number": {"type": "integer"}},
+                        "required": ["number"]
+                    }
+                }
+            ],
+            "messages": [
+                {
+                    "role": "system",
+                    "content": [
+                        {
+                            "type": "tool_addition",
+                            "tool": {
+                                "type": "tool_definition",
+                                "definition": {
+                                    "name": "mcp__gh__get_pr",
+                                    "description": "Inline duplicate should not clobber explicit",
+                                    "input_schema": {"type": "object", "properties": {}}
+                                }
+                            }
+                        },
+                        {
+                            "type": "tool_addition",
+                            "tool": {
+                                "name": "mcp__slack__post",
+                                "description": "Post to channel",
+                                "input_schema": {
+                                    "type": "object",
+                                    "properties": {"channel": {"type": "string"}}
+                                }
+                            }
+                        }
+                    ]
+                },
+                {"role": "user", "content": [
+                    {"type": "text", "text": "Find and call GitHub and DB tools"},
+                    {"type": "tool_removal", "tool_name": "old_tool"},
+                    {"type": "tool_reference", "tool_name": "bare_msg_ref"}
+                ]},
+                {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "toolu_1", "name": "ToolSearch", "input": {"query": "github"}},
+                    {"type": "tool_use", "id": "toolu_2", "name": "ToolSearch", "input": {"query": "db"}}
+                ]},
+                {"role": "user", "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_1",
+                        "content": [
+                            {"type": "tool_reference", "tool_name": "mcp__gh__get_pr"},
+                            {"type": "tool_reference", "name": "mcp__slack__post"}
+                        ]
+                    },
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_2",
+                        "content": [
+                            {
+                                "type": "tool_definition",
+                                "definition": {
+                                    "name": "mcp__db__query",
+                                    "description": "Run SQL query",
+                                    "input_schema": {
+                                        "type": "object",
+                                        "properties": {"sql": {"type": "string"}}
+                                    }
+                                }
+                            },
+                            {
+                                "type": "tool_definition",
+                                "name": "mcp__db__ping",
+                                "description": "Ping DB",
+                                "input_schema": {"type": "object", "properties": {}}
+                            }
+                        ]
+                    }
+                ]},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_removal", "tool_name": "mcp__db__ping"}
+                    ]
+                }
+            ]
+        });
+
+        let mut w = WarningSink::new(LossyMode::Strict);
+        let req = decode_request(&req_json, "claude-sonnet-4-6", false, &mut w).unwrap();
+
+        let tool_names: Vec<&str> = req.tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            tool_names,
+            vec![
+                "mcp__gh__get_pr",
+                "mcp__slack__post",
+                "mcp__db__query",
+                "mcp__db__ping",
+            ]
+        );
+        assert_eq!(
+            req.tools[0].description.as_deref(),
+            Some("Explicit top-level schema wins")
+        );
+        assert_eq!(req.tools[0].parameters["required"], json!(["number"]));
+
+        // Metadata-only messages (system tool_addition & trailing tool_removal) produce no turns
+        assert_eq!(req.messages.len(), 3);
+        assert_eq!(
+            req.messages[0].parts,
+            vec![CanonicalPart::Text(
+                "Find and call GitHub and DB tools".into()
+            )]
+        );
+        match &req.messages[2].parts[0] {
+            CanonicalPart::ToolResult { content, .. } => {
+                assert_eq!(
+                    content,
+                    "Tool mcp__gh__get_pr is loaded and can be called now.\nTool mcp__slack__post is loaded and can be called now."
+                );
+            }
+            other => panic!("expected ToolResult, got {other:?}"),
+        }
+        match &req.messages[2].parts[1] {
+            CanonicalPart::ToolResult { content, .. } => {
+                assert_eq!(
+                    content,
+                    "Tool mcp__db__query is loaded and can be called now.\nTool mcp__db__ping is loaded and can be called now."
+                );
+            }
+            other => panic!("expected ToolResult, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v2_system_role_in_messages_hoisting_reminders_and_turn_effort() {
+        let req_json = json!({
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 4096,
+            "system": "Top system.",
+            "thinking": {"type": "enabled", "budget_tokens": 31999},
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "x-anthropic-billing-header: cch=abc12;\nHoisted early system."
+                },
+                {
+                    "role": "system",
+                    "content": [],
+                    "output_config": {"effort": "low"}
+                },
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": "Hi there"},
+                {
+                    "role": "system",
+                    "content": [{"type": "text", "text": "Mid-turn reminder."}],
+                    "output_config": {"effort": "high"}
+                },
+                {"role": "user", "content": "Continue"}
+            ]
+        });
+
+        let mut w = WarningSink::new(LossyMode::Strict);
+        let req = decode_request(&req_json, "claude-sonnet-4-6", false, &mut w).unwrap();
+        assert_eq!(req.system, vec!["Top system.", "Hoisted early system."]);
+        assert_eq!(req.messages.len(), 4);
+        assert_eq!(req.messages[0].role, Role::User);
+        assert_eq!(req.messages[1].role, Role::Assistant);
+        assert_eq!(
+            req.messages[2],
+            CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text(
+                    "<system-reminder>\nMid-turn reminder.\n</system-reminder>".into()
+                )],
+            }
+        );
+        assert_eq!(req.messages[3].role, Role::User);
+        // Latest per-turn output_config.effort ("high") wins over budget_tokens (31999 -> "xhigh")
+        let th = req.thinking.expect("thinking must be present");
+        assert!(th.enabled);
+        assert_eq!(th.effort.as_deref(), Some("high"));
+
+        // Without top-level `thinking`, per-turn output_config.effort alone must NOT enable thinking
+        let no_think_json = json!({
+            "model": "claude-sonnet-4-6",
+            "messages": [
+                {"role": "system", "content": "", "output_config": {"effort": "high"}},
+                {"role": "user", "content": "Title"}
+            ]
+        });
+        let no_think = decode_request(&no_think_json, "claude-sonnet-4-6", false, &mut w).unwrap();
+        assert!(no_think.thinking.is_none());
+        assert_eq!(no_think.messages.len(), 1);
+    }
+
+    #[test]
+    fn d3_v10_video_decoding_plain_text_document_and_strict_file_contract() {
+        // 1. Decode `video` blocks (base64 default video/mp4, explicit media_type, and url)
+        let video_req = json!({
+            "model": "MiniMax-M2.7",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "video", "source": {"type": "base64", "data": "AAAA"}},
+                    {"type": "video", "source": {"type": "url", "media_type": "video/webm", "url": "https://example.com/v.webm"}}
+                ]
+            }]
+        });
+        let mut w = WarningSink::new(LossyMode::Strict);
+        let decoded = decode_request(&video_req, "MiniMax-M2.7", false, &mut w).unwrap();
+        assert_eq!(
+            decoded.messages[0].parts,
+            vec![
+                CanonicalPart::File(FileSource::Base64 {
+                    media_type: "video/mp4".into(),
+                    data: "AAAA".into(),
+                    filename: None,
+                }),
+                CanonicalPart::File(FileSource::Url {
+                    media_type: Some("video/webm".into()),
+                    url: "https://example.com/v.webm".into(),
+                    filename: None,
+                }),
+            ]
+        );
+
+        // 2. Encode valid UTF-8 base64 `text/plain` natively as Anthropic text document in strict mode
+        let plain_b64 = zenpie_plugins_kit::b64_encode(b"Hello, Anthropic plain text!\n");
+        let txt_ir = CanonicalRequest {
+            model: "claude-sonnet-4-6".into(),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::File(FileSource::Base64 {
+                    media_type: "text/plain; charset=utf-8".into(),
+                    data: plain_b64.trim_end_matches('=').to_string(),
+                    filename: Some("notes.txt".into()),
+                })],
+            }],
+            ..Default::default()
+        };
+        let mut strict_w = WarningSink::new(LossyMode::Strict);
+        let encoded_txt = encode_request(&txt_ir, &mut strict_w).unwrap();
+        assert_eq!(
+            encoded_txt["messages"][0]["content"][0],
+            json!({
+                "type": "document",
+                "source": {
+                    "type": "text",
+                    "media_type": "text/plain",
+                    "data": "Hello, Anthropic plain text!\n"
+                }
+            })
+        );
+        assert!(strict_w.into_vec().is_empty());
+
+        // 3. Unsupported binary attachment (`audio/wav` or foreign `file_id`) rejected in strict, degraded in best_effort
+        for bad_src in [
+            FileSource::Base64 {
+                media_type: "audio/wav".into(),
+                data: "UklGRg==".into(),
+                filename: None,
+            },
+            FileSource::Url {
+                media_type: Some("application/pdf".into()),
+                url: "file-openai123".into(),
+                filename: None,
+            },
+        ] {
+            let bad_ir = CanonicalRequest {
+                model: "claude-sonnet-4-6".into(),
+                messages: vec![CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::File(bad_src)],
+                }],
+                ..Default::default()
+            };
+            let mut sw = WarningSink::new(LossyMode::Strict);
+            let err = encode_request(&bad_ir, &mut sw)
+                .expect_err("strict mode must reject unsupported binary/foreign file");
+            assert!(err.to_string().contains("degraded:file_attachment"));
+
+            let mut bw = WarningSink::new(LossyMode::BestEffort);
+            let ok = encode_request(&bad_ir, &mut bw).unwrap();
+            assert_eq!(ok["messages"][0]["content"][0]["type"], "text");
+            assert!(
+                bw.into_vec()
+                    .iter()
+                    .any(|code| code == "degraded:file_attachment")
+            );
+        }
+    }
+
+    #[test]
+    fn d5_adaptive_claude_default_max_tokens_raised_while_explicit_preserved() {
+        for (effort, expected_cap) in [
+            ("low", 16_384u64),
+            ("medium", 18_192),
+            ("high", 32_192),
+            ("xhigh", 40_192),
+        ] {
+            let ir = CanonicalRequest {
+                model: "claude-opus-4-7".into(),
+                max_tokens: None,
+                thinking: Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: None,
+                    effort: Some(effort.into()),
+                }),
+                messages: vec![CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::Text("solve".into())],
+                }],
+                ..Default::default()
+            };
+            let mut w = WarningSink::new(LossyMode::Strict);
+            let out = encode_request(&ir, &mut w).unwrap();
+            assert_eq!(out["max_tokens"], json!(expected_cap), "effort={effort}");
+            assert_eq!(out["thinking"]["type"], "adaptive");
+        }
+
+        // Explicit max_tokens must never be overridden
+        let explicit_ir = CanonicalRequest {
+            model: "claude-sonnet-4-6".into(),
+            max_tokens: Some(2048),
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: Some("high".into()),
+            }),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("solve".into())],
+            }],
+            ..Default::default()
+        };
+        let mut w = WarningSink::new(LossyMode::Strict);
+        let out = encode_request(&explicit_ir, &mut w).unwrap();
+        assert_eq!(out["max_tokens"], json!(2048));
+    }
+
+    #[test]
+    fn v3_thinking_off_rules_sonnet_5_5_opus_5_5_fable_and_always_thinking_models() {
+        // 1. decode_request treats `between_tools` as enabled: false
+        let mut w = WarningSink::new(LossyMode::Strict);
+        let bt_req = json!({
+            "model": "claude-sonnet-5-5",
+            "thinking": {"type": "between_tools"},
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let decoded = decode_request(&bt_req, "claude-sonnet-5-5", false, &mut w).unwrap();
+        assert_eq!(
+            decoded.thinking,
+            Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: None,
+                effort: None,
+            })
+        );
+
+        let make_off_ir = |model: &str| CanonicalRequest {
+            model: model.into(),
+            thinking: Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: None,
+                effort: None,
+            }),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("hi".into())],
+            }],
+            ..Default::default()
+        };
+
+        // 2. claude-sonnet-5-5 -> thinking: {"type": "between_tools"}
+        for m in ["claude-sonnet-5-5", "claude-5.5-sonnet"] {
+            let out = encode_request(&make_off_ir(m), &mut w).unwrap();
+            assert_eq!(out["thinking"], json!({"type": "between_tools"}), "{m}");
+        }
+
+        // 3. claude-opus-5-5 / fable 5+ / mythos 5+ -> omit thinking, set output_config.effort = "low"
+        for m in ["claude-opus-5-5", "claude-fable-5", "claude-mythos-5-1"] {
+            let out = encode_request(&make_off_ir(m), &mut w).unwrap();
+            assert!(out.get("thinking").is_none(), "{m}: {out}");
+            assert_eq!(out["output_config"]["effort"], "low", "{m}");
+        }
+
+        // 4. Always-thinking non-Claude models -> omit thinking (no `disabled` 1210/2013 400)
+        for m in [
+            "glm-5.3",
+            "z-ai/glm-5.3-flash",
+            "MiniMax-M2.7",
+            "minimax/MiniMax-M3.1-Flash",
+        ] {
+            let out = encode_request(&make_off_ir(m), &mut w).unwrap();
+            assert!(out.get("thinking").is_none(), "{m}: {out}");
+        }
+
+        // 5. Standard Claude models -> thinking: {"type": "disabled"}
+        let out_46 = encode_request(&make_off_ir("claude-sonnet-4-6"), &mut w).unwrap();
+        assert_eq!(out_46["thinking"], json!({"type": "disabled"}));
+    }
+
+    #[test]
+    fn v7_v10_v11_v12_non_claude_anthropic_upstreams() {
+        let mut w = WarningSink::new(LossyMode::BestEffort);
+
+        // 1. DeepSeek `/anthropic`: defaults to thinking ON if omitted -> must emit `disabled` when !thinking_enabled,
+        //    and must drop `redacted_thinking` (`SealedThinking`) to avoid HTTP 422.
+        let ds_default_off = CanonicalRequest {
+            model: "deepseek-chat".into(),
+            thinking: None,
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("title".into())],
+            }],
+            ..Default::default()
+        };
+        let ds_out1 = encode_request(&ds_default_off, &mut w).unwrap();
+        assert_eq!(ds_out1["thinking"], json!({"type": "disabled"}));
+
+        // DeepSeek with `redacted_thinking` + unsigned tool turn -> drops `redacted_thinking` and disables thinking
+        let ds_sealed_tool = CanonicalRequest {
+            model: "deepseek/deepseek-reasoner".into(),
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: Some(8192),
+                effort: Some("medium".into()),
+            }),
+            tools: vec![CanonicalTool {
+                name: "ls".into(),
+                description: None,
+                parameters: json!({"type": "object", "properties": {}}),
+                strict: None,
+                responses_shape: None,
+            }],
+            messages: vec![
+                CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::Text("run".into())],
+                },
+                CanonicalMessage {
+                    role: Role::Assistant,
+                    parts: vec![
+                        CanonicalPart::Thinking {
+                            text: String::new(),
+                            signature: None,
+                            signature_protocol: Some(ProtocolKind::Anthropic),
+                            sealed: Some(SealedThinking {
+                                protocol: ProtocolKind::Anthropic,
+                                raw: json!({"type": "redacted_thinking", "data": "enc_blob"}),
+                            }),
+                        },
+                        CanonicalPart::ToolCall {
+                            id: "call_1".into(),
+                            name: "ls".into(),
+                            arguments: json!({}),
+                            thought_signature: None,
+                        },
+                    ],
+                },
+                CanonicalMessage {
+                    role: Role::Tool,
+                    parts: vec![CanonicalPart::ToolResult {
+                        call_id: "call_1".into(),
+                        name: Some("ls".into()),
+                        content: "ok".into(),
+                        images: Vec::new(),
+                        is_error: false,
+                    }],
+                },
+            ],
+            ..Default::default()
+        };
+        let ds_out2 = encode_request(&ds_sealed_tool, &mut w).unwrap();
+        assert_eq!(ds_out2["thinking"], json!({"type": "disabled"}));
+        assert!(
+            !ds_out2["messages"]
+                .to_string()
+                .contains("redacted_thinking"),
+            "deepseek must never receive redacted_thinking: {ds_out2}"
+        );
+
+        // 2. MiniMax `/anthropic`: temperature clamped to (0.0, 1.0]
+        for (in_temp, expected) in [(0.0, 0.01), (-0.3, 0.01), (0.4, 0.4), (1.5, 1.0)] {
+            let mm_ir = CanonicalRequest {
+                model: "MiniMax-M2.7".into(),
+                temperature: Some(in_temp),
+                messages: vec![CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::Text("hi".into())],
+                }],
+                ..Default::default()
+            };
+            let mm_out = encode_request(&mm_ir, &mut w).unwrap();
+            assert_eq!(mm_out["temperature"], json!(expected), "in_temp={in_temp}");
+        }
+
+        // 3. Kimi `/anthropic`: locked sampling models omit temperature and top_p
+        for m in [
+            "kimi-k2.5",
+            "kimi-k2.6",
+            "kimi-k2-thinking",
+            "kimi-k3",
+            "kimi-for-coding",
+            "moonshotai/kimi-k2.5",
+        ] {
+            let kimi_ir = CanonicalRequest {
+                model: m.into(),
+                temperature: Some(0.0),
+                top_p: Some(0.9),
+                messages: vec![CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::Text("hi".into())],
+                }],
+                ..Default::default()
+            };
+            let kimi_out = encode_request(&kimi_ir, &mut w).unwrap();
+            assert!(kimi_out.get("temperature").is_none(), "{m}: {kimi_out}");
+            assert!(kimi_out.get("top_p").is_none(), "{m}: {kimi_out}");
+        }
+
+        // 4. Qwen `/apps/anthropic`: never emits `thinking.display`
+        let qwen_ir = CanonicalRequest {
+            model: "qwen3-coder-plus".into(),
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: Some(4096),
+                effort: Some("low".into()),
+            }),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("code".into())],
+            }],
+            ..Default::default()
+        };
+        let qwen_out = encode_request(&qwen_ir, &mut w).unwrap();
+        assert_eq!(qwen_out["thinking"]["type"], "enabled");
+        assert!(qwen_out["thinking"].get("display").is_none());
     }
 }

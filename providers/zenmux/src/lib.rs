@@ -68,7 +68,7 @@ pub const MODELS_URL: &str = "https://zenmux.ai/api/v1/models";
 /// 前端模型详情接口（公开只读，不发 API Key；提供各端点 `suitable_api` 与单价元数据）。
 pub const MODEL_DETAILS_URL: &str = "https://zenmux.ai/api/frontend/model/available/list";
 /// 本插件支持的 ZenPie 协议集合。
-pub const PROTOCOLS: [&str; 3] = ["openai", "anthropic", "gemini"];
+pub const PROTOCOLS: [&str; 4] = ["openai", "openai_responses", "anthropic", "gemini"];
 
 /// 一套计费方式（一个 provider id）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,7 +269,7 @@ pub fn describe() -> Value {
             {"type": "section", "title": "网关入口与上游", "children": [
                 {"type": "table", "columns": ["网关路径", "协议", "ZenMux 上游"], "rows": [
                     [CHAT_PATH, "openai", CHAT_URL],
-                    [RESPONSES_PATH, "openai", RESPONSES_URL],
+                    [RESPONSES_PATH, "openai_responses", RESPONSES_URL],
                     [MESSAGES_PATH, "anthropic", MESSAGES_URL],
                     ["/v1beta/models/{vendor}/{model}:{action}", "gemini", format!("{GEMINI_BASE}/publishers/{{vendor}}/models/{{model}}:{{action}}")]
                 ]}
@@ -760,7 +760,10 @@ mod tests {
             assert_eq!(item["id"], plan.id);
             assert_eq!(item["name"], plan.label);
             assert_eq!(item["kind"], "zenmux");
-            assert_eq!(item["protocols"], json!(["openai", "anthropic", "gemini"]));
+            assert_eq!(
+                item["protocols"],
+                json!(["openai", "openai_responses", "anthropic", "gemini"])
+            );
             assert_eq!(item["auth"], json!(["api_key"]));
             assert_eq!(item["quota_supported"], true);
             assert_eq!(item["quota_pool"], MANAGEMENT_POOL);
@@ -1155,6 +1158,38 @@ mod tests {
             select_preferred_api("bfl/flux-3-image", Some(&["imagen".to_string()])),
             None
         );
+
+        assert_eq!(api_to_protocol("chat.completions"), Some("openai"));
+        assert_eq!(api_to_protocol("responses"), Some("openai_responses"));
+        assert_eq!(api_to_protocol("messages"), Some("anthropic"));
+        assert_eq!(api_to_protocol("gemini"), Some("gemini"));
+        assert_eq!(api_to_protocol("imagen"), None);
+
+        assert_eq!(
+            protocols_for_apis(&["chat.completions".into()]),
+            vec!["openai"]
+        );
+        assert_eq!(
+            protocols_for_apis(&["responses".into()]),
+            vec!["openai_responses"]
+        );
+        assert_eq!(
+            protocols_for_apis(&[
+                "responses".into(),
+                "chat.completions".into(),
+                "responses".into()
+            ]),
+            vec!["openai", "openai_responses"]
+        );
+        assert_eq!(
+            protocols_for_apis(&[
+                "gemini".into(),
+                "messages".into(),
+                "responses".into(),
+                "chat.completions".into()
+            ]),
+            vec!["openai", "openai_responses", "anthropic", "gemini"]
+        );
     }
 
     #[test]
@@ -1260,7 +1295,7 @@ mod tests {
         assert_eq!(gemini["preferred_protocol"], "gemini");
         assert_eq!(
             gemini["protocols"],
-            json!(["openai", "anthropic", "gemini"])
+            json!(["openai", "openai_responses", "anthropic", "gemini"])
         );
         assert_eq!(
             gemini["limit"],
@@ -1278,7 +1313,11 @@ mod tests {
         let codex = &payg[1];
         assert_eq!(codex["display_name"], "OpenAI: GPT-5.3 Codex");
         assert_eq!(codex["preferred_api"], "responses");
-        assert_eq!(codex["preferred_protocol"], "openai");
+        assert_eq!(codex["preferred_protocol"], "openai_responses");
+        assert_eq!(
+            codex["protocols"],
+            json!(["openai", "openai_responses", "anthropic"])
+        );
         assert_eq!(codex["limit"], json!({"context": 400000, "output": 128000}));
         assert_eq!(codex["capabilities"]["reasoning"], true);
         assert_eq!(
