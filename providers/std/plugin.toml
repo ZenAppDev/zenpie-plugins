@@ -27,7 +27,7 @@ http_allow_hosts = [
   "api.anthropic.com",
   "generativelanguage.googleapis.com",
 ]
-# 自定义 provider 可指向 Ollama、vLLM 或企业内网服务；安装/升级时需用户确认。
+# 自定义 provider 可指向 RFC1918/ULA 内的 Ada、vLLM 或企业模型服务；安装/升级时需用户确认。
 allow_private_network = true
 use_slots = []
 storage = false
