@@ -21,6 +21,50 @@ const DEFAULT_ANTHROPIC_MAX_TOKENS: u64 = 4096;
 /// 历史调用补齐占位工具的说明文本。
 const STUB_TOOL_DESCRIPTION: &str = "Called earlier in this conversation; not available now.";
 
+/// Anthropic Structured Outputs (`output_config.format.type = "json_schema"`) 强制要求每个
+/// object 节点均显式声明 `"additionalProperties": false`，否则 API 返回 HTTP 400。
+fn enforce_anthropic_json_schema(schema: &Value) -> Value {
+    match schema {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            let is_obj = map.get("type").and_then(Value::as_str) == Some("object")
+                || map.get("properties").is_some_and(Value::is_object);
+            for (k, v) in map {
+                let new_val = match k.as_str() {
+                    "properties" | "$defs" | "definitions" => {
+                        if let Some(pm) = v.as_object() {
+                            let mut new_pm = Map::new();
+                            for (pk, pv) in pm {
+                                new_pm.insert(pk.clone(), enforce_anthropic_json_schema(pv));
+                            }
+                            Value::Object(new_pm)
+                        } else {
+                            v.clone()
+                        }
+                    }
+                    "items" => enforce_anthropic_json_schema(v),
+                    "prefixItems" | "anyOf" | "oneOf" | "allOf" => {
+                        if let Some(arr) = v.as_array() {
+                            Value::Array(arr.iter().map(enforce_anthropic_json_schema).collect())
+                        } else {
+                            v.clone()
+                        }
+                    }
+                    "additionalProperties" if v.is_object() => enforce_anthropic_json_schema(v),
+                    _ => v.clone(),
+                };
+                out.insert(k.clone(), new_val);
+            }
+            if is_obj {
+                out.insert("additionalProperties".into(), json!(false));
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(enforce_anthropic_json_schema).collect()),
+        other => other.clone(),
+    }
+}
+
 /// 识别要求 adaptive thinking 的 Claude 4.6+ 模型（如 claude-opus-4-6 / claude-sonnet-4.6 / claude-*-5*）。
 fn is_adaptive_claude_model(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
@@ -699,7 +743,10 @@ pub fn encode_request(
             CanonicalResponseFormat::JsonSchema { schema, .. } => {
                 output_config.insert(
                     "format".into(),
-                    json!({"type": "json_schema", "schema": schema}),
+                    json!({
+                        "type": "json_schema",
+                        "schema": enforce_anthropic_json_schema(schema),
+                    }),
                 );
             }
             CanonicalResponseFormat::JsonObject => {

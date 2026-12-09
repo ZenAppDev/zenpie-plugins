@@ -833,6 +833,31 @@ fn resolve_local_ref<'a>(
     defs.get(tail)
 }
 
+fn merge_gemini_union_property(props: &mut Map<String, Value>, pk: &str, pv: &Value) {
+    let Some(existing) = props.get_mut(pk) else {
+        props.insert(pk.to_string(), pv.clone());
+        return;
+    };
+    let existing_has_enum = existing.get("enum").and_then(Value::as_array).is_some();
+    if !existing_has_enum {
+        return;
+    }
+    if let Some(e2) = pv.get("enum").and_then(Value::as_array) {
+        if let Some(e1) = existing.get_mut("enum").and_then(Value::as_array_mut) {
+            for item in e2 {
+                if !e1.contains(item) {
+                    e1.push(item.clone());
+                }
+            }
+        }
+    } else if pv.get("type").and_then(Value::as_str) == Some("string")
+        && let Some(obj) = existing.as_object_mut()
+    {
+        // 另一分支为无约束 string，展宽去掉 enum
+        obj.remove("enum");
+    }
+}
+
 fn clean_schema_node(
     node: &Value,
     root: &Value,
@@ -965,11 +990,15 @@ fn clean_schema_node(
                                 merged.insert(k.clone(), v.clone());
                             }
                         }
-                        let mut props = merged
-                            .get("properties")
-                            .and_then(Value::as_object)
-                            .cloned()
-                            .unwrap_or_default();
+                        let mut props = Map::new();
+                        if let Some(pp) = merged.get("properties").and_then(Value::as_object) {
+                            for (pk, pv) in pp {
+                                props.insert(
+                                    pk.clone(),
+                                    clean_schema_node(pv, root, defs, expanding, depth + 1),
+                                );
+                            }
+                        }
                         for a in alts {
                             if a.get("type").and_then(Value::as_str) == Some("null") {
                                 merged.insert("nullable".into(), json!(true));
@@ -978,7 +1007,7 @@ fn clean_schema_node(
                             let cleaned = clean_schema_node(a, root, defs, expanding, depth + 1);
                             if let Some(bp) = cleaned.get("properties").and_then(Value::as_object) {
                                 for (pk, pv) in bp {
-                                    props.entry(pk.clone()).or_insert_with(|| pv.clone());
+                                    merge_gemini_union_property(&mut props, pk, pv);
                                 }
                             }
                         }
@@ -1001,23 +1030,29 @@ fn clean_schema_node(
                             non_null.push(a);
                         }
                     }
-                    // 检查是否为纯字符串字面量联合（如 Zod/Pydantic `{"anyOf":[{"const":"a"},{"const":"b"}]}`）
+                    let cleaned_branches: Vec<Value> = non_null
+                        .iter()
+                        .map(|b| clean_schema_node(b, root, defs, expanding, depth + 1))
+                        .collect();
+                    // 先展开 $ref 再检查纯字符串字面量联合（如 `{"anyOf":[{"$ref":"#/$defs/Status"},{"const":"custom"}]}`）
                     let mut literal_vals: Vec<Value> = Vec::new();
-                    let all_str_literals = !non_null.is_empty()
-                        && non_null.iter().all(|a| {
-                            if let Some(c) = a.get("const").and_then(Value::as_str)
-                                && !c.trim().is_empty()
+                    let all_str_literals = cleaned_branches.len() > 1
+                        && cleaned_branches.iter().all(|cb| {
+                            if cb.get("type").and_then(Value::as_str) != Some("string")
+                                || cb.get("properties").is_some()
                             {
-                                literal_vals.push(json!(c));
-                                true
-                            } else if let Some(es) = a.get("enum").and_then(Value::as_array)
+                                return false;
+                            }
+                            if let Some(es) = cb.get("enum").and_then(Value::as_array)
                                 && !es.is_empty()
                                 && es
                                     .iter()
                                     .all(|e| e.as_str().is_some_and(|s| !s.trim().is_empty()))
                             {
                                 for e in es {
-                                    literal_vals.push(e.clone());
+                                    if !literal_vals.contains(e) {
+                                        literal_vals.push(e.clone());
+                                    }
                                 }
                                 true
                             } else {
@@ -1025,15 +1060,17 @@ fn clean_schema_node(
                             }
                         });
                     let mut out = if all_str_literals {
+                        if cleaned_branches
+                            .iter()
+                            .any(|cb| cb.get("nullable") == Some(&json!(true)))
+                        {
+                            nullable = true;
+                        }
                         let mut m = Map::new();
                         m.insert("type".into(), json!("string"));
                         m.insert("enum".into(), Value::Array(literal_vals));
                         m
-                    } else if non_null.len() > 1 {
-                        let cleaned_branches: Vec<Value> = non_null
-                            .iter()
-                            .map(|b| clean_schema_node(b, root, defs, expanding, depth + 1))
-                            .collect();
+                    } else if cleaned_branches.len() > 1 {
                         let all_objects = cleaned_branches.iter().all(|b| {
                             b.get("type").and_then(Value::as_str) == Some("object")
                                 || b.get("properties").is_some_and(Value::is_object)
@@ -1044,23 +1081,7 @@ fn clean_schema_node(
                             for cb in &cleaned_branches {
                                 if let Some(bp) = cb.get("properties").and_then(Value::as_object) {
                                     for (pk, pv) in bp {
-                                        if let Some(existing) = props.get_mut(pk) {
-                                            // 合并判别字段（如 op: enum["read"] + op: enum["write"]）
-                                            if let (Some(e1), Some(e2)) = (
-                                                existing
-                                                    .get_mut("enum")
-                                                    .and_then(Value::as_array_mut),
-                                                pv.get("enum").and_then(Value::as_array),
-                                            ) {
-                                                for item in e2 {
-                                                    if !e1.contains(item) {
-                                                        e1.push(item.clone());
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            props.insert(pk.clone(), pv.clone());
-                                        }
+                                        merge_gemini_union_property(&mut props, pk, pv);
                                     }
                                 }
                                 let br: Vec<String> = cb
@@ -1096,11 +1117,8 @@ fn clean_schema_node(
                                 .and_then(|v| v.as_object().cloned())
                                 .unwrap_or_default()
                         }
-                    } else if let Some(p) = non_null.first() {
-                        clean_schema_node(p, root, defs, expanding, depth + 1)
-                            .as_object()
-                            .cloned()
-                            .unwrap_or_default()
+                    } else if let Some(first) = cleaned_branches.into_iter().next() {
+                        first.as_object().cloned().unwrap_or_default()
                     } else {
                         Map::new()
                     };
@@ -1538,7 +1556,10 @@ pub fn encode_request(
     }
     if let Some(th) = &req.thinking {
         let generation = gemini_generation(&req.model);
-        let is_flash = req.model.to_ascii_lowercase().contains("flash");
+        let lower_model = req.model.to_ascii_lowercase();
+        let is_flash = lower_model.contains("flash");
+        // Gemini 3.0 Pro 仅支持 low / high；Flash、Gemini 3.1+ 及 4+ 支持 medium
+        let supports_medium = is_flash || lower_model.contains("gemini-3.1") || generation >= 4;
         if th.enabled {
             let mut tc = json!({"includeThoughts": true});
             if generation >= 3 {
@@ -1552,7 +1573,13 @@ pub fn encode_request(
                         }
                     }
                     "low" => "low",
-                    "medium" => "medium",
+                    "medium" => {
+                        if supports_medium {
+                            "medium"
+                        } else {
+                            "high"
+                        }
+                    }
                     "xhigh" | "max" if generation >= 4 => "xhigh",
                     _ => "high",
                 };
@@ -1595,10 +1622,19 @@ pub fn encode_request(
             .tools
             .iter()
             .map(|t| {
+                let params = clean_tool_schema_for_gemini(&t.parameters);
+                // Gemini v1beta 拒绝 `parameters: {"type": "object", "properties": {}}`（零参工具须省略 parameters）
+                let is_empty_object = params.get("type").and_then(Value::as_str) == Some("object")
+                    && params
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(Map::is_empty);
                 let mut o = json!({
                     "name": gemini_func_name(&t.name),
-                    "parameters": clean_tool_schema_for_gemini(&t.parameters),
                 });
+                if !is_empty_object {
+                    o["parameters"] = params;
+                }
                 if let Some(d) = &t.description {
                     o["description"] = json!(d);
                 }
@@ -1635,6 +1671,30 @@ fn degrade_fr_part_to_text(fr: &Value) -> Value {
         format!("[Tool result from {name}]: {txt}")
     };
     json!({"text": body})
+}
+
+fn push_turn_merged(out: &mut Vec<Value>, turn: Value) {
+    let role = turn.get("role").and_then(Value::as_str).unwrap_or("user");
+    let new_parts = turn
+        .get("parts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if new_parts.is_empty() {
+        return;
+    }
+    // 仅合并连续两个都不含 functionResponse 的普通 user 回合（绝不将 functionResponse 与普通文本混放）
+    if role == "user"
+        && !has_function_response(&new_parts)
+        && let Some(prev) = out.last_mut()
+        && prev.get("role").and_then(Value::as_str) == Some("user")
+        && let Some(prev_parts) = prev.get_mut("parts").and_then(Value::as_array_mut)
+        && !has_function_response(prev_parts)
+    {
+        prev_parts.extend(new_parts);
+        return;
+    }
+    out.push(turn);
 }
 
 /// 逐回合修复 Gemini `contents` 中紧邻的 `functionCall` / `functionResponse` 严格配对：
@@ -1683,10 +1743,12 @@ fn pair_function_turns(contents: Vec<Value>) -> Vec<Value> {
                 continue;
             }
 
-            // 向前越过夹在中间的普通 user 文本回合（如 <system-reminder>），寻找紧随的 functionResponse 回合
+            // 向前扫描至下一个 model 回合之前的所有 user 回合：
+            // 收集全部 functionResponse（兼容多 tool 响应被 <system-reminder> 拆断的场景），
+            // 并将夹在中间的普通 user 文本回合暂存到 functionResponse 回合之后。
             let mut look = idx;
             let mut held_plain_users: Vec<Value> = Vec::new();
-            let mut matched_fr_turn_parts: Option<Vec<Value>> = None;
+            let mut matched_fr_parts: Vec<Value> = Vec::new();
             while look < len {
                 let next_c = &contents[look];
                 let next_role = next_c.get("role").and_then(Value::as_str).unwrap_or("user");
@@ -1699,14 +1761,13 @@ fn pair_function_turns(contents: Vec<Value>) -> Vec<Value> {
                     .cloned()
                     .unwrap_or_default();
                 if has_function_response(&next_parts) {
-                    matched_fr_turn_parts = Some(next_parts);
-                    look += 1;
-                    break;
+                    matched_fr_parts.extend(next_parts);
+                } else {
+                    held_plain_users.push(next_c.clone());
                 }
-                held_plain_users.push(next_c.clone());
                 look += 1;
             }
-            if matched_fr_turn_parts.is_some() {
+            if !matched_fr_parts.is_empty() {
                 idx = look;
             } else {
                 held_plain_users.clear();
@@ -1725,29 +1786,27 @@ fn pair_function_turns(contents: Vec<Value>) -> Vec<Value> {
 
             let mut kept_frs: Vec<Value> = Vec::new();
             let mut orphan_texts: Vec<Value> = Vec::new();
-            if let Some(fr_parts) = matched_fr_turn_parts {
-                for p in fr_parts {
-                    if let Some(fr) = p.get("functionResponse") {
-                        let fid = fr.get("id").and_then(Value::as_str).unwrap_or_default();
-                        let fname = fr.get("name").and_then(Value::as_str).unwrap_or("tool");
-                        let is_match = if !fid.is_empty() {
-                            remaining_ids.remove(fid)
-                        } else if let Some(cnt) = remaining_names.get_mut(fname)
-                            && *cnt > 0
-                        {
-                            *cnt -= 1;
-                            true
-                        } else {
-                            false
-                        };
-                        if is_match {
-                            kept_frs.push(p);
-                        } else {
-                            orphan_texts.push(degrade_fr_part_to_text(fr));
-                        }
+            for p in matched_fr_parts {
+                if let Some(fr) = p.get("functionResponse") {
+                    let fid = fr.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let fname = fr.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    let is_match = if !fid.is_empty() {
+                        remaining_ids.remove(fid)
+                    } else if let Some(cnt) = remaining_names.get_mut(fname)
+                        && *cnt > 0
+                    {
+                        *cnt -= 1;
+                        true
                     } else {
-                        orphan_texts.push(p);
+                        false
+                    };
+                    if is_match {
+                        kept_frs.push(p);
+                    } else {
+                        orphan_texts.push(degrade_fr_part_to_text(fr));
                     }
+                } else {
+                    orphan_texts.push(p);
                 }
             }
 
@@ -1789,13 +1848,13 @@ fn pair_function_turns(contents: Vec<Value>) -> Vec<Value> {
             }
 
             if !kept_frs.is_empty() {
-                out.push(json!({"role": "user", "parts": kept_frs}));
+                push_turn_merged(&mut out, json!({"role": "user", "parts": kept_frs}));
             }
             for u in held_plain_users {
-                out.push(u);
+                push_turn_merged(&mut out, u);
             }
             if !orphan_texts.is_empty() {
-                out.push(json!({"role": "user", "parts": orphan_texts}));
+                push_turn_merged(&mut out, json!({"role": "user", "parts": orphan_texts}));
             }
             continue;
         }
@@ -1813,10 +1872,10 @@ fn pair_function_turns(contents: Vec<Value>) -> Vec<Value> {
                 })
                 .collect();
             if !degraded.is_empty() {
-                out.push(json!({"role": "user", "parts": degraded}));
+                push_turn_merged(&mut out, json!({"role": "user", "parts": degraded}));
             }
         } else {
-            out.push(c.clone());
+            push_turn_merged(&mut out, c.clone());
         }
         idx += 1;
     }

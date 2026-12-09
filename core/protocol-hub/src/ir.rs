@@ -1034,6 +1034,60 @@ fn resolve_branch_object<'a>(
     Some(m)
 }
 
+fn extract_string_literals(schema: &Value) -> Option<Vec<String>> {
+    let obj = schema.as_object()?;
+    if let Some(c) = obj.get("const").and_then(Value::as_str) {
+        return Some(vec![c.to_string()]);
+    }
+    if let Some(arr) = obj.get("enum").and_then(Value::as_array)
+        && !arr.is_empty()
+        && arr.iter().all(Value::is_string)
+    {
+        return Some(
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        );
+    }
+    None
+}
+
+fn merge_union_property(props: &mut Map<String, Value>, pk: &str, pv: &Value) {
+    let Some(existing) = props.get_mut(pk) else {
+        props.insert(pk.to_string(), pv.clone());
+        return;
+    };
+    match (
+        extract_string_literals(existing),
+        extract_string_literals(pv),
+    ) {
+        (Some(mut lits), Some(more)) => {
+            for item in more {
+                if !lits.contains(&item) {
+                    lits.push(item);
+                }
+            }
+            if let Some(obj) = existing.as_object_mut() {
+                obj.remove("const");
+                obj.insert("type".into(), json!("string"));
+                obj.insert("enum".into(), json!(lits));
+            }
+        }
+        (Some(_), None) => {
+            // 一支为枚举/常量、另一支为无约束 string，展宽为无约束 string
+            if pv.get("type").and_then(Value::as_str) == Some("string")
+                && let Some(obj) = existing.as_object_mut()
+            {
+                obj.remove("const");
+                obj.remove("enum");
+                obj.insert("type".into(), json!("string"));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// 确保工具参数 JSON Schema 的根节点是 `type: "object"`，并把顶层 `oneOf` / `anyOf` / `allOf`（含 `$ref` 分支）
 /// 折叠进对象属性（OpenAI / Anthropic / Gemini 均拒绝顶层无 `type: "object"`、`"properties": null` 或顶层含 union 的工具参数）。
 pub fn ensure_object_root_schema(schema: &Value) -> Value {
@@ -1055,15 +1109,14 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
         if !cloned.get("properties").is_some_and(Value::is_object) {
             cloned.insert("properties".into(), json!({}));
         }
-        if cloned
-            .get("required")
-            .is_some_and(|r| !r.is_array() || r.as_array().is_some_and(Vec::is_empty))
-        {
+        // 仅移除非数组形态的 required（如 null）；保留显式 `required: []` 以兼容 OpenAI strict: true 零参工具
+        if cloned.get("required").is_some_and(|r| !r.is_array()) {
             cloned.remove("required");
         }
         return Value::Object(cloned);
     }
 
+    let had_required_array = obj.get("required").and_then(Value::as_array).is_some();
     let mut out = Map::new();
     for (k, v) in obj {
         if !matches!(k.as_str(), "oneOf" | "anyOf" | "allOf" | "$ref") {
@@ -1115,7 +1168,7 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
         }
     }
 
-    // oneOf / anyOf：展开 $ref 并合并各分支属性，仅取所有非 null 分支的交集作为公共 required
+    // oneOf / anyOf：展开 $ref 并合并各分支属性（判别字段合并 enum），仅取所有非 null 分支的交集作为公共 required
     for union_key in ["oneOf", "anyOf"] {
         if let Some(branches) = obj.get(union_key).and_then(Value::as_array) {
             let mut common_req: Option<Vec<String>> = None;
@@ -1128,7 +1181,7 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
                 }
                 if let Some(bp) = bm.get("properties").and_then(Value::as_object) {
                     for (pk, pv) in bp {
-                        props.entry(pk.clone()).or_insert_with(|| pv.clone());
+                        merge_union_property(&mut props, pk, pv);
                     }
                 }
                 let br: Vec<String> = bm
@@ -1158,7 +1211,7 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
 
     out.insert("type".into(), json!("object"));
     out.insert("properties".into(), Value::Object(props));
-    if required.is_empty() {
+    if required.is_empty() && !had_required_array {
         out.remove("required");
     } else {
         out.insert("required".into(), json!(required));

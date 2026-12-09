@@ -35,24 +35,69 @@ fn uses_max_completion_tokens(model: &str) -> bool {
         || bare.starts_with("gpt-6")
 }
 
-/// 判断目标模型是否为固定推理模型（o1/o3/o4 及初代 gpt-5 拒绝采样参数与 `reasoning_effort: "none"`/`"xhigh"`）。
+/// 判断目标模型是否为非推理 OpenAI 模型（gpt-4o / gpt-4.1 / gpt-4 / gpt-3.5 / gpt-5*-chat* 拒绝 `reasoning_effort`）。
+fn is_non_reasoning_openai_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare.starts_with("gpt-4")
+        || bare.starts_with("gpt-3.5")
+        || bare.starts_with("chatgpt-4o")
+        || (bare.starts_with("gpt-5") && (bare.contains("-chat-latest") || bare.ends_with("-chat")))
+}
+
+/// 判断目标模型是否为固定推理模型（o1/o3/o4、codex-mini、初代 gpt-5 及 codex/pro 变体拒绝采样参数与 `reasoning_effort: "none"`）。
 fn is_fixed_reasoning_model(model: &str) -> bool {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
     bare.starts_with("o1")
         || bare.starts_with("o3")
         || bare.starts_with("o4")
+        || bare.starts_with("codex-mini")
         || bare == "gpt-5"
         || bare.starts_with("gpt-5-mini")
         || bare.starts_with("gpt-5-nano")
         || bare.starts_with("gpt-5-2025")
+        || (bare.starts_with("gpt-5") && (bare.contains("-codex") || bare.contains("-pro")))
+}
+
+/// 判断目标模型是否为自适应推理 OpenAI 模型（gpt-5.1 / gpt-5.2 / gpt-5.3 / gpt-6+）：
+/// 开启推理时拒绝 `temperature` / `top_p`。
+fn is_adaptive_openai_reasoning_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    (bare.starts_with("gpt-5") || bare.starts_with("gpt-6"))
+        && !is_non_reasoning_openai_model(model)
+        && !is_fixed_reasoning_model(model)
 }
 
 fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let norm = effort.trim().to_ascii_lowercase();
+    if bare == "gpt-5-pro" || bare.starts_with("gpt-5-pro-") {
+        return "high";
+    }
+    if bare.starts_with("gpt-5.") && bare.contains("-pro") {
+        return match norm.as_str() {
+            "minimal" | "low" | "medium" => "medium",
+            "high" => "high",
+            "xhigh" | "max" | "ultra" => "xhigh",
+            _ => "medium",
+        };
+    }
     let fixed = is_fixed_reasoning_model(model);
-    match effort.trim().to_ascii_lowercase().as_str() {
+    let supports_xhigh = bare.contains("codex-max")
+        || bare.starts_with("gpt-5.2")
+        || bare.starts_with("gpt-5.3")
+        || bare.starts_with("gpt-6")
+        || (!fixed && !bare.starts_with("gpt-5.1"));
+    let rejects_minimal = fixed
+        || bare.starts_with("gpt-5.1")
+        || bare.starts_with("gpt-5.2")
+        || bare.starts_with("gpt-5.3");
+    match norm.as_str() {
         "minimal" => {
-            if fixed {
+            if rejects_minimal {
                 "low"
             } else {
                 "minimal"
@@ -62,10 +107,10 @@ fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
         "medium" => "medium",
         "high" => "high",
         "xhigh" | "max" | "ultra" => {
-            if fixed {
-                "high"
-            } else {
+            if supports_xhigh {
                 "xhigh"
+            } else {
+                "high"
             }
         }
         _ => "medium",
@@ -906,19 +951,22 @@ pub fn encode_request(
         };
         body.insert(key.into(), json!(m));
     }
+    let non_reasoning_openai = is_non_reasoning_openai_model(&req.model);
     let fixed_reasoning = is_fixed_reasoning_model(&req.model);
-    if !fixed_reasoning {
+    let adaptive_openai_reasoning_active = is_adaptive_openai_reasoning_model(&req.model)
+        && req.thinking.as_ref().is_some_and(|th| th.enabled);
+    if !fixed_reasoning && !adaptive_openai_reasoning_active {
         if let Some(t) = req.temperature {
             body.insert("temperature".into(), json!(t));
         }
         if let Some(p) = req.top_p {
             body.insert("top_p".into(), json!(p));
         }
-        if !req.stop.is_empty() {
-            // OpenAI Chat API 对 stop 序列最多允许 4 条
-            let capped: Vec<&String> = req.stop.iter().take(4).collect();
-            body.insert("stop".into(), json!(capped));
-        }
+    }
+    if !fixed_reasoning && !req.stop.is_empty() {
+        // OpenAI Chat API 对 stop 序列最多允许 4 条
+        let capped: Vec<&String> = req.stop.iter().take(4).collect();
+        body.insert("stop".into(), json!(capped));
     }
     if req.top_k.is_some() {
         warnings.warn_or_reject("dropped:top_k", "openai_chat does not support top_k")?;
@@ -959,7 +1007,9 @@ pub fn encode_request(
             );
         }
     }
-    if let Some(th) = &req.thinking {
+    if let Some(th) = &req.thinking
+        && !non_reasoning_openai
+    {
         if th.enabled {
             let eff = clamp_chat_effort(&req.model, th.effective_effort());
             body.insert("reasoning_effort".into(), json!(eff));

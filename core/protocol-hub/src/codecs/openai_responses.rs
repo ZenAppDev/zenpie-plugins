@@ -17,12 +17,12 @@ use crate::ir::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResponsesReasoningTier {
-    /// 非推理模型（gpt-4o / gpt-4.1 / gpt-4 / gpt-3.5）：不支持 `reasoning` 参数。
+    /// 非推理模型（gpt-4o / gpt-4.1 / gpt-4 / gpt-3.5 / gpt-5*-chat*）：不支持 `reasoning` 参数。
     None,
-    /// 固定推理模型（o1 / o3 / o4 / 初代 gpt-5 / gpt-5-codex / gpt-5-pro）：
-    /// 不支持 `effort: "none"` / `"xhigh"` / `temperature` / `top_p`。
+    /// 固定推理模型（o1 / o3 / o4 / codex-mini / 初代 gpt-5 / gpt-5*-codex* / gpt-5*-pro*）：
+    /// 不支持 `effort: "none"` / `temperature` / `top_p`。
     Fixed,
-    /// 自适应推理模型（gpt-5.1+ / gpt-5.2+ / gpt-6+ / 其他兼容模型）：
+    /// 自适应推理模型（gpt-5.1 / gpt-5.2 / gpt-5.3 / gpt-6+ / 其他兼容模型）：
     /// 支持 `effort: "none"`，开启推理时不支持 `temperature` / `top_p`。
     Adaptive,
 }
@@ -30,18 +30,22 @@ enum ResponsesReasoningTier {
 fn responses_reasoning_tier(model: &str) -> ResponsesReasoningTier {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
-    if bare.starts_with("gpt-4") || bare.starts_with("gpt-3.5") || bare.starts_with("chatgpt-4o") {
+    if bare.starts_with("gpt-4")
+        || bare.starts_with("gpt-3.5")
+        || bare.starts_with("chatgpt-4o")
+        || (bare.starts_with("gpt-5") && (bare.contains("-chat-latest") || bare.ends_with("-chat")))
+    {
         return ResponsesReasoningTier::None;
     }
     if bare.starts_with("o1")
         || bare.starts_with("o3")
         || bare.starts_with("o4")
+        || bare.starts_with("codex-mini")
         || bare == "gpt-5"
         || bare.starts_with("gpt-5-mini")
         || bare.starts_with("gpt-5-nano")
-        || bare.starts_with("gpt-5-codex")
-        || bare.starts_with("gpt-5-pro")
         || bare.starts_with("gpt-5-2025")
+        || (bare.starts_with("gpt-5") && (bare.contains("-codex") || bare.contains("-pro")))
     {
         return ResponsesReasoningTier::Fixed;
     }
@@ -51,13 +55,30 @@ fn responses_reasoning_tier(model: &str) -> ResponsesReasoningTier {
 fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let norm = effort.trim().to_ascii_lowercase();
+    // gpt-5-pro（初代）仅支持 high；gpt-5.2-pro 等后续 pro 支持 medium / high / xhigh
+    if bare == "gpt-5-pro" || bare.starts_with("gpt-5-pro-") {
+        return "high";
+    }
+    if bare.starts_with("gpt-5.") && bare.contains("-pro") {
+        return match norm.as_str() {
+            "minimal" | "low" | "medium" => "medium",
+            "high" => "high",
+            "xhigh" | "max" | "ultra" => "xhigh",
+            _ => "medium",
+        };
+    }
     let tier = responses_reasoning_tier(model);
-    let supports_xhigh = tier == ResponsesReasoningTier::Adaptive
-        && !(bare.starts_with("gpt-5.1") && !bare.contains("codex-max"));
+    let supports_xhigh = bare.contains("codex-max")
+        || bare.starts_with("gpt-5.2")
+        || bare.starts_with("gpt-5.3")
+        || bare.starts_with("gpt-6")
+        || (tier == ResponsesReasoningTier::Adaptive && !bare.starts_with("gpt-5.1"));
     let rejects_minimal = tier == ResponsesReasoningTier::Fixed
         || bare.starts_with("gpt-5.1")
-        || bare.starts_with("gpt-5.2");
-    match effort.trim().to_ascii_lowercase().as_str() {
+        || bare.starts_with("gpt-5.2")
+        || bare.starts_with("gpt-5.3");
+    match norm.as_str() {
         "minimal" => {
             if rejects_minimal {
                 "low"
