@@ -3,8 +3,6 @@ resolver = "3"
 members = [
   "kit",
   "core/router-core",
-  "core/mcp-hub",
-  "core/skills-hub",
   "agents/codex",
   "agents/claude",
   "agents/opencode",

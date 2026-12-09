@@ -2,31 +2,6 @@
   "plugins": [
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v1.0.0",
-      "decl_version": "1.0",
-      "description": "Exclusive MCP hub aggregating upstream MCP servers, built-in web_search / fetch (AnySearch, Tavily, Exa, Brave, SearXNG), and federated peer tools with KeyPool and per-agent targeting.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v1.0.0/mcp-hub-1.0.0.zenpie-plugin",
-      "id": "mcp-hub",
-      "kind": "wasm",
-      "min_host_version": "0.3.0",
-      "name": "MCP Hub",
-      "path": "core/mcp-hub",
-      "published_at": "2026-12-09T05:56:46Z",
-      "sha256": "2327168129c8c61265e2a3d5c4544f874eae43debaff16b88c32a6c7eaea2345",
-      "slots": [
-        {
-          "cardinality": "exclusive",
-          "slot": "mcp"
-        }
-      ],
-      "tag": "mcp-hub-v1.0.0",
-      "targets": [
-        "*"
-      ],
-      "version": "1.0.0"
-    },
-    {
-      "abi_version": "1.0",
       "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v1.0.0",
       "decl_version": "1.0",
       "description": "Exclusive router for OpenAI, Anthropic, and Gemini protocols with failover/round-robin/random scheduling, peer candidates, and aliases.",
@@ -45,31 +20,6 @@
         }
       ],
       "tag": "router-core-v1.0.0",
-      "targets": [
-        "*"
-      ],
-      "version": "1.0.0"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/skills-hub-v1.0.0",
-      "decl_version": "1.0",
-      "description": "Exclusive skills hub for discovering local, Git, and bundled skills with per-agent assignment and static sync or dynamic 3-stage progressive disclosure.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/skills-hub-v1.0.0/skills-hub-1.0.0.zenpie-plugin",
-      "id": "skills-hub",
-      "kind": "wasm",
-      "min_host_version": "0.3.0",
-      "name": "Skills Hub",
-      "path": "core/skills-hub",
-      "published_at": "2026-12-09T05:56:46Z",
-      "sha256": "4db8f7842109dbb8763ca767966913d772875d68cf9c4e24b0c0b6c117ebd40b",
-      "slots": [
-        {
-          "cardinality": "exclusive",
-          "slot": "skills"
-        }
-      ],
-      "tag": "skills-hub-v1.0.0",
       "targets": [
         "*"
       ],
@@ -382,7 +332,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 8,
+  "revision": 9,
   "schema_version": 1,
-  "updated_at": "2026-12-09T05:56:46Z"
+  "updated_at": "2026-12-09T10:13:31Z"
 }

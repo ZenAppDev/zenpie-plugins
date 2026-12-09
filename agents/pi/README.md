@@ -20,12 +20,12 @@ ZenPie Desktop builds a Global or Workspace Profile across four dimensions and i
 2. **MCP (Native `mcp.json`)**:
    - Registers `mcpServers.zenpie` (`"type": "http"`, `"url": "<base>/mcp"`, plus `"headers": {"Authorization": "Bearer <key>"}` when an API key is configured, with literal `$` escaped as `$$` for Pi's config-value header resolver) in Pi's built-in MCP config (`~/.pi/agent/mcp.json` globally and `$WORKSPACE/.pi/mcp.json` for project scope; schema: `https://pi.dev/schemas/mcp.schema.json`).
    - Sending an `Authorization` header disables Pi's OAuth auto-discovery for that server. Note that Pi loads project-level `.pi/mcp.json` only after the workspace is granted project trust.
-   - Tool exposure (static full schemas vs. dynamic discovery) is controlled server-side by ZenPie's `mcp-hub` and integrates with Pi's built-in MCP client (`builtin:mcp`, `/mcp`, `pi mcp list`).
+   - Tool exposure (static full schemas vs. dynamic discovery) is controlled server-side by ZenPie Core's built-in MCP hub and integrates with Pi's built-in MCP client (`builtin:mcp`, `/mcp`, `pi mcp list`).
 3. **Skills (Static / Dynamic)**:
    - **Static (`static`)**: Maps enabled skills into `~/.pi/agent/skills/` or `$WORKSPACE/.pi/skills/` via hash-tracked managed copies (`SKILL.md` + supporting assets).
    - **Dynamic (`dynamic`)**: Exposes only the lightweight L1 skill index (name + trigger summary) and loads L2 `SKILL.md` bodies and L3 assets on demand through ZenPie's `/mcp` skills bridge.
 4. **`AGENTS.md` Managed Block**:
-   - Web search is an MCP tool (`web_search` / `fetch`) served by `mcp-hub`; its visibility follows the MCP assignment matrix, not a separate switch.
+   - Web search is an MCP tool (`web_search` / `fetch`) served by ZenPie Core's built-in MCP hub; its visibility follows the MCP assignment matrix, not a separate switch.
    - Instruction snippets are placed inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `AGENTS.md`, preserving all handwritten instructions outside the block.
 
 ## Config Files & Formats

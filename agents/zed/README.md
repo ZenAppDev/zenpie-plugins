@@ -19,7 +19,7 @@ ZenPie Desktop builds a Global or Workspace Profile across four orthogonal dimen
    - **Static (`static`)**: Syncs enabled skills as managed prompt documents under `$CONFIG_DIR/zed/prompts/` (using hash-tracked managed files or platform directory mapping where applicable).
    - **Dynamic (`dynamic`)**: Exposes only the compact L1 skill index (name + trigger summary) and loads L2 `SKILL.md` content and L3 assets on demand via the MCP/skills bridge.
 4. **`.rules` / `AGENTS.md` Managed Blocks**:
-   - Web search is an MCP tool (`web_search` / `fetch`) served by `mcp-hub`; its visibility follows the MCP assignment matrix, not a separate switch.
+   - Web search is an MCP tool (`web_search` / `fetch`) served by ZenPie Core's built-in MCP hub; its visibility follows the MCP assignment matrix, not a separate switch.
    - Managed instruction rules are written inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `$CONFIG_DIR/zed/AGENTS.md` (Global), `$WORKSPACE/.rules`, and/or `$WORKSPACE/AGENTS.md` (and prompt library entries under `$CONFIG_DIR/zed/prompts/**`), leaving handwritten text untouched in `merge` mode (or taking full ownership in `full_takeover` mode).
 
 ## Config Files & Formats

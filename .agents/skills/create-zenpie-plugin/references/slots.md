@@ -48,11 +48,11 @@ kit 封装（`zenpie_plugins_kit::wasm`）：`http`、`http_json`、`settings(mo
 
 ## mcp（world `mcp-hub-plugin`，exclusive）
 
-`discover-catalog(ctx)`、`load-tool-schema(ctx, tool-id)`、`call-tool(ctx, tool-id, args)`。按目标 Agent 与 static/dynamic 模式返回目录视图。参考 `core/mcp-hub`。
+`discover-catalog(ctx)`、`load-tool-schema(ctx, tool-id)`、`call-tool(ctx, tool-id, args)`。按目标 Agent 与 static/dynamic 模式返回目录视图。默认实现已内置于 `zenpied`，外部独占插件可按此接口覆写。
 
 ## skills（world `skills-hub-plugin`，exclusive，运行在 zenpie-agent）
 
-`list-index(scope)` → L1 轻索引；`load-skill(skill-id)` → L2 正文；`load-asset(skill-id, rel-path)` → L3 资产（`list<u8>`，Base64）。参考 `core/skills-hub`。
+`list-index(scope)` → L1 轻索引；`load-skill(skill-id)` → L2 正文；`load-asset(skill-id, rel-path)` → L3 资产（`list<u8>`，Base64）。默认实现已内置于 `zenpie-agent`，外部独占插件可按此接口覆写。
 
 ## agent（world `agent-plugin`，运行在 zenpie-agent，Plan-Only）
 

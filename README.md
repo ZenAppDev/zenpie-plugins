@@ -2,9 +2,9 @@
 
 Official and community plugin repository for **ZenPie** (`ZenAppDev/zenpie-plugins`).
 
-ZenPie is a pure-Rust microkernel plugin loader and universal Agent gateway (`zenpied` + `zenpie-agent` + Desktop App Shell). The core binary ships **zero hardcoded model providers, agent adapters, MCP servers, skills, or search engines** — every capability is loaded dynamically through the same public ABI and capability bus.
+ZenPie is a pure-Rust microkernel plugin loader and universal Agent gateway (`zenpied` + `zenpie-agent` + Desktop App Shell). While the MCP and Skills hubs (including built-in `web_search` / `fetch` tools) are now built directly into ZenPie Core, the core binary ships **zero hardcoded model providers or agent adapters** — providers, agent adapters, middleware, observers, and optional exclusive hub overrides are loaded dynamically through the same public ABI and capability bus.
 
-> ZenPie 官方与社区插件仓库。ZenPie 微内核本身不内置任何具体模型供应商、Agent 适配、MCP 服务、Skills 或搜索引擎，所有业务能力均以独立插件动态加载，官方首批插件与社区插件使用完全一致的公开接口，无任何内核特权。
+> ZenPie 官方与社区插件仓库。MCP（含内置 `web_search` / `fetch`）与 Skills 中枢现已内置进 ZenPie Core（`zenpied` / `zenpie-agent`）；ZenPie 内核仍不内置任何具体模型供应商或 Agent 适配，所有供应商、Agent 适配、中间件、观测器以及可选的独占中枢覆写插件均通过完全一致的公开接口动态加载。
 
 ---
 
@@ -14,7 +14,7 @@ ZenPie enforces **slot cardinality** natively in the loader (`zenpie-host` / `ze
 
 | Cardinality | Behavior | Slots | UI Placement |
 | --- | --- | --- | --- |
-| **`exclusive`** (独占总控) | Multiple packages may be installed, but **at most 1 plugin may be active per slot** globally. Switching swaps atomically. | `router`, `mcp`, `skills` | Control hubs (`mcp`, `skills`) mount 1 entry in the left **Capability Center** sidebar; `router` mounts in **Models & Routing**. Web search is not a slot: `web_search` / `fetch` are MCP tools served by `mcp-hub`. |
+| **`exclusive`** (独占总控) | Multiple packages may be installed, but **at most 1 plugin may be active per slot** globally. Switching swaps atomically. | `router`, `mcp`, `skills` | Control hubs (`mcp`, `skills`) mount 1 entry in the left **Capability Center** sidebar; `router` mounts in **Models & Routing**. MCP (including built-in `web_search` / `fetch` tools) and Skills hubs are now built into ZenPie Core, while the `mcp` and `skills` slots remain open for optional third-party overrides. |
 | **`multi`** (多例扩展) | **0..N plugins** may run concurrently in the same slot. | `provider`, `agent`, `middleware`, `observer` | Aggregated into fixed **Models & Routing** or **Agent Access** workspaces (never cluttering the main sidebar). |
 
 Plugins never call each other directly. Cross-plugin collaboration goes through the host **Capability Slot Bus**, gated strictly by `[capabilities].use_slots` in `plugin.toml`.
@@ -27,10 +27,8 @@ Plugins are organized by category directory while preserving canonical plugin ID
 
 ```text
 zenpie-plugins/
-├── core/                  # Exclusive control hubs (router, mcp, skills)
-│   ├── router-core/       # id = "router-core"
-│   ├── mcp-hub/           # id = "mcp-hub"
-│   └── skills-hub/        # id = "skills-hub"
+├── core/                  # Exclusive control hubs (router; MCP & Skills hubs are now built into ZenPie Core)
+│   └── router-core/       # id = "router-core"
 ├── providers/             # Multi-instance model & subscription providers
 │   ├── std/               # id = "provider-std" (openai, anthropic, gemini)
 │   ├── copilot/           # id = "provider-copilot" (GitHub Copilot OAuth)
@@ -64,8 +62,8 @@ All released plugins are indexed in [`registry.json`](./registry.json):
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
 | `router-core` | [`core/router-core`](./core/router-core) | `router` | `eager` | `zenpied` | Routing engine supporting `random`, `round_robin`, and `failover` scheduling with automatic cooldown recovery |
-| `mcp-hub` | [`core/mcp-hub`](./core/mcp-hub) | `mcp` | `eager` | `zenpied` | Unified MCP hub aggregating upstream HTTP MCP servers (with `auth_pool` / custom `auth_headers` & live `test-server`) plus built-in `web_search` / `fetch` tools (multi-provider `KeyPool`), per-agent targeting, and `static`/`dynamic` progressive tool loading |
-| `skills-hub` | [`core/skills-hub`](./core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Local, Git, and bundled skills discovery with per-agent assignment and `static` sync or `dynamic` 3-stage progressive disclosure |
+
+> **Note:** The former `mcp-hub` (`core/mcp-hub`) and `skills-hub` (`core/skills-hub`) plugins have been retired — MCP aggregation (including built-in `web_search` / `fetch`) and Skills management are now built directly into ZenPie Core (`zenpied` and `zenpie-agent`). The exclusive `mcp` and `skills` ABI slots remain available if you want to install a custom replacement hub plugin.
 
 ### Multi-Instance Model Providers (`providers/`) / 多例模型供应商插件
 
@@ -122,7 +120,7 @@ All plugins and host crates stay 100% pure Rust. Do **not** depend on crates req
 
 ### Build & Package
 
-All 15 official plugins version at `1.0.0` (`abi_version = "1.0"`, `decl_version = "1.0"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
+All 13 official plugins version at `1.0.0` (`abi_version = "1.0"`, `decl_version = "1.0"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
 
 ```bash
 cargo test --workspace            # native unit tests of plugin logic

@@ -19,7 +19,7 @@ ZenPie Desktop evaluates the user's Global or Workspace Profile across four dime
    - **Static (`static`)**: Maps enabled skills into `$CONFIG_DIR/dsh/skills/` (or `~/.dsh/skills/`) using symlinks on macOS/Linux, unprivileged NTFS Junctions on Windows, or SHA-256 tracked managed copies when cross-volume or dialect conversion is required.
    - **Dynamic (`dynamic`)**: Exposes only the compact L1 skill index (name + trigger summary) and loads L2 `SKILL.md` bodies and L3 assets on demand.
 4. **`AGENTS.md` Managed Block**:
-   - Web search is an MCP tool (`web_search` / `fetch`) served by `mcp-hub`; its visibility follows the MCP assignment matrix, not a separate switch.
+   - Web search is an MCP tool (`web_search` / `fetch`) served by ZenPie Core's built-in MCP hub; its visibility follows the MCP assignment matrix, not a separate switch.
    - Managed instruction rules are synced inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `AGENTS.md`, keeping all user-written sections outside the markers intact.
 
 ## Config Files & Formats
