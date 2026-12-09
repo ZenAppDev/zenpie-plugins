@@ -6,7 +6,7 @@
 //! ```json
 //! {
 //!   "servers": [{"id": "context7", "label": "Context7", "url": "https://mcp.context7.com/mcp", "auth_pool": null}],
-//!   "search": {"sources": [{"id": "tavily", "kind": "tavily"}]},
+//!   "search": {"sources": [{"id": "anysearch", "kind": "anysearch"}, {"id": "tavily", "kind": "tavily"}]},
 //!   "assignments": [
 //!     {"id": "context7", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"},
 //!     {"id": "web_search", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}
