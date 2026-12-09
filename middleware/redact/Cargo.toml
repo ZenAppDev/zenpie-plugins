@@ -1,0 +1,22 @@
+[package]
+name = "middleware-redact"
+description = "ZenPie middleware 插件：推理请求脱敏与响应还原"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aes-gcm-siv.workspace = true
+hmac.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[lints]
+workspace = true

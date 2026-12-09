@@ -45,7 +45,8 @@ zenpie-plugins/
 │   ├── pi/                # id = "agent-pi"
 │   ├── dsh/               # id = "agent-dsh"
 │   └── zed/               # id = "agent-zed"
-├── middleware/            # Multi-instance request/response middleware (empty, .keep only)
+├── middleware/            # Multi-instance request/response middleware
+│   └── redact/            # id = "middleware-redact"
 ├── observers/             # Multi-instance read-only ledgers & metrics (empty, .keep only)
 ├── registry.json          # Unified catalog index consumed by ZenPie Desktop & CLI
 ├── kit/                   # Shared helpers for official plugins (not a plugin)
@@ -89,6 +90,12 @@ All released plugins are indexed in [`registry.json`](./registry.json):
 | `agent-dsh` | [`agents/dsh`](./agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`) for Dsh |
 | `agent-zed` | [`agents/zed`](./agents/zed) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`, global `AGENTS.md`, `agent.default_model`, capabilities) for Zed |
 
+### Multi-Instance Middleware (`middleware/`) / 多例中间件插件
+
+| Plugin ID | Path | Slot | Activation | Runtime | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `middleware-redact` | [`middleware/redact`](./middleware/redact) | `middleware` | `lazy` | `zenpied` | Replaces secrets, e-mail addresses, phone numbers, mainland China ID numbers, home-directory user names, host names, IP and MAC addresses, custom words and custom regex patterns in inference requests with stable HMAC placeholders or letter-only stand-ins, and restores them in JSON and SSE responses (recommended `on_error = "fail_closed"`) |
+
 ---
 
 ## Authoring Pure-Rust Plugins / 纯 Rust 插件开发
@@ -122,7 +129,7 @@ All plugins and host crates stay 100% pure Rust. Do **not** depend on crates req
 
 ### Build & Package
 
-All 15 official plugins version at `1.0.0` (`abi_version = "1.0"`, `decl_version = "1.0"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
+All 16 official plugins version at `1.0.0` (`abi_version = "1.0"`, `decl_version = "1.0"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
 
 ```bash
 cargo test --workspace            # native unit tests of plugin logic
