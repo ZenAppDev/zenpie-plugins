@@ -7,33 +7,68 @@
 //! | `zenmux-builder` | Builder Plan（订阅额度，按 Flows 计） | `sk-subs-`、`sk-ss-v1-` |
 //! | `zenmux-payg` | Pay As You Go（按 token 计费） | `sk-payg-`、`sk-ai-v1-` |
 //!
-//! 两套前缀互不重叠：放错池的 Key 在发出任何请求之前就被拒绝并标记失效，插件从不替用户切换计费方式。
+//! 两套前缀互不重叠：放错池或格式不合法的 Key 在发出任何请求之前就被拒绝并标记失效，插件从不替用户切换计费方式。
 //!
-//! - `call`：网关同协议直通。`/v1/chat/completions` → `https://zenmux.ai/api/v1/chat/completions`，
-//!   `/v1/messages` → `https://zenmux.ai/api/anthropic/v1/messages`。请求体与响应体句柄原样直通
-//!   （字节不进 Wasm 内存），流式 SSE 与工具调用不受影响；上游状态码按 ZenMux 错误码表回报 KeyPool，
-//!   见 [`key_outcome`]。
-//! - `models`：`GET /api/v1/models`，只保留网关能代理的对话模型（输出模态含 `text`）。
-//! - `quota`：用管理 Key（`sk-mgmt-`，放在 KeyPool `zenmux-management`）查订阅额度或 PAYG 余额；
+//! - `call`：网关同协议零拷贝直通（`POST`）：
+//!   - `/v1/chat/completions` → `https://zenmux.ai/api/v1/chat/completions`
+//!   - `/v1/responses` → `https://zenmux.ai/api/v1/responses`
+//!   - `/v1/messages` → `https://zenmux.ai/api/anthropic/v1/messages`
+//!   - `/v1beta/models/{publisher}/{name}:{generateContent|streamGenerateContent}`（含 `/v1/models/...`、
+//!     `/v1/publishers/{publisher}/models/{name}:{action}`）→
+//!     `https://zenmux.ai/api/vertex-ai/v1/publishers/{publisher}/models/{name}:{action}`（流式保留 `?alt=sse`）
+//!
+//!   请求体与响应体句柄原样直通（字节不进 Wasm 内存），流式 SSE 与工具调用不受影响；
+//!   上游状态码按 ZenMux 错误码表回报 KeyPool，见 [`key_outcome`]。
+//! - `models`：合并 `GET /api/v1/models`（带推理 Key）与 `GET /api/frontend/model/available/list`（无鉴权），
+//!   只保留本插件可服务的文本/多模态对话模型，附带 `supported_apis`、`protocols`、`preferred_api`、
+//!   `limit`、归一化 `capabilities` 与 PAYG `cost`；支持模块设置里的可选按计划模型白名单。
+//! - `quota`：用管理 Key（`sk-mgmt-`，放在 KeyPool `zenmux-management`）查 Builder 订阅额度或 PAYG 余额；
 //!   不配管理 Key 不影响推理。
+
+pub mod catalog;
+pub mod pricing;
+pub mod quota;
+pub mod routing;
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::{header, header_value, without_headers};
+
+pub use catalog::{
+    api_to_protocol, catalog_models, chat_models, family_preferred_api, is_model_id,
+    parse_allowlist, protocols_for_apis, select_preferred_api,
+};
+pub use pricing::{FlatPrices, model_cost};
+pub use quota::quota_view;
+pub use routing::{
+    auth_headers, error_type, is_allowed_inference_method, key_outcome, management_key_outcome,
+    upstream_url,
+};
 
 /// OpenAI 兼容接口的根地址（模型列表与管理接口也在它下面）。
 pub const API_BASE: &str = "https://zenmux.ai/api/v1";
+/// Anthropic 兼容接口的根地址。
+pub const ANTHROPIC_BASE: &str = "https://zenmux.ai/api/anthropic/v1";
+/// Google Gemini / Vertex AI 兼容接口的根地址。
+pub const GEMINI_BASE: &str = "https://zenmux.ai/api/vertex-ai/v1";
 
-/// 网关的 OpenAI 兼容入口。
+/// 网关的 OpenAI Chat Completions 入口。
 pub const CHAT_PATH: &str = "/v1/chat/completions";
-/// 网关的 Anthropic 兼容入口。
+/// 网关的 OpenAI Responses 入口。
+pub const RESPONSES_PATH: &str = "/v1/responses";
+/// 网关的 Anthropic Messages 入口。
 pub const MESSAGES_PATH: &str = "/v1/messages";
 /// `/v1/chat/completions` 对应的 ZenMux 上游。
 pub const CHAT_URL: &str = "https://zenmux.ai/api/v1/chat/completions";
+/// `/v1/responses` 对应的 ZenMux 上游。
+pub const RESPONSES_URL: &str = "https://zenmux.ai/api/v1/responses";
 /// `/v1/messages` 对应的 ZenMux 上游。
 pub const MESSAGES_URL: &str = "https://zenmux.ai/api/anthropic/v1/messages";
-/// 模型列表。
+/// 推理模型列表接口。
 pub const MODELS_URL: &str = "https://zenmux.ai/api/v1/models";
+/// 前端模型详情接口（公开只读，不发 API Key；提供各端点 `suitable_api` 与单价元数据）。
+pub const MODEL_DETAILS_URL: &str = "https://zenmux.ai/api/frontend/model/available/list";
+/// 本插件支持的 ZenPie 协议集合。
+pub const PROTOCOLS: [&str; 3] = ["openai", "anthropic", "gemini"];
 
 /// 一套计费方式（一个 provider id）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,21 +143,22 @@ pub fn plan(id: &str) -> Option<&'static Plan> {
     PLANS.iter().find(|p| p.id == id)
 }
 
-/// Key 以 `prefixes` 之一开头，且前缀之后还有内容。
-///
-/// 只看前缀：前缀足以判断 Key 放错了池，而误报会让宿主把 Key 永久摘除；
-/// 前缀之后的字符是否合法交给 ZenMux 判断（不合法时上游返回 `401` / `403`）。
-fn has_prefix(key: &str, prefixes: &[&str]) -> bool {
+/// Key 以 `prefixes` 之一开头，且后缀非空并仅含 `[A-Za-z0-9_-]`（与 `magpie-zenmux` 一致）。
+fn has_valid_key_format(key: &str, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|prefix| {
-        key.strip_prefix(prefix)
-            .is_some_and(|rest| !rest.is_empty())
+        key.strip_prefix(prefix).is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
     })
 }
 
-/// 校验推理 Key 属于该计费方式，返回去掉首尾空白后的 Key。
+/// 校验推理 Key 属于该计费方式且字符合法，返回去掉首尾空白后的 Key。
 pub fn check_key(plan: &Plan, secret: &str) -> Result<String, PluginError> {
     let key = secret.trim();
-    if has_prefix(key, plan.key_prefixes) {
+    if has_valid_key_format(key, plan.key_prefixes) {
         Ok(key.to_string())
     } else {
         Err(PluginError::new(
@@ -139,7 +175,7 @@ pub fn check_key(plan: &Plan, secret: &str) -> Result<String, PluginError> {
 /// 校验管理 Key，返回去掉首尾空白后的 Key。
 pub fn check_management_key(secret: &str) -> Result<String, PluginError> {
     let key = secret.trim();
-    if has_prefix(key, &[MANAGEMENT_KEY_PREFIX]) {
+    if has_valid_key_format(key, &[MANAGEMENT_KEY_PREFIX]) {
         Ok(key.to_string())
     } else {
         Err(PluginError::new(
@@ -147,166 +183,6 @@ pub fn check_management_key(secret: &str) -> Result<String, PluginError> {
             format!("ZenMux 管理 Key 需要以 {MANAGEMENT_KEY_PREFIX} 开头"),
         ))
     }
-}
-
-/// 网关路径 → ZenMux 上游地址。
-///
-/// 网关只有这两个推理入口；其它路径一律拒绝，Key 不会被发往未知端点。
-pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
-    match gateway_path {
-        CHAT_PATH => Some(CHAT_URL),
-        MESSAGES_PATH => Some(MESSAGES_URL),
-        _ => None,
-    }
-}
-
-/// 转发给上游的请求头：去掉客户端带来的凭据与宿主保留头，再挂上 ZenMux 的 Bearer Key。
-///
-/// Messages 请求缺 `anthropic-version` 时补上；网关 Key 绝不会透传上游。
-pub fn auth_headers(client_headers: &Value, key: &str, gateway_path: &str) -> Vec<Value> {
-    let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
-    if gateway_path == MESSAGES_PATH && header_value(client_headers, "anthropic-version").is_none()
-    {
-        headers.push(header("anthropic-version", ANTHROPIC_VERSION));
-    }
-    headers.push(header("authorization", &format!("Bearer {key}")));
-    headers
-}
-
-/// 上游错误体里的 `error.type`；不是 JSON 或没有该字段时为 `None`。
-pub fn error_type(body: &[u8]) -> Option<String> {
-    let v: Value = serde_json::from_slice(body).ok()?;
-    v.get("error")?.get("type")?.as_str().map(str::to_string)
-}
-
-/// ZenMux 上游状态 → KeyPool 回报 `(outcome, retry_after_ms)`。
-///
-/// 按 ZenMux 错误码表：
-/// - `429 rate_limit`：限流，按 `Retry-After` 冷却，没有则用 [`RATE_LIMIT_RETRY_MS`]；
-/// - `402`（`quote_exceeded` 订阅额度用完、`reject_no_credit` / `insufficient_credit` 余额不足）：
-///   Key 本身有效，冷却让池里下一把 Key 接手，退避交给宿主；
-/// - `403 access_denied`：Key 无效或被吊销，立即摘除。同为 `403` 的 `safety_check_failed` 只是内容被
-///   安全策略拦截，与 Key 无关，所以必须看 `error.type`；看不出类型时不惩罚 Key（宁可多试一次，也不误摘）；
-/// - `401` 凭证失效、`5xx` 暂时性错误；
-/// - 其余（`400`、`404 model_not_available`、`422`）是请求本身的问题，Key 照常视为健康。
-pub fn key_outcome(
-    status: u16,
-    error_type: Option<&str>,
-    retry_after_ms: Option<u64>,
-) -> (&'static str, Option<u64>) {
-    match status {
-        429 => (
-            "rate-limited",
-            Some(retry_after_ms.unwrap_or(RATE_LIMIT_RETRY_MS)),
-        ),
-        402 => ("rate-limited", retry_after_ms),
-        401 => ("unauthorized", None),
-        403 if error_type == Some("access_denied") => ("unauthorized", None),
-        500..=599 => ("transient-error", None),
-        _ => ("ok", None),
-    }
-}
-
-/// 模型是否输出文本——网关只代理对话协议。
-fn is_chat_model(model: &Value) -> bool {
-    model
-        .get("output_modalities")
-        .and_then(Value::as_array)
-        .is_some_and(|modalities| modalities.iter().any(|m| m.as_str() == Some("text")))
-}
-
-/// `/api/v1/models` 的响应 → 网关能代理的对话模型（模型字段原样保留）。
-pub fn chat_models(body: &Value) -> Vec<Value> {
-    body.get("data")
-        .and_then(Value::as_array)
-        .map(|models| {
-            models
-                .iter()
-                .filter(|m| is_chat_model(m))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn non_negative_number(v: &Value, key: &str) -> Option<f64> {
-    v.get(key)
-        .and_then(Value::as_f64)
-        .filter(|n| n.is_finite() && *n >= 0.0)
-}
-
-/// 管理接口的 `data` → 额度视图。
-///
-/// - Builder：`{plan, label, tier, account_status, expires_at, unit: "Flows", windows: [{name, used, limit, resets_at}]}`
-/// - PAYG：`{plan, label, currency, balance, top_up, bonus, windows: []}`
-pub fn quota_view(plan: &Plan, data: &Value) -> Result<Value, PluginError> {
-    if plan.id == PAYG.id {
-        if non_negative_number(data, "total_credits").is_none() {
-            return Err(PluginError::internal("ZenMux 余额响应不完整"));
-        }
-        return Ok(json!({
-            "plan": plan.id,
-            "label": plan.label,
-            "currency": data.get("currency"),
-            "balance": data.get("total_credits"),
-            "top_up": data.get("top_up_credits"),
-            "bonus": data.get("bonus_credits"),
-            "windows": [],
-        }));
-    }
-
-    let incomplete = || PluginError::internal("ZenMux 订阅额度响应不完整");
-    let tier = data
-        .pointer("/plan/tier")
-        .and_then(Value::as_str)
-        .filter(|t| !t.is_empty())
-        .ok_or_else(incomplete)?;
-    for field in ["quota_5_hour", "quota_7_day"] {
-        let Some(window) = data.get(field) else {
-            return Err(incomplete());
-        };
-        if non_negative_number(window, "used_flows").is_none()
-            || non_negative_number(window, "max_flows").is_none()
-        {
-            return Err(incomplete());
-        }
-    }
-
-    let window = |field: &str, name: &str| {
-        json!({
-            "name": name,
-            "used": data[field]["used_flows"],
-            "limit": data[field]["max_flows"],
-            "resets_at": data[field]["resets_at"],
-        })
-    };
-    let mut five_hour = window("quota_5_hour", "5 小时");
-    if let Some(n) = data
-        .pointer("/quota_5_hour/remaining_resets")
-        .and_then(Value::as_u64)
-    {
-        five_hour["remaining_resets"] = json!(n);
-    }
-    let mut windows = vec![five_hour, window("quota_7_day", "7 天")];
-    if let Some(limit) = non_negative_number(
-        data.pointer("/quota_monthly").unwrap_or(&Value::Null),
-        "max_flows",
-    ) {
-        windows.push(
-            json!({"name": "本月", "used": Value::Null, "limit": limit, "resets_at": Value::Null}),
-        );
-    }
-
-    Ok(json!({
-        "plan": plan.id,
-        "label": plan.label,
-        "tier": tier,
-        "account_status": data.get("account_status"),
-        "expires_at": data.pointer("/plan/expires_at"),
-        "effective_usd_per_flow": data.get("effective_usd_per_flow"),
-        "unit": "Flows",
-        "windows": windows,
-    }))
 }
 
 /// 设置页声明（FormSettings 模板）：只读说明，凭据一律在宿主的 KeyPool 界面管理。
@@ -326,7 +202,9 @@ pub fn describe() -> Value {
             {"type": "section", "title": "网关入口与上游", "children": [
                 {"type": "table", "columns": ["网关路径", "协议", "ZenMux 上游"], "rows": [
                     [CHAT_PATH, "openai", CHAT_URL],
-                    [MESSAGES_PATH, "anthropic", MESSAGES_URL]
+                    [RESPONSES_PATH, "openai", RESPONSES_URL],
+                    [MESSAGES_PATH, "anthropic", MESSAGES_URL],
+                    ["/v1beta/models/{vendor}/{model}:{action}", "gemini", format!("{GEMINI_BASE}/publishers/{{vendor}}/models/{{model}}:{{action}}")]
                 ]}
             ]},
             {"type": "section", "title": "额度查询（可选）", "children": [
@@ -359,9 +237,12 @@ fn api_key_only(_: Value) -> Option<Value> {
 mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
-    use zenpie_plugins_kit::{retry_after_ms, str_of, wasm::http};
+    use zenpie_plugins_kit::{
+        header, retry_after_ms, str_of,
+        wasm::{http, settings},
+    };
 
-    /// 元数据请求（模型列表、额度）的超时。
+    /// 元数据请求（模型列表、详情、额度）的超时。
     const METADATA_TIMEOUT_MS: u32 = 15_000;
     /// 推理请求超时，与网关给单次请求的预算一致。
     const CALL_TIMEOUT_MS: u64 = 600_000;
@@ -395,7 +276,7 @@ mod wasm {
             .map_err(|e| PluginError::new(&e.code, format!("KeyPool `{pool}`：{}", e.message)))
     }
 
-    /// 领一把该计费方式的推理 Key；前缀不符就标记失效，不发任何请求。
+    /// 领一把该计费方式的推理 Key；前缀或格式不符就标记失效，不发任何请求。
     fn acquire_plan_key(plan: &Plan, pool: &str) -> Result<(String, String), PluginError> {
         let (key_id, secret) = acquire(pool)?;
         match check_key(plan, &secret) {
@@ -407,7 +288,7 @@ mod wasm {
         }
     }
 
-    /// 元数据请求（模型列表、额度）的请求头。
+    /// 带 Bearer Key 的元数据请求头。
     fn bearer(key: &str) -> Vec<Value> {
         vec![
             header("accept", "application/json"),
@@ -426,6 +307,28 @@ mod wasm {
         }
     }
 
+    /// 拉取公开模型详情接口（不发送 API Key）；失败或响应异常时返回 `None`，不影响基础模型目录。
+    fn fetch_model_details() -> Option<Value> {
+        let (status, _, body) = http(
+            "GET",
+            MODEL_DETAILS_URL,
+            vec![header("accept", "application/json")],
+            None,
+            METADATA_TIMEOUT_MS,
+        )
+        .ok()?;
+        if !(200..300).contains(&status) {
+            return None;
+        }
+        let v: Value = serde_json::from_slice(&body).ok()?;
+        if v.get("success") == Some(&Value::Bool(false))
+            || !v.get("data").is_some_and(Value::is_array)
+        {
+            return None;
+        }
+        Some(v)
+    }
+
     pub fn list_providers(_: Value) -> Option<Value> {
         result(Ok(Value::Array(
             PLANS
@@ -435,7 +338,7 @@ mod wasm {
                         "id": p.id,
                         "name": p.label,
                         "kind": "zenmux",
-                        "protocols": ["openai", "anthropic"],
+                        "protocols": PROTOCOLS,
                         "auth": ["api_key"],
                     })
                 })
@@ -446,6 +349,10 @@ mod wasm {
     pub fn models(args: Value) -> Option<Value> {
         result((|| {
             let plan = plan_of(&args)?;
+            let allowlist = parse_allowlist(&settings("default"), plan)?;
+            if allowlist.as_deref().is_some_and(<[String]>::is_empty) {
+                return Ok(Value::Array(Vec::new()));
+            }
             let pool = pool_of(&args);
             let (key_id, key) = acquire_plan_key(plan, &pool)?;
             let (status, headers, body) =
@@ -456,11 +363,14 @@ mod wasm {
                         return Err(e);
                     }
                 };
-            let (outcome, retry) = key_outcome(
-                status,
-                error_type(&body).as_deref(),
-                retry_after_ms(&headers),
-            );
+            let err_ty = error_type(&body);
+            // GET /api/v1/models 不涉及内容安全拦截；403 若非 safety_check_failed 均视为凭据无权
+            let (outcome, retry) =
+                if status == 403 && err_ty.as_deref() != Some("safety_check_failed") {
+                    ("unauthorized", None)
+                } else {
+                    key_outcome(status, err_ty.as_deref(), retry_after_ms(&headers))
+                };
             host::keypool_report(&pool, &key_id, outcome, retry);
             if status >= 400 {
                 let message = format!("获取 ZenMux 模型列表失败：上游返回 {status}");
@@ -472,7 +382,16 @@ mod wasm {
             }
             let v: Value = serde_json::from_slice(&body)
                 .map_err(|_| PluginError::internal("ZenMux 模型列表不是合法 JSON"))?;
-            Ok(Value::Array(chat_models(&v)))
+            if !v.get("data").is_some_and(Value::is_array) {
+                return Err(PluginError::internal("ZenMux 模型列表缺少 data 数组"));
+            }
+            let details = fetch_model_details();
+            Ok(Value::Array(catalog_models(
+                &v,
+                details.as_ref(),
+                plan,
+                allowlist.as_deref(),
+            )))
         })())
     }
 
@@ -501,16 +420,22 @@ mod wasm {
         result((|| {
             let plan = plan_of(&args)?;
             let req = &args["req"];
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
+            if !is_allowed_inference_method(method) {
+                return Err(PluginError::invalid_input(format!(
+                    "provider-zenmux 推理接口只支持 POST，收到 `{method}`"
+                )));
+            }
             let gateway_path = str_of(req, "url");
             let url = upstream_url(gateway_path).ok_or_else(|| {
                 PluginError::invalid_input(format!(
-                    "provider-zenmux 只代理 {CHAT_PATH} 与 {MESSAGES_PATH}，收到 `{gateway_path}`"
+                    "provider-zenmux 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH} 与 /v1beta/models/{{vendor}}/{{model}}:{{generateContent|streamGenerateContent}}）"
                 ))
             })?;
             let pool = pool_of(&args);
             let (key_id, key) = acquire_plan_key(plan, &pool)?;
             let resp = match host::http_send(&json!({
-                "method": req.get("method").and_then(Value::as_str).unwrap_or("POST"),
+                "method": "POST",
                 "url": url,
                 "headers": auth_headers(&req["headers"], &key, gateway_path),
                 // 句柄直通：客户端请求体不进 Wasm 内存
@@ -572,16 +497,7 @@ mod wasm {
                     return Err(e);
                 }
             };
-            // 管理接口的 422 是限流（推理接口的 422 是请求本身处理不了），同样让 Key 冷却
-            let (outcome, retry) = if status == 422 {
-                ("rate-limited", None)
-            } else {
-                key_outcome(
-                    status,
-                    error_type(&body).as_deref(),
-                    retry_after_ms(&headers),
-                )
-            };
+            let (outcome, retry) = management_key_outcome(status, retry_after_ms(&headers));
             host::keypool_report(MANAGEMENT_POOL, &key_id, outcome, retry);
             if status >= 400 {
                 return Err(match outcome {
@@ -641,6 +557,7 @@ fn ui_describe(_: Value) -> Option<Value> {
 mod tests {
     use super::*;
     use zenpie_decl::{DeclNode, MAX_NODES, PageLayout, validate_layout, validate_tree};
+    use zenpie_plugins_kit::{header, header_value};
 
     #[test]
     fn plans_are_found_by_id_and_never_share_key_prefixes() {
@@ -664,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_checked_against_the_plan_prefixes() {
+    fn keys_are_checked_against_plan_prefixes_and_charset() {
         assert_eq!(
             check_key(&PAYG, "  sk-ai-v1-abc_DEF-123 \n").as_deref(),
             Ok("sk-ai-v1-abc_DEF-123")
@@ -678,45 +595,120 @@ mod tests {
         assert_eq!(err.code, "unauthorized");
         assert!(err.message.contains("sk-payg-"), "{}", err.message);
 
-        // 前缀不对、或只有前缀没有 Key 本体：一律拒绝
-        for malformed in ["", "sk-payg-", "sk-subs-abc", "sk-mgmt-abc"] {
+        // 前缀不对、空后缀、占位符、含空白/非法字符：一律拒绝
+        for malformed in [
+            "",
+            "sk-payg-",
+            "sk-payg-...",
+            "sk-payg-abc def",
+            "sk-payg-abc\r\nx: 1",
+            "sk-subs-abc",
+            "sk-mgmt-abc",
+        ] {
             assert!(check_key(&PAYG, malformed).is_err(), "{malformed:?}");
         }
-        assert!(check_management_key(" sk-mgmt-xyz ").is_ok());
-        assert_eq!(
-            check_management_key("sk-payg-xyz")
-                .expect_err("推理 Key")
-                .code,
-            "unauthorized"
-        );
+        assert!(check_management_key(" sk-mgmt-xyz_123-A ").is_ok());
+        for malformed in ["sk-payg-xyz", "sk-mgmt-", "sk-mgmt-bad key"] {
+            assert_eq!(
+                check_management_key(malformed).expect_err(malformed).code,
+                "unauthorized"
+            );
+        }
     }
 
     #[test]
     fn gateway_paths_map_to_zenmux_endpoints() {
         assert_eq!(
-            upstream_url(CHAT_PATH),
+            upstream_url(CHAT_PATH).as_deref(),
             Some("https://zenmux.ai/api/v1/chat/completions")
         );
         assert_eq!(
-            upstream_url(MESSAGES_PATH),
+            upstream_url(RESPONSES_PATH).as_deref(),
+            Some("https://zenmux.ai/api/v1/responses")
+        );
+        assert_eq!(
+            upstream_url(MESSAGES_PATH).as_deref(),
             Some("https://zenmux.ai/api/anthropic/v1/messages")
         );
-        for other in [
-            "/v1/responses",
+        assert_eq!(
+            upstream_url("/v1beta/models/google/gemini-2.5-pro:generateContent").as_deref(),
+            Some(
+                "https://zenmux.ai/api/vertex-ai/v1/publishers/google/models/gemini-2.5-pro:generateContent"
+            )
+        );
+        assert_eq!(
+            upstream_url("/v1beta/models/google/gemini-2.5-pro:streamGenerateContent?alt=sse")
+                .as_deref(),
+            Some(
+                "https://zenmux.ai/api/vertex-ai/v1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+            )
+        );
+        assert_eq!(
+            upstream_url("/v1beta/models/google/gemini-2.5-pro:streamGenerateContent").as_deref(),
+            Some(
+                "https://zenmux.ai/api/vertex-ai/v1/publishers/google/models/gemini-2.5-pro:streamGenerateContent"
+            ),
+            "未带 alt=sse 时不强行改成 SSE"
+        );
+        // 兼容 %2F 编码斜杠、/v1/models 别名、/v1/publishers 写法，并剥离 key= 等多余参数
+        assert_eq!(
+            upstream_url(
+                "/v1beta/models/google%2Fgemini-3.1-pro-preview:streamGenerateContent?key=zpk_secret&alt=sse"
+            )
+            .as_deref(),
+            Some(
+                "https://zenmux.ai/api/vertex-ai/v1/publishers/google/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse"
+            )
+        );
+        assert_eq!(
+            upstream_url("/v1/models/google/gemini-4-neon:generateContent?key=zpk_secret&alt=sse")
+                .as_deref(),
+            Some(
+                "https://zenmux.ai/api/vertex-ai/v1/publishers/google/models/gemini-4-neon:generateContent"
+            ),
+            "非流式 generateContent 不透传 alt=sse 或 key"
+        );
+        assert_eq!(
+            upstream_url("/v1/publishers/google/models/gemini-4-neon:generateContent").as_deref(),
+            Some(
+                "https://zenmux.ai/api/vertex-ai/v1/publishers/google/models/gemini-4-neon:generateContent"
+            )
+        );
+
+        for rejected in [
             "/v1/models",
             "",
             "/v1/chat/completions/",
+            "/v1/chat/completions?foo=1",
+            "/v1/responses?foo=1",
             "/v1/messages?beta=true",
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+            "/v1beta/models/google/gemini-2.5-pro:countTokens",
+            "/v1beta/models/google/gemini-2.5-pro:predict",
+            "/v1beta/models/../etc/passwd:generateContent",
+            "/v1beta/models/google/a/b:generateContent",
+            "/v1beta/models/google/gemini-2.5-pro:generateContent#frag",
+            "https://evil.example/v1/messages",
         ] {
-            assert_eq!(upstream_url(other), None, "{other}");
+            assert_eq!(upstream_url(rejected), None, "{rejected}");
         }
+
+        assert!(is_allowed_inference_method("POST"));
+        assert!(is_allowed_inference_method("post"));
+        assert!(!is_allowed_inference_method("GET"));
+        assert!(!is_allowed_inference_method("DELETE"));
     }
 
     #[test]
-    fn auth_headers_replace_client_credentials_and_drop_reserved_headers() {
+    fn auth_headers_replace_client_credentials_and_preserve_native_agent_headers() {
         let client = json!([
             header("Authorization", "Bearer zpk_gateway_key"),
             header("x-api-key", "zpk_gateway_key"),
+            header("x-goog-api-key", "zpk_gateway_key"),
+            header("User-Agent", "claude-cli/1.0.42 (external, cli)"),
+            header("x-goog-api-client", "genai-js/1.5.0 gl-node/22.0.0"),
+            header("x-stainless-os", "Windows"),
+            header("openai-beta", "responses=v1"),
             header("content-type", "application/json"),
             header("accept", "text/event-stream"),
             header("anthropic-beta", "prompt-caching"),
@@ -731,6 +723,24 @@ mod tests {
             "网关 Key 不得透传上游"
         );
         assert_eq!(
+            header_value(&chat, "user-agent").as_deref(),
+            Some("claude-cli/1.0.42 (external, cli)"),
+            "原生 Agent 的 User-Agent 必须原样透传，不得改写或注入"
+        );
+        assert_eq!(
+            chat.as_array()
+                .expect("array")
+                .iter()
+                .filter(|h| {
+                    h.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|n| n.eq_ignore_ascii_case("user-agent"))
+                })
+                .count(),
+            1,
+            "只保留客户端自带的 User-Agent，不额外注入"
+        );
+        assert_eq!(
             chat.as_array()
                 .expect("array")
                 .iter()
@@ -739,10 +749,23 @@ mod tests {
             1,
             "只保留一个 authorization"
         );
-        for gone in ["x-api-key", "host", "content-length", "cookie"] {
+        for gone in [
+            "x-api-key",
+            "x-goog-api-key",
+            "host",
+            "content-length",
+            "cookie",
+        ] {
             assert!(header_value(&chat, gone).is_none(), "{gone} 应被去掉");
         }
-        for kept in ["content-type", "accept", "anthropic-beta"] {
+        for kept in [
+            "content-type",
+            "accept",
+            "anthropic-beta",
+            "openai-beta",
+            "x-goog-api-client",
+            "x-stainless-os",
+        ] {
             assert!(header_value(&chat, kept).is_some(), "{kept} 应保留");
         }
         assert!(
@@ -750,11 +773,43 @@ mod tests {
             "Chat Completions 请求不加 anthropic-version"
         );
 
+        // 客户端未带 User-Agent 时，插件也不得私自注入
+        let bare = Value::Array(auth_headers(
+            &json!([header("content-type", "application/json")]),
+            "sk-up",
+            CHAT_PATH,
+        ));
+        assert!(header_value(&bare, "user-agent").is_none());
+
+        let gemini = Value::Array(auth_headers(
+            &client,
+            "sk-up",
+            "/v1beta/models/google/gemini-2.5-pro:generateContent",
+        ));
+        assert_eq!(
+            header_value(&gemini, "authorization").as_deref(),
+            Some("Bearer sk-up")
+        );
+        assert_eq!(
+            header_value(&gemini, "user-agent").as_deref(),
+            Some("claude-cli/1.0.42 (external, cli)")
+        );
+        assert_eq!(
+            header_value(&gemini, "x-goog-api-client").as_deref(),
+            Some("genai-js/1.5.0 gl-node/22.0.0")
+        );
+        assert!(header_value(&gemini, "x-goog-api-key").is_none());
+        assert!(header_value(&gemini, "anthropic-version").is_none());
+
         let messages = Value::Array(auth_headers(&client, "sk-up", MESSAGES_PATH));
         assert_eq!(
             header_value(&messages, "anthropic-version").as_deref(),
             Some(ANTHROPIC_VERSION),
             "缺省补上"
+        );
+        assert_eq!(
+            header_value(&messages, "user-agent").as_deref(),
+            Some("claude-cli/1.0.42 (external, cli)")
         );
         let versioned = json!([header("anthropic-version", "2023-01-01")]);
         let messages = Value::Array(auth_headers(&versioned, "sk-up", MESSAGES_PATH));
@@ -766,7 +821,7 @@ mod tests {
     }
 
     #[test]
-    fn key_outcomes_follow_the_zenmux_error_table() {
+    fn key_outcomes_follow_inference_and_management_error_tables() {
         assert_eq!(
             key_outcome(429, Some("rate_limit"), Some(7_000)),
             ("rate-limited", Some(7_000))
@@ -813,14 +868,33 @@ mod tests {
         );
         assert_eq!(key_outcome(524, None, None), ("transient-error", None));
         assert_eq!(key_outcome(200, None, None), ("ok", None));
+
+        // 管理接口：403 直接视为无效管理 Key，422 限流保留 Retry-After
+        assert_eq!(management_key_outcome(401, None), ("unauthorized", None));
+        assert_eq!(management_key_outcome(403, None), ("unauthorized", None));
+        assert_eq!(
+            management_key_outcome(422, Some(9_000)),
+            ("rate-limited", Some(9_000))
+        );
+        assert_eq!(management_key_outcome(422, None), ("rate-limited", None));
+        assert_eq!(
+            management_key_outcome(429, None),
+            ("rate-limited", Some(RATE_LIMIT_RETRY_MS))
+        );
+        assert_eq!(management_key_outcome(503, None), ("transient-error", None));
     }
 
     #[test]
-    fn error_type_is_read_from_the_zenmux_error_envelope() {
+    fn error_type_is_read_from_object_or_array_envelope() {
         assert_eq!(
             error_type(br#"{"error":{"code":"403","type":"safety_check_failed","message":"x"}}"#)
                 .as_deref(),
             Some("safety_check_failed")
+        );
+        assert_eq!(
+            error_type(br#"[{"error":{"code":403,"type":"access_denied","message":"no"}}]"#)
+                .as_deref(),
+            Some("access_denied")
         );
         assert_eq!(error_type(b"<html>"), None);
         assert_eq!(error_type(br#"{"error":{"type":42}}"#), None);
@@ -831,7 +905,204 @@ mod tests {
     }
 
     #[test]
-    fn chat_models_keep_only_text_output_models() {
+    fn family_protocol_preferences_follow_magpie_zenmux_rules() {
+        assert_eq!(family_preferred_api("google/gemini-2.5-pro"), "gemini");
+        assert_eq!(family_preferred_api("google/gemini-4-neon"), "gemini");
+        assert_eq!(
+            family_preferred_api("google/gemma-4-31b-it"),
+            "chat.completions"
+        );
+        assert_eq!(
+            family_preferred_api("anthropic/claude-sonnet-4.5"),
+            "messages"
+        );
+        assert_eq!(family_preferred_api("minimax/minimax-m3"), "messages");
+        assert_eq!(family_preferred_api("minimax/minimax-m4"), "messages");
+        assert_eq!(
+            family_preferred_api("minimax/minimax-m2-her"),
+            "chat.completions"
+        );
+        assert_eq!(family_preferred_api("openai/gpt-5"), "responses");
+        assert_eq!(family_preferred_api("openai/gpt-5.3-codex"), "responses");
+        assert_eq!(
+            family_preferred_api("openai/chatgpt-4o-latest"),
+            "responses"
+        );
+        assert_eq!(family_preferred_api("openai/o3-mini"), "responses");
+        assert_eq!(family_preferred_api("openai/o1"), "responses");
+        assert_eq!(
+            family_preferred_api("deepseek/deepseek-chat"),
+            "chat.completions"
+        );
+
+        // 在模型声明支持的 API 里按家族偏好回退
+        assert_eq!(
+            select_preferred_api("openai/gpt-4o", Some(&["chat.completions".to_string()])),
+            Some("chat.completions")
+        );
+        assert_eq!(
+            select_preferred_api("google/gemini-3-pro-image", Some(&["gemini".to_string()])),
+            Some("gemini")
+        );
+        assert_eq!(
+            select_preferred_api("bfl/flux-3-image", Some(&["imagen".to_string()])),
+            None
+        );
+    }
+
+    #[test]
+    fn catalog_merges_models_with_frontend_details_and_plan_pricing() {
+        let models_body = json!({
+            "object": "list",
+            "data": [
+                {
+                    "id": "google/gemini-4-neon",
+                    "display_name": "Google: Gemini 4 Neon",
+                    "input_modalities": ["text", "image", "file"],
+                    "output_modalities": ["text"],
+                    "capabilities": {"reasoning": true},
+                    "context_length": 1048576,
+                    "max_tokens": 65536,
+                    "pricings": {
+                        "prompt": [{"value": 3, "unit": "perMTokens", "currency": "USD"}],
+                        "completion": [{"value": 15, "unit": "perMTokens", "currency": "USD"}],
+                        "input_cache_read": [{"value": 0.15, "unit": "perMTokens", "currency": "USD"}],
+                        "input_cache_write": [{"value": 3.75, "unit": "perMTokens", "currency": "USD"}]
+                    }
+                },
+                {
+                    "id": "openai/gpt-5.3-codex",
+                    "output_modalities": ["text"],
+                    "context_length": 400000
+                },
+                {
+                    "id": "alibaba/happywan",
+                    "output_modalities": ["video"]
+                },
+                {
+                    "id": "no-vendor"
+                }
+            ]
+        });
+        let details_body = json!({
+            "success": true,
+            "data": [
+                {
+                    "slug": "google/gemini-4-neon",
+                    "name": "Gemini 4 Neon",
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text"],
+                    "context_length": 1048576,
+                    "max_completion_tokens": 65536,
+                    "supports_reasoning": 3,
+                    "endpoints": [
+                        {"suitable_api": "gemini,chat.completions,messages,responses"}
+                    ]
+                },
+                {
+                    "slug": "openai/gpt-5.3-codex",
+                    "name": "OpenAI: GPT-5.3 Codex",
+                    "input_modalities": ["text"],
+                    "output_modalities": ["text"],
+                    "context_length": 400000,
+                    "max_completion_tokens": 128000,
+                    "supports_reasoning": 2,
+                    "pricing_prompt": "1.25",
+                    "pricing_completion": "10",
+                    "endpoints": [
+                        {"suitable_api": "responses,chat.completions,messages"}
+                    ]
+                },
+                {
+                    "slug": "google/gemini-3-pro-image",
+                    "name": "Google: Gemini 3 Pro Image",
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["image", "text"],
+                    "context_length": 65536,
+                    "max_completion_tokens": 8192,
+                    "supports_reasoning": 0,
+                    "endpoints": [
+                        {
+                            "suitable_api": "gemini",
+                            "variable_pricings": "[{\"feeItemCode\":\"image_output\",\"feeRecords\":[{\"feeRate\":\"0.12\"}]}]"
+                        }
+                    ]
+                },
+                {
+                    "slug": "bfl/flux-3-image",
+                    "name": "Flux 3",
+                    "output_modalities": ["image"],
+                    "endpoints": [{"suitable_api": "imagen"}]
+                }
+            ]
+        });
+
+        let payg = catalog_models(&models_body, Some(&details_body), &PAYG, None);
+        let ids: Vec<&str> = payg.iter().map(|m| m["id"].as_str().expect("id")).collect();
+        assert_eq!(
+            ids,
+            [
+                "google/gemini-4-neon",
+                "openai/gpt-5.3-codex",
+                "google/gemini-3-pro-image",
+            ]
+        );
+
+        let gemini = &payg[0];
+        assert_eq!(gemini["preferred_api"], "gemini");
+        assert_eq!(gemini["preferred_protocol"], "gemini");
+        assert_eq!(
+            gemini["protocols"],
+            json!(["openai", "anthropic", "gemini"])
+        );
+        assert_eq!(
+            gemini["limit"],
+            json!({"context": 1048576, "output": 65536})
+        );
+        assert_eq!(gemini["capabilities"]["reasoning"], true);
+        assert_eq!(gemini["capabilities"]["tool_call"], true);
+        assert_eq!(gemini["capabilities"]["attachment"], true);
+        assert_eq!(
+            gemini["cost"],
+            json!({"input": 3.0, "output": 15.0, "cache": {"read": 0.15, "write": 3.75}})
+        );
+
+        // 从前端详情补齐 max_tokens、display_name、supports_reasoning 与扁平单价
+        let codex = &payg[1];
+        assert_eq!(codex["display_name"], "OpenAI: GPT-5.3 Codex");
+        assert_eq!(codex["preferred_api"], "responses");
+        assert_eq!(codex["preferred_protocol"], "openai");
+        assert_eq!(codex["limit"], json!({"context": 400000, "output": 128000}));
+        assert_eq!(codex["capabilities"]["reasoning"], true);
+        assert_eq!(
+            codex["cost"],
+            json!({"input": 1.25, "output": 10.0, "cache": {}})
+        );
+
+        // 仅在前端详情里的 Gemini 图像对话模型：支持 gemini 协议、无 tool_call、因含媒体费不输出 cost
+        let img = &payg[2];
+        assert_eq!(img["protocols"], json!(["gemini"]));
+        assert_eq!(img["capabilities"]["tool_call"], false);
+        assert!(img.get("cost").is_none());
+
+        // Builder Plan 不输出单价
+        let builder = catalog_models(&models_body, Some(&details_body), &BUILDER, None);
+        assert!(builder.iter().all(|m| m.get("cost").is_none()));
+
+        // 白名单过滤
+        let filtered = catalog_models(
+            &models_body,
+            Some(&details_body),
+            &BUILDER,
+            Some(&["google/gemini-4-neon".to_string()]),
+        );
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0]["id"], "google/gemini-4-neon");
+        assert!(catalog_models(&models_body, Some(&details_body), &BUILDER, Some(&[])).is_empty());
+    }
+
+    #[test]
+    fn chat_models_keep_only_text_output_models_when_details_absent() {
         let body = json!({"object": "list", "data": [
             {"id": "anthropic/claude-sonnet-4.5", "output_modalities": ["text"]},
             {"id": "alibaba/happywan", "output_modalities": ["video"]},
@@ -848,13 +1119,69 @@ mod tests {
             ids,
             ["anthropic/claude-sonnet-4.5", "openai/gpt-4o-audio-preview"]
         );
+        assert_eq!(models[0]["preferred_api"], "messages");
+        assert!(models[0].get("supported_apis").is_none());
         assert!(chat_models(&json!({})).is_empty());
         assert!(chat_models(&json!({"data": "oops"})).is_empty());
     }
 
     #[test]
+    fn pricing_rejects_tiered_conditional_or_media_fees() {
+        // 条件阶梯价不可表示为单一单价
+        let tiered = json!({
+            "prompt": [
+                {"value": 2, "unit": "perMTokens", "currency": "USD", "conditions": {"prompt_tokens": {"lte": 128000}}},
+                {"value": 4, "unit": "perMTokens", "currency": "USD", "conditions": {"prompt_tokens": {"gt": 128000}}}
+            ],
+            "completion": [{"value": 10, "unit": "perMTokens", "currency": "USD"}]
+        });
+        assert!(model_cost(Some(&tiered), None, &[]).is_none());
+
+        // 5 分钟与 1 小时缓存写入价格不同 → 不可表示
+        let split_cache = json!({
+            "prompt": [{"value": 3, "unit": "perMTokens", "currency": "USD"}],
+            "completion": [{"value": 15, "unit": "perMTokens", "currency": "USD"}],
+            "input_cache_write_5_min": [{"value": 3.75, "unit": "perMTokens", "currency": "USD"}],
+            "input_cache_write_1_h": [{"value": 6.0, "unit": "perMTokens", "currency": "USD"}]
+        });
+        assert!(model_cost(Some(&split_cache), None, &[]).is_none());
+
+        // 只有 5 分钟缓存写入价时可以表示
+        let single_cache = json!({
+            "prompt": [{"value": 3, "unit": "perMTokens", "currency": "USD"}],
+            "completion": [{"value": 15, "unit": "perMTokens", "currency": "USD"}],
+            "input_cache_write_5_min": [{"value": 3.75, "unit": "perMTokens", "currency": "USD"}]
+        });
+        assert_eq!(
+            model_cost(Some(&single_cache), None, &[]),
+            Some(json!({"input": 3.0, "output": 15.0, "cache": {"write": 3.75}}))
+        );
+    }
+
+    #[test]
+    fn allowlist_settings_are_parsed_and_validated() {
+        assert_eq!(parse_allowlist(&json!({}), &BUILDER).expect("empty"), None);
+        assert_eq!(
+            parse_allowlist(
+                &json!({"builder": {"models": ["google/gemini-2.5-pro", "anthropic/claude-sonnet-4.5"]}}),
+                &BUILDER
+            )
+            .expect("builder"),
+            Some(vec![
+                "google/gemini-2.5-pro".to_string(),
+                "anthropic/claude-sonnet-4.5".to_string(),
+            ])
+        );
+        assert_eq!(
+            parse_allowlist(&json!({"zenmux-payg": {"models": []}}), &PAYG).expect("empty list"),
+            Some(vec![])
+        );
+        assert!(parse_allowlist(&json!({"builder": {"models": ["bad-id"]}}), &BUILDER).is_err());
+        assert!(parse_allowlist(&json!({"builder": {"models": "nope"}}), &BUILDER).is_err());
+    }
+
+    #[test]
     fn quota_views_normalize_management_responses() {
-        // 官方文档的示例响应
         let data = json!({
             "plan": {"tier": "ultra", "amount_usd": 200, "interval": "month", "expires_at": "2026-04-12T08:26:56.000Z"},
             "currency": "usd",
@@ -879,20 +1206,50 @@ mod tests {
         assert_eq!(builder["tier"], "ultra");
         assert_eq!(builder["unit"], "Flows");
         assert_eq!(builder["account_status"], "healthy");
+        assert_eq!(builder["healthy"], true);
+        assert!(builder.get("warning").is_none());
         assert_eq!(builder["expires_at"], "2026-04-12T08:26:56.000Z");
+        let w = builder["windows"].as_array().expect("windows");
+        assert_eq!(w.len(), 3);
+        assert_eq!(w[0]["name"], "5 小时");
+        assert_eq!(w[0]["remaining_resets"], 1);
+        assert!((w[0]["usage_percent"].as_f64().expect("pct") - 7.15).abs() < 1e-6);
+        assert_eq!(w[1]["name"], "7 天");
+        assert!((w[1]["usage_percent"].as_f64().expect("pct") - 6.73).abs() < 1e-6);
         assert_eq!(
-            builder["windows"],
-            json!([
-                {"name": "5 小时", "used": 57.2, "limit": 800, "resets_at": "2026-03-24T08:35:09.000Z", "remaining_resets": 1},
-                {"name": "7 天", "used": 416.11, "limit": 6182, "resets_at": "2026-03-26T02:15:05.000Z"},
-                {"name": "本月", "used": null, "limit": 34560.0, "resets_at": null}
-            ])
+            w[2],
+            json!({"name": "本月", "used": null, "limit": 34560.0, "resets_at": null})
         );
 
+        // 非健康账户带 warning，且缺 usage_percentage 时按 used/limit 计算百分比
+        let mut unhealthy_data = data.clone();
+        unhealthy_data["account_status"] = json!("suspended");
+        unhealthy_data["quota_5_hour"]
+            .as_object_mut()
+            .expect("obj")
+            .remove("usage_percentage");
+        let unhealthy = quota_view(&BUILDER, &unhealthy_data).expect("unhealthy");
+        assert_eq!(unhealthy["healthy"], false);
+        assert!(unhealthy["warning"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(
+            (unhealthy["windows"][0]["usage_percent"]
+                .as_f64()
+                .expect("pct")
+                - (57.2 / 800.0 * 100.0))
+                .abs()
+                < 1e-6
+        );
+
+        // 空白 tier / 非法 usage_percentage / 缺窗口一律拒绝
+        assert!(quota_view(&BUILDER, &json!({"plan": {"tier": "   "}})).is_err());
+        let mut bad_pct = data.clone();
+        bad_pct["quota_5_hour"]["usage_percentage"] = json!(-0.1);
+        assert!(quota_view(&BUILDER, &bad_pct).is_err());
         let err = quota_view(&BUILDER, &json!({"plan": {"tier": "pro"}})).expect_err("缺窗口");
         assert_eq!(err.code, "internal");
         assert!(quota_view(&BUILDER, &Value::Null).is_err());
 
+        // PAYG 余额校验 currency == "usd" 且允许有限负数透支
         let payg = quota_view(
             &PAYG,
             &json!({"currency": "usd", "total_credits": 482.74, "top_up_credits": 35.0, "bonus_credits": 447.74}),
@@ -902,11 +1259,16 @@ mod tests {
             payg,
             json!({
                 "plan": "zenmux-payg", "label": "ZenMux Pay As You Go", "currency": "usd",
-                "balance": 482.74, "top_up": 35.0, "bonus": 447.74, "windows": []
+                "balance": 482.74, "display": "$482.7400", "top_up": 35.0, "bonus": 447.74, "windows": []
             })
         );
+        let overdraft = quota_view(&PAYG, &json!({"currency": "usd", "total_credits": -1.25}))
+            .expect("overdraft");
+        assert_eq!(overdraft["balance"], -1.25);
+        assert_eq!(overdraft["display"], "-$1.2500");
         assert!(quota_view(&PAYG, &json!({"currency": "usd"})).is_err());
-        assert!(quota_view(&PAYG, &json!({"total_credits": -1})).is_err());
+        assert!(quota_view(&PAYG, &json!({"currency": "cny", "total_credits": 10.0})).is_err());
+        assert!(quota_view(&PAYG, &json!({"total_credits": 10.0})).is_err());
     }
 
     #[test]
@@ -936,7 +1298,9 @@ mod tests {
             "zenmux-payg",
             "provider-zenmux/zenmux-management",
             CHAT_URL,
+            RESPONSES_URL,
             MESSAGES_URL,
+            GEMINI_BASE,
         ] {
             assert!(text.contains(expected), "设置页应提到 {expected}");
         }

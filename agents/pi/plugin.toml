@@ -1,7 +1,7 @@
 schema_version = 1
 id = "agent-pi"
 name = "Pi Agent Adapter"
-version = "0.2.0"
+version = "0.3.0"
 abi_version = "1.0"
 decl_version = "1.0"
 # 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
@@ -9,7 +9,7 @@ min_host_version = "0.3.0"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Plan-Only agent adapter for Pi Agent supporting model routing, MCP, static/dynamic skills, and AGENTS.md managed blocks"
+description = "Plan-Only agent adapter for Pi Agent supporting model routing, native mcp.json, static/dynamic skills, and AGENTS.md managed blocks"
 
 [[modules]]
 slot = "agent"
@@ -30,6 +30,7 @@ storage = false
 agent_paths = [
   "~/.pi/agent/settings.json",
   "~/.pi/agent/models.json",
+  "~/.pi/agent/mcp.json",
   "~/.pi/agent/AGENTS.md",
   "~/.pi/agent/skills/**",
   "$WORKSPACE/.pi/**",
@@ -39,7 +40,7 @@ probe_binaries = ["pi"]
 
 # [sync] metadata (informational; all writes execute Plan-Only via host zenpie-edit):
 # formats = ["jsonc", "markdown"]
-# structured_configs = ["~/.pi/agent/settings.json", "~/.pi/agent/models.json", "$WORKSPACE/.pi/**"]
+# structured_configs = ["~/.pi/agent/settings.json", "~/.pi/agent/models.json", "~/.pi/agent/mcp.json", "$WORKSPACE/.pi/**"]
 # managed_markdown = ["~/.pi/agent/AGENTS.md", "$WORKSPACE/AGENTS.md"]
 # skills_dirs = ["~/.pi/agent/skills/**", "$WORKSPACE/.pi/**"]
 # write_engine = "plan-only:zenpie-edit+managed-block"

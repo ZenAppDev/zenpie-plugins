@@ -1,7 +1,7 @@
 schema_version = 1
 id = "agent-opencode"
 name = "OpenCode Adapter"
-version = "0.2.0"
+version = "0.3.0"
 abi_version = "1.0"
 decl_version = "1.0"
 # 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
@@ -9,7 +9,7 @@ min_host_version = "0.3.0"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Plan-Only agent adapter for OpenCode supporting model routing, MCP, static/dynamic skills, and AGENTS.md managed blocks"
+description = "Plan-Only agent adapter for OpenCode V2 supporting model routing, MCP, static/dynamic skills, and AGENTS.md managed blocks"
 
 [[modules]]
 slot = "agent"
@@ -28,9 +28,9 @@ http_allow_hosts = []
 use_slots = []
 storage = false
 agent_paths = [
-  "$CONFIG_DIR/opencode/opencode.json",
-  "$CONFIG_DIR/opencode/AGENTS.md",
-  "$CONFIG_DIR/opencode/skills/**",
+  "~/.config/opencode/opencode.json",
+  "~/.config/opencode/AGENTS.md",
+  "~/.config/opencode/skills/**",
   "$WORKSPACE/opencode.json",
   "$WORKSPACE/AGENTS.md",
   "$WORKSPACE/.opencode/**",
@@ -39,7 +39,7 @@ probe_binaries = ["opencode"]
 
 # [sync] metadata (informational; all writes execute Plan-Only via host zenpie-edit):
 # formats = ["jsonc", "markdown"]
-# structured_configs = ["$CONFIG_DIR/opencode/opencode.json", "$WORKSPACE/opencode.json"]
-# managed_markdown = ["$CONFIG_DIR/opencode/AGENTS.md", "$WORKSPACE/AGENTS.md"]
-# skills_dirs = ["$CONFIG_DIR/opencode/skills/**", "$WORKSPACE/.opencode/**"]
+# structured_configs = ["~/.config/opencode/opencode.json", "$WORKSPACE/opencode.json"]
+# managed_markdown = ["~/.config/opencode/AGENTS.md", "$WORKSPACE/AGENTS.md"]
+# skills_dirs = ["~/.config/opencode/skills/**", "$WORKSPACE/.opencode/**"]
 # write_engine = "plan-only:zenpie-edit+managed-block"

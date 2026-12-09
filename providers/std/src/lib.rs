@@ -11,14 +11,44 @@
 //! }}
 //! ```
 //!
-//! `call` 从宿主 KeyPool（`cred.pool`，缺省为 provider id）领 Key，按协议设置鉴权头，
-//! **请求体与响应体句柄原样直通**（字节不进 Wasm 内存），并按上游状态码回报 KeyPool：
+//! `gemini` 同时支持两类上游入口：
+//! - Gemini 原生协议（网关路径 `/v1beta/models/{model}:generateContent` / `:streamGenerateContent`）：
+//!   发往 `{root}/v1beta/models/{model}:{action}[?query]` 并附带 `x-goog-api-key`；
+//! - OpenAI 兼容协议（`/v1/chat/completions` 等）：继续走 `.../v1beta/openai/...` + `Authorization: Bearer`。
+//!
+//! `call` 从宿主 KeyPool（`cred.pool`，缺省为 provider id）领 Key，仅替换鉴权与逐跳头（原生 Agent 的
+//! `User-Agent` 及自定义头一律原样透传），**请求体与响应体句柄原样直通**（字节不进 Wasm 内存），并按上游状态码回报 KeyPool：
 //! `429` 冷却（遵循 `Retry-After`）、`401/403` 摘除、`5xx` 指数退避。跨源回退由网关负责。
 //! 自定义 `base_url` 的主机需要用户在宿主界面授权（`granted-hosts`）。
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{header, join_url, without_headers};
+
+/// 不透传给上游的请求头：客户端自带凭据与宿主保留头（其余如 `User-Agent` 一律原样保留）。
+pub const STRIPPED_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "x-goog-api-key",
+    "proxy-authorization",
+    "cookie",
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "te",
+    "trailer",
+    "keep-alive",
+];
+
+/// 判断路径是否为 Gemini 原生协议入口。
+pub fn is_gemini_native_path(path: &str) -> bool {
+    path.starts_with("/v1beta/models/")
+        || path.starts_with("/v1/models/")
+        || path.starts_with("/v1beta/publishers/")
+        || path.starts_with("/v1/publishers/")
+}
 
 /// 一个已解析的供应商实例。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,38 +62,67 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// 对外协议（路由按它过滤候选）。
-    pub fn protocol(&self) -> &'static str {
-        if self.kind == "anthropic" {
-            "anthropic"
-        } else {
-            "openai"
+    /// 支持的全部对外协议（路由按它过滤候选）。
+    pub fn protocols(&self) -> &'static [&'static str] {
+        match self.kind.as_str() {
+            "anthropic" => &["anthropic"],
+            "gemini" => &["gemini", "openai"],
+            _ => &["openai"],
         }
     }
 
-    /// 网关路径（`/v1/...`）对应的上游地址：`gemini` 的 OpenAI 兼容端点自带版本前缀。
+    /// 主对外协议。
+    pub fn protocol(&self) -> &'static str {
+        self.protocols()[0]
+    }
+
+    /// 网关路径对应的上游地址：
+    /// - `gemini` 接到 `/v1beta/models/...`（原生协议）时，去掉 `base_url` 尾部可能带的 `/v1beta/openai` 后直拼；
+    /// - `gemini` 接到 `/v1/...`（OpenAI 兼容）且 `base_url` 指向 `/v1beta/openai` 时，去掉 `/v1` 前缀。
     pub fn upstream_url(&self, path: &str) -> String {
-        let path = if self.kind == "gemini" {
-            path.strip_prefix("/v1").unwrap_or(path)
-        } else {
-            path
-        };
+        if self.kind == "gemini" {
+            let trimmed = self.base_url.trim_end_matches('/');
+            if is_gemini_native_path(path) {
+                let root = trimmed
+                    .strip_suffix("/v1beta/openai")
+                    .or_else(|| trimmed.strip_suffix("/v1beta"))
+                    .or_else(|| trimmed.strip_suffix("/v1"))
+                    .unwrap_or(trimmed);
+                return join_url(root, path);
+            }
+            if trimmed.ends_with("/v1beta/openai") {
+                return join_url(trimmed, path.strip_prefix("/v1").unwrap_or(path));
+            }
+        }
         join_url(&self.base_url, path)
     }
 
-    /// 鉴权与协议头（先清掉客户端带来的同名头）。
-    pub fn auth_headers(&self, client_headers: &Value, secret: &str) -> Vec<Value> {
-        let mut h = without_headers(client_headers, &["authorization", "x-api-key", "host"]);
-        match self.kind.as_str() {
-            "anthropic" => {
+    /// 按网关路径组装鉴权与协议头（清掉客户端凭据与保留头，原样保留 `User-Agent` 等原生 Agent 头）。
+    pub fn auth_headers_for_path(
+        &self,
+        client_headers: &Value,
+        secret: &str,
+        path: &str,
+    ) -> Vec<Value> {
+        let mut h = without_headers(client_headers, STRIPPED_HEADERS);
+        match (self.kind.as_str(), is_gemini_native_path(path)) {
+            ("anthropic", _) => {
                 h.push(header("x-api-key", secret));
                 if zenpie_plugins_kit::header_value(client_headers, "anthropic-version").is_none() {
                     h.push(header("anthropic-version", "2023-06-01"));
                 }
             }
+            ("gemini", true) => {
+                h.push(header("x-goog-api-key", secret));
+            }
             _ => h.push(header("authorization", &format!("Bearer {secret}"))),
         }
         h
+    }
+
+    /// 鉴权与协议头（兼容 OpenAI / Anthropic 默认路径）。
+    pub fn auth_headers(&self, client_headers: &Value, secret: &str) -> Vec<Value> {
+        self.auth_headers_for_path(client_headers, secret, "")
     }
 }
 
@@ -161,7 +220,7 @@ mod wasm {
     pub fn list_providers(_: Value) -> Option<Value> {
         let list: Vec<Value> = instances(&settings("default"))
             .iter()
-            .map(|i| json!({"id": i.id, "kind": i.kind, "protocols": [i.protocol()], "auth": ["api_key"]}))
+            .map(|i| json!({"id": i.id, "kind": i.kind, "protocols": i.protocols(), "auth": ["api_key"]}))
             .collect();
         result(Ok(Value::Array(list)))
     }
@@ -210,10 +269,11 @@ mod wasm {
             let pool = pool_of(&args);
             let (key_id, secret) = host::keypool_acquire(&pool)?;
             let req = &args["req"];
+            let gateway_path = str_of(req, "url");
             let upstream = json!({
                 "method": req.get("method").and_then(Value::as_str).unwrap_or("POST"),
-                "url": inst.upstream_url(str_of(req, "url")),
-                "headers": inst.auth_headers(&req["headers"], &secret),
+                "url": inst.upstream_url(gateway_path),
+                "headers": inst.auth_headers_for_path(&req["headers"], &secret, gateway_path),
                 // 句柄直通：客户端请求体不进 Wasm 内存
                 "body": req.get("body").cloned().unwrap_or(Value::Null),
                 "timeout-ms": req.get("timeout-ms").cloned().unwrap_or(json!(600_000)),
@@ -286,9 +346,31 @@ mod tests {
             "配置了 instances 后只认配置的"
         );
         let g = builtin("gemini").expect("gemini");
+        assert_eq!(g.protocols(), ["gemini", "openai"]);
         assert_eq!(
             g.upstream_url("/v1/chat/completions"),
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        );
+        assert_eq!(
+            g.upstream_url("/v1beta/models/gemini-2.5-pro:generateContent"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+        );
+        assert_eq!(
+            g.upstream_url("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        );
+        let custom_g = Instance {
+            id: "gemini".into(),
+            kind: "gemini".into(),
+            base_url: "http://127.0.0.1:9999/gm".into(),
+        };
+        assert_eq!(
+            custom_g.upstream_url("/v1beta/models/gemini-2.5-pro:generateContent"),
+            "http://127.0.0.1:9999/gm/v1beta/models/gemini-2.5-pro:generateContent"
+        );
+        assert_eq!(
+            custom_g.upstream_url("/v1/chat/completions"),
+            "http://127.0.0.1:9999/gm/v1/chat/completions"
         );
     }
 
@@ -296,7 +378,10 @@ mod tests {
     fn auth_headers_replace_client_credentials() {
         let client = json!([
             header("Authorization", "Bearer zpk_gateway_key"),
-            header("content-type", "application/json")
+            header("x-goog-api-key", "zpk_gateway_key"),
+            header("content-type", "application/json"),
+            header("User-Agent", "claude-cli/2.1.0 (external, cli)"),
+            header("x-goog-api-client", "genai-js/0.24.0")
         ]);
         let oa = builtin("openai")
             .expect("openai")
@@ -306,6 +391,12 @@ mod tests {
             header_value(&oa, "authorization").as_deref(),
             Some("Bearer sk-up"),
             "网关 Key 不得透传上游"
+        );
+        assert!(header_value(&oa, "x-goog-api-key").is_none());
+        assert_eq!(
+            header_value(&oa, "user-agent").as_deref(),
+            Some("claude-cli/2.1.0 (external, cli)"),
+            "原生 Agent 的 User-Agent 必须原样透传"
         );
         assert_eq!(
             header_value(&oa, "content-type").as_deref(),
@@ -319,9 +410,45 @@ mod tests {
         assert_eq!(header_value(&an, "x-api-key").as_deref(), Some("sk-ant"));
         assert!(header_value(&an, "authorization").is_none());
         assert_eq!(
+            header_value(&an, "user-agent").as_deref(),
+            Some("claude-cli/2.1.0 (external, cli)")
+        );
+        assert_eq!(
             header_value(&an, "anthropic-version").as_deref(),
             Some("2023-06-01")
         );
         assert_eq!(builtin("anthropic").expect("a").protocol(), "anthropic");
+
+        // Gemini 原生路径用 x-goog-api-key，且透传原生 User-Agent 与 x-goog-api-client
+        let gm = Value::Array(builtin("gemini").expect("gemini").auth_headers_for_path(
+            &client,
+            "AIza-upstream",
+            "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+        ));
+        assert_eq!(
+            header_value(&gm, "x-goog-api-key").as_deref(),
+            Some("AIza-upstream")
+        );
+        assert!(header_value(&gm, "authorization").is_none());
+        assert_eq!(
+            header_value(&gm, "user-agent").as_deref(),
+            Some("claude-cli/2.1.0 (external, cli)")
+        );
+        assert_eq!(
+            header_value(&gm, "x-goog-api-client").as_deref(),
+            Some("genai-js/0.24.0")
+        );
+
+        // Gemini OpenAI 兼容路径继续用 Bearer
+        let gm_oa = Value::Array(builtin("gemini").expect("gemini").auth_headers_for_path(
+            &client,
+            "AIza-upstream",
+            "/v1/chat/completions",
+        ));
+        assert_eq!(
+            header_value(&gm_oa, "authorization").as_deref(),
+            Some("Bearer AIza-upstream")
+        );
+        assert!(header_value(&gm_oa, "x-goog-api-key").is_none());
     }
 }

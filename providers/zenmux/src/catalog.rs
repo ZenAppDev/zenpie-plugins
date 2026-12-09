@@ -1,0 +1,482 @@
+//! ZenMux 模型目录合并、协议推荐与元数据归一化（与 `magpie-zenmux` 的
+//! `catalog.mjs` / `models.mjs` / `request-routing.mjs` / `configuration.mjs` 对齐）。
+//!
+//! 合并两个位于 `zenmux.ai` 上的接口：
+//! 1. `GET https://zenmux.ai/api/v1/models`（推理目录）
+//! 2. `GET https://zenmux.ai/api/frontend/model/available/list`（前端详情：提供各端点的 `suitable_api`、
+//!    `max_completion_tokens`、`supports_reasoning`、扁平/可变单价，以及只出现在详情里的 Gemini 图像对话模型）
+//!
+//! 当详情接口不可用时平滑退化为仅基于 `/api/v1/models` 输出，不中断模型发现。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value, json};
+use zenpie_plugin::PluginError;
+
+use crate::pricing::{FlatPrices, model_cost, parse_flat_price};
+use crate::{BUILDER, PAYG, Plan};
+
+/// 本插件支持的 ZenMux 推理 API 标识（按 `suitable_api` 字段值）。
+const SERVED_APIS: &[&str] = &["chat.completions", "responses", "messages", "gemini"];
+
+const INPUT_MODALITIES: &[&str] = &["text", "image", "audio", "video", "file"];
+const DEFAULT_CONTEXT_LIMIT: u64 = 32_768;
+const DEFAULT_OUTPUT_LIMIT: u64 = 4_096;
+
+/// 校验 ZenMux 模型 ID（`vendor/model`，无空白、vendor 不含 `/`）。
+pub fn is_model_id(value: &str) -> bool {
+    let Some((vendor, model)) = value.split_once('/') else {
+        return false;
+    };
+    !vendor.is_empty()
+        && !model.is_empty()
+        && !vendor.chars().any(char::is_whitespace)
+        && !model.chars().any(char::is_whitespace)
+}
+
+/// 从插件模块设置解析该计费方式可选的模型白名单（与 `magpie-zenmux/src/configuration.mjs` 对齐）。
+///
+/// 支持 `{"builder": {"models": [...]}, "payg": {"models": [...]}}`，亦兼容以完整 provider id
+/// （`"zenmux-builder"` / `"zenmux-payg"`）作为键。未配置时返回 `Ok(None)`（不过滤）。
+pub fn parse_allowlist(settings: &Value, plan: &Plan) -> Result<Option<Vec<String>>, PluginError> {
+    let Some(obj) = settings.as_object() else {
+        if settings.is_null() {
+            return Ok(None);
+        }
+        return Err(PluginError::invalid_input(
+            "provider-zenmux 设置必须是 JSON 对象",
+        ));
+    };
+    let short_key = if plan.id == BUILDER.id {
+        "builder"
+    } else {
+        "payg"
+    };
+    let section = obj.get(short_key).or_else(|| obj.get(plan.id));
+    let Some(section) = section else {
+        return Ok(None);
+    };
+    let Some(section_obj) = section.as_object() else {
+        return Err(PluginError::invalid_input(format!(
+            "`{short_key}` 设置必须是 JSON 对象"
+        )));
+    };
+    let Some(models_val) = section_obj.get("models") else {
+        return Ok(None);
+    };
+    if models_val.is_null() {
+        return Ok(None);
+    }
+    let Some(arr) = models_val.as_array() else {
+        return Err(PluginError::invalid_input(
+            "`models` 必须是 `vendor/model` 字符串数组",
+        ));
+    };
+    let mut allowlist = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(id) = entry.as_str().filter(|s| is_model_id(s)) else {
+            return Err(PluginError::invalid_input(
+                "`models` 里的每一项都必须是合法的 `vendor/model` ID",
+            ));
+        };
+        allowlist.push(id.to_string());
+    }
+    Ok(Some(allowlist))
+}
+
+/// 按模型家族命名规律推断首选 ZenMux API（与 `magpie-zenmux/src/request-routing.mjs` 对齐）：
+///
+/// - `google/gemini-*` → `gemini`
+/// - `anthropic/claude-*` 或 `minimax/minimax-m{N}`（`N >= 3`）→ `messages`
+/// - `openai/(gpt|chatgpt|codex|chat)-*` 或 `openai/o{N}`（后接 `.`、`-` 或结尾）→ `responses`
+/// - 其它（含国产开源模型、`google/gemma-*` 等）→ `chat.completions`
+pub fn family_preferred_api(model_id: &str) -> &'static str {
+    let lower = model_id.to_ascii_lowercase();
+    if lower.starts_with("google/gemini-") {
+        return "gemini";
+    }
+    if lower.starts_with("anthropic/claude-") || is_minimax_m3_or_newer(&lower) {
+        return "messages";
+    }
+    if is_openai_responses_family(&lower) {
+        return "responses";
+    }
+    "chat.completions"
+}
+
+fn is_minimax_m3_or_newer(lower: &str) -> bool {
+    let Some(rest) = lower.strip_prefix("minimax/minimax-m") else {
+        return false;
+    };
+    let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len == 0 {
+        return false;
+    }
+    let after = rest.as_bytes().get(digits_len).copied();
+    if !matches!(after, None | Some(b'.' | b'-')) {
+        return false;
+    }
+    rest[..digits_len]
+        .parse::<u32>()
+        .is_ok_and(|major| major >= 3)
+}
+
+fn is_openai_responses_family(lower: &str) -> bool {
+    let Some(rest) = lower.strip_prefix("openai/") else {
+        return false;
+    };
+    for prefix in ["gpt-", "chatgpt-", "codex-", "chat-"] {
+        if rest.starts_with(prefix) {
+            return true;
+        }
+    }
+    if let Some(after_o) = rest.strip_prefix('o') {
+        let digits_len = after_o.bytes().take_while(u8::is_ascii_digit).count();
+        if digits_len > 0 {
+            let after = after_o.as_bytes().get(digits_len).copied();
+            return matches!(after, None | Some(b'.' | b'-'));
+        }
+    }
+    false
+}
+
+/// ZenMux `suitable_api` 标识 → ZenPie 网关协议名。
+pub fn api_to_protocol(api: &str) -> Option<&'static str> {
+    match api {
+        "chat.completions" | "responses" => Some("openai"),
+        "messages" => Some("anthropic"),
+        "gemini" => Some("gemini"),
+        _ => None,
+    }
+}
+
+/// 在模型声明支持的 `supported_apis` 中按家族偏好挑选最终推荐的 ZenMux API。
+///
+/// 若 `supported_apis` 为空（详情接口不可用或模型未附端点），返回家族默认推荐；
+/// 若 `supported_apis` 非空但完全不包含任何本插件支持的 API，返回 `None`（由调用方跳过）。
+pub fn select_preferred_api(
+    model_id: &str,
+    supported_apis: Option<&[String]>,
+) -> Option<&'static str> {
+    let preferred = family_preferred_api(model_id);
+    let Some(apis) = supported_apis else {
+        return Some(preferred);
+    };
+    let candidates = [
+        preferred,
+        "chat.completions",
+        "responses",
+        "messages",
+        "gemini",
+    ];
+    candidates
+        .into_iter()
+        .find(|cand| apis.iter().any(|a| a == cand))
+}
+
+/// 从 `supported_apis` 推导去重、固定顺序的 ZenPie 协议列表。
+pub fn protocols_for_apis(supported_apis: &[String]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for (api_match, proto) in [
+        (&["chat.completions", "responses"][..], "openai"),
+        (&["messages"][..], "anthropic"),
+        (&["gemini"][..], "gemini"),
+    ] {
+        if supported_apis
+            .iter()
+            .any(|a| api_match.contains(&a.as_str()))
+        {
+            out.push(proto);
+        }
+    }
+    out
+}
+
+fn parse_variable_pricings(endpoint: &Map<String, Value>) -> Vec<Value> {
+    match endpoint.get("variable_pricings") {
+        Some(Value::Array(arr)) => arr.clone(),
+        Some(Value::String(s)) if !s.trim().is_empty() => serde_json::from_str::<Value>(s)
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn positive_u64(value: Option<&Value>, fallback: u64) -> u64 {
+    value
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+        .unwrap_or(fallback)
+}
+
+fn has_modality(list: Option<&Value>, name: &str) -> bool {
+    list.and_then(Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|m| m.as_str() == Some(name)))
+}
+
+struct DetailOverlay {
+    defaults: Map<String, Value>,
+    supported_apis: Vec<String>,
+    flat_prices: FlatPrices,
+    variable_pricings: Vec<Value>,
+}
+
+fn extract_details(details_body: &Value) -> BTreeMap<String, DetailOverlay> {
+    let mut map = BTreeMap::new();
+    let Some(items) = details_body.get("data").and_then(Value::as_array) else {
+        return map;
+    };
+    for detail in items {
+        let Some(obj) = detail.as_object() else {
+            continue;
+        };
+        let Some(slug) = obj.get("slug").and_then(Value::as_str) else {
+            continue;
+        };
+        if !is_model_id(slug) {
+            continue;
+        }
+        let mut defaults = Map::new();
+        defaults.insert("id".into(), json!(slug));
+        if let Some(name) = obj.get("name").and_then(Value::as_str)
+            && !name.trim().is_empty()
+        {
+            defaults.insert("display_name".into(), json!(name));
+        }
+        if let Some(v) = obj.get("input_modalities").filter(|v| v.is_array()) {
+            defaults.insert("input_modalities".into(), v.clone());
+        }
+        if let Some(v) = obj.get("output_modalities").filter(|v| v.is_array()) {
+            defaults.insert("output_modalities".into(), v.clone());
+        }
+        if let Some(v) = obj.get("context_length").filter(|v| v.is_u64()) {
+            defaults.insert("context_length".into(), v.clone());
+        }
+        if let Some(v) = obj.get("max_completion_tokens").filter(|v| v.is_u64()) {
+            defaults.insert("max_tokens".into(), v.clone());
+        }
+        let reasoning = obj
+            .get("supports_reasoning")
+            .and_then(Value::as_i64)
+            .is_some_and(|n| n > 0);
+        defaults.insert("capabilities".into(), json!({"reasoning": reasoning}));
+
+        let mut seen_apis = BTreeSet::new();
+        let mut supported_apis = Vec::new();
+        let mut variable_pricings = Vec::new();
+        if let Some(endpoints) = obj.get("endpoints").and_then(Value::as_array) {
+            for ep in endpoints {
+                let Some(ep_obj) = ep.as_object() else {
+                    continue;
+                };
+                if let Some(raw) = ep_obj.get("suitable_api").and_then(Value::as_str) {
+                    for api in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        if seen_apis.insert(api.to_string()) {
+                            supported_apis.push(api.to_string());
+                        }
+                    }
+                }
+                variable_pricings.extend(parse_variable_pricings(ep_obj));
+            }
+        }
+
+        let flat_prices = FlatPrices {
+            prompt: parse_flat_price(obj.get("pricing_prompt")),
+            completion: parse_flat_price(obj.get("pricing_completion")),
+            cache_read: parse_flat_price(obj.get("pricing_input_cache_read")),
+            cache_write: parse_flat_price(obj.get("pricing_input_cache_write")),
+        };
+
+        map.insert(
+            slug.to_string(),
+            DetailOverlay {
+                defaults,
+                supported_apis,
+                flat_prices,
+                variable_pricings,
+            },
+        );
+    }
+    map
+}
+
+/// 合并 `/api/v1/models` 与可选的 `/api/frontend/model/available/list`，输出本插件可服务的对话模型。
+///
+/// - 保留 `/api/v1/models` 原始字段，`/api/v1/models` 同名字段优先于前端详情；
+/// - 只保留输出模态含 `text` 且支持至少一种已接入协议（`chat.completions` / `responses` / `messages` / `gemini`）的模型；
+/// - 为每个模型附加 `preferred_api`、`preferred_protocol`、`limit`、归一化 `capabilities`，
+///   有详情时附加 `supported_apis` 与 `protocols`；
+/// - PAYG 按 `pricing.rs` 规则附加 `cost`，Builder Plan 不输出单价。
+pub fn catalog_models(
+    models_body: &Value,
+    details_body: Option<&Value>,
+    plan: &Plan,
+    allowlist: Option<&[String]>,
+) -> Vec<Value> {
+    if allowlist.is_some_and(<[String]>::is_empty) {
+        return Vec::new();
+    }
+    let allowed: Option<BTreeSet<&str>> =
+        allowlist.map(|list| list.iter().map(String::as_str).collect());
+
+    // 保持 `/api/v1/models` 的原始顺序，再追加仅在前端详情里出现的模型（如 Gemini 图像对话模型）
+    let mut order: Vec<String> = Vec::new();
+    let mut by_id: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    if let Some(items) = models_body.get("data").and_then(Value::as_array) {
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(id) = obj.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if !is_model_id(id) {
+                continue;
+            }
+            if !by_id.contains_key(id) {
+                order.push(id.to_string());
+            }
+            by_id.insert(id.to_string(), obj.clone());
+        }
+    }
+
+    let mut details = details_body.map(extract_details).unwrap_or_default();
+    for slug in details.keys() {
+        if !by_id.contains_key(slug) {
+            order.push(slug.clone());
+        }
+    }
+
+    let mut out = Vec::new();
+    for id in order {
+        if let Some(set) = &allowed
+            && !set.contains(id.as_str())
+        {
+            continue;
+        }
+        let detail = details.remove(&id);
+        let mut merged = match (detail.as_ref(), by_id.remove(&id)) {
+            (Some(d), Some(base)) => {
+                let mut m = d.defaults.clone();
+                for (k, v) in base {
+                    m.insert(k, v);
+                }
+                m
+            }
+            (Some(d), None) => d.defaults.clone(),
+            (None, Some(base)) => base,
+            (None, None) => continue,
+        };
+
+        // 只保留输出含 text 的对话/多模态对话模型（纯视频、纯生图、Embedding、Decision 不列出）
+        if !has_modality(merged.get("output_modalities"), "text") {
+            continue;
+        }
+
+        let supported_apis = detail.as_ref().map(|d| d.supported_apis.as_slice());
+        // 详情接口明确给了端点列表时，仅保留至少支持一种本插件已接入 API 的模型
+        if let Some(apis) = supported_apis
+            && !apis.iter().any(|a| SERVED_APIS.contains(&a.as_str()))
+        {
+            continue;
+        }
+        let Some(preferred) = select_preferred_api(&id, supported_apis) else {
+            continue;
+        };
+        let Some(preferred_proto) = api_to_protocol(preferred) else {
+            continue;
+        };
+
+        // 归一化名称、上下文/输出上限与能力摘要，同时保留原始字段
+        if merged
+            .get("display_name")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            merged.insert("display_name".into(), json!(id));
+        }
+
+        let context = positive_u64(merged.get("context_length"), DEFAULT_CONTEXT_LIMIT);
+        let output = positive_u64(merged.get("max_tokens"), DEFAULT_OUTPUT_LIMIT).min(context);
+        merged.insert(
+            "limit".into(),
+            json!({"context": context, "output": output}),
+        );
+
+        let image_output = has_modality(merged.get("output_modalities"), "image");
+        let video_output = has_modality(merged.get("output_modalities"), "video");
+        let existing_caps = merged
+            .get("capabilities")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let reasoning = existing_caps
+            .get("reasoning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let tool_call = if image_output {
+            false
+        } else {
+            existing_caps
+                .get("tool_call")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+        };
+        let input_arr = merged.get("input_modalities").and_then(Value::as_array);
+        let mut input_map = Map::new();
+        for &modality in INPUT_MODALITIES {
+            let present = match input_arr {
+                Some(arr) => arr.iter().any(|m| m.as_str() == Some(modality)),
+                None => modality == "text",
+            };
+            input_map.insert(modality.into(), json!(present));
+        }
+        let attachment = input_map["image"].as_bool().unwrap_or(false)
+            || input_map["file"].as_bool().unwrap_or(false);
+        let mut caps = existing_caps;
+        caps.insert("reasoning".into(), json!(reasoning));
+        caps.insert("tool_call".into(), json!(tool_call));
+        caps.insert("attachment".into(), json!(attachment));
+        caps.insert("input".into(), Value::Object(input_map));
+        caps.insert(
+            "output".into(),
+            json!({"text": true, "image": image_output, "video": video_output}),
+        );
+        merged.insert("capabilities".into(), Value::Object(caps));
+
+        merged.insert("preferred_api".into(), json!(preferred));
+        merged.insert("preferred_protocol".into(), json!(preferred_proto));
+        if let Some(apis) = supported_apis {
+            let served: Vec<&str> = apis
+                .iter()
+                .map(String::as_str)
+                .filter(|a| SERVED_APIS.contains(a))
+                .collect();
+            let protocols = protocols_for_apis(apis);
+            merged.insert("supported_apis".into(), json!(served));
+            merged.insert("protocols".into(), json!(protocols));
+        }
+
+        // Builder Plan 按 Flows 计费不列 token 单价；PAYG 输出归一化单价
+        if plan.id == PAYG.id {
+            let flat = detail.as_ref().map(|d| &d.flat_prices);
+            let variable = detail
+                .as_ref()
+                .map(|d| d.variable_pricings.as_slice())
+                .unwrap_or(&[]);
+            if let Some(cost) = model_cost(merged.get("pricings"), flat, variable) {
+                merged.insert("cost".into(), cost);
+            }
+        }
+
+        out.push(Value::Object(merged));
+    }
+
+    out
+}
+
+/// 仅从 `/api/v1/models` 提取可对话模型（兼容旧单参调用与单元测试）。
+pub fn chat_models(body: &Value) -> Vec<Value> {
+    catalog_models(body, None, &BUILDER, None)
+}

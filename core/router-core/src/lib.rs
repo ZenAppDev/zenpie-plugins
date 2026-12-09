@@ -9,6 +9,10 @@
 //!       {"plugin": "provider-std", "provider": "openai", "pool": "openai", "model": "gpt-4o", "protocol": "openai"},
 //!       {"plugin": "provider-std", "provider": "deepseek", "model": "deepseek-chat", "protocol": "openai"}
 //!     ]},
+//!     {"name": "gemini-pro", "strategy": "failover", "candidates": [
+//!       {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "google/gemini-2.5-pro", "protocols": ["gemini", "openai"]},
+//!       {"plugin": "provider-std", "provider": "gemini", "model": "gemini-2.5-pro", "protocol": "gemini"}
+//!     ]},
 //!     {"name": "code-model", "strategy": "failover", "allow_cross_zone_fallback": false, "candidates": [
 //!       {"target": "peer", "peer_id": "corp-gpu", "model": "deepseek-r1-70b"},
 //!       {"target": "peer", "peer_id": "cloud-hk", "model": "claude-sonnet-4-5"}
@@ -22,14 +26,15 @@
 //! - 候选分两类（08-multi-instance-federation.md §4.2）：`target = "provider"`（缺省）调本节点 provider 插件；
 //!   `target = "peer"`（`peer_id` + 对端自有 `model`）由网关单跳转发到已关联的对等节点。
 //!   旧写法 `{"plugin": "peer", "provider": "<peer_id>"}` 仍兼容。
-//! - Peer 候选默认不过滤协议（对端节点自己按协议路由）；显式写了 `protocol` 才过滤。
+//! - 协议匹配：本机候选支持 `"protocol": "openai" | "anthropic" | "gemini"` 或 `"protocols": [...]` 数组（大小写不敏感，
+//!   缺省按 `"openai"` 处理）；Peer 候选默认不过滤协议（覆盖 `openai` / `anthropic` / `gemini`），显式声明才过滤。
 //! - 安全域防外泄（§4.3）：`allow_cross_zone_fallback` 默认 `false`，可写在路由组上（对组内全部 Peer 候选生效）
 //!   或单个候选上；路由只负责把开关透传给网关，真正的拦截由网关按节点安全域执行。
 //! - 逻辑别名（§4.1）：`aliases` 把无前缀的逻辑名绑定到 `<peer_id>/<model>`（单跳 Peer 候选）或另一个路由组名，
 //!   让写死模型名的 Agent 无需改配置。查找顺序：路由组名 → 别名 → `default_route`。
 //! - `select-candidates({"op": "route", "model", "protocol"})`：找到路由，过滤协议，按策略排序；连续失败 `>= 3`
 //!   次的候选降到队尾（熔断），成功一次即恢复；
-//! - `select-candidates({"op": "list-models"})`：列出路由组名与别名；
+//! - `select-candidates({"op": "list-models"})`：列出路由组名与别名及其支持的协议列表；
 //! - `on-outcome`：网关回报每个候选的成败，用于熔断计数与轮询游标。
 //!
 //! 跨源回退由网关按返回顺序执行；单源多 Key 的冷却由 provider 插件经宿主 KeyPool 完成。
@@ -39,6 +44,9 @@ use zenpie_plugin::result;
 
 /// 连续失败多少次后降级到队尾。
 pub const BREAKER_THRESHOLD: u64 = 3;
+
+/// 网关原生支持的推理协议集合（未显式限制协议的 Peer 候选默认覆盖全部标准协议）。
+pub const STANDARD_PROTOCOLS: &[&str] = &["openai", "anthropic", "gemini"];
 
 /// 运行期状态（存于插件隔离存储 `state.json`）。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -151,12 +159,79 @@ fn resolve_route(settings: &Value, all: &[Value], model: &str) -> Option<Value> 
     find_route(all, default).cloned()
 }
 
-fn protocol_matches(c: &Value, protocol: &str) -> bool {
-    match str_field(c, "protocol") {
-        Some(p) => p == protocol,
-        // 对端节点自行按协议路由；本机 provider 缺省按 OpenAI 兼容处理
-        None => is_peer(c) || protocol == "openai",
+/// 解析候选显式声明的协议列表（优先 `protocols` 数组，其次 `protocol` 字符串；均缺省返回空）。
+pub fn candidate_protocols(c: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = c.get("protocols").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let norm = p.to_ascii_lowercase();
+                if !out.contains(&norm) {
+                    out.push(norm);
+                }
+            }
+        }
     }
+    if out.is_empty()
+        && let Some(p) = str_field(c, "protocol")
+    {
+        let norm = p.trim().to_ascii_lowercase();
+        if !norm.is_empty() {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn protocol_matches(c: &Value, protocol: &str) -> bool {
+    let declared = candidate_protocols(c);
+    if !declared.is_empty() {
+        return declared.iter().any(|p| p.eq_ignore_ascii_case(protocol));
+    }
+    // 对端节点自行按协议路由；本机 provider 缺省按 OpenAI 兼容处理
+    is_peer(c) || protocol.eq_ignore_ascii_case("openai")
+}
+
+/// 聚合路由组内全部候选支持的协议列表（按标准协议顺序归一化）。
+pub fn route_protocols(route: &Value) -> Vec<String> {
+    let cands = route
+        .get("candidates")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut collected: Vec<String> = Vec::new();
+    let mut push = |p: &str| {
+        let norm = p.to_ascii_lowercase();
+        if !collected.contains(&norm) {
+            collected.push(norm);
+        }
+    };
+    for c in cands {
+        let declared = candidate_protocols(c);
+        if !declared.is_empty() {
+            for p in declared {
+                push(&p);
+            }
+        } else if is_peer(c) {
+            for p in STANDARD_PROTOCOLS {
+                push(p);
+            }
+        } else {
+            push("openai");
+        }
+    }
+    let mut ordered = Vec::with_capacity(collected.len());
+    for std_p in STANDARD_PROTOCOLS {
+        if collected.iter().any(|p| p == std_p) {
+            ordered.push((*std_p).to_string());
+        }
+    }
+    for p in collected {
+        if !ordered.contains(&p) {
+            ordered.push(p);
+        }
+    }
+    ordered
 }
 
 /// 归一化成网关认识的候选形态（`target = "provider"` / `target = "peer"`）。
@@ -186,17 +261,41 @@ fn emit(c: &Value, route_allows_cross_zone: bool) -> Value {
 pub fn select(settings: &Value, state: &mut State, ctx: &Value) -> Value {
     let all = routes(settings);
     if ctx.get("op").and_then(Value::as_str) == Some("list-models") {
-        let mut names: Vec<String> = all
-            .iter()
-            .filter_map(|r| r.get("name").and_then(Value::as_str))
-            .map(str::to_string)
-            .collect();
-        for alias in aliases(settings).keys() {
-            if !names.contains(alias) {
-                names.push(alias.clone());
-            }
+        let mut items: Vec<Value> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for r in &all {
+            let Some(name) = r.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            seen.push(name.to_string());
+            items.push(json!({"id": name, "protocols": route_protocols(r)}));
         }
-        return Value::Array(names.into_iter().map(|n| json!({"id": n})).collect());
+        for (alias, target_val) in aliases(settings) {
+            if seen.contains(&alias) {
+                continue;
+            }
+            seen.push(alias.clone());
+            let protocols: Vec<String> = match target_val.as_str() {
+                Some(target) => {
+                    if let Some(r) = find_route(&all, target) {
+                        route_protocols(r)
+                    } else if let Some((peer, remote)) = target.split_once('/')
+                        && !peer.is_empty()
+                        && !remote.is_empty()
+                    {
+                        STANDARD_PROTOCOLS
+                            .iter()
+                            .map(|s| (*s).to_string())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    }
+                }
+                None => Vec::new(),
+            };
+            items.push(json!({"id": alias, "protocols": protocols}));
+        }
+        return Value::Array(items);
     }
     let model = ctx.get("model").and_then(Value::as_str).unwrap_or_default();
     let protocol = ctx
@@ -287,11 +386,17 @@ pub fn record(state: &mut State, outcome: &Value) {
 
 fn describe_candidate(c: &Value) -> String {
     let model = str_field(c, "model").unwrap_or("—");
+    let protos = candidate_protocols(c);
+    let suffix = if protos.is_empty() || (!is_peer(c) && protos == ["openai"]) {
+        String::new()
+    } else {
+        format!(" [{}]", protos.join(", "))
+    };
     if is_peer(c) {
-        return format!("节点 {}/{model}", peer_id_of(c).unwrap_or("?"));
+        return format!("节点 {}/{model}{suffix}", peer_id_of(c).unwrap_or("?"));
     }
     format!(
-        "{}/{}:{model}",
+        "{}/{}:{model}{suffix}",
         str_field(c, "plugin").unwrap_or("?"),
         str_field(c, "provider").unwrap_or("?")
     )
@@ -504,7 +609,13 @@ mod tests {
     fn list_models_and_random_is_permutation() {
         let mut st = State::default();
         let models = select(&settings(), &mut st, &json!({"op": "list-models"}));
-        assert_eq!(models, json!([{"id": "smart"}, {"id": "rr"}]));
+        assert_eq!(
+            models,
+            json!([
+                {"id": "smart", "protocols": ["openai", "anthropic"]},
+                {"id": "rr", "protocols": ["openai"]}
+            ])
+        );
         let s = json!({"routes": [{"name": "r", "strategy": "random", "candidates": [
             {"provider": "a"}, {"provider": "b"}, {"provider": "c"}]}]});
         let mut seen = std::collections::BTreeSet::new();
@@ -650,5 +761,84 @@ mod tests {
         let text = d.to_string();
         assert!(text.contains("节点 corp-gpu/corp-code"));
         assert!(text.contains("逻辑别名"));
+    }
+
+    #[test]
+    fn gemini_protocol_and_multi_protocol_candidates() {
+        let cfg = json!({
+            "routes": [
+                {"name": "gemini-pro", "strategy": "failover", "candidates": [
+                    {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "google/gemini-2.5-pro", "protocols": ["Gemini", "openai"]},
+                    {"plugin": "provider-std", "provider": "gemini", "model": "gemini-2.5-pro", "protocol": "gemini"},
+                    {"plugin": "provider-std", "provider": "openai", "model": "gpt-4o"}
+                ]},
+                {"name": "gemini-image", "candidates": [
+                    {"plugin": "provider-zenmux", "provider": "zenmux-payg", "model": "google/gemini-3-pro-image", "protocol": "gemini"}
+                ]}
+            ],
+            "aliases": {
+                "google/gemini-2.5-pro": "gemini-pro",
+                "remote-gemini": "corp-gpu/gemini-2.5-pro"
+            }
+        });
+        let mut st = State::default();
+        let out = select(
+            &cfg,
+            &mut st,
+            &json!({"op": "route", "model": "gemini-pro", "protocol": "gemini"}),
+        );
+        assert_eq!(providers(&out), ["zenmux-builder", "gemini"]);
+        assert_eq!(out[0]["model"], "google/gemini-2.5-pro");
+        assert_eq!(out[1]["model"], "gemini-2.5-pro");
+
+        let oa = select(
+            &cfg,
+            &mut st,
+            &json!({"op": "route", "model": "gemini-pro", "protocol": "openai"}),
+        );
+        assert_eq!(providers(&oa), ["zenmux-builder", "openai"]);
+
+        let an = select(
+            &cfg,
+            &mut st,
+            &json!({"op": "route", "model": "gemini-image", "protocol": "openai"}),
+        );
+        assert_eq!(an, json!([]), "仅支持 gemini 的路由不匹配 openai 请求");
+
+        // 熔断降级与恢复（带斜杠的 ZenMux 模型名）
+        for _ in 0..BREAKER_THRESHOLD {
+            record(
+                &mut st,
+                &json!({
+                    "target": "provider",
+                    "plugin": "provider-zenmux",
+                    "provider": "zenmux-builder",
+                    "model": "google/gemini-2.5-pro",
+                    "ok": false
+                }),
+            );
+        }
+        let demoted = select(
+            &cfg,
+            &mut st,
+            &json!({"op": "route", "model": "google/gemini-2.5-pro", "protocol": "gemini"}),
+        );
+        assert_eq!(providers(&demoted), ["gemini", "zenmux-builder"]);
+
+        // list-models 上报每个路由组与别名支持的协议
+        let models = select(&cfg, &mut st, &json!({"op": "list-models"}));
+        assert_eq!(
+            models,
+            json!([
+                {"id": "gemini-pro", "protocols": ["openai", "gemini"]},
+                {"id": "gemini-image", "protocols": ["gemini"]},
+                {"id": "google/gemini-2.5-pro", "protocols": ["openai", "gemini"]},
+                {"id": "remote-gemini", "protocols": ["openai", "anthropic", "gemini"]}
+            ])
+        );
+
+        let desc = describe(&cfg).to_string();
+        assert!(desc.contains("[gemini, openai]"), "{desc}");
+        assert!(desc.contains("[gemini]"), "{desc}");
     }
 }

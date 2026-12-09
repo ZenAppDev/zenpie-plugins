@@ -1,6 +1,6 @@
 # Pi Agent Adapter (`agent-pi`)
 
-Official ZenPie `agent` plugin for Pi Agent. Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`).
+Official ZenPie `agent` plugin for [Pi](https://pi.dev/) (`@earendil-works/pi-coding-agent`). Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`).
 
 ## Detection
 
@@ -13,11 +13,17 @@ Detection relies solely on the host's read-only `host-local-probe` interface wit
 
 ZenPie Desktop builds a Global or Workspace Profile across four dimensions and invokes `agent::plan-sync` (or `agent::plan-unsync` when disconnecting):
 
-1. **Models & Routing**: Syncs custom provider and model definitions into `~/.pi/agent/models.json` and selects the default model/provider in `~/.pi/agent/settings.json` (or `$WORKSPACE/.pi/settings.json`), targeting `zenpied` (default `http://127.0.0.1:3625/v1`) with a scoped API key.
-2. **MCP (Static / Dynamic)**: Configures ZenPie's `/mcp` gateway or `zenpied mcp --profile pi` stdio bridge inside Pi settings/extensions config, honoring per-agent static (full schemas) or dynamic (on-demand discovery + lazy start) mode.
+1. **Models & Routing**:
+   - Registers `providers.zenpie` in `~/.pi/agent/models.json` (schema: `https://pi.dev/schemas/models.schema.json`) pointing at `zenpied` (default `http://127.0.0.1:3625/v1`, `api = "openai-completions"`), with `compat.sendSessionAffinityHeaders = true` and `compat.promptCacheKeyMode = "enabled"` so ZenPie's router preserves session affinity and prompt caches.
+   - Escapes literal `$` / leading `!` in API keys per Pi's config-value syntax, and supplies a `"zenpie"` placeholder `apiKey` when targeting a keyless local gateway (Pi requires a configured auth value before custom models appear in `/model`).
+   - Selects `defaultProvider = "zenpie"` (and `defaultModel` when models are exposed) in `~/.pi/agent/settings.json` or `$WORKSPACE/.pi/settings.json`.
+2. **MCP (Native `mcp.json`)**:
+   - Registers `mcpServers.zenpie` (`"type": "http"`, `"url": "<base>/mcp"`, plus `"headers": {"Authorization": "Bearer <key>"}` when an API key is configured, with literal `$` escaped as `$$` for Pi's config-value header resolver) in Pi's built-in MCP config (`~/.pi/agent/mcp.json` globally and `$WORKSPACE/.pi/mcp.json` for project scope; schema: `https://pi.dev/schemas/mcp.schema.json`).
+   - Sending an `Authorization` header disables Pi's OAuth auto-discovery for that server. Note that Pi loads project-level `.pi/mcp.json` only after the workspace is granted project trust.
+   - Tool exposure (static full schemas vs. dynamic discovery) is controlled server-side by ZenPie's `mcp-hub` and integrates with Pi's built-in MCP client (`builtin:mcp`, `/mcp`, `pi mcp list`).
 3. **Skills (Static / Dynamic)**:
-   - **Static (`static`)**: Maps enabled skills into `~/.pi/agent/skills/` or `$WORKSPACE/.pi/skills/` via symlinks on macOS/Linux, unprivileged NTFS Junctions on Windows, or hash-tracked managed copies when cross-volume or dialect conversion is needed.
-   - **Dynamic (`dynamic`)**: Exposes only the lightweight L1 skill index (name + trigger summary) and loads L2 `SKILL.md` bodies and L3 assets on demand.
+   - **Static (`static`)**: Maps enabled skills into `~/.pi/agent/skills/` or `$WORKSPACE/.pi/skills/` via hash-tracked managed copies (`SKILL.md` + supporting assets).
+   - **Dynamic (`dynamic`)**: Exposes only the lightweight L1 skill index (name + trigger summary) and loads L2 `SKILL.md` bodies and L3 assets on demand through ZenPie's `/mcp` skills bridge.
 4. **`AGENTS.md` Managed Block**:
    - Web search is an MCP tool (`web_search` / `fetch`) served by `mcp-hub`; its visibility follows the MCP assignment matrix, not a separate switch.
    - Instruction snippets are placed inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `AGENTS.md`, preserving all handwritten instructions outside the block.
@@ -26,11 +32,14 @@ ZenPie Desktop builds a Global or Workspace Profile across four dimensions and i
 
 | Virtual Path | Scope | Format | `SyncPlan` Operation | Purpose |
 | --- | --- | --- | --- | --- |
-| `~/.pi/agent/settings.json` | Global | `jsonc` | `EditStructured` | Active provider selection, runtime options, and MCP bridge settings |
-| `~/.pi/agent/models.json` | Global | `jsonc` | `EditStructured` | ZenPie gateway provider base URL, scoped key, and model catalog |
+| `~/.pi/agent/models.json` | Global | `jsonc` | `EditStructured` | `providers.zenpie` base URL, API key, `compat` cache/affinity flags, and model catalog |
+| `~/.pi/agent/settings.json` | Global | `jsonc` | `EditStructured` | `defaultProvider` and `defaultModel` selection |
+| `~/.pi/agent/mcp.json` | Global | `jsonc` | `EditStructured` | Native Pi `mcpServers.zenpie` Streamable HTTP gateway entry |
 | `~/.pi/agent/AGENTS.md` | Global | `markdown` | `EditManagedMarkdown` | Global ZenPie managed instruction block |
 | `~/.pi/agent/skills/**` | Global | `markdown` | `SyncSkill` | Global static skill mappings (`SKILL.md` + assets) |
-| `$WORKSPACE/.pi/**` | Workspace | `jsonc` / `markdown` | `EditStructured` / `SyncSkill` | Project settings overrides and workspace-scoped skills |
+| `$WORKSPACE/.pi/settings.json` | Workspace | `jsonc` | `EditStructured` | Project-level `defaultProvider` / `defaultModel` override |
+| `$WORKSPACE/.pi/mcp.json` | Workspace | `jsonc` | `EditStructured` | Project-level `mcpServers.zenpie` Streamable HTTP gateway entry |
+| `$WORKSPACE/.pi/skills/**` | Workspace | `markdown` | `SyncSkill` | Project-scoped static skill mappings |
 | `$WORKSPACE/AGENTS.md` | Workspace | `markdown` | `EditManagedMarkdown` | Project-level managed instruction block |
 
 ## Safety & `Plan-Only` Write Guarantee

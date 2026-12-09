@@ -2,7 +2,7 @@
 
 ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpied` 里运行，界面聚合在「模型与路由」工作区。需要宿主 `zenpie` v0.3.0 及以上（插件 ABI 1.0）。
 
-一个插件导出两个 provider，对应 ZenMux 的两种计费方式。两者各用同名的 KeyPool，Key 不混用，插件从不替用户切换计费方式：放错池的 Key 在发出任何请求之前就被拒绝并标记失效。
+一个插件导出两个 provider，对应 ZenMux 的两种计费方式。两者各用同名的 KeyPool，Key 不混用，插件从不替用户切换计费方式：放错池或后缀字符非法的 Key（仅允许 `[A-Za-z0-9_-]`）在发出任何请求之前就被拒绝并标记失效。
 
 | provider id | 计费方式 | 推理 Key 前缀（任一匹配） | 缺省 KeyPool |
 | --- | --- | --- | --- |
@@ -15,9 +15,9 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 
 | 导出 | 行为 |
 | --- | --- |
-| `list-providers` | 列出上表两个 provider，协议 `openai` + `anthropic`，鉴权 `api_key` |
-| `call` | 网关同协议直通（见下表）。请求体与响应体句柄原样交回，字节不进 Wasm 线性内存，流式 SSE 与工具调用不受影响 |
-| `models` | `GET https://zenmux.ai/api/v1/models`，只保留输出模态含 `text` 的对话模型（网关只代理对话协议），模型字段原样保留 |
+| `list-providers` | 列出上表两个 provider，协议 `openai` + `anthropic` + `gemini`，鉴权 `api_key` |
+| `call` | 网关同协议直通（见下表，仅接受 `POST`）。请求体与响应体句柄原样交回，字节不进 Wasm 线性内存，流式 SSE 与工具调用不受影响 |
+| `models` | 合并 `GET https://zenmux.ai/api/v1/models`（带推理 Key）与 `GET https://zenmux.ai/api/frontend/model/available/list`（公开接口，**不发 Key**），只保留输出模态含 `text` 且支持本插件已接入协议的模型，附带 `supported_apis`、`protocols`、`preferred_api`、`preferred_protocol`、`limit`、归一化 `capabilities`，PAYG 额外附带统一 USD/M token `cost`；前端详情不可用时自动降级到 `/api/v1/models` |
 | `quota` | 用管理 Key 查 Builder 订阅额度或 PAYG 余额，输出归一化视图 |
 | `authorize` / `finish` / `refresh` | 不支持（`unsupported`）：纯 API Key，凭据由宿主 KeyPool 管理 |
 | `ui-decl` | 只读的 `form_settings` 设置页，说明两种计费方式、KeyPool 与上游地址 |
@@ -27,9 +27,24 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 | 网关路径 | 协议 | ZenMux 上游 |
 | --- | --- | --- |
 | `/v1/chat/completions` | `openai` | `https://zenmux.ai/api/v1/chat/completions` |
+| `/v1/responses` | `openai` | `https://zenmux.ai/api/v1/responses` |
 | `/v1/messages` | `anthropic` | `https://zenmux.ai/api/anthropic/v1/messages` |
+| `/v1beta/models/{vendor}/{model}:generateContent` | `gemini` | `https://zenmux.ai/api/vertex-ai/v1/publishers/{vendor}/models/{model}:generateContent` |
+| `/v1beta/models/{vendor}/{model}:streamGenerateContent[?alt=sse]` | `gemini` | `https://zenmux.ai/api/vertex-ai/v1/publishers/{vendor}/models/{model}:streamGenerateContent[?alt=sse]` |
 
-其它路径（如 `/v1/responses`、`/v1/models`）一律返回 `invalid-input`，不向未知地址发请求。转发前去掉客户端带来的凭据头（`authorization`、`x-api-key`、`x-goog-api-key`、`cookie`）和宿主保留头，再挂上池里的 Key：`Authorization: Bearer <key>`。Messages 请求缺 `anthropic-version` 时补 `2023-06-01`。上游的状态码、响应头、响应体原样交回网关，是否换下一个候选由网关决定。
+- Gemini 入口同时接受 `/v1/models/{vendor}/{model}:{action}`、`/v1/publishers/{vendor}/models/{model}:{action}` 以及 `%2F` 编码的模型斜杠；`{vendor}` 与 `{model}` 仅允许 `[A-Za-z0-9._-]` 且拒绝 `.` / `..`。`streamGenerateContent` 仅在客户端显式带了 `alt=sse` 时保留 `?alt=sse`，`key=` 等其余查询参数一律剥离。
+- 其它路径、非 `POST` 方法、或缺少 `vendor/` 前缀的 Gemini 模型名一律返回 `invalid-input`，不向未知地址发请求。
+- **请求头与原生 UA 透传**：转发前仅去掉客户端带来的凭据头（`authorization`、`x-api-key`、`x-goog-api-key`、`proxy-authorization`、`cookie`）与宿主保留/逐跳头（`host`、`content-length`、`transfer-encoding`、`connection`、`upgrade`、`te`、`trailer`、`keep-alive`），再挂上池里的 Key：`Authorization: Bearer <key>`（包括 Gemini / Vertex AI 上游）。客户端自带的 `User-Agent` 及 `anthropic-beta`、`openai-beta`、`x-goog-api-client` 等原生 Agent 请求头**原样透传**，插件从不改写或私自注入 `User-Agent`。Messages 请求缺 `anthropic-version` 时补 `2023-06-01`。
+- 上游的状态码、响应头、响应体原样交回网关，是否换下一个候选由网关决定。
+
+### 家族推荐协议（`models` 输出）
+
+与 `magpie-zenmux` 保持一致，在模型端点声明的 `supported_apis` 中按家族命名规律选出 `preferred_api`：
+
+- `google/gemini-*` → 优先 `gemini`
+- `anthropic/claude-*`、`minimax/minimax-m3` 及以上 → 优先 `messages`（`anthropic`）
+- `openai/(gpt|chatgpt|codex|chat)-*`、`openai/o{N}` → 优先 `responses`（`openai`）
+- 其它（含国产开源模型、`google/gemma-*`）→ 优先 `chat.completions`（`openai`）
 
 ### Key 健康判定
 
@@ -37,24 +52,33 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 
 | 上游应答 | 含义 | 回报 | 效果 |
 | --- | --- | --- | --- |
-| 其它 2xx / 4xx（`400`、`404 model_not_available`、`422` 等） | 请求本身的问题 | `ok` | Key 保持健康 |
+| 其它 2xx / 4xx（`400`、`404 model_not_available`、推理接口 `422` 等） | 请求本身的问题 | `ok` | Key 保持健康 |
 | `429 rate_limit` | 限流 | `rate-limited` + `Retry-After` | 冷却；没有 `Retry-After` 时固定 5 秒（Builder 限速只有 10–15 RPM，很快恢复） |
 | `402`（`quote_exceeded` / `reject_no_credit` / `insufficient_credit`） | 订阅额度或余额用完 | `rate-limited` | 冷却，时长按宿主退避（15 s → 300 s）；下一次请求用池里下一把 Key |
-| `401`，或 `403` 且 `error.type = access_denied` | Key 无效或被吊销 | `unauthorized` | 立即摘除 |
-| `403 safety_check_failed`，或看不出类型 | 内容被安全策略拦截 | `ok` | 与 Key 无关 |
-| `5xx` | 上游故障 | `transient-error` | 冷却，时长按宿主退避 |
-| 传输层超时 / 连不上 | — | `transient-error` | 冷却，时长按宿主退避 |
+| `401`，或推理接口 `403` 且 `error.type = access_denied` | Key 无效或被吊销 | `unauthorized` | 立即摘除 |
+| 推理接口 `403 safety_check_failed`，或看不出类型 | 内容被安全策略拦截 | `ok` | 与 Key 无关 |
+| 管理接口 `401` / `403` | 管理 Key 无效或无权访问 | `unauthorized` | 立即摘除 |
+| 管理接口 `422` | 管理接口限流 | `rate-limited` + `Retry-After` | 冷却（保留 `Retry-After`，无则走宿主退避） |
+| `5xx` 或传输层超时 / 连不上 | 上游故障 | `transient-error` | 冷却，时长按宿主退避 |
 
 `call` 只在 `403` 时读响应体（为了区分两种含义，上限 64 KiB，读完原样装回）；其它状态码的响应体不经过插件。
 
 ## Configuration
 
-插件没有模块设置，凭据全部在宿主的 KeyPool 里管理：
+凭据全部在宿主的 KeyPool 里管理：
 
 1. 在 ZenMux 控制台创建 API Key。Builder Plan 的 Key 以 `sk-subs-` 或 `sk-ss-v1-` 开头，PAYG 的 Key 以 `sk-payg-` 或 `sk-ai-v1-` 开头。
 2. 在「模型与路由」打开对应的 provider，把 Key 加进它的 KeyPool（`provider-zenmux/zenmux-builder` 或 `provider-zenmux/zenmux-payg`）。一个池可以放多把 Key，调度策略（`random` / `round_robin` / `failover`）在 KeyPool 设置里选。
 3. 在 `router-core` 里把路由指向这个 provider（示例见下）。
 4. （可选，只为了查额度）把管理 Key（`sk-mgmt-` 开头）加进 KeyPool `provider-zenmux/zenmux-management`。不配不影响推理。
+5. （可选）在插件 `default` 模块设置里配置按计费方式的模型白名单（不配置时 `models` 返回全部可用对话模型）：
+
+```json
+{
+  "builder": { "models": ["anthropic/claude-sonnet-4.5", "google/gemini-2.5-pro"] },
+  "payg": { "models": ["openai/gpt-5.3-codex"] }
+}
+```
 
 `router-core` 设置（模块 `default`）示例：
 
@@ -66,42 +90,46 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
       {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "anthropic/claude-sonnet-4.5", "protocol": "anthropic"},
       {"plugin": "provider-zenmux", "provider": "zenmux-payg", "model": "anthropic/claude-sonnet-4.5", "protocol": "openai"},
       {"plugin": "provider-zenmux", "provider": "zenmux-payg", "model": "anthropic/claude-sonnet-4.5", "protocol": "anthropic"}
+    ]},
+    {"name": "gemini-pro", "strategy": "failover", "candidates": [
+      {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "google/gemini-2.5-pro", "protocol": "gemini"},
+      {"plugin": "provider-zenmux", "provider": "zenmux-payg", "model": "google/gemini-2.5-pro", "protocol": "gemini"}
     ]}
   ],
   "aliases": {"claude-sonnet-4.5": "sonnet"}
 }
 ```
 
-- 候选不写 `protocol` 时只接 OpenAI 协议的请求；要同时接 `/v1/messages`，需要像上面那样为 `anthropic` 协议各写一条候选。
-- 候选写了 `model` 就把请求里的模型名换成它；不写则原样转发客户端给的模型名。ZenMux 的模型名是 `厂商/模型`，如 `openai/gpt-5`、`anthropic/claude-sonnet-4.5`。
+- 候选不写 `protocol` 时只接 OpenAI 协议的请求；要接 Anthropic `/v1/messages` 或 Gemini `/v1beta/models/...`，按上面为对应 `protocol` 写候选。
+- 候选写了 `model` 就把请求里的模型名（OpenAI/Anthropic 在请求体，Gemini 在路径里）换成它；不写则原样转发客户端给的模型名。ZenMux 的模型名是 `厂商/模型`，如 `openai/gpt-5`、`anthropic/claude-sonnet-4.5`、`google/gemini-2.5-pro`。
 - 候选可以写 `"pool": "<其它池名>"`，让这条路由用另一个 KeyPool（Key 仍须属于该 provider 的计费方式），适合给团队或项目单独分 Key。
 - 排在前面的候选不可用时由网关顺延：Builder 的 Key 额度用完（`402`）后会进入冷却，之后的请求自动落到排在后面的 PAYG 候选。
 - 客户端照常调用网关：`model` 填路由组名或别名，鉴权用 ZenPie 网关自己的 Key。
 
 `quota` 的输出（宿主界面接线后可查看）：
 
-- Builder：`{plan, label, tier, account_status, expires_at, unit: "Flows", windows: [{name, used, limit, resets_at}]}`，窗口为 5 小时 / 7 天 / 本月。
-- PAYG：`{plan, label, currency, balance, top_up, bonus, windows: []}`。
+- Builder：`{plan, label, tier, account_status, healthy, warning?, expires_at, effective_usd_per_flow, unit: "Flows", windows: [{name, used, limit, usage_percent, resets_at, remaining_resets?}]}`，窗口为 5 小时 / 7 天 / 本月。
+- PAYG：`{plan, label, currency: "usd", balance, display, top_up, bonus, windows: []}`。
 
 ## Capabilities & Safety
 
 | 清单字段 | 值 | 原因 |
 | --- | --- | --- |
-| `http_allow_hosts` | `["zenmux.ai"]` | 推理、模型列表、额度查询都在这一个主机上；宿主只放行 HTTPS |
+| `http_allow_hosts` | `["zenmux.ai"]` | 推理、模型列表与详情、额度查询都在这一个主机上；宿主只放行 HTTPS |
 | `use_slots` | `[]` | 不需要经能力总线调用其它插件 |
 | `storage` | `false` | 不落盘：Key 在宿主 KeyPool 里，插件无状态 |
 | `agent_paths` / `probe_binaries` | `[]` | 不读本机文件 |
 | `limits.call_timeout_ms` | `600000` | 与网关给单次请求的预算一致；宿主按自己的硬上限钳制 |
 
-- Key 只发往 `zenmux.ai`，且只放在 `Authorization` 头里；客户端带来的网关 Key 不会透传上游。
-- 插件只代理上表两个固定路径，上游地址不开放配置。
+- 推理 Key 只发往 `zenmux.ai` 的推理与 `/api/v1/models` 接口，且只放在 `Authorization` 头里；前端公开目录接口 `/api/frontend/model/available/list` 不带任何鉴权头；客户端带来的网关 Key（请求头与查询串）绝不透传上游。
+- 插件只代理上表固定白名单路径与 `POST` 方法，上游主机不开放配置。
 
 ## 已知边界
 
-- 网关目前只有 OpenAI Chat Completions 与 Anthropic Messages 两个入口，没有 Responses / Gemini 入口；插件不做协议转换，只支持其中一种协议的模型要选对入口。
-- `list-providers` / `models` / `quota` 已导出，但宿主界面尚未调用它们。
+- 插件做同协议零拷贝直通，不做跨协议转换；只支持某种协议的模型（如仅支持 `gemini` 的图像对话模型）请使用对应协议入口。
+- `list-providers` / `models` / `quota` 已导出，待宿主界面接线后展示。
 - 没有「每池并发上限」：Builder Plan 的上游限速为 10–15 RPM，超限表现为 `429` 冷却 5 秒；需要更平稳时在池里多放几把 Key。
-- 图像、视频、Embedding 等非对话模型网关没有入口，`models` 不列出它们。
+- 纯视频（`veo` / `videos`）、纯生图（`imagen`）、Embedding、Decision（`systemone`）模型网关没有对应入口，`models` 不列出它们。
 
 ## 构建与测试
 
@@ -112,4 +140,4 @@ cargo xtask check                  # Stage 0 清单 + Stage 4 wasmi 校验 + 图
 cargo xtask pack --out dist        # provider-zenmux-<version>.zenpie-plugin
 ```
 
-`tests/wasm.rs` 把真实的 `plugin.wasm` 放进 `zenpie-host` 的 wasmi 运行时，注入假的 HTTP 传输和真实的 KeyPool，覆盖路由、请求头、句柄直通、Key 健康判定、冷却与恢复、`models` 与 `quota`。
+`tests/wasm.rs` 把真实的 `plugin.wasm` 放进 `zenpie-host` 的 wasmi 运行时，注入假的 HTTP 传输、内存设置和真实的 KeyPool，覆盖 OpenAI Chat / Responses、Anthropic Messages、Gemini/Vertex 路径重写、原生 `User-Agent` 透传、句柄直通、Key 健康判定、冷却与恢复、双源 `models` 合并与白名单，以及管理接口 `quota`。

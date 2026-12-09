@@ -1,0 +1,34 @@
+schema_version = 1
+id = "provider-minimax"
+name = "MiniMax"
+version = "0.1.0"
+abi_version = "1.0"
+decl_version = "1.0"
+# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
+min_host_version = "0.3.0"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "MiniMax Global and China API Key provider supporting OpenAI Chat/Responses, Anthropic Messages, model catalog, and Coding/Token Plan quota windows."
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "MiniMax"
+
+[capabilities]
+http_allow_hosts = ["api.minimax.io", "api.minimaxi.com", "api.minimax.cn"]
+use_slots = []
+storage = false
+agent_paths = []
+probe_binaries = []
+
+[limits]
+# 推理请求的流式响应可能持续很久，与网关给单次请求的预算（600 s）对齐；宿主按自己的硬上限钳制
+call_timeout_ms = 600000
