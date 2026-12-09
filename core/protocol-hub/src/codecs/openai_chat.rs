@@ -9,11 +9,20 @@ use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
     CanonicalError, CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse,
     CanonicalResponseFormat, CanonicalStreamEvent, CanonicalThinking, CanonicalTool,
-    CanonicalToolChoice, CanonicalUsage, FileSource, FinishReason, INTERRUPTED_TOOL_NOTE,
-    ImageSource, JsonWholeTracker, PromptUsageTracker, RequestMeta, Role, WarningSink,
-    arguments_to_string, bound_call_id, ensure_id_prefix, ensure_object_root_schema,
-    merge_consecutive_turns, parse_arguments_object, parse_data_url,
+    CanonicalToolChoice, CanonicalUsage, FileSource, FinishReason, GEMINI_SKIP_THOUGHT_SIGNATURE,
+    INTERRUPTED_TOOL_NOTE, ImageSource, JsonWholeTracker, PromptUsageTracker, RequestMeta, Role,
+    WarningSink, arguments_to_string, bound_call_id_max, ensure_id_prefix,
+    ensure_object_root_schema, get_non_empty_str_val, get_u64_any, merge_consecutive_turns,
+    parse_arguments_object, parse_data_url,
 };
+
+/// OpenAI Chat API 对 `tool_calls[].id` / `tool_call_id` 强制 40 字符上限。
+const OPENAI_CHAT_CALL_ID_MAX: usize = 40;
+
+fn bound_chat_call_id(id: &str) -> String {
+    let effective = if id.is_empty() { "call_0" } else { id };
+    bound_call_id_max(effective, OPENAI_CHAT_CALL_ID_MAX)
+}
 
 /// 判断目标模型是否使用 `max_completion_tokens`（OpenAI o1/o3/o4/gpt-5+ 等模型在 Chat API 拒绝 `max_tokens`）。
 fn uses_max_completion_tokens(model: &str) -> bool {
@@ -26,8 +35,42 @@ fn uses_max_completion_tokens(model: &str) -> bool {
         || bare.starts_with("gpt-6")
 }
 
-/// 判断目标模型在 Chat 请求历史中是否应避免附带非标准 `reasoning_content` 字段（OpenAI 官方模型拒绝未知消息字段）。
-fn rejects_request_reasoning_content(model: &str) -> bool {
+/// 判断目标模型是否为非推理 OpenAI 模型（gpt-4o / gpt-4.1 / gpt-4 / gpt-3.5 / gpt-5*-chat* 拒绝 `reasoning_effort`）。
+fn is_non_reasoning_openai_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare.starts_with("gpt-4")
+        || bare.starts_with("gpt-3.5")
+        || bare.starts_with("chatgpt-4o")
+        || (bare.starts_with("gpt-5") && (bare.contains("-chat-latest") || bare.ends_with("-chat")))
+}
+
+/// 判断目标模型是否为固定推理模型（o1/o3/o4、codex-mini、初代 gpt-5 及 codex/pro 变体拒绝采样参数与 `reasoning_effort: "none"`）。
+fn is_fixed_reasoning_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare.starts_with("o1")
+        || bare.starts_with("o3")
+        || bare.starts_with("o4")
+        || bare.starts_with("codex-mini")
+        || bare == "gpt-5"
+        || bare.starts_with("gpt-5-mini")
+        || bare.starts_with("gpt-5-nano")
+        || bare.starts_with("gpt-5-2025")
+        || (bare.starts_with("gpt-5") && (bare.contains("-codex") || bare.contains("-pro")))
+}
+
+/// 判断目标模型是否为自适应推理 OpenAI 模型（gpt-5.1 / gpt-5.2 / gpt-5.3 / gpt-6+）：
+/// 开启推理时拒绝 `temperature` / `top_p`。
+fn is_adaptive_openai_reasoning_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    (bare.starts_with("gpt-5") || bare.starts_with("gpt-6"))
+        && !is_non_reasoning_openai_model(model)
+        && !is_fixed_reasoning_model(model)
+}
+
+fn is_openai_family_model(model: &str) -> bool {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
     bare.starts_with("gpt-")
@@ -35,6 +78,77 @@ fn rejects_request_reasoning_content(model: &str) -> bool {
         || bare.starts_with("o3")
         || bare.starts_with("o4")
         || bare.starts_with("chatgpt-")
+        || bare.starts_with("codex-")
+}
+
+fn is_gemini_family_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare.starts_with("gemini") || lower.starts_with("google/")
+}
+
+fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let norm = effort.trim().to_ascii_lowercase();
+    if bare == "gpt-5-pro" || bare.starts_with("gpt-5-pro-") {
+        return "high";
+    }
+    if bare.starts_with("gpt-5.") && bare.contains("-pro") {
+        return match norm.as_str() {
+            "minimal" | "low" | "medium" => "medium",
+            "high" => "high",
+            "xhigh" | "max" | "ultra" => "xhigh",
+            _ => "medium",
+        };
+    }
+    let fixed = is_fixed_reasoning_model(model);
+    let adaptive_openai = is_adaptive_openai_reasoning_model(model);
+    // 仅明确支持 `xhigh` 的 OpenAI 5.2+ / 6+ / codex-max 保留 `xhigh`；其他 OpenAI 兼容模型统一钳制到 `high`
+    let supports_xhigh = bare.contains("codex-max")
+        || bare.starts_with("gpt-5.2")
+        || bare.starts_with("gpt-5.3")
+        || bare.starts_with("gpt-6")
+        || (adaptive_openai && !bare.starts_with("gpt-5.1"));
+    let rejects_minimal = fixed
+        || !is_openai_family_model(model)
+        || bare.starts_with("gpt-5.1")
+        || bare.starts_with("gpt-5.2")
+        || bare.starts_with("gpt-5.3");
+    match norm.as_str() {
+        "minimal" => {
+            if rejects_minimal {
+                "low"
+            } else {
+                "minimal"
+            }
+        }
+        "low" => "low",
+        "medium" => "medium",
+        "high" => "high",
+        "xhigh" | "max" | "ultra" => {
+            if supports_xhigh {
+                "xhigh"
+            } else {
+                "high"
+            }
+        }
+        _ => "medium",
+    }
+}
+
+/// 判断目标模型在 Chat 请求历史中是否应避免附带非标准 `reasoning_content` 字段（OpenAI / Mistral / Claude / Grok / Gemini 严格校验消息字段）。
+fn rejects_request_reasoning_content(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    is_openai_family_model(model)
+        || is_gemini_family_model(model)
+        || bare.starts_with("claude-")
+        || bare.starts_with("mistral-")
+        || bare.starts_with("ministral-")
+        || bare.starts_with("codestral-")
+        || bare.starts_with("pixtral-")
+        || bare.starts_with("grok-")
 }
 
 pub fn decode_request(
@@ -139,6 +253,7 @@ pub fn decode_request(
                         parts.push(CanonicalPart::Thinking {
                             text: r,
                             signature: None,
+                            signature_protocol: None,
                             sealed: None,
                         });
                     }
@@ -182,6 +297,7 @@ pub fn decode_request(
                     }
                 }
                 _ => {
+                    replied = true;
                     let mut parts = Vec::new();
                     decode_content_parts(msg.get("content"), &mut parts);
                     if !parts.is_empty() {
@@ -224,6 +340,7 @@ pub fn decode_request(
                 description,
                 parameters,
                 strict,
+                responses_shape: None,
             });
         }
     }
@@ -244,10 +361,7 @@ pub fn decode_request(
     });
 
     let parallel_tool_calls = obj.get("parallel_tool_calls").and_then(Value::as_bool);
-    let max_tokens = obj
-        .get("max_completion_tokens")
-        .or_else(|| obj.get("max_tokens"))
-        .and_then(Value::as_u64);
+    let max_tokens = get_u64_any(body, &["max_completion_tokens", "max_tokens"]);
     let temperature = obj.get("temperature").and_then(Value::as_f64);
     let top_p = obj.get("top_p").and_then(Value::as_f64);
     let stop = match obj.get("stop") {
@@ -388,12 +502,7 @@ fn extract_message_reasoning(msg: &Value) -> Option<String> {
     if let Some(details) = msg.get("reasoning_details").and_then(Value::as_array) {
         let mut out = Vec::new();
         for d in details {
-            if let Some(t) = d
-                .get("text")
-                .or_else(|| d.get("summary"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
+            if let Some(t) = get_non_empty_str_val(d, &["text", "summary"]) {
                 out.push(t.to_string());
             }
         }
@@ -470,15 +579,11 @@ fn decode_content_parts(val: Option<&Value>, out: &mut Vec<CanonicalPart>) {
                         }
                     }
                     "thinking" => {
-                        if let Some(t) = item
-                            .get("thinking")
-                            .or_else(|| item.get("text"))
-                            .and_then(Value::as_str)
-                            && !t.is_empty()
-                        {
+                        if let Some(t) = get_non_empty_str_val(item, &["thinking", "text"]) {
                             out.push(CanonicalPart::Thinking {
                                 text: t.to_string(),
                                 signature: None,
+                                signature_protocol: None,
                                 sealed: None,
                             });
                         }
@@ -617,6 +722,7 @@ pub fn encode_request(
     }
 
     let allow_reasoning_field = !rejects_request_reasoning_content(&req.model);
+    let allow_google_extra = is_gemini_family_model(&req.model);
     let turns = merge_consecutive_turns(req.messages.clone());
 
     // 工具返回的图片暂存，附在下一条 user 消息开头（或独立 user 消息），避免连续两个 user 消息
@@ -644,7 +750,7 @@ pub fn encode_request(
                         ..
                     } = p
                     {
-                        let bounded_id = bound_call_id(call_id);
+                        let bounded_id = bound_chat_call_id(call_id);
                         let mut text_out = content.clone();
                         if !images.is_empty() {
                             let note = if images.len() == 1 {
@@ -702,10 +808,7 @@ pub fn encode_request(
                             text, signature, ..
                         } => {
                             if signature.is_some() {
-                                warnings.warn_or_reject(
-                                    "dropped:thinking.signature",
-                                    "openai_chat does not support encrypted thinking signatures",
-                                )?;
+                                warnings.note("dropped:thinking.signature");
                             }
                             if !text.is_empty() {
                                 thinking.push(text.clone());
@@ -715,19 +818,39 @@ pub fn encode_request(
                             id,
                             name,
                             arguments,
-                            ..
+                            thought_signature,
                         } => {
-                            let bounded_id = bound_call_id(id);
+                            let bounded_id = bound_chat_call_id(id);
                             call_names.insert(bounded_id.clone(), name.clone());
-                            tool_calls.push(json!({
+                            let is_first_call = tool_calls.is_empty();
+                            let mut tc = json!({
                                 "id": bounded_id,
                                 "type": "function",
                                 "function": {
                                     "name": name,
                                     "arguments": arguments_to_string(arguments),
                                 }
-                            }));
+                            });
+                            if allow_google_extra {
+                                if let Some(sig) =
+                                    thought_signature.as_deref().filter(|s| !s.is_empty())
+                                {
+                                    tc["extra_content"] =
+                                        json!({"google": {"thought_signature": sig}});
+                                } else if is_first_call {
+                                    tc["extra_content"] = json!({"google": {"thought_signature": GEMINI_SKIP_THOUGHT_SIGNATURE}});
+                                }
+                            }
+                            tool_calls.push(tc);
                         }
+                        CanonicalPart::Image(src) => match src {
+                            ImageSource::Base64 { media_type, data } => {
+                                texts.push(format!("![image](data:{media_type};base64,{data})"));
+                            }
+                            ImageSource::Url(u) => {
+                                texts.push(format!("![image]({u})"));
+                            }
+                        },
                         _ => {}
                     }
                 }
@@ -762,11 +885,20 @@ pub fn encode_request(
                             only_text = false;
                             content_parts.push(encode_image_part(src));
                         }
-                        CanonicalPart::File(src) => {
-                            warnings.note("degraded:file_attachment");
-                            content_parts
-                                .push(json!({"type": "text", "text": src.attachment_text()}));
-                        }
+                        CanonicalPart::File(src) => match encode_chat_file_part(src) {
+                            Some(part) => {
+                                only_text = false;
+                                content_parts.push(part);
+                            }
+                            None => {
+                                warnings.warn_or_reject(
+                                    "degraded:file_attachment",
+                                    "openai_chat natively supports base64 PDF (`file`), OpenAI `file_id`, and WAV/MP3 (`input_audio`) attachments only",
+                                )?;
+                                content_parts
+                                    .push(json!({"type": "text", "text": src.attachment_text()}));
+                            }
+                        },
                         CanonicalPart::ToolResult {
                             call_id,
                             name,
@@ -774,7 +906,7 @@ pub fn encode_request(
                             images,
                             ..
                         } => {
-                            let bounded_id = bound_call_id(call_id);
+                            let bounded_id = bound_chat_call_id(call_id);
                             let mut text_out = content.clone();
                             if !images.is_empty() {
                                 let note = if images.len() == 1 {
@@ -863,17 +995,25 @@ pub fn encode_request(
         };
         body.insert(key.into(), json!(m));
     }
-    if let Some(t) = req.temperature {
-        body.insert("temperature".into(), json!(t));
+    let non_reasoning_openai = is_non_reasoning_openai_model(&req.model);
+    let fixed_reasoning = is_fixed_reasoning_model(&req.model);
+    let adaptive_openai_reasoning_active = is_adaptive_openai_reasoning_model(&req.model)
+        && req.thinking.as_ref().is_some_and(|th| th.enabled);
+    if !fixed_reasoning && !adaptive_openai_reasoning_active {
+        if let Some(t) = req.temperature {
+            body.insert("temperature".into(), json!(t));
+        }
+        if let Some(p) = req.top_p {
+            body.insert("top_p".into(), json!(p));
+        }
     }
-    if let Some(p) = req.top_p {
-        body.insert("top_p".into(), json!(p));
+    if !fixed_reasoning && !req.stop.is_empty() {
+        // OpenAI Chat API 对 stop 序列最多允许 4 条
+        let capped: Vec<&String> = req.stop.iter().take(4).collect();
+        body.insert("stop".into(), json!(capped));
     }
     if req.top_k.is_some() {
         warnings.warn_or_reject("dropped:top_k", "openai_chat does not support top_k")?;
-    }
-    if !req.stop.is_empty() {
-        body.insert("stop".into(), json!(req.stop));
     }
     if !req.tools.is_empty() {
         let tools: Vec<Value> = req
@@ -897,26 +1037,27 @@ pub fn encode_request(
         if let Some(parallel) = req.parallel_tool_calls {
             body.insert("parallel_tool_calls".into(), json!(parallel));
         }
+        if let Some(tc) = &req.tool_choice {
+            body.insert(
+                "tool_choice".into(),
+                match tc {
+                    CanonicalToolChoice::Auto => json!("auto"),
+                    CanonicalToolChoice::None => json!("none"),
+                    CanonicalToolChoice::Required => json!("required"),
+                    CanonicalToolChoice::Named(n) => {
+                        json!({"type": "function", "function": {"name": n}})
+                    }
+                },
+            );
+        }
     }
-    if let Some(tc) = &req.tool_choice
-        && (!req.tools.is_empty() || matches!(tc, CanonicalToolChoice::None))
+    if let Some(th) = &req.thinking
+        && !non_reasoning_openai
     {
-        body.insert(
-            "tool_choice".into(),
-            match tc {
-                CanonicalToolChoice::Auto => json!("auto"),
-                CanonicalToolChoice::None => json!("none"),
-                CanonicalToolChoice::Required => json!("required"),
-                CanonicalToolChoice::Named(n) => {
-                    json!({"type": "function", "function": {"name": n}})
-                }
-            },
-        );
-    }
-    if let Some(th) = &req.thinking {
         if th.enabled {
-            body.insert("reasoning_effort".into(), json!(th.effective_effort()));
-        } else {
+            let eff = clamp_chat_effort(&req.model, th.effective_effort());
+            body.insert("reasoning_effort".into(), json!(eff));
+        } else if is_adaptive_openai_reasoning_model(&req.model) {
             body.insert("reasoning_effort".into(), json!("none"));
         }
     }
@@ -951,6 +1092,12 @@ fn is_silent_assistant(m: &Value) -> bool {
     if m.get("tool_calls")
         .and_then(Value::as_array)
         .is_some_and(|a| !a.is_empty())
+    {
+        return false;
+    }
+    if m.get("reasoning_content")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
     {
         return false;
     }
@@ -1023,13 +1170,36 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
     let mut answered: BTreeSet<String> = BTreeSet::new();
     let mut tools: Vec<Value> = Vec::new();
     let mut held_sys: Vec<Value> = Vec::new();
+    let mut held_users: Vec<Value> = Vec::new();
+    let mut held_orphans: Vec<Value> = Vec::new();
+
+    let push_user_merged = |out: &mut Vec<Value>, user_msg: Value| {
+        if let Some(prev) = out.last_mut()
+            && prev.get("role").and_then(Value::as_str) == Some("user")
+            && let Some(merged) = merge_user_content(prev.get("content"), user_msg.get("content"))
+        {
+            prev["content"] = merged;
+            return;
+        }
+        out.push(user_msg);
+    };
+
+    let push_orphan_tool_as_user = |out: &mut Vec<Value>, m: &Value| {
+        let mut txt = extract_text_content(m.get("content"));
+        if txt.trim().is_empty() {
+            txt = "Tool result received.".into();
+        }
+        push_user_merged(out, json!({"role": "user", "content": txt}));
+    };
 
     let flush_pending = |out: &mut Vec<Value>,
                          pending: &mut Vec<String>,
                          order: &mut BTreeMap<String, usize>,
                          answered: &mut BTreeSet<String>,
                          tools: &mut Vec<Value>,
-                         held_sys: &mut Vec<Value>| {
+                         held_sys: &mut Vec<Value>,
+                         held_users: &mut Vec<Value>,
+                         held_orphans: &mut Vec<Value>| {
         if !tools.is_empty() {
             tools.sort_by_key(|m| {
                 m.get("tool_call_id")
@@ -1051,24 +1221,17 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
         order.clear();
         answered.clear();
         out.append(held_sys);
+        for u in held_users.drain(..) {
+            push_user_merged(out, u);
+        }
+        for orphan in held_orphans.drain(..) {
+            push_orphan_tool_as_user(out, &orphan);
+        }
     };
 
-    let push_orphan_tool_as_user = |out: &mut Vec<Value>, m: &Value| {
-        let mut txt = extract_text_content(m.get("content"));
-        if txt.trim().is_empty() {
-            txt = "Tool result received.".into();
-        }
-        if let Some(prev) = out.last_mut()
-            && prev.get("role").and_then(Value::as_str) == Some("user")
-            && let Some(prev_s) = prev.get("content").and_then(Value::as_str)
-        {
-            prev["content"] = json!(format!("{prev_s}\n\n{txt}"));
-            return;
-        }
-        out.push(json!({"role": "user", "content": txt}));
-    };
-
-    for m in msgs {
+    let len = msgs.len();
+    for i in 0..len {
+        let m = msgs[i].clone();
         let role = m.get("role").and_then(Value::as_str).unwrap_or("");
         match role {
             "assistant" => {
@@ -1079,14 +1242,18 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
                     &mut answered,
                     &mut tools,
                     &mut held_sys,
+                    &mut held_users,
+                    &mut held_orphans,
                 );
                 if let Some(calls) = m.get("tool_calls").and_then(Value::as_array)
                     && !calls.is_empty()
                 {
                     for (idx, c) in calls.iter().enumerate() {
-                        if let Some(id) = c.get("id").and_then(Value::as_str) {
+                        if let Some(id) = c.get("id").and_then(Value::as_str)
+                            && !id.is_empty()
+                        {
                             pending.push(id.to_string());
-                            order.insert(id.to_string(), idx);
+                            order.entry(id.to_string()).or_insert(idx);
                         }
                     }
                 }
@@ -1098,15 +1265,12 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 if !order.contains_key(id) {
-                    flush_pending(
-                        &mut out,
-                        &mut pending,
-                        &mut order,
-                        &mut answered,
-                        &mut tools,
-                        &mut held_sys,
-                    );
-                    push_orphan_tool_as_user(&mut out, &m);
+                    if !pending.is_empty() {
+                        // 正在收集同批并行 tool 结果时遇到孤儿 tool，延后到该批结束后降级，不破坏同批后续合法 tool
+                        held_orphans.push(m);
+                    } else {
+                        push_orphan_tool_as_user(&mut out, &m);
+                    }
                     continue;
                 }
                 if answered.insert(id.to_string()) {
@@ -1120,6 +1284,38 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
                     out.push(m);
                 }
             }
+            "user" => {
+                // 若当前仍有未回答的 tool_call，且在下一条 assistant 之前还存在匹配本批次的真实 tool 响应
+                // （如夹在并行 tool 之间的 <system-reminder> 或工具图片附言），暂存该 user 消息到本批 tool 之后，
+                // 避免误补合成 INTERRUPTED_TOOL_NOTE 并把后续真实 tool 降级。
+                let has_later_matching_tool = !pending.is_empty()
+                    && msgs[i + 1..]
+                        .iter()
+                        .take_while(|nm| {
+                            nm.get("role").and_then(Value::as_str) != Some("assistant")
+                        })
+                        .any(|nm| {
+                            nm.get("role").and_then(Value::as_str) == Some("tool")
+                                && nm.get("tool_call_id").and_then(Value::as_str).is_some_and(
+                                    |tid| order.contains_key(tid) && !answered.contains(tid),
+                                )
+                        });
+                if has_later_matching_tool {
+                    held_users.push(m);
+                } else {
+                    flush_pending(
+                        &mut out,
+                        &mut pending,
+                        &mut order,
+                        &mut answered,
+                        &mut tools,
+                        &mut held_sys,
+                        &mut held_users,
+                        &mut held_orphans,
+                    );
+                    push_user_merged(&mut out, m);
+                }
+            }
             _ => {
                 flush_pending(
                     &mut out,
@@ -1128,6 +1324,8 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
                     &mut answered,
                     &mut tools,
                     &mut held_sys,
+                    &mut held_users,
+                    &mut held_orphans,
                 );
                 out.push(m);
             }
@@ -1140,11 +1338,143 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
         &mut answered,
         &mut tools,
         &mut held_sys,
+        &mut held_users,
+        &mut held_orphans,
     );
     out
 }
 
-/// 拆分文本前导的 `<think>...</think>` / `<thought>...</thought>` / `<thinking>...</thinking>` 标签。
+fn encode_chat_file_part(src: &FileSource) -> Option<Value> {
+    match src {
+        FileSource::Base64 {
+            media_type,
+            data,
+            filename,
+        } if !data.is_empty() => {
+            if media_type.eq_ignore_ascii_case("application/pdf") {
+                return Some(json!({
+                    "type": "file",
+                    "file": {
+                        "filename": filename.as_deref().unwrap_or("document.pdf"),
+                        "file_data": format!("data:application/pdf;base64,{data}"),
+                    }
+                }));
+            }
+            let lower = media_type.trim().to_ascii_lowercase();
+            let audio_fmt = match lower.as_str() {
+                "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
+                "audio/mp3" | "audio/mpeg" => Some("mp3"),
+                _ => None,
+            };
+            audio_fmt.map(|fmt| {
+                json!({
+                    "type": "input_audio",
+                    "input_audio": {
+                        "data": data,
+                        "format": fmt,
+                    }
+                })
+            })
+        }
+        FileSource::Url { url, filename, .. } if url.starts_with("file-") => {
+            let mut f = json!({"file_id": url});
+            if let Some(name) = filename {
+                f["filename"] = json!(name);
+            }
+            Some(json!({"type": "file", "file": f}))
+        }
+        _ => None,
+    }
+}
+
+/// 逐块跟踪 Markdown 行内代码（单行内成对反引号）与围栏代码块（行首 `>=3` 反引号），
+/// 防止模型在思考过程中讨论 `` `</think>` `` 代码字面量时提前截断思考块。
+#[derive(Debug, Default, Clone)]
+struct MdCodeTracker {
+    span: usize,
+    fence: usize,
+    mid: bool,
+}
+
+impl MdCodeTracker {
+    /// 在非代码上下文中查找首个 `close` 标签位置；若 `last == false`，返回尾部需保留待下一块拼合的字节数。
+    fn find_outside_code(&mut self, s: &str, close: &str, last: bool) -> (Option<usize>, usize) {
+        let bytes = s.as_bytes();
+        let mut j = 0usize;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'`' => {
+                    let mut k = j;
+                    while k < bytes.len() && bytes[k] == b'`' {
+                        k += 1;
+                    }
+                    if k == bytes.len() && !last {
+                        return (None, bytes.len() - j);
+                    }
+                    let n = k - j;
+                    if self.fence > 0 {
+                        if !self.mid && n >= self.fence {
+                            self.fence = 0;
+                        }
+                    } else if self.span > 0 {
+                        if n == self.span {
+                            self.span = 0;
+                        }
+                    } else if !self.mid && n >= 3 {
+                        self.fence = n;
+                    } else {
+                        self.span = n;
+                    }
+                    self.mid = true;
+                    j = k;
+                }
+                b'\n' => {
+                    self.span = 0;
+                    self.mid = false;
+                    j += 1;
+                }
+                b' ' | b'\t' | b'\r' => {
+                    j += 1;
+                }
+                b'<' if self.span == 0 && self.fence == 0 => {
+                    let tail = &s[j..];
+                    if tail.starts_with(close) {
+                        return (Some(j), 0);
+                    }
+                    if !last && close.starts_with(tail) {
+                        return (None, bytes.len() - j);
+                    }
+                    self.mid = true;
+                    j += 1;
+                }
+                _ => {
+                    self.mid = true;
+                    j += 1;
+                }
+            }
+        }
+        (None, 0)
+    }
+}
+
+fn choice_index_is_zero(c: &Value) -> bool {
+    match c.get("index") {
+        None | Some(Value::Null) => true,
+        Some(Value::Number(n)) => n.as_u64() == Some(0) || n.as_f64() == Some(0.0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok() == Some(0.0),
+        _ => false,
+    }
+}
+
+fn select_primary_choice(v: &Value) -> Option<&Value> {
+    v.get("choices")?
+        .as_array()?
+        .iter()
+        .find(|c| choice_index_is_zero(c))
+}
+
+/// 拆分文本前导的 `<think>...</think>` / `<thought>...</thought>` / `<thinking>...</thinking>` 标签
+/// （感知 Markdown 代码块，兼容因 `max_tokens` 截断而未闭合的思考块）。
 fn split_leading_thought_tag(raw: &str) -> (Option<String>, String) {
     let trimmed = raw.trim_start_matches([' ', '\t', '\r', '\n']);
     for (open, close) in [
@@ -1152,14 +1482,16 @@ fn split_leading_thought_tag(raw: &str) -> (Option<String>, String) {
         ("<thought>", "</thought>"),
         ("<thinking>", "</thinking>"),
     ] {
-        if let Some(rest) = trimmed.strip_prefix(open)
-            && let Some(end) = rest.find(close)
-        {
-            let thought = rest[..end].to_string();
-            let after = rest[end + close.len()..]
-                .trim_start_matches(['\r', '\n'])
-                .to_string();
-            return (Some(thought), after);
+        if let Some(rest) = trimmed.strip_prefix(open) {
+            let mut tracker = MdCodeTracker::default();
+            if let (Some(end), _) = tracker.find_outside_code(rest, close, true) {
+                let thought = rest[..end].to_string();
+                let after = rest[end + close.len()..]
+                    .trim_start_matches(['\r', '\n'])
+                    .to_string();
+                return (Some(thought), after);
+            }
+            return (Some(rest.to_string()), String::new());
         }
     }
     (None, raw.to_string())
@@ -1170,28 +1502,32 @@ pub fn decode_response(
     meta: &RequestMeta,
     _warnings: &mut WarningSink,
 ) -> Result<CanonicalResponse, PluginError> {
+    if let Some(err) = body.get("error").filter(|e| !e.is_null()) {
+        let msg = get_non_empty_str_val(err, &["message"])
+            .or_else(|| err.as_str())
+            .unwrap_or("openai_chat returned error payload");
+        return Err(PluginError::internal(format!("upstream error: {msg}")));
+    }
     let id = body
         .get("id")
         .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
         .unwrap_or(&meta.response_id)
         .to_string();
     let model = body
         .get("model")
         .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
         .unwrap_or(&meta.inbound_model)
         .to_string();
-    let choice = body
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .cloned()
-        .unwrap_or(Value::Null);
+    let choice = select_primary_choice(body).cloned().unwrap_or(Value::Null);
     let msg = choice.get("message").unwrap_or(&Value::Null);
     let mut parts = Vec::new();
     let has_explicit_reasoning = if let Some(r) = extract_message_reasoning(msg) {
         parts.push(CanonicalPart::Thinking {
             text: r,
             signature: None,
+            signature_protocol: None,
             sealed: None,
         });
         true
@@ -1209,6 +1545,7 @@ pub fn decode_response(
                     parts.push(CanonicalPart::Thinking {
                         text: th,
                         signature: None,
+                        signature_protocol: None,
                         sealed: None,
                     });
                 }
@@ -1300,17 +1637,29 @@ pub fn encode_response(
                 id,
                 name,
                 arguments,
-                ..
+                thought_signature,
             } => {
-                tool_calls.push(json!({
-                    "id": id,
+                let mut tc = json!({
+                    "id": bound_chat_call_id(id),
                     "type": "function",
                     "function": {
                         "name": name,
                         "arguments": arguments_to_string(arguments),
                     }
-                }));
+                });
+                if let Some(sig) = thought_signature.as_deref().filter(|s| !s.is_empty()) {
+                    tc["extra_content"] = json!({"google": {"thought_signature": sig}});
+                }
+                tool_calls.push(tc);
             }
+            CanonicalPart::Image(src) => match src {
+                ImageSource::Base64 { media_type, data } => {
+                    texts.push(format!("![image](data:{media_type};base64,{data})"));
+                }
+                ImageSource::Url(u) => {
+                    texts.push(format!("![image]({u})"));
+                }
+            },
             _ => {}
         }
     }
@@ -1326,7 +1675,8 @@ pub fn encode_response(
     if !thinking.is_empty() {
         msg.insert("reasoning_content".into(), json!(thinking.join("")));
     }
-    if !tool_calls.is_empty() {
+    let has_tool_calls = !tool_calls.is_empty();
+    if has_tool_calls {
         msg.insert("tool_calls".into(), Value::Array(tool_calls));
     }
 
@@ -1334,6 +1684,11 @@ pub fn encode_response(
         resp.model.as_str()
     } else {
         meta.inbound_model.as_str()
+    };
+    let final_reason = if has_tool_calls && resp.finish_reason == FinishReason::Stop {
+        FinishReason::ToolCalls
+    } else {
+        resp.finish_reason
     };
     let mut out = json!({
         "id": ensure_id_prefix(&resp.id, "chatcmpl-", &meta.response_id),
@@ -1343,7 +1698,7 @@ pub fn encode_response(
         "choices": [{
             "index": 0,
             "message": Value::Object(msg),
-            "finish_reason": encode_finish_reason(resp.finish_reason),
+            "finish_reason": encode_finish_reason(final_reason),
         }],
     });
     if !resp.usage.is_empty() {
@@ -1354,17 +1709,12 @@ pub fn encode_response(
 
 pub fn decode_error(status: u16, parsed: Option<&Value>, raw: &[u8]) -> CanonicalError {
     if let Some(v) = parsed
-        && let Some(err) = v.get("error")
+        && let Some(err) = v.get("error").filter(|e| !e.is_null())
     {
-        let code = err
-            .get("code")
-            .or_else(|| err.get("type"))
-            .and_then(Value::as_str)
+        let code = get_non_empty_str_val(err, &["code", "type"])
             .unwrap_or("upstream_error")
             .to_string();
-        let message = err
-            .get("message")
-            .and_then(Value::as_str)
+        let message = get_non_empty_str_val(err, &["message"])
             .or_else(|| err.as_str())
             .unwrap_or("upstream error")
             .to_string();
@@ -1435,16 +1785,8 @@ struct RawChatUsage {
 
 fn parse_usage_raw(v: Option<&Value>) -> Option<RawChatUsage> {
     let u = v?;
-    let prompt_tokens = u
-        .get("prompt_tokens")
-        .or_else(|| u.get("input_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let output_tokens = u
-        .get("completion_tokens")
-        .or_else(|| u.get("output_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let prompt_tokens = get_u64_any(u, &["prompt_tokens", "input_tokens"]).unwrap_or(0);
+    let output_tokens = get_u64_any(u, &["completion_tokens", "output_tokens"]).unwrap_or(0);
     let total_tokens = u.get("total_tokens").and_then(Value::as_u64);
     let mut cached_tokens = u
         .get("prompt_tokens_details")
@@ -1549,6 +1891,7 @@ struct ActiveChatTool {
     wire_index: usize,
     out_index: usize,
     id: String,
+    id_synthesized: bool,
     whole: JsonWholeTracker,
     is_complete: bool,
 }
@@ -1578,6 +1921,7 @@ pub struct StreamDecoder {
     lead_buf: String,
     in_thought_tag: bool,
     thought_close_tag: &'static str,
+    thought_code_tracker: MdCodeTracker,
     past_lead: bool,
     trim_after_thought: bool,
 }
@@ -1604,6 +1948,7 @@ impl StreamDecoder {
                 self.lead_buf.clear();
                 self.in_thought_tag = true;
                 self.thought_close_tag = close;
+                self.thought_code_tracker = MdCodeTracker::default();
             } else {
                 self.past_lead = true;
                 let flushed = std::mem::take(&mut self.lead_buf);
@@ -1621,7 +1966,12 @@ impl StreamDecoder {
                 tmp.push_str(&piece);
                 tmp
             };
-            if let Some(pos) = combined.find(self.thought_close_tag) {
+            let (found, hold) = self.thought_code_tracker.find_outside_code(
+                &combined,
+                self.thought_close_tag,
+                false,
+            );
+            if let Some(pos) = found {
                 if pos > 0 {
                     events.push(CanonicalStreamEvent::ThinkingDelta(
                         combined[..pos].to_string(),
@@ -1632,22 +1982,14 @@ impl StreamDecoder {
                 self.trim_after_thought = true;
                 piece = combined[pos + self.thought_close_tag.len()..].to_string();
             } else {
-                // 保留尾部可能匹配闭合标签前缀的字节，其余立即作为 ThinkingDelta 刷出
-                let keep = self.thought_close_tag.len().saturating_sub(1);
-                if combined.len() > keep {
-                    let mut split = combined.len() - keep;
-                    while split > 0 && !combined.is_char_boundary(split) {
-                        split -= 1;
-                    }
-                    if split > 0 {
-                        events.push(CanonicalStreamEvent::ThinkingDelta(
-                            combined[..split].to_string(),
-                        ));
-                    }
-                    self.lead_buf = combined[split..].to_string();
-                } else {
-                    self.lead_buf = combined;
+                // 仅保留尾部可能跨块闭合的反引号序列或标签前缀，其余已推进状态机的文本立即作为 ThinkingDelta 刷出
+                let split = combined.len().saturating_sub(hold);
+                if split > 0 {
+                    events.push(CanonicalStreamEvent::ThinkingDelta(
+                        combined[..split].to_string(),
+                    ));
                 }
+                self.lead_buf = combined[split..].to_string();
                 return;
             }
         }
@@ -1664,15 +2006,16 @@ impl StreamDecoder {
     }
 
     fn flush_lead_text(&mut self, events: &mut Vec<CanonicalStreamEvent>) {
-        if self.lead_buf.is_empty() {
-            return;
+        if !self.lead_buf.is_empty() {
+            let leftover = std::mem::take(&mut self.lead_buf);
+            if self.in_thought_tag {
+                events.push(CanonicalStreamEvent::ThinkingDelta(leftover));
+            } else {
+                events.push(CanonicalStreamEvent::TextDelta(leftover));
+            }
         }
-        let leftover = std::mem::take(&mut self.lead_buf);
-        if self.in_thought_tag {
-            events.push(CanonicalStreamEvent::ThinkingDelta(leftover));
-        } else {
-            events.push(CanonicalStreamEvent::TextDelta(leftover));
-        }
+        self.in_thought_tag = false;
+        self.past_lead = true;
     }
 
     fn flush_all_tools(&mut self, events: &mut Vec<CanonicalStreamEvent>) {
@@ -1715,7 +2058,6 @@ impl StreamDecoder {
         tc: &Value,
         events: &mut Vec<CanonicalStreamEvent>,
     ) {
-        self.had_tool = true;
         let tc_id = tc.get("id").and_then(Value::as_str).unwrap_or_default();
         let func = tc.get("function").unwrap_or(&Value::Null);
         let name = func.get("name").and_then(Value::as_str).unwrap_or_default();
@@ -1725,24 +2067,20 @@ impl StreamDecoder {
             .unwrap_or_default();
         let thought_sig = extract_google_thought_signature(tc);
 
-        // 先匹配已缓冲的交错工具调用（从后往前找同 wire_index）
-        for h in self.held_tools.iter_mut().rev() {
-            if h.wire_index == wire_index {
-                let is_new_id = !tc_id.is_empty() && !h.id.is_empty() && tc_id != h.id;
-                if !is_new_id {
-                    if !args.is_empty() {
-                        h.args.push_str(args);
-                    }
-                    return;
-                }
-                break;
-            }
+        // 忽略无任何有效载荷的尾部空 tool_calls 碎片，避免伪造幽灵工具
+        if tc_id.is_empty() && name.is_empty() && args.is_empty() && thought_sig.is_none() {
+            return;
         }
+        self.had_tool = true;
 
-        // 匹配当前正在流式输出的 tool call
+        // 1. 优先匹配当前活跃流式工具调用（防止无 index / 固定 index:0 时被 held_tools 劫持续片）
         if let Some(active) = self.active_tool.as_mut() {
-            let is_new_id = !tc_id.is_empty() && !active.id.is_empty() && tc_id != active.id;
+            let is_new_id = !tc_id.is_empty() && !active.id_synthesized && tc_id != active.id;
             if active.wire_index == wire_index && !is_new_id {
+                if active.id_synthesized && !tc_id.is_empty() {
+                    active.id = tc_id.to_string();
+                    active.id_synthesized = false;
+                }
                 if !args.is_empty() {
                     active.is_complete = active.whole.feed(args);
                     events.push(CanonicalStreamEvent::ToolCallArgsDelta {
@@ -1752,7 +2090,37 @@ impl StreamDecoder {
                 }
                 return;
             }
-            // 若当前调用的 JSON 尚未完整或已有缓冲，新工具入缓冲等待，避免交错破坏下游状态机
+        }
+
+        // 2. 匹配已缓冲的交错工具调用（从后往前找同 wire_index，补收后到达的 id / name / thought_signature）
+        for h in self.held_tools.iter_mut().rev() {
+            if h.wire_index == wire_index {
+                let is_new_id = !tc_id.is_empty() && !h.id.is_empty() && tc_id != h.id;
+                if !is_new_id {
+                    if h.id.is_empty() && !tc_id.is_empty() {
+                        h.id = tc_id.to_string();
+                    }
+                    if !name.is_empty() {
+                        if h.name.is_empty() {
+                            h.name = name.to_string();
+                        } else if name != h.name {
+                            h.name.push_str(name);
+                        }
+                    }
+                    if h.thought_signature.is_none() && thought_sig.is_some() {
+                        h.thought_signature = thought_sig;
+                    }
+                    if !args.is_empty() {
+                        h.args.push_str(args);
+                    }
+                    return;
+                }
+                break;
+            }
+        }
+
+        // 3. 若当前活跃工具 JSON 尚未完整或已有缓冲，新工具入缓冲等待
+        if let Some(active) = self.active_tool.as_ref() {
             if !active.is_complete || !self.held_tools.is_empty() {
                 self.held_tools.push(HeldChatTool {
                     wire_index,
@@ -1763,7 +2131,6 @@ impl StreamDecoder {
                 });
                 return;
             }
-            // 当前工具 JSON 已完整，先关闭再开启下一个
             let prev_out = active.out_index;
             self.active_tool = None;
             events.push(CanonicalStreamEvent::ToolCallEnd { index: prev_out });
@@ -1771,7 +2138,8 @@ impl StreamDecoder {
 
         let out_index = self.next_out_tool_index;
         self.next_out_tool_index += 1;
-        let id = if tc_id.is_empty() {
+        let id_synthesized = tc_id.is_empty();
+        let id = if id_synthesized {
             format!("call_{out_index}")
         } else {
             tc_id.to_string()
@@ -1798,12 +2166,16 @@ impl StreamDecoder {
             wire_index,
             out_index,
             id,
+            id_synthesized,
             whole,
             is_complete,
         });
     }
 
     pub fn decode_frame(&mut self, frame: &SseFrame) -> Vec<CanonicalStreamEvent> {
+        if self.finished {
+            return Vec::new();
+        }
         let data = frame.data.trim();
         if data.is_empty() {
             return Vec::new();
@@ -1821,15 +2193,10 @@ impl StreamDecoder {
             self.flush_lead_text(&mut events);
             self.flush_all_tools(&mut events);
             self.finished = true;
-            let error_type = err_obj
-                .get("type")
-                .or_else(|| err_obj.get("code"))
-                .and_then(Value::as_str)
+            let error_type = get_non_empty_str_val(err_obj, &["type", "code"])
                 .unwrap_or("api_error")
                 .to_string();
-            let message = err_obj
-                .get("message")
-                .and_then(Value::as_str)
+            let message = get_non_empty_str_val(err_obj, &["message"])
                 .or_else(|| err_obj.as_str())
                 .unwrap_or("upstream error")
                 .to_string();
@@ -1843,50 +2210,39 @@ impl StreamDecoder {
         if !self.started {
             self.started = true;
             events.push(CanonicalStreamEvent::Start {
-                id: v.get("id").and_then(Value::as_str).map(str::to_string),
-                model: v.get("model").and_then(Value::as_str).map(str::to_string),
+                id: get_non_empty_str_val(&v, &["id"]).map(str::to_string),
+                model: get_non_empty_str_val(&v, &["model"]).map(str::to_string),
             });
         }
         if let Some(raw) = parse_usage_raw(v.get("usage").filter(|u| !u.is_null())) {
-            let u = if raw.total_prompt_includes_cache {
-                self.usage_tracker.fit(
-                    raw.prompt_tokens,
-                    raw.output_tokens,
-                    raw.total_tokens,
-                    raw.cached_tokens,
-                    raw.cache_write_tokens,
-                    raw.reasoning_tokens,
-                )
+            let prompt_total = if raw.total_prompt_includes_cache {
+                raw.prompt_tokens
             } else {
-                CanonicalUsage {
-                    input_tokens: raw.prompt_tokens,
-                    output_tokens: raw.output_tokens,
-                    total_tokens: raw.total_tokens,
-                    cached_tokens: raw.cached_tokens,
-                    cache_write_tokens: raw.cache_write_tokens,
-                    reasoning_tokens: raw.reasoning_tokens,
-                }
+                raw.prompt_tokens
+                    .saturating_add(raw.cached_tokens.unwrap_or(0))
+                    .saturating_add(raw.cache_write_tokens.unwrap_or(0))
             };
+            let u = self.usage_tracker.fit(
+                prompt_total,
+                raw.output_tokens,
+                raw.total_tokens,
+                raw.cached_tokens,
+                raw.cache_write_tokens,
+                raw.reasoning_tokens,
+            );
             if !u.is_empty() {
                 self.last_usage = Some(u);
                 events.push(CanonicalStreamEvent::Usage(u));
             }
         }
-        if let Some(choice) = v
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|a| a.first())
-        {
+        if let Some(choice) = select_primary_choice(&v) {
             if let Some(delta) = choice.get("delta") {
-                if let Some(r) = delta
-                    .get("reasoning_content")
-                    .or_else(|| delta.get("reasoning"))
-                    .or_else(|| delta.get("reasoning_text"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    if !self.in_thought_tag && self.lead_buf.is_empty() {
-                        self.past_lead = true;
+                if let Some(r) = get_non_empty_str_val(
+                    delta,
+                    &["reasoning_content", "reasoning", "reasoning_text"],
+                ) {
+                    if !self.in_thought_tag {
+                        self.flush_lead_text(&mut events);
                     }
                     events.push(CanonicalStreamEvent::ThinkingDelta(r.to_string()));
                 }
@@ -1899,6 +2255,7 @@ impl StreamDecoder {
                 match delta.get("content") {
                     Some(Value::String(c)) if !c.is_empty() => {
                         if is_google_thought {
+                            self.flush_lead_text(&mut events);
                             events.push(CanonicalStreamEvent::ThinkingDelta(c.clone()));
                         } else {
                             self.feed_text(c, &mut events);
@@ -1909,12 +2266,10 @@ impl StreamDecoder {
                             let ty = item.get("type").and_then(Value::as_str).unwrap_or("text");
                             match ty {
                                 "thinking" => {
-                                    if let Some(t) = item
-                                        .get("thinking")
-                                        .or_else(|| item.get("text"))
-                                        .and_then(Value::as_str)
-                                        && !t.is_empty()
+                                    if let Some(t) =
+                                        get_non_empty_str_val(item, &["thinking", "text"])
                                     {
+                                        self.flush_lead_text(&mut events);
                                         events.push(CanonicalStreamEvent::ThinkingDelta(
                                             t.to_string(),
                                         ));
@@ -1937,7 +2292,9 @@ impl StreamDecoder {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    self.feed_text(refusal, &mut events);
+                    // refusal 直接作为文本输出，避免误入 <think> 缓冲
+                    self.flush_lead_text(&mut events);
+                    events.push(CanonicalStreamEvent::TextDelta(refusal.to_string()));
                 }
                 if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
                     if !tcs.is_empty() {
@@ -1953,7 +2310,11 @@ impl StreamDecoder {
                     }
                 }
             }
-            if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+            if let Some(fr) = choice
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 self.flush_lead_text(&mut events);
                 self.flush_all_tools(&mut events);
                 let mut parsed = parse_finish_reason(Some(fr));
@@ -1993,6 +2354,7 @@ pub struct StreamEncoder {
     sent_role: bool,
     had_tool: bool,
     finished: bool,
+    tool_sent_args: BTreeMap<usize, bool>,
     usage: CanonicalUsage,
 }
 
@@ -2004,7 +2366,28 @@ impl StreamEncoder {
             sent_role: false,
             had_tool: false,
             finished: false,
+            tool_sent_args: BTreeMap::new(),
             usage: CanonicalUsage::default(),
+        }
+    }
+
+    fn flush_argless_tools(&mut self, out: &mut Vec<Vec<u8>>) {
+        let open: Vec<usize> = self
+            .tool_sent_args
+            .iter()
+            .filter_map(|(&idx, &sent)| (!sent).then_some(idx))
+            .collect();
+        for idx in open {
+            self.tool_sent_args.insert(idx, true);
+            out.push(self.chunk_json(
+                json!({
+                    "tool_calls": [{
+                        "index": idx,
+                        "function": {"arguments": "{}"},
+                    }]
+                }),
+                None,
+            ));
         }
     }
 
@@ -2032,15 +2415,20 @@ impl StreamEncoder {
 
     pub fn encode_event(&mut self, ev: CanonicalStreamEvent) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
+        if self.finished {
+            return out;
+        }
         match ev {
             CanonicalStreamEvent::Start { id, model } => {
-                if let Some(i) = id.filter(|s| !s.is_empty()) {
-                    self.id = ensure_id_prefix(&i, "chatcmpl-", &self.id);
-                }
-                if self.model.is_empty()
-                    && let Some(m) = model
-                {
-                    self.model = m;
+                if !self.sent_role {
+                    if let Some(i) = id.filter(|s| !s.is_empty()) {
+                        self.id = ensure_id_prefix(&i, "chatcmpl-", &self.id);
+                    }
+                    if self.model.is_empty()
+                        && let Some(m) = model
+                    {
+                        self.model = m;
+                    }
                 }
                 self.ensure_role(&mut out);
             }
@@ -2056,29 +2444,33 @@ impl StreamEncoder {
                     out.push(self.chunk_json(json!({"reasoning_content": t}), None));
                 }
             }
-            CanonicalStreamEvent::ThinkingSignatureDelta(_) => {}
+            CanonicalStreamEvent::ThinkingSignatureDelta { .. } => {}
             CanonicalStreamEvent::ToolCallStart {
-                index, id, name, ..
+                index,
+                id,
+                name,
+                thought_signature,
             } => {
                 self.had_tool = true;
+                self.tool_sent_args.insert(index, false);
                 self.ensure_role(&mut out);
-                out.push(self.chunk_json(
-                    json!({
-                        "tool_calls": [{
-                            "index": index,
-                            "id": id,
-                            "type": "function",
-                            "function": {"name": name, "arguments": ""},
-                        }]
-                    }),
-                    None,
-                ));
+                let mut tc = json!({
+                    "index": index,
+                    "id": bound_chat_call_id(&id),
+                    "type": "function",
+                    "function": {"name": name, "arguments": ""},
+                });
+                if let Some(sig) = thought_signature.filter(|s| !s.is_empty()) {
+                    tc["extra_content"] = json!({"google": {"thought_signature": sig}});
+                }
+                out.push(self.chunk_json(json!({"tool_calls": [tc]}), None));
             }
             CanonicalStreamEvent::ToolCallArgsDelta {
                 index,
                 arguments_delta,
             } => {
                 if !arguments_delta.is_empty() {
+                    self.tool_sent_args.insert(index, true);
                     self.ensure_role(&mut out);
                     out.push(self.chunk_json(
                         json!({
@@ -2091,7 +2483,20 @@ impl StreamEncoder {
                     ));
                 }
             }
-            CanonicalStreamEvent::ToolCallEnd { .. } => {}
+            CanonicalStreamEvent::ToolCallEnd { index } => {
+                if self.tool_sent_args.remove(&index) == Some(false) {
+                    self.ensure_role(&mut out);
+                    out.push(self.chunk_json(
+                        json!({
+                            "tool_calls": [{
+                                "index": index,
+                                "function": {"arguments": "{}"},
+                            }]
+                        }),
+                        None,
+                    ));
+                }
+            }
             CanonicalStreamEvent::Usage(u) => {
                 self.usage.merge_from(u);
             }
@@ -2099,36 +2504,35 @@ impl StreamEncoder {
                 if let Some(u) = usage {
                     self.usage.merge_from(u);
                 }
-                if !self.finished {
-                    self.finished = true;
-                    self.ensure_role(&mut out);
-                    let final_reason = if self.had_tool && reason == FinishReason::Stop {
-                        FinishReason::ToolCalls
-                    } else {
-                        reason
-                    };
-                    out.push(self.chunk_json(json!({}), Some(encode_finish_reason(final_reason))));
-                    if !self.usage.is_empty() {
-                        let u_chunk = json!({
-                            "id": self.id,
-                            "object": "chat.completion.chunk",
-                            "created": 0,
-                            "model": self.model,
-                            "choices": [],
-                            "usage": encode_usage(self.usage),
-                        });
-                        out.push(format_sse(None, &u_chunk.to_string()));
-                    }
-                    out.push(format_sse(None, "[DONE]"));
+                self.finished = true;
+                self.ensure_role(&mut out);
+                self.flush_argless_tools(&mut out);
+                let final_reason = if self.had_tool && reason == FinishReason::Stop {
+                    FinishReason::ToolCalls
+                } else {
+                    reason
+                };
+                out.push(self.chunk_json(json!({}), Some(encode_finish_reason(final_reason))));
+                if !self.usage.is_empty() {
+                    let u_chunk = json!({
+                        "id": self.id,
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": self.model,
+                        "choices": [],
+                        "usage": encode_usage(self.usage),
+                    });
+                    out.push(format_sse(None, &u_chunk.to_string()));
                 }
+                out.push(format_sse(None, "[DONE]"));
             }
             CanonicalStreamEvent::Error {
                 error_type,
                 message,
             } => {
+                self.finished = true;
                 let payload = json!({"error": {"type": error_type, "message": message}});
                 out.push(format_sse(None, &payload.to_string()));
-                self.finished = true;
                 out.push(format_sse(None, "[DONE]"));
             }
         }

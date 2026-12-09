@@ -244,15 +244,54 @@ pub fn encode_response(
     }
 }
 
-/// 协议无关非 2xx 错误解码入口。
+/// 协议无关非 2xx 错误解码入口（兼容上游以 `text/event-stream` SSE 帧返回错误体的场景）。
 pub fn decode_error(proto: ProtocolKind, status: u16, raw: &[u8]) -> CanonicalError {
-    let parsed = serde_json::from_slice::<Value>(raw).ok();
+    let mut fallback_raw: Option<Vec<u8>> = None;
+    let parsed = serde_json::from_slice::<Value>(raw).ok().or_else(|| {
+        let mut parser = SseParser::default();
+        let mut frames = parser.push(raw);
+        frames.extend(parser.finish());
+        let mut chosen: Option<Value> = None;
+        let mut texts: Vec<String> = Vec::new();
+        for f in frames {
+            let trimmed = f.data.trim();
+            if trimmed.is_empty() || trimmed == "[DONE]" {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+                let normalized = if v.get("error").is_none()
+                    && let Some(inner) = v.get("response").filter(|r| r.get("error").is_some())
+                {
+                    inner.clone()
+                } else if v.get("error").is_none()
+                    && v.get("type").and_then(Value::as_str) == Some("error")
+                    && v.get("message").is_some()
+                {
+                    serde_json::json!({"error": v})
+                } else {
+                    v
+                };
+                let is_err_obj = normalized.get("error").is_some()
+                    || normalized.get("type").and_then(Value::as_str) == Some("error");
+                if is_err_obj || chosen.is_none() {
+                    chosen = Some(normalized);
+                }
+            } else {
+                texts.push(trimmed.to_string());
+            }
+        }
+        if chosen.is_none() && !texts.is_empty() {
+            fallback_raw = Some(texts.join("\n").into_bytes());
+        }
+        chosen
+    });
+    let effective_raw = fallback_raw.as_deref().unwrap_or(raw);
     match proto {
         ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses => {
-            openai_chat::decode_error(status, parsed.as_ref(), raw)
+            openai_chat::decode_error(status, parsed.as_ref(), effective_raw)
         }
-        ProtocolKind::Anthropic => anthropic::decode_error(status, parsed.as_ref(), raw),
-        ProtocolKind::Gemini => gemini::decode_error(status, parsed.as_ref(), raw),
+        ProtocolKind::Anthropic => anthropic::decode_error(status, parsed.as_ref(), effective_raw),
+        ProtocolKind::Gemini => gemini::decode_error(status, parsed.as_ref(), effective_raw),
     }
 }
 
