@@ -10,6 +10,8 @@
 
 pub mod codecs;
 pub mod ir;
+#[cfg(test)]
+mod regression_tests;
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};

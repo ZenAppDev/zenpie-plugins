@@ -1136,17 +1136,16 @@ pub fn encode_request(
                             .filter(Value::is_object)
                             .unwrap_or_else(|| json!({"output": content}))
                     };
-                    response_parts.push(json!({
-                        "functionResponse": {
-                            "id": call_id,
-                            "name": gemini_func_name(&fn_name),
-                            "response": resp_obj,
-                        }
-                    }));
+                    let mut fr = json!({
+                        "id": call_id,
+                        "name": gemini_func_name(&fn_name),
+                        "response": resp_obj,
+                    });
+                    let mut fr_parts = Vec::new();
                     for im in images {
                         match im {
                             ImageSource::Base64 { media_type, data } => {
-                                response_parts.push(json!({
+                                fr_parts.push(json!({
                                     "inlineData": {
                                         "mimeType": media_type,
                                         "data": data,
@@ -1162,6 +1161,10 @@ pub fn encode_request(
                             }
                         }
                     }
+                    if !fr_parts.is_empty() {
+                        fr["parts"] = Value::Array(fr_parts);
+                    }
+                    response_parts.push(json!({ "functionResponse": fr }));
                 }
             }
         }
