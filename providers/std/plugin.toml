@@ -4,8 +4,8 @@ name = "Standard Model Providers"
 version = "1.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-# HTTP 与显式内网访问需要 ZenPie v0.4.2 的宿主权限策略和独立内网客户端。
-min_host_version = "0.4.2"
+# HTTP 与显式内网访问需要 ZenPie v0.4.3 的宿主权限策略和独立内网客户端。
+min_host_version = "0.4.3"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
