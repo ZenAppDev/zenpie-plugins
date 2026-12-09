@@ -956,29 +956,129 @@ pub fn get_i64_any(v: &Value, keys: &[&str]) -> Option<i64> {
     None
 }
 
-/// 确保工具参数 JSON Schema 的根节点是 `type: "object"`，并把顶层 `oneOf` / `anyOf` / `allOf` 折叠进对象属性
-/// （OpenAI / Anthropic / xAI 均拒绝顶层无 `type: "object"` 或顶层含 union 的工具参数）。
+/// 在根 JSON Schema 内解析本地 `$ref`（支持 RFC 6901 JSON Pointer 含数组下标及 `$defs`/`definitions` 兜底）。
+pub fn resolve_local_ref<'a>(
+    ref_str: &str,
+    root: &'a Value,
+    defs: Option<&'a Map<String, Value>>,
+) -> Option<&'a Value> {
+    if ref_str == "#" {
+        return Some(root);
+    }
+    if let Some(rest) = ref_str.strip_prefix("#/") {
+        let mut cur = root;
+        let mut ok = true;
+        for seg in rest.split('/') {
+            let unescaped = seg.replace("~1", "/").replace("~0", "~");
+            match cur {
+                Value::Object(m) => {
+                    if let Some(next) = m.get(&unescaped) {
+                        cur = next;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                Value::Array(arr) => {
+                    if let Ok(idx) = unescaped.parse::<usize>()
+                        && let Some(next) = arr.get(idx)
+                    {
+                        cur = next;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            return Some(cur);
+        }
+    }
+    let tail = ref_str.rsplit('/').next().unwrap_or(ref_str);
+    if let Some(d) = defs
+        && let Some(v) = d.get(tail)
+    {
+        return Some(v);
+    }
+    for key in ["$defs", "definitions"] {
+        if let Some(v) = root
+            .get(key)
+            .and_then(Value::as_object)
+            .and_then(|m| m.get(tail))
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn resolve_branch_object<'a>(
+    branch: &'a Value,
+    root: &'a Value,
+    depth: usize,
+) -> Option<&'a Map<String, Value>> {
+    if depth > 8 {
+        return None;
+    }
+    let m = branch.as_object()?;
+    if let Some(ref_str) = m.get("$ref").and_then(Value::as_str)
+        && let Some(target) = resolve_local_ref(ref_str, root, None)
+    {
+        return resolve_branch_object(target, root, depth + 1);
+    }
+    Some(m)
+}
+
+/// 确保工具参数 JSON Schema 的根节点是 `type: "object"`，并把顶层 `oneOf` / `anyOf` / `allOf`（含 `$ref` 分支）
+/// 折叠进对象属性（OpenAI / Anthropic / Gemini 均拒绝顶层无 `type: "object"`、`"properties": null` 或顶层含 union 的工具参数）。
 pub fn ensure_object_root_schema(schema: &Value) -> Value {
-    let Some(obj) = schema.as_object() else {
+    let Some(raw_obj) = schema.as_object() else {
         return json!({"type": "object", "properties": {}});
+    };
+    let obj = if let Some(ref_str) = raw_obj.get("$ref").and_then(Value::as_str)
+        && let Some(resolved) = resolve_local_ref(ref_str, schema, None).and_then(Value::as_object)
+    {
+        resolved
+    } else {
+        raw_obj
     };
     let has_root_union =
         obj.contains_key("oneOf") || obj.contains_key("anyOf") || obj.contains_key("allOf");
     let is_object = obj.get("type").and_then(Value::as_str) == Some("object");
-    if is_object && !has_root_union {
+    if is_object && !has_root_union && !raw_obj.contains_key("$ref") {
         let mut cloned = obj.clone();
-        if !cloned.contains_key("properties") {
+        if !cloned.get("properties").is_some_and(Value::is_object) {
             cloned.insert("properties".into(), json!({}));
+        }
+        if cloned
+            .get("required")
+            .is_some_and(|r| !r.is_array() || r.as_array().is_some_and(Vec::is_empty))
+        {
+            cloned.remove("required");
         }
         return Value::Object(cloned);
     }
 
     let mut out = Map::new();
     for (k, v) in obj {
-        if !matches!(k.as_str(), "oneOf" | "anyOf" | "allOf") {
+        if !matches!(k.as_str(), "oneOf" | "anyOf" | "allOf" | "$ref") {
             out.insert(k.clone(), v.clone());
         }
     }
+    // 保留外层 $defs / definitions 以便嵌套属性 $ref 继续有效
+    for key in ["$defs", "definitions"] {
+        if !out.contains_key(key)
+            && let Some(d) = raw_obj.get(key)
+        {
+            out.insert(key.into(), d.clone());
+        }
+    }
+
     let mut props = out
         .get("properties")
         .and_then(Value::as_object)
@@ -995,10 +1095,10 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
         })
         .unwrap_or_default();
 
-    // allOf：合并全部属性与 required
+    // allOf：展开 $ref 并合并全部属性与 required
     if let Some(all) = obj.get("allOf").and_then(Value::as_array) {
         for branch in all {
-            if let Some(bm) = branch.as_object() {
+            if let Some(bm) = resolve_branch_object(branch, schema, 0) {
                 if let Some(bp) = bm.get("properties").and_then(Value::as_object) {
                     for (pk, pv) in bp {
                         props.entry(pk.clone()).or_insert_with(|| pv.clone());
@@ -1015,12 +1115,12 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
         }
     }
 
-    // oneOf / anyOf：合并各分支属性，仅取所有非 null 分支的交集作为公共 required
+    // oneOf / anyOf：展开 $ref 并合并各分支属性，仅取所有非 null 分支的交集作为公共 required
     for union_key in ["oneOf", "anyOf"] {
         if let Some(branches) = obj.get(union_key).and_then(Value::as_array) {
             let mut common_req: Option<Vec<String>> = None;
             for branch in branches {
-                let Some(bm) = branch.as_object() else {
+                let Some(bm) = resolve_branch_object(branch, schema, 0) else {
                     continue;
                 };
                 if bm.get("type").and_then(Value::as_str) == Some("null") {
@@ -1058,7 +1158,9 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
 
     out.insert("type".into(), json!("object"));
     out.insert("properties".into(), Value::Object(props));
-    if !required.is_empty() {
+    if required.is_empty() {
+        out.remove("required");
+    } else {
         out.insert("required".into(), json!(required));
     }
     Value::Object(out)

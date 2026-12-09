@@ -947,9 +947,51 @@ fn clean_schema_node(
                 return clean_schema_node(&Value::Object(merged), root, defs, expanding, depth + 1);
             }
 
-            // anyOf / oneOf：若全部非 null 分支均为字符串 const/enum 则合并完整枚举，否则取首个非 null 分支 + nullable
+            // anyOf / oneOf 处理：
+            // 1) 父节点自身已声明 properties（如互斥必填约束）时保留父节点属性并合并分支属性；
+            // 2) 全为字符串 const/enum 时合并完整枚举；
+            // 3) 多对象联合（如 discriminatedUnion）合并所有分支属性与公共 required；
+            // 4) 其他标量/可空联合取首个非 null 分支 + nullable。
             for union_key in ["anyOf", "oneOf"] {
                 if let Some(alts) = map.get(union_key).and_then(Value::as_array) {
+                    let parent_has_props = map
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(|p| !p.is_empty());
+                    if parent_has_props {
+                        let mut merged = Map::new();
+                        for (k, v) in map {
+                            if k != union_key {
+                                merged.insert(k.clone(), v.clone());
+                            }
+                        }
+                        let mut props = merged
+                            .get("properties")
+                            .and_then(Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
+                        for a in alts {
+                            if a.get("type").and_then(Value::as_str) == Some("null") {
+                                merged.insert("nullable".into(), json!(true));
+                                continue;
+                            }
+                            let cleaned = clean_schema_node(a, root, defs, expanding, depth + 1);
+                            if let Some(bp) = cleaned.get("properties").and_then(Value::as_object) {
+                                for (pk, pv) in bp {
+                                    props.entry(pk.clone()).or_insert_with(|| pv.clone());
+                                }
+                            }
+                        }
+                        merged.insert("properties".into(), Value::Object(props));
+                        return clean_schema_node(
+                            &Value::Object(merged),
+                            root,
+                            defs,
+                            expanding,
+                            depth + 1,
+                        );
+                    }
+
                     let mut nullable = false;
                     let mut non_null: Vec<&Value> = Vec::new();
                     for a in alts {
@@ -987,6 +1029,73 @@ fn clean_schema_node(
                         m.insert("type".into(), json!("string"));
                         m.insert("enum".into(), Value::Array(literal_vals));
                         m
+                    } else if non_null.len() > 1 {
+                        let cleaned_branches: Vec<Value> = non_null
+                            .iter()
+                            .map(|b| clean_schema_node(b, root, defs, expanding, depth + 1))
+                            .collect();
+                        let all_objects = cleaned_branches.iter().all(|b| {
+                            b.get("type").and_then(Value::as_str) == Some("object")
+                                || b.get("properties").is_some_and(Value::is_object)
+                        });
+                        if all_objects {
+                            let mut props = Map::new();
+                            let mut common_req: Option<Vec<String>> = None;
+                            for cb in &cleaned_branches {
+                                if let Some(bp) = cb.get("properties").and_then(Value::as_object) {
+                                    for (pk, pv) in bp {
+                                        if let Some(existing) = props.get_mut(pk) {
+                                            // 合并判别字段（如 op: enum["read"] + op: enum["write"]）
+                                            if let (Some(e1), Some(e2)) = (
+                                                existing
+                                                    .get_mut("enum")
+                                                    .and_then(Value::as_array_mut),
+                                                pv.get("enum").and_then(Value::as_array),
+                                            ) {
+                                                for item in e2 {
+                                                    if !e1.contains(item) {
+                                                        e1.push(item.clone());
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            props.insert(pk.clone(), pv.clone());
+                                        }
+                                    }
+                                }
+                                let br: Vec<String> = cb
+                                    .get("required")
+                                    .and_then(Value::as_array)
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(Value::as_str)
+                                            .map(str::to_string)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                common_req = Some(match common_req {
+                                    None => br,
+                                    Some(prev) => {
+                                        prev.into_iter().filter(|x| br.contains(x)).collect()
+                                    }
+                                });
+                            }
+                            let mut m = Map::new();
+                            m.insert("type".into(), json!("object"));
+                            m.insert("properties".into(), Value::Object(props));
+                            if let Some(cr) = common_req
+                                && !cr.is_empty()
+                            {
+                                m.insert("required".into(), json!(cr));
+                            }
+                            m
+                        } else {
+                            cleaned_branches
+                                .into_iter()
+                                .next()
+                                .and_then(|v| v.as_object().cloned())
+                                .unwrap_or_default()
+                        }
                     } else if let Some(p) = non_null.first() {
                         clean_schema_node(p, root, defs, expanding, depth + 1)
                             .as_object()
@@ -1513,8 +1622,25 @@ pub fn encode_request(
     Ok(Value::Object(body))
 }
 
-/// 逐回合修复 Gemini `contents` 中紧邻未配对的 `functionCall`（按 ID 集合 + 同名计数精确匹配），
-/// 避免 400 (`number of function response parts must equal function call parts`)。
+fn degrade_fr_part_to_text(fr: &Value) -> Value {
+    let name = fr
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("tool");
+    let (txt, _) = decode_function_response_body(fr.get("response"));
+    let body = if txt.trim().is_empty() {
+        format!("[Tool result from {name}]")
+    } else {
+        format!("[Tool result from {name}]: {txt}")
+    };
+    json!({"text": body})
+}
+
+/// 逐回合修复 Gemini `contents` 中紧邻的 `functionCall` / `functionResponse` 严格配对：
+/// - 保证每个带 `functionCall` 的 `model` 回合紧随一个数量与 ID/名称一一对应的 `user` `functionResponse` 回合；
+/// - 将夹在调用与结果之间的普通 `user` 提示（如 `<system-reminder>`）延后到 `functionResponse` 回合之后；
+/// - 清理并降级任何多余、陈旧或孤立的 `functionResponse` 为普通文本，避免 Gemini 400。
 fn pair_function_turns(contents: Vec<Value>) -> Vec<Value> {
     if contents.is_empty() {
         return contents;
@@ -1522,91 +1648,175 @@ fn pair_function_turns(contents: Vec<Value>) -> Vec<Value> {
 
     let mut out: Vec<Value> = Vec::with_capacity(contents.len());
     let len = contents.len();
-    let mut iter_contents = contents;
     let mut idx = 0usize;
     while idx < len {
-        let c = iter_contents[idx].clone();
-        let is_model = c.get("role").and_then(Value::as_str) == Some("model");
-        out.push(c);
-        if is_model {
-            // 仅检查紧随其后的 user functionResponse 回合
-            let next_is_fr_turn = idx + 1 < len
-                && iter_contents[idx + 1].get("role").and_then(Value::as_str) == Some("user")
-                && iter_contents[idx + 1]
+        let c = &contents[idx];
+        let role = c.get("role").and_then(Value::as_str).unwrap_or("user");
+        let parts = c
+            .get("parts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        if role == "model" {
+            let calls: Vec<(String, String)> = parts
+                .iter()
+                .filter_map(|p| {
+                    let fc = p.get("functionCall")?;
+                    let id = fc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let name = fc
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_string();
+                    Some((id, name))
+                })
+                .collect();
+            out.push(c.clone());
+            idx += 1;
+
+            if calls.is_empty() {
+                continue;
+            }
+
+            // 向前越过夹在中间的普通 user 文本回合（如 <system-reminder>），寻找紧随的 functionResponse 回合
+            let mut look = idx;
+            let mut held_plain_users: Vec<Value> = Vec::new();
+            let mut matched_fr_turn_parts: Option<Vec<Value>> = None;
+            while look < len {
+                let next_c = &contents[look];
+                let next_role = next_c.get("role").and_then(Value::as_str).unwrap_or("user");
+                if next_role != "user" {
+                    break;
+                }
+                let next_parts = next_c
                     .get("parts")
                     .and_then(Value::as_array)
-                    .is_some_and(|ps| has_function_response(ps));
-            let mut next_answered_ids: BTreeSet<String> = BTreeSet::new();
-            let mut next_answered_name_counts: BTreeMap<String, usize> = BTreeMap::new();
-            if next_is_fr_turn
-                && let Some(next_parts) = iter_contents[idx + 1]
-                    .get("parts")
-                    .and_then(Value::as_array)
-            {
-                for p in next_parts {
+                    .cloned()
+                    .unwrap_or_default();
+                if has_function_response(&next_parts) {
+                    matched_fr_turn_parts = Some(next_parts);
+                    look += 1;
+                    break;
+                }
+                held_plain_users.push(next_c.clone());
+                look += 1;
+            }
+            if matched_fr_turn_parts.is_some() {
+                idx = look;
+            } else {
+                held_plain_users.clear();
+            }
+
+            // 按 calls 精确匹配 functionResponse，多余/陈旧的降级为普通 user 文本
+            let mut remaining_ids: BTreeSet<String> = BTreeSet::new();
+            let mut remaining_names: BTreeMap<String, usize> = BTreeMap::new();
+            for (cid, cname) in &calls {
+                if !cid.is_empty() {
+                    remaining_ids.insert(cid.clone());
+                } else {
+                    *remaining_names.entry(cname.clone()).or_insert(0) += 1;
+                }
+            }
+
+            let mut kept_frs: Vec<Value> = Vec::new();
+            let mut orphan_texts: Vec<Value> = Vec::new();
+            if let Some(fr_parts) = matched_fr_turn_parts {
+                for p in fr_parts {
                     if let Some(fr) = p.get("functionResponse") {
-                        if let Some(id) = fr
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
+                        let fid = fr.get("id").and_then(Value::as_str).unwrap_or_default();
+                        let fname = fr.get("name").and_then(Value::as_str).unwrap_or("tool");
+                        let is_match = if !fid.is_empty() {
+                            remaining_ids.remove(fid)
+                        } else if let Some(cnt) = remaining_names.get_mut(fname)
+                            && *cnt > 0
                         {
-                            next_answered_ids.insert(id.to_string());
-                        } else if let Some(name) = fr.get("name").and_then(Value::as_str) {
-                            *next_answered_name_counts
-                                .entry(name.to_string())
-                                .or_insert(0) += 1;
+                            *cnt -= 1;
+                            true
+                        } else {
+                            false
+                        };
+                        if is_match {
+                            kept_frs.push(p);
+                        } else {
+                            orphan_texts.push(degrade_fr_part_to_text(fr));
                         }
+                    } else {
+                        orphan_texts.push(p);
                     }
                 }
             }
 
-            let mut synth = Vec::new();
-            if let Some(parts) = out
-                .last()
-                .and_then(|m| m.get("parts"))
-                .and_then(Value::as_array)
-            {
-                for p in parts {
-                    let Some(fc) = p.get("functionCall") else {
-                        continue;
-                    };
-                    let id = fc.get("id").and_then(Value::as_str).unwrap_or_default();
-                    let name = fc.get("name").and_then(Value::as_str).unwrap_or("tool");
-                    let matched = if !id.is_empty() {
-                        next_answered_ids.remove(id)
-                    } else if let Some(cnt) = next_answered_name_counts.get_mut(name)
-                        && *cnt > 0
-                    {
-                        *cnt -= 1;
-                        true
+            // 为本回合仍未获答的 functionCall 补发合成中断响应，确保数量严格一致
+            let mut answered_id_check: BTreeSet<String> = BTreeSet::new();
+            let mut answered_name_check: BTreeMap<String, usize> = BTreeMap::new();
+            for p in &kept_frs {
+                if let Some(fr) = p.get("functionResponse") {
+                    let fid = fr.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let fname = fr.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    if !fid.is_empty() {
+                        answered_id_check.insert(fid.to_string());
                     } else {
-                        false
-                    };
-                    if !matched {
-                        let mut fr = json!({
-                            "name": name,
-                            "response": {"error": INTERRUPTED_TOOL_NOTE},
-                        });
-                        if !id.is_empty() {
-                            fr["id"] = json!(id);
-                        }
-                        synth.push(json!({"functionResponse": fr}));
+                        *answered_name_check.entry(fname.to_string()).or_insert(0) += 1;
                     }
                 }
             }
-            if !synth.is_empty() {
-                if next_is_fr_turn {
-                    if let Some(next_parts) = iter_contents[idx + 1]
-                        .get_mut("parts")
-                        .and_then(Value::as_array_mut)
-                    {
-                        synth.append(next_parts);
-                        *next_parts = synth;
-                    }
+            for (cid, cname) in &calls {
+                let matched = if !cid.is_empty() {
+                    answered_id_check.remove(cid)
+                } else if let Some(cnt) = answered_name_check.get_mut(cname)
+                    && *cnt > 0
+                {
+                    *cnt -= 1;
+                    true
                 } else {
-                    out.push(json!({"role": "user", "parts": synth}));
+                    false
+                };
+                if !matched {
+                    let mut fr = json!({
+                        "name": cname,
+                        "response": {"error": INTERRUPTED_TOOL_NOTE},
+                    });
+                    if !cid.is_empty() {
+                        fr["id"] = json!(cid);
+                    }
+                    kept_frs.push(json!({"functionResponse": fr}));
                 }
             }
+
+            if !kept_frs.is_empty() {
+                out.push(json!({"role": "user", "parts": kept_frs}));
+            }
+            for u in held_plain_users {
+                out.push(u);
+            }
+            if !orphan_texts.is_empty() {
+                out.push(json!({"role": "user", "parts": orphan_texts}));
+            }
+            continue;
+        }
+
+        // 未被前序 model functionCall 回合消费的孤立 functionResponse 回合：降级为普通 user 文本
+        if has_function_response(&parts) {
+            let degraded: Vec<Value> = parts
+                .into_iter()
+                .map(|p| {
+                    if let Some(fr) = p.get("functionResponse") {
+                        degrade_fr_part_to_text(fr)
+                    } else {
+                        p
+                    }
+                })
+                .collect();
+            if !degraded.is_empty() {
+                out.push(json!({"role": "user", "parts": degraded}));
+            }
+        } else {
+            out.push(c.clone());
         }
         idx += 1;
     }

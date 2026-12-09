@@ -978,18 +978,14 @@ fn history_has_unsigned_tool_turn(msgs: &[Value]) -> bool {
             continue;
         }
         if role == "assistant" {
-            let has_tool_use = blocks
-                .iter()
-                .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"));
-            if has_tool_use {
-                let starts_with_thinking = blocks
-                    .first()
-                    .and_then(|b| b.get("type"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|t| matches!(t, "thinking" | "redacted_thinking"));
-                if !starts_with_thinking {
-                    return true;
-                }
+            // 工具循环内的 assistant 回合以及末尾 assistant 续写（prefill）均要求以 thinking/redacted_thinking 开头
+            let starts_with_thinking = blocks
+                .first()
+                .and_then(|b| b.get("type"))
+                .and_then(Value::as_str)
+                .is_some_and(|t| matches!(t, "thinking" | "redacted_thinking"));
+            if !starts_with_thinking {
+                return true;
             }
         }
     }

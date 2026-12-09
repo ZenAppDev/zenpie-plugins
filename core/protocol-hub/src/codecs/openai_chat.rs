@@ -763,8 +763,9 @@ pub fn encode_request(
                                     "arguments": arguments_to_string(arguments),
                                 }
                             });
-                            if let Some(sig) =
-                                thought_signature.as_deref().filter(|s| !s.is_empty())
+                            if allow_reasoning_field
+                                && let Some(sig) =
+                                    thought_signature.as_deref().filter(|s| !s.is_empty())
                             {
                                 tc["extra_content"] = json!({"google": {"thought_signature": sig}});
                             }
@@ -1990,7 +1991,7 @@ impl StreamDecoder {
                     &["reasoning_content", "reasoning", "reasoning_text"],
                 ) {
                     if !self.in_thought_tag {
-                        self.past_lead = true;
+                        self.flush_lead_text(&mut events);
                     }
                     events.push(CanonicalStreamEvent::ThinkingDelta(r.to_string()));
                 }
@@ -2003,7 +2004,7 @@ impl StreamDecoder {
                 match delta.get("content") {
                     Some(Value::String(c)) if !c.is_empty() => {
                         if is_google_thought {
-                            self.past_lead = true;
+                            self.flush_lead_text(&mut events);
                             events.push(CanonicalStreamEvent::ThinkingDelta(c.clone()));
                         } else {
                             self.feed_text(c, &mut events);
@@ -2017,7 +2018,7 @@ impl StreamDecoder {
                                     if let Some(t) =
                                         get_non_empty_str_val(item, &["thinking", "text"])
                                     {
-                                        self.past_lead = true;
+                                        self.flush_lead_text(&mut events);
                                         events.push(CanonicalStreamEvent::ThinkingDelta(
                                             t.to_string(),
                                         ));

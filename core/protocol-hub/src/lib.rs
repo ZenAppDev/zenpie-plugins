@@ -76,11 +76,7 @@ pub fn translate_request_pure(
         .get("inbound_model")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let target_model = ctx
-        .get("upstream_model")
-        .or_else(|| ctx.get("target_model"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    let target_model = ir::get_non_empty_str_val(ctx, &["upstream_model", "target_model"])
         .unwrap_or(inbound_model);
     let ctx_stream = ctx.get("stream").and_then(Value::as_bool).unwrap_or(false);
 

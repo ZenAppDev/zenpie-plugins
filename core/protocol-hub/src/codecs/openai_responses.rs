@@ -15,23 +15,51 @@ use crate::ir::{
     parse_arguments_object, parse_data_url,
 };
 
-fn is_openai_fixed_reasoning_model(model: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesReasoningTier {
+    /// 非推理模型（gpt-4o / gpt-4.1 / gpt-4 / gpt-3.5）：不支持 `reasoning` 参数。
+    None,
+    /// 固定推理模型（o1 / o3 / o4 / 初代 gpt-5 / gpt-5-codex / gpt-5-pro）：
+    /// 不支持 `effort: "none"` / `"xhigh"` / `temperature` / `top_p`。
+    Fixed,
+    /// 自适应推理模型（gpt-5.1+ / gpt-5.2+ / gpt-6+ / 其他兼容模型）：
+    /// 支持 `effort: "none"`，开启推理时不支持 `temperature` / `top_p`。
+    Adaptive,
+}
+
+fn responses_reasoning_tier(model: &str) -> ResponsesReasoningTier {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
-    bare.starts_with("o1")
+    if bare.starts_with("gpt-4") || bare.starts_with("gpt-3.5") || bare.starts_with("chatgpt-4o") {
+        return ResponsesReasoningTier::None;
+    }
+    if bare.starts_with("o1")
         || bare.starts_with("o3")
         || bare.starts_with("o4")
         || bare == "gpt-5"
         || bare.starts_with("gpt-5-mini")
         || bare.starts_with("gpt-5-nano")
+        || bare.starts_with("gpt-5-codex")
+        || bare.starts_with("gpt-5-pro")
         || bare.starts_with("gpt-5-2025")
+    {
+        return ResponsesReasoningTier::Fixed;
+    }
+    ResponsesReasoningTier::Adaptive
 }
 
 fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
-    let fixed_reasoning = is_openai_fixed_reasoning_model(model);
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let tier = responses_reasoning_tier(model);
+    let supports_xhigh = tier == ResponsesReasoningTier::Adaptive
+        && !(bare.starts_with("gpt-5.1") && !bare.contains("codex-max"));
+    let rejects_minimal = tier == ResponsesReasoningTier::Fixed
+        || bare.starts_with("gpt-5.1")
+        || bare.starts_with("gpt-5.2");
     match effort.trim().to_ascii_lowercase().as_str() {
         "minimal" => {
-            if fixed_reasoning {
+            if rejects_minimal {
                 "low"
             } else {
                 "minimal"
@@ -41,10 +69,10 @@ fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
         "medium" => "medium",
         "high" => "high",
         "xhigh" | "max" | "ultra" => {
-            if fixed_reasoning {
-                "high"
-            } else {
+            if supports_xhigh {
                 "xhigh"
+            } else {
+                "high"
             }
         }
         _ => "medium",
@@ -859,10 +887,14 @@ pub fn encode_request(
         body.insert("instructions".into(), json!(sys));
     }
     if let Some(m) = req.max_tokens {
-        body.insert("max_output_tokens".into(), json!(m));
+        // OpenAI Responses API 强校验 max_output_tokens >= 16（如 Claude Code 探活发 max_tokens=1）
+        body.insert("max_output_tokens".into(), json!(m.max(16)));
     }
-    let fixed_reasoning = is_openai_fixed_reasoning_model(&req.model);
-    if !fixed_reasoning {
+    let reasoning_tier = responses_reasoning_tier(&req.model);
+    let reasoning_active = reasoning_tier == ResponsesReasoningTier::Fixed
+        || (reasoning_tier == ResponsesReasoningTier::Adaptive
+            && req.thinking.as_ref().is_some_and(|th| th.enabled));
+    if !reasoning_active {
         if let Some(t) = req.temperature {
             body.insert("temperature".into(), json!(t));
         }
@@ -915,17 +947,34 @@ pub fn encode_request(
         body.insert("parallel_tool_calls".into(), json!(parallel));
     }
     if let Some(th) = &req.thinking {
-        if th.enabled {
-            let eff = clamp_responses_effort(&req.model, th.effective_effort());
-            body.insert(
-                "reasoning".into(),
-                json!({
-                    "effort": eff,
-                    "summary": "auto",
-                }),
-            );
-        } else if !fixed_reasoning {
-            body.insert("reasoning".into(), json!({"effort": "none"}));
+        match reasoning_tier {
+            ResponsesReasoningTier::None => {}
+            ResponsesReasoningTier::Fixed => {
+                if th.enabled {
+                    let eff = clamp_responses_effort(&req.model, th.effective_effort());
+                    body.insert(
+                        "reasoning".into(),
+                        json!({
+                            "effort": eff,
+                            "summary": "auto",
+                        }),
+                    );
+                }
+            }
+            ResponsesReasoningTier::Adaptive => {
+                if th.enabled {
+                    let eff = clamp_responses_effort(&req.model, th.effective_effort());
+                    body.insert(
+                        "reasoning".into(),
+                        json!({
+                            "effort": eff,
+                            "summary": "auto",
+                        }),
+                    );
+                } else {
+                    body.insert("reasoning".into(), json!({"effort": "none"}));
+                }
+            }
         }
     }
     if let Some(rf) = &req.response_format {
@@ -1343,6 +1392,16 @@ pub struct StreamDecoder {
 }
 
 impl StreamDecoder {
+    fn text_part_key(v: &Value) -> String {
+        let content_idx = v.get("content_index").and_then(Value::as_u64).unwrap_or(0);
+        if let Some(iid) = get_non_empty_str_val(v, &["item_id"]) {
+            format!("id:{iid}:{content_idx}")
+        } else {
+            let oi = v.get("output_index").and_then(Value::as_u64).unwrap_or(0);
+            format!("oi:{oi}:{content_idx}")
+        }
+    }
+
     fn resolve_tool_index(&self, v: &Value) -> Option<usize> {
         if let Some(id) = v.get("item_id").and_then(Value::as_str)
             && !id.is_empty()
@@ -1399,20 +1458,16 @@ impl StreamDecoder {
                 if let Some(d) = v.get("delta").and_then(Value::as_str)
                     && !d.is_empty()
                 {
-                    if let Some(iid) = get_non_empty_str_val(&v, &["item_id"]) {
-                        self.item_streamed_text.insert(iid.to_string());
-                    }
+                    self.item_streamed_text.insert(Self::text_part_key(&v));
                     events.push(CanonicalStreamEvent::TextDelta(d.to_string()));
                 }
             }
             "response.output_text.done" | "response.refusal.done" => {
-                let iid = get_non_empty_str_val(&v, &["item_id"]).unwrap_or("");
-                if (iid.is_empty() || !self.item_streamed_text.contains(iid))
+                let key = Self::text_part_key(&v);
+                if !self.item_streamed_text.contains(&key)
                     && let Some(t) = get_non_empty_str_val(&v, &["text", "refusal"])
                 {
-                    if !iid.is_empty() {
-                        self.item_streamed_text.insert(iid.to_string());
-                    }
+                    self.item_streamed_text.insert(key);
                     events.push(CanonicalStreamEvent::TextDelta(t.to_string()));
                 }
             }
@@ -1824,9 +1879,15 @@ impl StreamEncoder {
                         "output_index": output_index,
                         "content_index": 0,
                         "text": text,
+                        "logprobs": [],
                     }),
                 );
-                let part = json!({"type": "output_text", "text": text, "annotations": []});
+                let part = json!({
+                    "type": "output_text",
+                    "text": text,
+                    "annotations": [],
+                    "logprobs": [],
+                });
                 self.emit_event(
                     out,
                     "response.content_part.done",
@@ -2084,7 +2145,7 @@ impl StreamEncoder {
                             "item_id": item_id,
                             "output_index": output_index,
                             "content_index": 0,
-                            "part": {"type": "output_text", "text": "", "annotations": []},
+                            "part": {"type": "output_text", "text": "", "annotations": [], "logprobs": []},
                         }),
                     );
                     self.active = Some(ActiveItem::Message {
@@ -2111,6 +2172,7 @@ impl StreamEncoder {
                             "output_index": oi,
                             "content_index": 0,
                             "delta": t,
+                            "logprobs": [],
                         }),
                     );
                 }

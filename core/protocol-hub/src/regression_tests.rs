@@ -1863,3 +1863,400 @@ fn round2_gemini_injective_name_schema_2_5_pro_and_array_error() {
         }
     )));
 }
+
+#[test]
+fn round3_ir_schema_ref_null_props_and_lib_upstream_model_null() {
+    // 1. ensure_object_root_schema resolves $ref inside root anyOf/allOf and normalizes properties:null
+    let union_schema = json!({
+        "$defs": {
+            "ById": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+            "ByName": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+        },
+        "anyOf": [{"$ref": "#/$defs/ById"}, {"$ref": "#/$defs/ByName"}]
+    });
+    let folded = ir::ensure_object_root_schema(&union_schema);
+    assert_eq!(folded["type"], "object");
+    assert_eq!(folded["properties"]["id"]["type"], "string");
+    assert_eq!(folded["properties"]["name"]["type"], "string");
+
+    let null_props = json!({"type": "object", "properties": null, "required": null});
+    let fixed = ir::ensure_object_root_schema(&null_props);
+    assert_eq!(fixed["properties"], json!({}));
+    assert!(fixed.get("required").is_none());
+
+    // 2. lib.rs ctx.upstream_model = null falls back to ctx.target_model (not inbound_model)
+    let req = serde_json::to_vec(&json!({
+        "model": "gpt-4o",
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let out = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "anthropic",
+            "inbound_model": "gpt-4o",
+            "upstream_model": null,
+            "target_model": "claude-sonnet-4-5",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &req,
+    )
+    .unwrap();
+    let anth: Value = serde_json::from_slice(&out.body).unwrap();
+    assert_eq!(anth["model"], "claude-sonnet-4-5");
+}
+
+#[test]
+fn round3_responses_model_gating_max16_logprobs_and_done_dedup() {
+    // 1. gpt-4o (non-reasoning) omits `reasoning` even when thinking.enabled=false; max_tokens=1 -> 16
+    let anth_probe = serde_json::to_vec(&json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 1,
+        "temperature": 0.4,
+        "thinking": {"type": "disabled"},
+        "messages": [{"role": "user", "content": "ping"}]
+    }))
+    .unwrap();
+    let to_4o = translate_request_pure(
+        &json!({
+            "from_protocol": "anthropic",
+            "to_protocol": "openai_responses",
+            "inbound_model": "claude-sonnet-4-5",
+            "target_model": "gpt-4o",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &anth_probe,
+    )
+    .unwrap();
+    let v4o: Value = serde_json::from_slice(&to_4o.body).unwrap();
+    assert_eq!(v4o["max_output_tokens"], 16);
+    assert!(v4o.get("reasoning").is_none());
+    assert_eq!(v4o["temperature"], 0.4);
+
+    // 2. gpt-5.2 with active reasoning omits temperature/top_p and clamps minimal -> low;
+    //    gpt-5.1 clamps xhigh -> high
+    let chat_min = serde_json::to_vec(&json!({
+        "model": "gpt-5.2",
+        "temperature": 0.7,
+        "reasoning_effort": "minimal",
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let to_52 = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "openai_responses",
+            "inbound_model": "gpt-5.2",
+            "target_model": "gpt-5.2",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &chat_min,
+    )
+    .unwrap();
+    let v52: Value = serde_json::from_slice(&to_52.body).unwrap();
+    assert!(v52.get("temperature").is_none());
+    assert_eq!(v52["reasoning"]["effort"], "low");
+
+    let chat_xhigh = serde_json::to_vec(&json!({
+        "model": "gpt-5.1",
+        "reasoning_effort": "xhigh",
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let to_51 = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "openai_responses",
+            "inbound_model": "gpt-5.1",
+            "target_model": "gpt-5.1",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &chat_xhigh,
+    )
+    .unwrap();
+    let v51: Value = serde_json::from_slice(&to_51.body).unwrap();
+    assert_eq!(v51["reasoning"]["effort"], "high");
+
+    // 3. Responses StreamEncoder emits required "logprobs": [] on text delta & done
+    let mut enc = StreamEncoder::new(
+        ProtocolKind::OpenAiResponses,
+        RequestMeta {
+            inbound_model: "gpt-5".into(),
+            response_id: "resp_lp".into(),
+            ..Default::default()
+        },
+    );
+    let mut raw = Vec::new();
+    for ev in [
+        CanonicalStreamEvent::TextDelta("hello".into()),
+        CanonicalStreamEvent::Finish {
+            reason: FinishReason::Stop,
+            usage: None,
+        },
+    ] {
+        for f in enc.encode_event(ev) {
+            raw.extend_from_slice(&f);
+        }
+    }
+    let frames = collect_sse_json_events(&raw);
+    let delta_ev = frames
+        .iter()
+        .find(|(_, v)| v["type"] == "response.output_text.delta")
+        .unwrap();
+    let done_ev = frames
+        .iter()
+        .find(|(_, v)| v["type"] == "response.output_text.done")
+        .unwrap();
+    assert_eq!(delta_ev.1["logprobs"], json!([]));
+    assert_eq!(done_ev.1["logprobs"], json!([]));
+
+    // 4. Responses StreamDecoder without item_id must NOT duplicate text on output_text.done
+    let no_id_sse = concat!(
+        "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"hello \"}\n\n",
+        "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"world\"}\n\n",
+        "event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"content_index\":0,\"text\":\"hello world\"}\n\n",
+        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+    );
+    let evs = decode_stream_events(ProtocolKind::OpenAiResponses, no_id_sse.as_bytes());
+    let text: String = evs
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalStreamEvent::TextDelta(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "hello world");
+
+    // 5. Anthropic trailing assistant prefill with thinking enabled safely disables thinking
+    let prefill_req = serde_json::to_vec(&json!({
+        "model": "gpt-5",
+        "reasoning_effort": "medium",
+        "messages": [
+            {"role": "user", "content": "Return JSON"},
+            {"role": "assistant", "content": "{"}
+        ]
+    }))
+    .unwrap();
+    let to_anth = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "anthropic",
+            "inbound_model": "gpt-5",
+            "target_model": "claude-sonnet-4-5",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &prefill_req,
+    )
+    .unwrap();
+    let anth: Value = serde_json::from_slice(&to_anth.body).unwrap();
+    assert!(anth.get("thinking").is_none());
+}
+
+#[test]
+fn round3_chat_google_extra_gate_think_flush_and_gemini_unions_pairing() {
+    // 1. Gemini thoughtSignature -> official OpenAI gpt-4o omits extra_content; non-OpenAI keeps it
+    let gem_req = serde_json::to_vec(&json!({
+        "contents": [
+            {"role": "user", "parts": [{"text": "check"}]},
+            {"role": "model", "parts": [{
+                "functionCall": {"id": "c1", "name": "lookup", "args": {}},
+                "thoughtSignature": "gem_sig_123"
+            }]},
+            {"role": "user", "parts": [{"functionResponse": {"id": "c1", "name": "lookup", "response": {"output": "ok"}}}]}
+        ],
+        "tools": [{"functionDeclarations": [{"name": "lookup", "parameters": {"type": "object", "properties": {}}}]}]
+    }))
+    .unwrap();
+    let to_gpt4o = translate_request_pure(
+        &json!({
+            "from_protocol": "gemini",
+            "to_protocol": "openai_chat",
+            "inbound_model": "gemini-3-pro",
+            "target_model": "gpt-4o",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &gem_req,
+    )
+    .unwrap();
+    let v_4o: Value = serde_json::from_slice(&to_gpt4o.body).unwrap();
+    assert!(
+        v_4o["messages"][1]["tool_calls"][0]
+            .get("extra_content")
+            .is_none()
+    );
+
+    let to_gem_compat = translate_request_pure(
+        &json!({
+            "from_protocol": "gemini",
+            "to_protocol": "openai_chat",
+            "inbound_model": "gemini-3-pro",
+            "target_model": "gemini-3-pro",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &gem_req,
+    )
+    .unwrap();
+    let v_gc: Value = serde_json::from_slice(&to_gem_compat.body).unwrap();
+    assert_eq!(
+        v_gc["messages"][1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+        "gem_sig_123"
+    );
+
+    // 2. OpenAI Chat `<` buffered in lead_buf followed by reasoning_content flushes `<` BEFORE later text
+    let lead_sse = concat!(
+        "data: {\"id\":\"chatcmpl_l1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<\"}}]}\n\n",
+        "data: {\"id\":\"chatcmpl_l1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"plan\"}}]}\n\n",
+        "data: {\"id\":\"chatcmpl_l1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"div>ok</div>\"}}]}\n\n",
+        "data: {\"id\":\"chatcmpl_l1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let evs = decode_stream_events(ProtocolKind::OpenAiChat, lead_sse.as_bytes());
+    let text: String = evs
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalStreamEvent::TextDelta(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "<div>ok</div>");
+
+    // 3. Gemini schema cleaning preserves parent properties on anyOf required constraints AND merges discriminated oneOf
+    let union_tools_req = serde_json::to_vec(&json!({
+        "model": "gpt-4o",
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "fetch",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "file_path": {"type": "string"},
+                            "url": {"type": "string"}
+                        },
+                        "anyOf": [{"required": ["file_path"]}, {"required": ["url"]}]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "fs_op",
+                    "parameters": {
+                        "oneOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {"const": "read"},
+                                    "path": {"type": "string"}
+                                },
+                                "required": ["op", "path"]
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {"const": "write"},
+                                    "path": {"type": "string"},
+                                    "body": {"type": "string"}
+                                },
+                                "required": ["op", "path", "body"]
+                            }
+                        ]
+                    }
+                }
+            }
+        ]
+    }))
+    .unwrap();
+    let to_gem = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "gemini",
+            "inbound_model": "gpt-4o",
+            "target_model": "gemini-2.5-pro",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &union_tools_req,
+    )
+    .unwrap();
+    let gem: Value = serde_json::from_slice(&to_gem.body).unwrap();
+    let decls = gem["tools"][0]["functionDeclarations"].as_array().unwrap();
+    // fetch preserved both file_path and url
+    assert_eq!(
+        decls[0]["parameters"]["properties"]["file_path"]["type"],
+        "string"
+    );
+    assert_eq!(
+        decls[0]["parameters"]["properties"]["url"]["type"],
+        "string"
+    );
+    // fs_op merged both read & write variants, unioned op enum, intersected required
+    assert_eq!(
+        decls[1]["parameters"]["properties"]["op"]["enum"],
+        json!(["read", "write"])
+    );
+    assert_eq!(
+        decls[1]["parameters"]["properties"]["body"]["type"],
+        "string"
+    );
+    assert_eq!(decls[1]["parameters"]["required"], json!(["op", "path"]));
+
+    // 4. Gemini pair_function_turns reorders mid-exchange system-reminder and degrades extra/stale functionResponse
+    let mid_sys_chat = serde_json::to_vec(&json!({
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "user", "content": "start"},
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "ping", "arguments": "{}"}}]
+            },
+            {"role": "system", "content": "be quick"},
+            {"role": "tool", "tool_call_id": "c1", "content": "pong"},
+            {"role": "tool", "tool_call_id": "c_stale", "content": "stray"}
+        ],
+        "tools": [{"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}]
+    }))
+    .unwrap();
+    let to_gem2 = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "gemini",
+            "inbound_model": "gpt-4o",
+            "target_model": "gemini-2.5-pro",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &mid_sys_chat,
+    )
+    .unwrap();
+    let gem2: Value = serde_json::from_slice(&to_gem2.body).unwrap();
+    let contents = gem2["contents"].as_array().unwrap();
+    // Turn 1 is model(fc c1), Turn 2 MUST be user with exactly ONE functionResponse (c1),
+    // followed by deferred <system-reminder> and degraded c_stale text (no dangling functionResponse!)
+    assert_eq!(contents[1]["role"], "model");
+    assert_eq!(contents[2]["role"], "user");
+    let fr_parts = contents[2]["parts"].as_array().unwrap();
+    assert_eq!(fr_parts.len(), 1);
+    assert_eq!(fr_parts[0]["functionResponse"]["id"], "c1");
+    for later in &contents[3..] {
+        let has_fr = later["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.get("functionResponse").is_some());
+        assert!(
+            !has_fr,
+            "no dangling functionResponse allowed: {contents:#?}"
+        );
+    }
+}
