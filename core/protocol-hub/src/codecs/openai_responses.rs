@@ -11,8 +11,57 @@ use crate::ir::{
     CanonicalStreamEvent, CanonicalThinking, CanonicalTool, CanonicalToolChoice, CanonicalUsage,
     FileSource, FinishReason, INTERRUPTED_TOOL_NOTE, ImageSource, ProtocolKind, RequestMeta, Role,
     SealedThinking, WarningSink, arguments_to_string, bound_call_id, ensure_id_prefix,
-    ensure_object_root_schema, merge_consecutive_turns, parse_arguments_object, parse_data_url,
+    ensure_object_root_schema, get_non_empty_str_val, merge_consecutive_turns,
+    parse_arguments_object, parse_data_url,
 };
+
+fn is_openai_fixed_reasoning_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare.starts_with("o1")
+        || bare.starts_with("o3")
+        || bare.starts_with("o4")
+        || bare == "gpt-5"
+        || bare.starts_with("gpt-5-mini")
+        || bare.starts_with("gpt-5-nano")
+        || bare.starts_with("gpt-5-2025")
+}
+
+fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
+    let fixed_reasoning = is_openai_fixed_reasoning_model(model);
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "minimal" => {
+            if fixed_reasoning {
+                "low"
+            } else {
+                "minimal"
+            }
+        }
+        "low" => "low",
+        "medium" => "medium",
+        "high" => "high",
+        "xhigh" | "max" | "ultra" => {
+            if fixed_reasoning {
+                "high"
+            } else {
+                "xhigh"
+            }
+        }
+        _ => "medium",
+    }
+}
+
+fn qualify_tool_name(item: &Value) -> String {
+    let raw_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
+    match item
+        .get("namespace")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        Some(ns) => format!("{ns}__{raw_name}"),
+        None => raw_name.to_string(),
+    }
+}
 
 pub fn decode_request(
     body: &Value,
@@ -25,10 +74,18 @@ pub fn decode_request(
     })?;
 
     for key in ["previous_response_id", "store", "background", "include"] {
-        if obj
-            .get(key)
-            .is_some_and(|v| !v.is_null() && v != &json!(false))
+        if let Some(v) = obj.get(key)
+            && !v.is_null()
+            && v != &json!(false)
         {
+            if key == "include"
+                && let Some(arr) = v.as_array()
+                && arr
+                    .iter()
+                    .all(|x| x.as_str() == Some("reasoning.encrypted_content"))
+            {
+                continue;
+            }
             warnings.warn_or_reject(
                 &format!("dropped:{key}"),
                 &format!("openai_responses `{key}` cannot be mapped losslessly"),
@@ -73,7 +130,8 @@ pub fn decode_request(
                     .get("type")
                     .and_then(Value::as_str)
                     .unwrap_or("message");
-                if item.get("role").and_then(Value::as_str) == Some("assistant")
+                let role_str = item.get("role").and_then(Value::as_str).unwrap_or("user");
+                if matches!(role_str, "assistant" | "user") && !matches!(ty, "system" | "developer")
                     || ty.starts_with("function_call")
                     || ty.starts_with("custom_tool_call")
                     || ty == "reasoning"
@@ -82,24 +140,32 @@ pub fn decode_request(
                 }
                 match ty {
                     "function_call" => {
-                        let id = item
-                            .get("call_id")
-                            .or_else(|| item.get("id"))
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
+                        let id = get_non_empty_str_val(item, &["call_id", "id"])
                             .unwrap_or("call_0")
                             .to_string();
-                        let raw_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
-                        let name = match item
-                            .get("namespace")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                        {
-                            Some(ns) => format!("{ns}__{raw_name}"),
-                            None => raw_name.to_string(),
-                        };
+                        let name = qualify_tool_name(item);
                         let arguments =
                             parse_arguments_object(item.get("arguments").unwrap_or(&Value::Null));
+                        messages.push(CanonicalMessage {
+                            role: Role::Assistant,
+                            parts: vec![CanonicalPart::ToolCall {
+                                id,
+                                name,
+                                arguments,
+                                thought_signature: None,
+                            }],
+                        });
+                    }
+                    "custom_tool_call" => {
+                        let id = get_non_empty_str_val(item, &["call_id", "id"])
+                            .unwrap_or("call_0")
+                            .to_string();
+                        let name = qualify_tool_name(item);
+                        let arguments = match item.get("input") {
+                            Some(Value::String(s)) => json!({"input": s}),
+                            Some(v) => parse_arguments_object(v),
+                            None => json!({}),
+                        };
                         messages.push(CanonicalMessage {
                             role: Role::Assistant,
                             parts: vec![CanonicalPart::ToolCall {
@@ -293,12 +359,23 @@ pub fn decode_request(
                                 allowed.insert(full);
                             }
                         }
-                        if !allowed.is_empty() {
+                        if !allowed_arr.is_empty() {
                             tools.retain(|t| allowed.contains(&t.name));
                         }
                     }
-                } else if let Some(n) = m.get("name").and_then(Value::as_str) {
-                    tool_choice = Some(CanonicalToolChoice::Named(n.to_string()));
+                } else if (ty.is_empty() || ty == "function")
+                    && let Some(n) = m.get("name").and_then(Value::as_str)
+                    && !n.is_empty()
+                {
+                    let full = match m
+                        .get("namespace")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(ns) => format!("{ns}__{n}"),
+                        None => n.to_string(),
+                    };
+                    tool_choice = Some(CanonicalToolChoice::Named(full));
                 }
             }
             _ => {}
@@ -311,10 +388,18 @@ pub fn decode_request(
     let top_p = obj.get("top_p").and_then(Value::as_f64);
 
     let thinking = obj.get("reasoning").and_then(|r| {
-        if r.is_null() {
+        let rm = r.as_object()?;
+        let raw_effort = rm
+            .get("effort")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+        let has_summary = rm
+            .get("summary")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if raw_effort.is_none() && !has_summary {
             return None;
         }
-        let raw_effort = r.get("effort").and_then(Value::as_str);
         let is_off = raw_effort.is_some_and(|e| e.trim().eq_ignore_ascii_case("none"));
         let effort = raw_effort.and_then(CanonicalThinking::normalize_effort);
         Some(CanonicalThinking {
@@ -432,17 +517,11 @@ fn extract_image_source(item: &Value) -> Option<ImageSource> {
 
 fn decode_input_file(item: &Value) -> Option<FileSource> {
     let nested = item.get("file");
-    let filename = item
-        .get("filename")
-        .or_else(|| nested.and_then(|f| f.get("filename")))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    let filename = get_non_empty_str_val(item, &["filename"])
+        .or_else(|| nested.and_then(|f| get_non_empty_str_val(f, &["filename"])))
         .map(str::to_string);
-    let file_data = item
-        .get("file_data")
-        .or_else(|| nested.and_then(|f| f.get("file_data")))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+    let file_data = get_non_empty_str_val(item, &["file_data"])
+        .or_else(|| nested.and_then(|f| get_non_empty_str_val(f, &["file_data"])));
     if let Some(fd) = file_data {
         if let Some((media_type, data)) = parse_data_url(fd) {
             return Some(FileSource::Base64 {
@@ -458,12 +537,8 @@ fn decode_input_file(item: &Value) -> Option<FileSource> {
             filename,
         });
     }
-    let file_url = item
-        .get("file_url")
-        .or_else(|| item.get("file_id"))
-        .or_else(|| nested.and_then(|f| f.get("file_id")))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+    let file_url = get_non_empty_str_val(item, &["file_url"])
+        .or_else(|| nested.and_then(|f| get_non_empty_str_val(f, &["file_url"])));
     file_url.map(|u| FileSource::Url {
         media_type: filename.as_deref().map(|n| infer_media_type(Some(n))),
         url: u.to_string(),
@@ -547,11 +622,7 @@ fn decode_item_content(val: Option<&Value>, out: &mut Vec<CanonicalPart>) {
                         }
                     }
                     "refusal" => {
-                        if let Some(t) = item
-                            .get("refusal")
-                            .or_else(|| item.get("text"))
-                            .and_then(Value::as_str)
-                        {
+                        if let Some(t) = get_non_empty_str_val(item, &["refusal", "text"]) {
                             out.push(CanonicalPart::Text(t.to_string()));
                         }
                     }
@@ -609,25 +680,23 @@ pub fn encode_request(
                         ..
                     } = p
                     {
+                        let effective_id = if call_id.is_empty() {
+                            "call_0"
+                        } else {
+                            call_id.as_str()
+                        };
                         input_items.push(json!({
                             "type": "function_call_output",
-                            "call_id": bound_call_id(call_id),
+                            "call_id": bound_call_id(effective_id),
                             "output": encode_tool_output_value(content, images),
                         }));
                     }
                 }
             }
             Role::Assistant => {
+                let mut sealed_reasoning = Vec::new();
                 let mut content_parts = Vec::new();
-                let flush_assistant_text = |items: &mut Vec<Value>, parts: &mut Vec<Value>| {
-                    if !parts.is_empty() {
-                        items.push(json!({
-                            "type": "message",
-                            "role": "assistant",
-                            "content": std::mem::take(parts),
-                        }));
-                    }
-                };
+                let mut function_calls = Vec::new();
                 for p in &msg.parts {
                     match p {
                         CanonicalPart::Text(t) => {
@@ -636,16 +705,14 @@ pub fn encode_request(
                             }
                         }
                         CanonicalPart::Thinking {
-                            text,
-                            signature,
-                            sealed,
-                            ..
+                            signature, sealed, ..
                         } => {
-                            flush_assistant_text(&mut input_items, &mut content_parts);
+                            // 仅回传 OpenAI Responses 原生 sealed reasoning 项；
+                            // 绝不把跨厂商思考文本伪造成无 id / 无 encrypted_content 的 reasoning 项（OpenAI 400）。
                             if let Some(s) = sealed
                                 && s.protocol == ProtocolKind::OpenAiResponses
                             {
-                                input_items.push(s.raw.clone());
+                                sealed_reasoning.push(s.raw.clone());
                                 continue;
                             }
                             if signature.is_some() {
@@ -654,12 +721,6 @@ pub fn encode_request(
                                     "openai_responses cannot verify cross-vendor thinking signatures",
                                 )?;
                             }
-                            if !text.is_empty() {
-                                input_items.push(json!({
-                                    "type": "reasoning",
-                                    "summary": [{"type": "summary_text", "text": text}],
-                                }));
-                            }
                         }
                         CanonicalPart::ToolCall {
                             id,
@@ -667,10 +728,10 @@ pub fn encode_request(
                             arguments,
                             ..
                         } => {
-                            flush_assistant_text(&mut input_items, &mut content_parts);
-                            input_items.push(json!({
+                            let effective_id = if id.is_empty() { "call_0" } else { id.as_str() };
+                            function_calls.push(json!({
                                 "type": "function_call",
-                                "call_id": bound_call_id(id),
+                                "call_id": bound_call_id(effective_id),
                                 "name": name,
                                 "arguments": arguments_to_string(arguments),
                             }));
@@ -678,7 +739,17 @@ pub fn encode_request(
                         _ => {}
                     }
                 }
-                flush_assistant_text(&mut input_items, &mut content_parts);
+                // 同一助手回合固定顺序：sealed reasoning -> assistant message -> function_call*
+                // 保证 function_call 紧邻下一轮的 function_call_output。
+                input_items.extend(sealed_reasoning);
+                if !content_parts.is_empty() {
+                    input_items.push(json!({
+                        "type": "message",
+                        "role": "assistant",
+                        "content": content_parts,
+                    }));
+                }
+                input_items.extend(function_calls);
             }
             Role::User => {
                 let mut content_parts = Vec::new();
@@ -702,11 +773,21 @@ pub fn encode_request(
                                 media_type,
                                 data,
                                 filename,
-                            } if media_type == "application/pdf" && !data.is_empty() => {
+                            } if media_type.eq_ignore_ascii_case("application/pdf")
+                                && !data.is_empty() =>
+                            {
                                 content_parts.push(json!({
                                     "type": "input_file",
                                     "filename": filename.as_deref().unwrap_or("document.pdf"),
                                     "file_data": format!("data:{media_type};base64,{data}"),
+                                }));
+                            }
+                            FileSource::Url { url, .. }
+                                if url.starts_with("https://") || url.starts_with("http://") =>
+                            {
+                                content_parts.push(json!({
+                                    "type": "input_file",
+                                    "file_url": url,
                                 }));
                             }
                             _ => {
@@ -723,9 +804,14 @@ pub fn encode_request(
                             images,
                             ..
                         } => {
+                            let effective_id = if call_id.is_empty() {
+                                "call_0"
+                            } else {
+                                call_id.as_str()
+                            };
                             tool_outputs.push(json!({
                                 "type": "function_call_output",
-                                "call_id": bound_call_id(call_id),
+                                "call_id": bound_call_id(effective_id),
                                 "output": encode_tool_output_value(content, images),
                             }));
                         }
@@ -775,11 +861,14 @@ pub fn encode_request(
     if let Some(m) = req.max_tokens {
         body.insert("max_output_tokens".into(), json!(m));
     }
-    if let Some(t) = req.temperature {
-        body.insert("temperature".into(), json!(t));
-    }
-    if let Some(p) = req.top_p {
-        body.insert("top_p".into(), json!(p));
+    let fixed_reasoning = is_openai_fixed_reasoning_model(&req.model);
+    if !fixed_reasoning {
+        if let Some(t) = req.temperature {
+            body.insert("temperature".into(), json!(t));
+        }
+        if let Some(p) = req.top_p {
+            body.insert("top_p".into(), json!(p));
+        }
     }
     if req.top_k.is_some() {
         warnings.warn_or_reject("dropped:top_k", "openai_responses does not support top_k")?;
@@ -827,14 +916,15 @@ pub fn encode_request(
     }
     if let Some(th) = &req.thinking {
         if th.enabled {
+            let eff = clamp_responses_effort(&req.model, th.effective_effort());
             body.insert(
                 "reasoning".into(),
                 json!({
-                    "effort": th.effective_effort(),
+                    "effort": eff,
                     "summary": "auto",
                 }),
             );
-        } else {
+        } else if !fixed_reasoning {
             body.insert("reasoning".into(), json!({"effort": "none"}));
         }
     }
@@ -935,7 +1025,10 @@ fn pair_tool_items(items: Vec<Value>) -> Vec<Value> {
                 }
             }
             _ => {
-                if !pending.is_empty() {
+                let is_same_turn_assistant = ty == "reasoning"
+                    || (ty == "message"
+                        && item.get("role").and_then(Value::as_str) == Some("assistant"));
+                if !pending.is_empty() && (!is_same_turn_assistant || !answered.is_empty()) {
                     flush_pending(&mut out, &mut pending, &mut answered);
                 }
                 out.push(item);
@@ -951,14 +1044,25 @@ pub fn decode_response(
     meta: &RequestMeta,
     _warnings: &mut WarningSink,
 ) -> Result<CanonicalResponse, PluginError> {
+    if body.get("status").and_then(Value::as_str) == Some("failed")
+        || body.get("error").is_some_and(|e| !e.is_null())
+    {
+        let err = body.get("error").unwrap_or(&Value::Null);
+        let msg = get_non_empty_str_val(err, &["message"])
+            .or_else(|| err.as_str())
+            .unwrap_or("openai_responses returned failed status");
+        return Err(PluginError::internal(format!("upstream failed: {msg}")));
+    }
     let id = body
         .get("id")
         .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
         .unwrap_or(&meta.response_id)
         .to_string();
     let model = body
         .get("model")
         .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
         .unwrap_or(&meta.inbound_model)
         .to_string();
     let mut parts = Vec::new();
@@ -973,12 +1077,7 @@ pub fn decode_response(
                         for c in content {
                             let cty = c.get("type").and_then(Value::as_str).unwrap_or("");
                             if cty == "refusal" {
-                                if let Some(t) = c
-                                    .get("refusal")
-                                    .or_else(|| c.get("text"))
-                                    .and_then(Value::as_str)
-                                    && !t.is_empty()
-                                {
+                                if let Some(t) = get_non_empty_str_val(c, &["refusal", "text"]) {
                                     parts.push(CanonicalPart::Text(t.to_string()));
                                 }
                             } else if let Some(t) = c.get("text").and_then(Value::as_str)
@@ -1010,17 +1109,10 @@ pub fn decode_response(
                 }
                 "function_call" => {
                     has_tool_call = true;
-                    let call_id = item
-                        .get("call_id")
-                        .or_else(|| item.get("id"))
-                        .and_then(Value::as_str)
+                    let call_id = get_non_empty_str_val(item, &["call_id", "id"])
                         .unwrap_or("call_0")
                         .to_string();
-                    let name = item
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
+                    let name = qualify_tool_name(item);
                     let arguments =
                         parse_arguments_object(item.get("arguments").unwrap_or(&Value::Null));
                     parts.push(CanonicalPart::ToolCall {
@@ -1112,6 +1204,9 @@ pub fn encode_response(
                 if signature.is_some() {
                     warnings.note("dropped:thinking.signature");
                 }
+                if text.is_empty() {
+                    continue;
+                }
                 output.push(json!({
                     "id": format!("rs_{}", output.len()),
                     "type": "reasoning",
@@ -1168,6 +1263,7 @@ pub fn encode_response(
     let mut obj = json!({
         "id": resp_id,
         "object": "response",
+        "created_at": 0,
         "status": status,
         "model": model,
         "output": output,
@@ -1214,25 +1310,21 @@ fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
 }
 
 fn encode_usage(u: CanonicalUsage) -> Value {
-    let mut obj = json!({
-        "input_tokens": u.prompt_tokens(),
-        "output_tokens": u.output_tokens,
-        "total_tokens": u.total(),
+    let mut input_details = json!({
+        "cached_tokens": u.cached_tokens.unwrap_or(0),
     });
-    if u.cached_tokens.is_some() || u.cache_write_tokens.is_some() {
-        let mut details = Map::new();
-        if let Some(c) = u.cached_tokens {
-            details.insert("cached_tokens".into(), json!(c));
-        }
-        if let Some(w) = u.cache_write_tokens {
-            details.insert("cache_write_tokens".into(), json!(w));
-        }
-        obj["input_tokens_details"] = Value::Object(details);
+    if let Some(w) = u.cache_write_tokens {
+        input_details["cache_write_tokens"] = json!(w);
     }
-    if let Some(r) = u.reasoning_tokens {
-        obj["output_tokens_details"] = json!({"reasoning_tokens": r});
-    }
-    obj
+    json!({
+        "input_tokens": u.prompt_tokens(),
+        "input_tokens_details": input_details,
+        "output_tokens": u.output_tokens,
+        "output_tokens_details": {
+            "reasoning_tokens": u.reasoning_tokens.unwrap_or(0),
+        },
+        "total_tokens": u.total(),
+    })
 }
 
 /// OpenAI Responses API 增量 SSE 解码器。
@@ -1242,6 +1334,7 @@ pub struct StreamDecoder {
     finished: bool,
     had_tool: bool,
     thought_has_text: bool,
+    item_streamed_text: BTreeSet<String>,
     item_to_tool_index: BTreeMap<String, usize>,
     output_index_to_tool: BTreeMap<usize, usize>,
     tool_streamed_args: BTreeSet<usize>,
@@ -1250,21 +1343,33 @@ pub struct StreamDecoder {
 }
 
 impl StreamDecoder {
-    fn resolve_tool_index(&self, v: &Value) -> usize {
+    fn resolve_tool_index(&self, v: &Value) -> Option<usize> {
         if let Some(id) = v.get("item_id").and_then(Value::as_str)
+            && !id.is_empty()
             && let Some(&idx) = self.item_to_tool_index.get(id)
         {
-            return idx;
+            return Some(idx);
         }
         if let Some(oi) = v.get("output_index").and_then(Value::as_u64)
             && let Some(&idx) = self.output_index_to_tool.get(&(oi as usize))
         {
-            return idx;
+            return Some(idx);
         }
-        self.next_tool_index.saturating_sub(1)
+        None
+    }
+
+    fn close_open_tools(&mut self, events: &mut Vec<CanonicalStreamEvent>) {
+        for idx in 0..self.next_tool_index {
+            if self.tool_ended.insert(idx) {
+                events.push(CanonicalStreamEvent::ToolCallEnd { index: idx });
+            }
+        }
     }
 
     pub fn decode_frame(&mut self, frame: &SseFrame) -> Vec<CanonicalStreamEvent> {
+        if self.finished {
+            return Vec::new();
+        }
         let data = frame.data.trim();
         if data.is_empty() || data == "[DONE]" {
             return Vec::new();
@@ -1275,17 +1380,18 @@ impl StreamDecoder {
         let ev_type = frame
             .event
             .as_deref()
+            .filter(|e| !e.is_empty() && *e != "message")
             .or_else(|| v.get("type").and_then(Value::as_str))
             .unwrap_or("");
         let mut events = Vec::new();
         match ev_type {
-            "response.created" => {
+            "response.created" | "response.in_progress" => {
                 if !self.started {
                     self.started = true;
                     let r = v.get("response").unwrap_or(&Value::Null);
                     events.push(CanonicalStreamEvent::Start {
-                        id: r.get("id").and_then(Value::as_str).map(str::to_string),
-                        model: r.get("model").and_then(Value::as_str).map(str::to_string),
+                        id: get_non_empty_str_val(r, &["id"]).map(str::to_string),
+                        model: get_non_empty_str_val(r, &["model"]).map(str::to_string),
                     });
                 }
             }
@@ -1293,7 +1399,21 @@ impl StreamDecoder {
                 if let Some(d) = v.get("delta").and_then(Value::as_str)
                     && !d.is_empty()
                 {
+                    if let Some(iid) = get_non_empty_str_val(&v, &["item_id"]) {
+                        self.item_streamed_text.insert(iid.to_string());
+                    }
                     events.push(CanonicalStreamEvent::TextDelta(d.to_string()));
+                }
+            }
+            "response.output_text.done" | "response.refusal.done" => {
+                let iid = get_non_empty_str_val(&v, &["item_id"]).unwrap_or("");
+                if (iid.is_empty() || !self.item_streamed_text.contains(iid))
+                    && let Some(t) = get_non_empty_str_val(&v, &["text", "refusal"])
+                {
+                    if !iid.is_empty() {
+                        self.item_streamed_text.insert(iid.to_string());
+                    }
+                    events.push(CanonicalStreamEvent::TextDelta(t.to_string()));
                 }
             }
             "response.reasoning_summary_part.added" => {
@@ -1319,22 +1439,13 @@ impl StreamDecoder {
                     self.thought_has_text = false;
                 } else if item_ty == "function_call" {
                     self.had_tool = true;
-                    let item_id = item
-                        .get("id")
-                        .and_then(Value::as_str)
+                    let item_id = get_non_empty_str_val(item, &["id"])
                         .unwrap_or("")
                         .to_string();
-                    let call_id = item
-                        .get("call_id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&item_id)
+                    let call_id = get_non_empty_str_val(item, &["call_id", "id"])
+                        .unwrap_or("")
                         .to_string();
-                    let name = item
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
+                    let name = qualify_tool_name(item);
                     let idx = self.next_tool_index;
                     self.next_tool_index += 1;
                     if !item_id.is_empty() {
@@ -1358,8 +1469,8 @@ impl StreamDecoder {
             "response.function_call_arguments.delta" => {
                 if let Some(d) = v.get("delta").and_then(Value::as_str)
                     && !d.is_empty()
+                    && let Some(idx) = self.resolve_tool_index(&v)
                 {
-                    let idx = self.resolve_tool_index(&v);
                     self.tool_streamed_args.insert(idx);
                     events.push(CanonicalStreamEvent::ToolCallArgsDelta {
                         index: idx,
@@ -1368,30 +1479,51 @@ impl StreamDecoder {
                 }
             }
             "response.function_call_arguments.done" => {
-                let idx = self.resolve_tool_index(&v);
-                if !self.tool_streamed_args.contains(&idx)
-                    && let Some(args) = v.get("arguments").and_then(Value::as_str)
-                    && !args.is_empty()
-                {
-                    self.tool_streamed_args.insert(idx);
-                    events.push(CanonicalStreamEvent::ToolCallArgsDelta {
-                        index: idx,
-                        arguments_delta: args.to_string(),
-                    });
-                }
-                if self.tool_ended.insert(idx) {
-                    events.push(CanonicalStreamEvent::ToolCallEnd { index: idx });
+                if let Some(idx) = self.resolve_tool_index(&v) {
+                    if !self.tool_streamed_args.contains(&idx)
+                        && let Some(args) = v.get("arguments").and_then(Value::as_str)
+                        && !args.is_empty()
+                    {
+                        self.tool_streamed_args.insert(idx);
+                        events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                            index: idx,
+                            arguments_delta: args.to_string(),
+                        });
+                    }
+                    if self.tool_ended.insert(idx) {
+                        events.push(CanonicalStreamEvent::ToolCallEnd { index: idx });
+                    }
                 }
             }
             "response.output_item.done" => {
                 let item = v.get("item").unwrap_or(&Value::Null);
                 if item.get("type").and_then(Value::as_str) == Some("function_call") {
-                    let idx = if let Some(id) = item.get("id").and_then(Value::as_str)
-                        && let Some(&i) = self.item_to_tool_index.get(id)
-                    {
+                    let existing = get_non_empty_str_val(item, &["id"])
+                        .and_then(|id| self.item_to_tool_index.get(id).copied())
+                        .or_else(|| self.resolve_tool_index(&v));
+                    let idx = if let Some(i) = existing {
                         i
                     } else {
-                        self.resolve_tool_index(&v)
+                        // 上游跳过 output_item.added 直接发 output_item.done 时补发 ToolCallStart
+                        self.had_tool = true;
+                        let i = self.next_tool_index;
+                        self.next_tool_index += 1;
+                        if let Some(iid) = get_non_empty_str_val(item, &["id"]) {
+                            self.item_to_tool_index.insert(iid.to_string(), i);
+                        }
+                        if let Some(oi) = v.get("output_index").and_then(Value::as_u64) {
+                            self.output_index_to_tool.insert(oi as usize, i);
+                        }
+                        let call_id = get_non_empty_str_val(item, &["call_id", "id"])
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("call_{i}"));
+                        events.push(CanonicalStreamEvent::ToolCallStart {
+                            index: i,
+                            id: call_id,
+                            name: qualify_tool_name(item),
+                            thought_signature: None,
+                        });
+                        i
                     };
                     if !self.tool_streamed_args.contains(&idx)
                         && let Some(args) = item.get("arguments").and_then(Value::as_str)
@@ -1414,15 +1546,11 @@ impl StreamDecoder {
                     || r.get("error").is_some_and(|e| !e.is_null())
                 {
                     let err_obj = r.get("error").unwrap_or(&Value::Null);
-                    let err_type = err_obj
-                        .get("code")
-                        .or_else(|| err_obj.get("type"))
-                        .and_then(Value::as_str)
+                    let err_type = get_non_empty_str_val(err_obj, &["code", "type"])
                         .unwrap_or("api_error")
                         .to_string();
-                    let msg = err_obj
-                        .get("message")
-                        .and_then(Value::as_str)
+                    let msg = get_non_empty_str_val(err_obj, &["message"])
+                        .or_else(|| err_obj.as_str())
                         .unwrap_or("upstream error")
                         .to_string();
                     self.finished = true;
@@ -1432,6 +1560,7 @@ impl StreamDecoder {
                     });
                     return events;
                 }
+                self.close_open_tools(&mut events);
                 let usage = parse_usage(r.get("usage"));
                 let output_has_tool =
                     r.get("output")
@@ -1467,18 +1596,16 @@ impl StreamDecoder {
                 let err_obj = v
                     .get("response")
                     .and_then(|r| r.get("error"))
-                    .or_else(|| v.get("error"))
+                    .filter(|e| !e.is_null())
+                    .or_else(|| v.get("error").filter(|e| !e.is_null()))
                     .unwrap_or(&Value::Null);
-                let error_type = err_obj
-                    .get("code")
-                    .or_else(|| err_obj.get("type"))
-                    .and_then(Value::as_str)
+                let error_type = get_non_empty_str_val(err_obj, &["code", "type"])
+                    .or_else(|| get_non_empty_str_val(&v, &["code"]))
                     .unwrap_or("api_error")
                     .to_string();
-                let msg = err_obj
-                    .get("message")
-                    .or_else(|| v.get("message"))
-                    .and_then(Value::as_str)
+                let msg = get_non_empty_str_val(err_obj, &["message"])
+                    .or_else(|| err_obj.as_str())
+                    .or_else(|| get_non_empty_str_val(&v, &["message"]))
                     .unwrap_or("upstream error")
                     .to_string();
                 self.finished = true;
@@ -1490,15 +1617,10 @@ impl StreamDecoder {
             _ => {
                 // 裸 JSON 错误帧兜底（ev_type 为空但含 error 字段）
                 if let Some(err_obj) = v.get("error").filter(|e| !e.is_null()) {
-                    let error_type = err_obj
-                        .get("code")
-                        .or_else(|| err_obj.get("type"))
-                        .and_then(Value::as_str)
+                    let error_type = get_non_empty_str_val(err_obj, &["code", "type"])
                         .unwrap_or("api_error")
                         .to_string();
-                    let msg = err_obj
-                        .get("message")
-                        .and_then(Value::as_str)
+                    let msg = get_non_empty_str_val(err_obj, &["message"])
                         .or_else(|| err_obj.as_str())
                         .unwrap_or("upstream error")
                         .to_string();
@@ -1518,14 +1640,17 @@ impl StreamDecoder {
             return Vec::new();
         }
         self.finished = true;
-        vec![CanonicalStreamEvent::Finish {
+        let mut events = Vec::new();
+        self.close_open_tools(&mut events);
+        events.push(CanonicalStreamEvent::Finish {
             reason: if self.had_tool {
                 FinishReason::ToolCalls
             } else {
                 FinishReason::Stop
             },
             usage: None,
-        }]
+        });
+        events
     }
 }
 
@@ -1554,6 +1679,7 @@ struct PendingTool {
     call_id: String,
     name: String,
     args: String,
+    ended: bool,
 }
 
 /// OpenAI Responses API 增量 SSE 编码器（完整遵循 Responses 生命周期与 `sequence_number` 规范）。
@@ -1612,6 +1738,7 @@ impl StreamEncoder {
         let mut resp = json!({
             "id": self.id,
             "object": "response",
+            "created_at": 0,
             "status": status,
             "model": self.model,
             "output": output,
@@ -1733,6 +1860,17 @@ impl StreamEncoder {
                 ..
             } => {
                 let final_args = if args.trim().is_empty() {
+                    if args.is_empty() {
+                        self.emit_event(
+                            out,
+                            "response.function_call_arguments.delta",
+                            json!({
+                                "item_id": item_id,
+                                "output_index": output_index,
+                                "delta": "{}",
+                            }),
+                        );
+                    }
                     "{}".to_string()
                 } else {
                     args
@@ -1835,15 +1973,20 @@ impl StreamEncoder {
 
     pub fn encode_event(&mut self, ev: CanonicalStreamEvent) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
+        if self.finished {
+            return out;
+        }
         match ev {
             CanonicalStreamEvent::Start { id, model } => {
-                if let Some(i) = id.filter(|s| !s.is_empty()) {
-                    self.id = ensure_id_prefix(&i, "resp_", &self.id);
-                }
-                if self.model.is_empty()
-                    && let Some(m) = model
-                {
-                    self.model = m;
+                if !self.created {
+                    if let Some(i) = id.filter(|s| !s.is_empty()) {
+                        self.id = ensure_id_prefix(&i, "resp_", &self.id);
+                    }
+                    if self.model.is_empty()
+                        && let Some(m) = model
+                    {
+                        self.model = m;
+                    }
                 }
                 self.ensure_created(&mut out);
             }
@@ -1854,6 +1997,7 @@ impl StreamEncoder {
                 self.ensure_created(&mut out);
                 if !matches!(self.active, Some(ActiveItem::Thinking { .. })) {
                     self.close_active(&mut out);
+                    self.flush_queued_tools(&mut out);
                     let output_index = self.next_output_index;
                     self.next_output_index += 1;
                     let item_id = format!("rs_{output_index}");
@@ -1915,6 +2059,7 @@ impl StreamEncoder {
                 self.ensure_created(&mut out);
                 if !matches!(self.active, Some(ActiveItem::Message { .. })) {
                     self.close_active(&mut out);
+                    self.flush_queued_tools(&mut out);
                     let output_index = self.next_output_index;
                     self.next_output_index += 1;
                     let item_id = format!("msg_{output_index}");
@@ -1975,7 +2120,15 @@ impl StreamEncoder {
             } => {
                 self.ensure_created(&mut out);
                 self.had_tool = true;
-                if matches!(self.active, Some(ActiveItem::ToolCall { .. })) {
+                let same_active_idx = matches!(
+                    self.active,
+                    Some(ActiveItem::ToolCall { tool_idx, .. }) if tool_idx == index
+                );
+                if same_active_idx {
+                    // 同一 index 复用时先关闭旧工具调用，避免参数串台
+                    self.close_active(&mut out);
+                    self.open_tool_item(index, id, name, &mut out);
+                } else if matches!(self.active, Some(ActiveItem::ToolCall { .. })) {
                     // 若已有进行中的工具调用，将并行到达的后续调用入队等待，避免过早关闭前一个调用
                     self.queued_tools.insert(
                         index,
@@ -1983,6 +2136,7 @@ impl StreamEncoder {
                             call_id: id,
                             name,
                             args: String::new(),
+                            ended: false,
                         },
                     );
                 } else {
@@ -2029,10 +2183,11 @@ impl StreamEncoder {
                 );
                 if is_active {
                     self.close_active(&mut out);
-                    // 若队列中有等待中的并行工具调用，激活下一个
-                    if let Some((&next_idx, _)) = self.queued_tools.iter().next()
-                        && let Some(pending) = self.queued_tools.remove(&next_idx)
-                    {
+                    // 若队列中有等待中的并行工具调用，依次激活；若队头已收到 ToolCallEnd 则立即冲刷并继续推进
+                    while let Some((&next_idx, _)) = self.queued_tools.iter().next() {
+                        let Some(pending) = self.queued_tools.remove(&next_idx) else {
+                            break;
+                        };
                         self.open_tool_item(next_idx, pending.call_id, pending.name, &mut out);
                         if !pending.args.is_empty()
                             && let Some(ActiveItem::ToolCall {
@@ -2055,7 +2210,14 @@ impl StreamEncoder {
                                 }),
                             );
                         }
+                        if pending.ended {
+                            self.close_active(&mut out);
+                        } else {
+                            break;
+                        }
                     }
+                } else if let Some(pending) = self.queued_tools.get_mut(&index) {
+                    pending.ended = true;
                 }
             }
             CanonicalStreamEvent::Usage(u) => {
@@ -2100,7 +2262,9 @@ impl StreamEncoder {
             } => {
                 self.finished = true;
                 self.ensure_created(&mut out);
-                self.close_active(&mut out);
+                // 出错中断时直接废弃半成品 active/queued，避免发出伪造的 status: completed 尾帧
+                self.active = None;
+                self.queued_tools.clear();
                 let err_val = json!({"code": error_type, "message": message});
                 let resp_obj = self.response_envelope(
                     "failed",
