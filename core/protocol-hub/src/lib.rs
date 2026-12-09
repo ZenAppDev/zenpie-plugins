@@ -11,8 +11,6 @@
 pub mod codecs;
 pub mod ir;
 
-use std::collections::BTreeMap;
-
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{header, without_headers};
@@ -101,18 +99,6 @@ pub fn translate_request_pure(
     };
     canonical.model = effective_target_model.clone();
 
-    // 记录 tool_call_id -> name 映射以备响应/续轮对齐（控制体积 <= 32 条）
-    let mut tool_names = BTreeMap::new();
-    for msg in &canonical.messages {
-        for p in &msg.parts {
-            if let ir::CanonicalPart::ToolCall { id, name, .. } = p
-                && tool_names.len() < 32
-            {
-                tool_names.insert(id.clone(), name.clone());
-            }
-        }
-    }
-
     let encoded = codecs::encode_request(to, &canonical, &mut warnings)?;
     let out_bytes = serde_json::to_vec(&encoded)
         .map_err(|e| PluginError::internal(format!("serialize target request: {e}")))?;
@@ -143,7 +129,6 @@ pub fn translate_request_pure(
                 .and_then(Value::as_str)
                 .unwrap_or("resp")
         ),
-        tool_names,
     };
 
     Ok(PureRequestOut {
@@ -662,7 +647,6 @@ mod tests {
             target_model: "upstream-m".into(),
             stream: true,
             response_id: "id_stream".into(),
-            tool_names: BTreeMap::new(),
         };
         let mut enc = StreamEncoder::new(proto, meta);
         let events = vec![
@@ -677,6 +661,7 @@ mod tests {
                 index: 0,
                 id: "call_s1".into(),
                 name: "lookup".into(),
+                thought_signature: None,
             },
             ir::CanonicalStreamEvent::ToolCallArgsDelta {
                 index: 0,
@@ -690,6 +675,7 @@ mod tests {
                     output_tokens: 9,
                     total_tokens: Some(24),
                     cached_tokens: None,
+                    cache_write_tokens: None,
                     reasoning_tokens: None,
                 }),
             },

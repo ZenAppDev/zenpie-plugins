@@ -90,6 +90,7 @@ pub fn decode_request(
                                 id,
                                 name,
                                 arguments,
+                                thought_signature: None,
                             }],
                         });
                     }
@@ -110,6 +111,7 @@ pub fn decode_request(
                                 call_id,
                                 name: None,
                                 content,
+                                images: Vec::new(),
                                 is_error: false,
                             }],
                         });
@@ -122,6 +124,7 @@ pub fn decode_request(
                                 parts: vec![CanonicalPart::Thinking {
                                     text,
                                     signature: None,
+                                    sealed: None,
                                 }],
                             });
                         }
@@ -189,6 +192,7 @@ pub fn decode_request(
                 name: name.to_string(),
                 description,
                 parameters,
+                strict: None,
             });
         }
     }
@@ -244,6 +248,7 @@ pub fn decode_request(
         messages,
         tools,
         tool_choice,
+        parallel_tool_calls: None,
         stream,
         max_tokens,
         temperature,
@@ -347,7 +352,9 @@ pub fn encode_request(
                         CanonicalPart::Text(t) => {
                             content_parts.push(json!({"type": "output_text", "text": t}));
                         }
-                        CanonicalPart::Thinking { text, signature } => {
+                        CanonicalPart::Thinking {
+                            text, signature, ..
+                        } => {
                             if signature.is_some() {
                                 warnings.warn_or_reject(
                                     "dropped:thinking.signature",
@@ -363,6 +370,7 @@ pub fn encode_request(
                             id,
                             name,
                             arguments,
+                            ..
                         } => {
                             input_items.push(json!({
                                 "type": "function_call",
@@ -544,6 +552,7 @@ pub fn decode_response(
                         parts.push(CanonicalPart::Thinking {
                             text,
                             signature: None,
+                            sealed: None,
                         });
                     }
                 }
@@ -566,6 +575,7 @@ pub fn decode_response(
                         id: call_id,
                         name,
                         arguments,
+                        thought_signature: None,
                     });
                 }
                 _ => {}
@@ -619,7 +629,9 @@ pub fn encode_response(
 
     for p in &resp.parts {
         match p {
-            CanonicalPart::Thinking { text, signature } => {
+            CanonicalPart::Thinking {
+                text, signature, ..
+            } => {
                 if signature.is_some() {
                     warnings.note("dropped:thinking.signature");
                 }
@@ -637,6 +649,7 @@ pub fn encode_response(
                 id,
                 name,
                 arguments,
+                ..
             } => {
                 output.push(json!({
                     "id": format!("fc_{}", output.len()),
@@ -703,27 +716,39 @@ fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
         .get("input_tokens_details")
         .and_then(|d| d.get("cached_tokens"))
         .and_then(Value::as_u64);
+    let cache_write_tokens = u
+        .get("input_tokens_details")
+        .and_then(|d| d.get("cache_write_tokens"))
+        .and_then(Value::as_u64);
     let reasoning_tokens = u
         .get("output_tokens_details")
         .and_then(|d| d.get("reasoning_tokens"))
         .and_then(Value::as_u64);
-    CanonicalUsage {
+    CanonicalUsage::from_total_prompt(
         input_tokens,
         output_tokens,
         total_tokens,
         cached_tokens,
+        cache_write_tokens,
         reasoning_tokens,
-    }
+    )
 }
 
 fn encode_usage(u: CanonicalUsage) -> Value {
     let mut obj = json!({
-        "input_tokens": u.input_tokens,
+        "input_tokens": u.prompt_tokens(),
         "output_tokens": u.output_tokens,
         "total_tokens": u.total(),
     });
-    if let Some(c) = u.cached_tokens {
-        obj["input_tokens_details"] = json!({"cached_tokens": c});
+    if u.cached_tokens.is_some() || u.cache_write_tokens.is_some() {
+        let mut details = Map::new();
+        if let Some(c) = u.cached_tokens {
+            details.insert("cached_tokens".into(), json!(c));
+        }
+        if let Some(w) = u.cache_write_tokens {
+            details.insert("cache_write_tokens".into(), json!(w));
+        }
+        obj["input_tokens_details"] = Value::Object(details);
     }
     if let Some(r) = u.reasoning_tokens {
         obj["output_tokens_details"] = json!({"reasoning_tokens": r});
@@ -810,6 +835,7 @@ impl StreamDecoder {
                             call_id
                         },
                         name,
+                        thought_signature: None,
                     });
                 }
             }
@@ -1002,7 +1028,10 @@ impl StreamEncoder {
                     &payload.to_string(),
                 ));
             }
-            CanonicalStreamEvent::ToolCallStart { index, id, name } => {
+            CanonicalStreamEvent::ThinkingSignatureDelta(_) => {}
+            CanonicalStreamEvent::ToolCallStart {
+                index, id, name, ..
+            } => {
                 self.ensure_created(&mut out);
                 let item_id = format!("fc_{index}");
                 self.tools

@@ -72,6 +72,7 @@ pub fn decode_request(
                             parts.push(CanonicalPart::Thinking {
                                 text: text.to_string(),
                                 signature,
+                                sealed: None,
                             });
                         } else if !text.is_empty() {
                             parts.push(CanonicalPart::Text(text.to_string()));
@@ -126,6 +127,7 @@ pub fn decode_request(
                             id,
                             name,
                             arguments,
+                            thought_signature: None,
                         });
                     } else if let Some(fr) = p
                         .get("functionResponse")
@@ -160,6 +162,7 @@ pub fn decode_request(
                             call_id,
                             name: (!name.is_empty()).then_some(name),
                             content,
+                            images: Vec::new(),
                             is_error: false,
                         });
                     }
@@ -195,6 +198,7 @@ pub fn decode_request(
                         name: name.to_string(),
                         description,
                         parameters,
+                        strict: None,
                     });
                 }
             }
@@ -303,6 +307,7 @@ pub fn decode_request(
         messages,
         tools,
         tool_choice,
+        parallel_tool_calls: None,
         stream: fallback_stream,
         max_tokens,
         temperature,
@@ -355,7 +360,30 @@ pub fn encode_request(
                         parts.push(json!({"text": format!("[image: {u}]")}));
                     }
                 },
-                CanonicalPart::Thinking { text, signature } => {
+                CanonicalPart::File(src) => match src {
+                    crate::ir::FileSource::Base64 {
+                        media_type, data, ..
+                    } => {
+                        parts.push(json!({
+                            "inlineData": {
+                                "mimeType": media_type,
+                                "data": data,
+                            }
+                        }));
+                    }
+                    crate::ir::FileSource::Url {
+                        media_type, url, ..
+                    } => {
+                        let mut fd = json!({"fileUri": url});
+                        if let Some(mt) = media_type {
+                            fd["mimeType"] = json!(mt);
+                        }
+                        parts.push(json!({"fileData": fd}));
+                    }
+                },
+                CanonicalPart::Thinking {
+                    text, signature, ..
+                } => {
                     if signature.is_some() {
                         warnings.warn_or_reject(
                             "dropped:thinking.signature",
@@ -368,6 +396,7 @@ pub fn encode_request(
                     id,
                     name,
                     arguments,
+                    ..
                 } => {
                     parts.push(json!({
                         "functionCall": {
@@ -522,6 +551,7 @@ pub fn decode_response(
                                 .get("thoughtSignature")
                                 .and_then(Value::as_str)
                                 .map(str::to_string),
+                            sealed: None,
                         });
                     }
                 } else if !t.is_empty() {
@@ -544,6 +574,7 @@ pub fn decode_response(
                     id,
                     name,
                     arguments,
+                    thought_signature: None,
                 });
             }
         }
@@ -575,7 +606,9 @@ pub fn encode_response(
     let mut parts = Vec::new();
     for p in &resp.parts {
         match p {
-            CanonicalPart::Thinking { text, signature } => {
+            CanonicalPart::Thinking {
+                text, signature, ..
+            } => {
                 if signature.is_some() {
                     warnings.note("dropped:thinking.signature");
                 }
@@ -586,6 +619,7 @@ pub fn encode_response(
                 id,
                 name,
                 arguments,
+                ..
             } => {
                 parts.push(json!({
                     "functionCall": {
@@ -706,19 +740,24 @@ fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
         .and_then(Value::as_u64);
     let cached_tokens = u.get("cachedContentTokenCount").and_then(Value::as_u64);
     let reasoning_tokens = u.get("thoughtsTokenCount").and_then(Value::as_u64);
-    CanonicalUsage {
+    let total_output = output_tokens.saturating_add(reasoning_tokens.unwrap_or(0));
+    CanonicalUsage::from_total_prompt(
         input_tokens,
-        output_tokens,
+        total_output,
         total_tokens,
         cached_tokens,
+        None,
         reasoning_tokens,
-    }
+    )
 }
 
 fn encode_usage(u: CanonicalUsage) -> Value {
+    let candidates = u
+        .output_tokens
+        .saturating_sub(u.reasoning_tokens.unwrap_or(0));
     let mut obj = json!({
-        "promptTokenCount": u.input_tokens,
-        "candidatesTokenCount": u.output_tokens,
+        "promptTokenCount": u.prompt_tokens(),
+        "candidatesTokenCount": candidates,
         "totalTokenCount": u.total(),
     });
     if let Some(c) = u.cached_tokens {
@@ -808,6 +847,7 @@ impl StreamDecoder {
                             index: idx,
                             id,
                             name,
+                            thought_signature: None,
                         });
                         if !args.is_empty() {
                             events.push(CanonicalStreamEvent::ToolCallArgsDelta {
@@ -915,7 +955,10 @@ impl StreamEncoder {
                 });
                 out.push(format_sse(None, &chunk.to_string()));
             }
-            CanonicalStreamEvent::ToolCallStart { index, id, name } => {
+            CanonicalStreamEvent::ThinkingSignatureDelta(_) => {}
+            CanonicalStreamEvent::ToolCallStart {
+                index, id, name, ..
+            } => {
                 self.pending_tools.insert(index, (id, name, String::new()));
             }
             CanonicalStreamEvent::ToolCallArgsDelta {

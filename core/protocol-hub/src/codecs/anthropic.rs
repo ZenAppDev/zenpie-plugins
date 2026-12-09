@@ -137,7 +137,11 @@ pub fn decode_request(
                                     .get("signature")
                                     .and_then(Value::as_str)
                                     .map(str::to_string);
-                                parts.push(CanonicalPart::Thinking { text, signature });
+                                parts.push(CanonicalPart::Thinking {
+                                    text,
+                                    signature,
+                                    sealed: None,
+                                });
                             }
                             "redacted_thinking" => {
                                 warnings.warn_or_reject(
@@ -162,6 +166,7 @@ pub fn decode_request(
                                     id,
                                     name,
                                     arguments,
+                                    thought_signature: None,
                                 });
                             }
                             "tool_result" => {
@@ -177,6 +182,7 @@ pub fn decode_request(
                                     call_id,
                                     name: None,
                                     content,
+                                    images: Vec::new(),
                                     is_error,
                                 });
                             }
@@ -216,6 +222,7 @@ pub fn decode_request(
                 name: name.to_string(),
                 description,
                 parameters,
+                strict: None,
             });
         }
     }
@@ -264,6 +271,7 @@ pub fn decode_request(
         messages,
         tools,
         tool_choice,
+        parallel_tool_calls: None,
         stream,
         max_tokens,
         temperature,
@@ -322,7 +330,12 @@ pub fn encode_request(
                         }));
                     }
                 },
-                CanonicalPart::Thinking { text, signature } => {
+                CanonicalPart::File(src) => {
+                    blocks.push(json!({"type": "text", "text": src.attachment_text()}));
+                }
+                CanonicalPart::Thinking {
+                    text, signature, ..
+                } => {
                     if let Some(sig) = signature {
                         blocks.push(json!({
                             "type": "thinking",
@@ -340,6 +353,7 @@ pub fn encode_request(
                     id,
                     name,
                     arguments,
+                    ..
                 } => {
                     blocks.push(json!({
                         "type": "tool_use",
@@ -494,7 +508,11 @@ pub fn decode_response(
                         .and_then(Value::as_str)
                         .map(str::to_string);
                     if !text.is_empty() {
-                        parts.push(CanonicalPart::Thinking { text, signature });
+                        parts.push(CanonicalPart::Thinking {
+                            text,
+                            signature,
+                            sealed: None,
+                        });
                     }
                 }
                 "tool_use" => {
@@ -513,6 +531,7 @@ pub fn decode_response(
                         id: call_id,
                         name,
                         arguments,
+                        thought_signature: None,
                     });
                 }
                 _ => {}
@@ -539,7 +558,9 @@ pub fn encode_response(
     let mut content = Vec::new();
     for p in &resp.parts {
         match p {
-            CanonicalPart::Thinking { text, signature } => {
+            CanonicalPart::Thinking {
+                text, signature, ..
+            } => {
                 let mut b = json!({"type": "thinking", "thinking": text});
                 if let Some(sig) = signature {
                     b["signature"] = json!(sig);
@@ -553,6 +574,7 @@ pub fn encode_response(
                 id,
                 name,
                 arguments,
+                ..
             } => {
                 content.push(json!({
                     "type": "tool_use",
@@ -659,11 +681,13 @@ fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
     let input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
     let output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
     let cached_tokens = u.get("cache_read_input_tokens").and_then(Value::as_u64);
+    let cache_write_tokens = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
     CanonicalUsage {
         input_tokens,
         output_tokens,
         total_tokens: None,
         cached_tokens,
+        cache_write_tokens,
         reasoning_tokens: None,
     }
 }
@@ -728,6 +752,7 @@ impl StreamDecoder {
                         index: tool_idx,
                         id,
                         name,
+                        thought_signature: None,
                     });
                     if let Some(inp) = block.get("input").and_then(Value::as_object)
                         && !inp.is_empty()
@@ -971,7 +996,10 @@ impl StreamEncoder {
                 });
                 out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
             }
-            CanonicalStreamEvent::ToolCallStart { index, id, name } => {
+            CanonicalStreamEvent::ThinkingSignatureDelta(_) => {}
+            CanonicalStreamEvent::ToolCallStart {
+                index, id, name, ..
+            } => {
                 self.ensure_started(&mut out);
                 self.close_active_block(&mut out);
                 let b_idx = self.next_block_idx;
