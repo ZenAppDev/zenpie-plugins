@@ -1,6 +1,6 @@
 //! Anthropic Messages (`POST /v1/messages`) 编解码器与增量 SSE 状态机。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
@@ -9,12 +9,73 @@ use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
     CanonicalError, CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse,
     CanonicalResponseFormat, CanonicalStreamEvent, CanonicalThinking, CanonicalTool,
-    CanonicalToolChoice, CanonicalUsage, FinishReason, ImageSource, RequestMeta, Role, WarningSink,
-    arguments_to_string, parse_arguments_object,
+    CanonicalToolChoice, CanonicalUsage, FileSource, FinishReason, INTERRUPTED_TOOL_NOTE,
+    ImageSource, ProtocolKind, RequestMeta, Role, SealedThinking, WarningSink, arguments_to_string,
+    decode_safe_anthropic_id, encode_safe_anthropic_id, ensure_id_prefix,
+    ensure_object_root_schema, parse_arguments_object,
 };
 
 /// Anthropic 规范要求 `max_tokens` 为必填正整数；源请求缺省时使用的安全默认值。
 const DEFAULT_ANTHROPIC_MAX_TOKENS: u64 = 4096;
+
+/// 历史调用补齐占位工具的说明文本。
+const STUB_TOOL_DESCRIPTION: &str = "Called earlier in this conversation; not available now.";
+
+/// 识别要求 adaptive thinking 的 Claude 4.6+ 模型（如 claude-opus-4-6 / claude-sonnet-4.6 / claude-*-5*）。
+fn is_adaptive_claude_model(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    if !lower.contains("claude")
+        && !lower.contains("opus-")
+        && !lower.contains("sonnet-")
+        && !lower.contains("haiku-")
+    {
+        return false;
+    }
+    let Some((major, minor)) = parse_claude_version(&lower) else {
+        return false;
+    };
+    major > 4 || (major == 4 && minor >= 6)
+}
+
+fn is_claude_4_6(model: &str) -> bool {
+    parse_claude_version(&model.to_ascii_lowercase()) == Some((4, 6))
+}
+
+fn parse_claude_version(lower: &str) -> Option<(u32, u32)> {
+    for family in ["opus-", "sonnet-", "haiku-", "fable-", "mythos-"] {
+        if let Some(pos) = lower.find(family) {
+            let rest = &lower[pos + family.len()..];
+            if let Some(v) = parse_leading_ver(rest) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn parse_leading_ver(s: &str) -> Option<(u32, u32)> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == 0 || i > 2 {
+        return None;
+    }
+    let major: u32 = s[..i].parse().ok()?;
+    let mut minor = 0u32;
+    if i < bytes.len() && matches!(bytes[i], b'-' | b'.') {
+        let start = i + 1;
+        let mut j = start;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > start && j - start <= 2 {
+            minor = s[start..j].parse().ok()?;
+        }
+    }
+    Some((major, minor))
+}
 
 pub fn decode_request(
     body: &Value,
@@ -96,34 +157,64 @@ pub fn decode_request(
                         let ty = b.get("type").and_then(Value::as_str).unwrap_or("text");
                         match ty {
                             "text" => {
-                                if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                if let Some(t) = b.get("text").and_then(Value::as_str)
+                                    && !t.is_empty()
+                                {
                                     parts.push(CanonicalPart::Text(t.to_string()));
                                 }
                             }
                             "image" => {
+                                if let Some(src) = decode_image_source(b.get("source")) {
+                                    parts.push(CanonicalPart::Image(src));
+                                }
+                            }
+                            "document" => {
                                 if let Some(src) = b.get("source") {
                                     let sty = src.get("type").and_then(Value::as_str).unwrap_or("");
-                                    if sty == "base64" {
-                                        let media_type = src
-                                            .get("media_type")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("image/png")
-                                            .to_string();
-                                        let data = src
-                                            .get("data")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or_default()
-                                            .to_string();
-                                        parts.push(CanonicalPart::Image(ImageSource::Base64 {
-                                            media_type,
-                                            data,
-                                        }));
-                                    } else if sty == "url"
-                                        && let Some(u) = src.get("url").and_then(Value::as_str)
-                                    {
-                                        parts.push(CanonicalPart::Image(ImageSource::Url(
-                                            u.to_string(),
-                                        )));
+                                    match sty {
+                                        "text" => {
+                                            if let Some(t) = src.get("data").and_then(Value::as_str)
+                                                && !t.is_empty()
+                                            {
+                                                parts.push(CanonicalPart::Text(t.to_string()));
+                                            }
+                                        }
+                                        "base64" => {
+                                            let data = src
+                                                .get("data")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or_default();
+                                            if !data.is_empty() {
+                                                let media_type = src
+                                                    .get("media_type")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("application/pdf")
+                                                    .to_string();
+                                                parts.push(CanonicalPart::File(
+                                                    FileSource::Base64 {
+                                                        media_type,
+                                                        data: data.to_string(),
+                                                        filename: None,
+                                                    },
+                                                ));
+                                            }
+                                        }
+                                        "url" => {
+                                            if let Some(u) = src.get("url").and_then(Value::as_str)
+                                                && !u.is_empty()
+                                            {
+                                                let media_type = src
+                                                    .get("media_type")
+                                                    .and_then(Value::as_str)
+                                                    .map(str::to_string);
+                                                parts.push(CanonicalPart::File(FileSource::Url {
+                                                    media_type,
+                                                    url: u.to_string(),
+                                                    filename: None,
+                                                }));
+                                            }
+                                        }
+                                        _ => {}
                                     }
                                 }
                             }
@@ -136,21 +227,32 @@ pub fn decode_request(
                                 let signature = b
                                     .get("signature")
                                     .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
                                     .map(str::to_string);
-                                parts.push(CanonicalPart::Thinking { text, signature });
+                                parts.push(CanonicalPart::Thinking {
+                                    text,
+                                    signature,
+                                    sealed: None,
+                                });
                             }
                             "redacted_thinking" => {
                                 warnings.warn_or_reject(
                                     "dropped:redacted_thinking",
                                     "anthropic redacted_thinking cannot be decoded across vendors",
                                 )?;
+                                parts.push(CanonicalPart::Thinking {
+                                    text: String::new(),
+                                    signature: None,
+                                    sealed: Some(SealedThinking {
+                                        protocol: ProtocolKind::Anthropic,
+                                        raw: b.clone(),
+                                    }),
+                                });
                             }
                             "tool_use" => {
-                                let id = b
-                                    .get("id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("toolu_0")
-                                    .to_string();
+                                let raw_id =
+                                    b.get("id").and_then(Value::as_str).unwrap_or("toolu_0");
+                                let id = decode_safe_anthropic_id(raw_id);
                                 let name = b
                                     .get("name")
                                     .and_then(Value::as_str)
@@ -162,21 +264,24 @@ pub fn decode_request(
                                     id,
                                     name,
                                     arguments,
+                                    thought_signature: None,
                                 });
                             }
                             "tool_result" => {
-                                let call_id = b
+                                let raw_id = b
                                     .get("tool_use_id")
                                     .and_then(Value::as_str)
-                                    .unwrap_or("toolu_0")
-                                    .to_string();
-                                let content = extract_tool_result_content(b.get("content"));
+                                    .unwrap_or("toolu_0");
+                                let call_id = decode_safe_anthropic_id(raw_id);
+                                let (content, images) =
+                                    extract_tool_result_content_and_images(b.get("content"));
                                 let is_error =
                                     b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                                 parts.push(CanonicalPart::ToolResult {
                                     call_id,
                                     name: None,
                                     content,
+                                    images,
                                     is_error,
                                 });
                             }
@@ -201,6 +306,18 @@ pub fn decode_request(
                     "anthropic tool cache_control cannot be mapped losslessly",
                 )?;
             }
+            // Anthropic 内置工具（如 web_search_20250305、computer_*、bash_*）无 input_schema，不应伪装成函数工具
+            if let Some(ty) = t.get("type").and_then(Value::as_str)
+                && !ty.is_empty()
+                && ty != "custom"
+                && t.get("input_schema").is_none()
+            {
+                warnings.warn_or_reject(
+                    &format!("dropped:hosted_tool:{ty}"),
+                    &format!("anthropic server tool `{ty}` is not portable"),
+                )?;
+                continue;
+            }
             let Some(name) = t.get("name").and_then(Value::as_str) else {
                 continue;
             };
@@ -216,11 +333,16 @@ pub fn decode_request(
                 name: name.to_string(),
                 description,
                 parameters,
+                strict: None,
             });
         }
     }
 
+    let mut parallel_tool_calls = None;
     let tool_choice = obj.get("tool_choice").and_then(|tc| {
+        if tc.get("disable_parallel_tool_use").and_then(Value::as_bool) == Some(true) {
+            parallel_tool_calls = Some(false);
+        }
         let ty = tc.get("type").and_then(Value::as_str)?;
         match ty {
             "auto" => Some(CanonicalToolChoice::Auto),
@@ -249,14 +371,43 @@ pub fn decode_request(
         })
         .unwrap_or_default();
 
+    let output_effort = obj
+        .get("output_config")
+        .and_then(|oc| oc.get("effort"))
+        .and_then(Value::as_str)
+        .and_then(CanonicalThinking::normalize_effort);
+
     let thinking = obj.get("thinking").map(|t| {
         let ty = t.get("type").and_then(Value::as_str).unwrap_or("disabled");
+        let enabled = matches!(ty, "enabled" | "adaptive");
+        let budget_tokens = t.get("budget_tokens").and_then(Value::as_u64);
+        let effort = output_effort.clone().or_else(|| {
+            budget_tokens
+                .filter(|&b| b > 0)
+                .map(|b| CanonicalThinking::effort_for_budget(b).to_string())
+        });
         CanonicalThinking {
-            enabled: ty == "enabled",
-            budget_tokens: t.get("budget_tokens").and_then(Value::as_u64),
-            effort: None,
+            enabled,
+            budget_tokens,
+            effort,
         }
     });
+
+    let response_format = obj
+        .get("output_config")
+        .and_then(|oc| oc.get("format"))
+        .and_then(|f| {
+            if f.get("type").and_then(Value::as_str) == Some("json_schema")
+                && let Some(schema) = f.get("schema").filter(|s| !s.is_null())
+            {
+                return Some(CanonicalResponseFormat::JsonSchema {
+                    name: "output".into(),
+                    schema: schema.clone(),
+                    strict: None,
+                });
+            }
+            None
+        });
 
     Ok(CanonicalRequest {
         model,
@@ -264,6 +415,7 @@ pub fn decode_request(
         messages,
         tools,
         tool_choice,
+        parallel_tool_calls,
         stream,
         max_tokens,
         temperature,
@@ -271,20 +423,83 @@ pub fn decode_request(
         top_k,
         stop,
         thinking,
-        response_format: None,
+        response_format,
     })
 }
 
-fn extract_tool_result_content(val: Option<&Value>) -> String {
+fn decode_image_source(val: Option<&Value>) -> Option<ImageSource> {
+    let src = val?;
+    let sty = src.get("type").and_then(Value::as_str).unwrap_or("");
+    if sty == "base64" {
+        let media_type = src
+            .get("media_type")
+            .and_then(Value::as_str)
+            .unwrap_or("image/png")
+            .to_string();
+        let data = src
+            .get("data")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if !data.is_empty() {
+            return Some(ImageSource::Base64 { media_type, data });
+        }
+    } else if sty == "url"
+        && let Some(u) = src.get("url").and_then(Value::as_str)
+        && !u.is_empty()
+    {
+        return Some(ImageSource::Url(u.to_string()));
+    }
+    None
+}
+
+fn encode_image_block(src: &ImageSource) -> Value {
+    match src {
+        ImageSource::Base64 { media_type, data } => json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": media_type,
+                "data": data,
+            }
+        }),
+        ImageSource::Url(u) => json!({
+            "type": "image",
+            "source": {"type": "url", "url": u},
+        }),
+    }
+}
+
+fn extract_tool_result_content_and_images(val: Option<&Value>) -> (String, Vec<ImageSource>) {
     match val {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Some(other) => other.to_string(),
-        None => String::new(),
+        Some(Value::String(s)) => (s.clone(), Vec::new()),
+        Some(Value::Array(arr)) => {
+            let mut texts = Vec::new();
+            let mut images = Vec::new();
+            for p in arr {
+                let ty = p.get("type").and_then(Value::as_str).unwrap_or("");
+                match ty {
+                    "text" => {
+                        if let Some(t) = p.get("text").and_then(Value::as_str) {
+                            texts.push(t.to_string());
+                        }
+                    }
+                    "image" => {
+                        if let Some(src) = decode_image_source(p.get("source")) {
+                            images.push(src);
+                        }
+                    }
+                    _ => {
+                        if let Some(t) = p.get("text").and_then(Value::as_str) {
+                            texts.push(t.to_string());
+                        }
+                    }
+                }
+            }
+            (texts.join("\n"), images)
+        }
+        Some(Value::Null) | None => (String::new(), Vec::new()),
+        Some(other) => (other.to_string(), Vec::new()),
     }
 }
 
@@ -298,16 +513,25 @@ pub fn encode_request(
             Role::Assistant => "assistant",
             Role::User | Role::Tool => "user",
         };
-        let mut blocks = Vec::new();
+        let mut results = Vec::new();
+        let mut rest = Vec::new();
         for p in &msg.parts {
             match p {
                 CanonicalPart::Text(t) => {
-                    blocks.push(json!({"type": "text", "text": t}));
+                    // Anthropic 拒绝空 text content block
+                    if !t.is_empty() {
+                        rest.push(json!({"type": "text", "text": t}));
+                    }
                 }
-                CanonicalPart::Image(src) => match src {
-                    ImageSource::Base64 { media_type, data } => {
-                        blocks.push(json!({
-                            "type": "image",
+                CanonicalPart::Image(src) => {
+                    rest.push(encode_image_block(src));
+                }
+                CanonicalPart::File(src) => match src {
+                    FileSource::Base64 {
+                        media_type, data, ..
+                    } if media_type == "application/pdf" && !data.is_empty() => {
+                        rest.push(json!({
+                            "type": "document",
                             "source": {
                                 "type": "base64",
                                 "media_type": media_type,
@@ -315,16 +539,24 @@ pub fn encode_request(
                             }
                         }));
                     }
-                    ImageSource::Url(u) => {
-                        blocks.push(json!({
-                            "type": "image",
-                            "source": {"type": "url", "url": u},
-                        }));
+                    _ => {
+                        warnings.note("degraded:file_attachment");
+                        rest.push(json!({"type": "text", "text": src.attachment_text()}));
                     }
                 },
-                CanonicalPart::Thinking { text, signature } => {
-                    if let Some(sig) = signature {
-                        blocks.push(json!({
+                CanonicalPart::Thinking {
+                    text,
+                    signature,
+                    sealed,
+                } => {
+                    if let Some(s) = sealed
+                        && s.protocol == ProtocolKind::Anthropic
+                    {
+                        rest.push(s.raw.clone());
+                        continue;
+                    }
+                    if let Some(sig) = signature.as_deref().filter(|s| !s.is_empty()) {
+                        rest.push(json!({
                             "type": "thinking",
                             "thinking": text,
                             "signature": sig,
@@ -340,10 +572,11 @@ pub fn encode_request(
                     id,
                     name,
                     arguments,
+                    ..
                 } => {
-                    blocks.push(json!({
+                    rest.push(json!({
                         "type": "tool_use",
-                        "id": id,
+                        "id": encode_safe_anthropic_id(id),
                         "name": name,
                         "input": arguments,
                     }));
@@ -351,22 +584,37 @@ pub fn encode_request(
                 CanonicalPart::ToolResult {
                     call_id,
                     content,
+                    images,
                     is_error,
                     ..
                 } => {
+                    let content_val = if images.is_empty() {
+                        json!(content)
+                    } else {
+                        let mut sub = Vec::new();
+                        if !content.trim().is_empty() {
+                            sub.push(json!({"type": "text", "text": content}));
+                        }
+                        for im in images {
+                            sub.push(encode_image_block(im));
+                        }
+                        Value::Array(sub)
+                    };
                     let mut b = json!({
                         "type": "tool_result",
-                        "tool_use_id": call_id,
-                        "content": content,
+                        "tool_use_id": encode_safe_anthropic_id(call_id),
+                        "content": content_val,
                     });
                     if *is_error {
                         b["is_error"] = json!(true);
                     }
-                    blocks.push(b);
+                    results.push(b);
                 }
             }
         }
-        if blocks.is_empty() {
+        // tool_result 必须置于该 user 回合的 content 最前面
+        results.extend(rest);
+        if results.is_empty() {
             continue;
         }
         // Anthropic 要求同角色连续消息合并（尤其是多条 tool_result）
@@ -374,43 +622,138 @@ pub fn encode_request(
             && last.get("role").and_then(Value::as_str) == Some(role_str)
             && let Some(prev_blocks) = last.get_mut("content").and_then(Value::as_array_mut)
         {
-            prev_blocks.extend(blocks);
+            prev_blocks.extend(results);
             continue;
         }
-        out_msgs.push(json!({"role": role_str, "content": blocks}));
+        out_msgs.push(json!({"role": role_str, "content": results}));
     }
+
+    // 修复未配对的 tool_use / tool_result（防 Anthropic 400 拒收）
+    let out_msgs = pair_tool_blocks(out_msgs);
 
     let mut body = Map::new();
     body.insert("model".into(), json!(req.model));
-    body.insert(
-        "max_tokens".into(),
-        json!(req.max_tokens.unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS)),
-    );
-    body.insert("messages".into(), Value::Array(out_msgs));
+    body.insert("messages".into(), Value::Array(out_msgs.clone()));
     body.insert("stream".into(), json!(req.stream));
-    if let Some(sys) = req.merged_system(warnings) {
+
+    let mut merged_sys = req.merged_system(warnings);
+    let mut output_config = Map::new();
+
+    if let Some(rf) = &req.response_format {
+        match rf {
+            CanonicalResponseFormat::Text => {}
+            CanonicalResponseFormat::JsonSchema { schema, .. } => {
+                output_config.insert(
+                    "format".into(),
+                    json!({"type": "json_schema", "schema": schema}),
+                );
+            }
+            CanonicalResponseFormat::JsonObject => {
+                warnings.warn_or_reject(
+                    "dropped:response_format",
+                    "anthropic output_config.format requires a json_schema and cannot enforce schema-less json_object natively",
+                )?;
+                let note = "Respond with a single JSON object and nothing else.";
+                merged_sys = Some(match merged_sys {
+                    Some(s) => format!("{s}\n\n{note}"),
+                    None => note.into(),
+                });
+            }
+        }
+    }
+
+    if let Some(sys) = merged_sys {
         body.insert("system".into(), json!(sys));
     }
-    if let Some(t) = req.temperature {
-        body.insert("temperature".into(), json!(t));
+
+    let mut max_tokens = req.max_tokens.unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS);
+    let thinking_enabled = req.thinking.as_ref().is_some_and(|th| th.enabled);
+
+    if let Some(th) = &req.thinking {
+        if th.enabled {
+            if req.temperature.is_some() || req.top_p.is_some() || req.top_k.is_some() {
+                warnings.note("omitted:sampling_with_thinking");
+            }
+            if is_adaptive_claude_model(&req.model) {
+                body.insert(
+                    "thinking".into(),
+                    json!({"type": "adaptive", "display": "summarized"}),
+                );
+                let mut effort = th.effective_effort();
+                if effort == "xhigh" && is_claude_4_6(&req.model) {
+                    effort = "max";
+                }
+                output_config.insert("effort".into(), json!(effort));
+            } else {
+                let mut budget = th.effective_budget().max(1024);
+                if req.max_tokens.is_some() {
+                    if max_tokens >= 2048 {
+                        if budget >= max_tokens {
+                            budget = max_tokens - 1024;
+                        }
+                    } else {
+                        budget = 1024;
+                        max_tokens = budget + 1024;
+                    }
+                } else if max_tokens < budget + 4096 {
+                    max_tokens = budget + 4096;
+                }
+                body.insert(
+                    "thinking".into(),
+                    json!({"type": "enabled", "budget_tokens": budget}),
+                );
+            }
+        } else {
+            body.insert("thinking".into(), json!({"type": "disabled"}));
+        }
     }
-    if let Some(p) = req.top_p {
-        body.insert("top_p".into(), json!(p));
+
+    body.insert("max_tokens".into(), json!(max_tokens));
+
+    // Anthropic 启用 thinking 时禁止传 temperature / top_p / top_k
+    if !thinking_enabled {
+        if let Some(t) = req.temperature {
+            body.insert("temperature".into(), json!(t));
+        }
+        if let Some(p) = req.top_p {
+            body.insert("top_p".into(), json!(p));
+        }
+        if let Some(k) = req.top_k {
+            body.insert("top_k".into(), json!(k));
+        }
     }
-    if let Some(k) = req.top_k {
-        body.insert("top_k".into(), json!(k));
+
+    if !output_config.is_empty() {
+        body.insert("output_config".into(), Value::Object(output_config));
     }
+
     if !req.stop.is_empty() {
         body.insert("stop_sequences".into(), json!(req.stop));
     }
-    if !req.tools.is_empty() {
-        let tools: Vec<Value> = req
-            .tools
+
+    // 若历史中含 tool_use 但请求未声明任何 tools，Anthropic 会报 400 "must define tools"；
+    // 自动补齐 stub 工具声明并设 tool_choice=none
+    let mut effective_tools = req.tools.clone();
+    let mut stubbed = false;
+    if effective_tools.is_empty() {
+        for name in collect_history_tool_names(&out_msgs) {
+            effective_tools.push(CanonicalTool {
+                name,
+                description: Some(STUB_TOOL_DESCRIPTION.into()),
+                parameters: json!({"type": "object", "properties": {}}),
+                strict: None,
+            });
+            stubbed = true;
+        }
+    }
+
+    if !effective_tools.is_empty() {
+        let tools: Vec<Value> = effective_tools
             .iter()
             .map(|t| {
                 let mut o = json!({
                     "name": t.name,
-                    "input_schema": t.parameters,
+                    "input_schema": ensure_object_root_schema(&t.parameters),
                 });
                 if let Some(d) = &t.description {
                     o["description"] = json!(d);
@@ -419,41 +762,175 @@ pub fn encode_request(
             })
             .collect();
         body.insert("tools".into(), Value::Array(tools));
-    }
-    if let Some(tc) = &req.tool_choice {
-        body.insert(
-            "tool_choice".into(),
-            match tc {
+
+        let mut tc_obj = if stubbed {
+            Some(json!({"type": "none"}))
+        } else {
+            req.tool_choice.as_ref().map(|tc| match tc {
                 CanonicalToolChoice::Auto => json!({"type": "auto"}),
                 CanonicalToolChoice::None => json!({"type": "none"}),
                 CanonicalToolChoice::Required => json!({"type": "any"}),
                 CanonicalToolChoice::Named(n) => json!({"type": "tool", "name": n}),
-            },
-        );
-    }
-    if let Some(th) = &req.thinking
-        && th.enabled
-    {
-        let budget = th.budget_tokens.unwrap_or(match th.effort.as_deref() {
-            Some("low") => 1024,
-            Some("high") => 8192,
-            _ => 2048,
-        });
-        body.insert(
-            "thinking".into(),
-            json!({"type": "enabled", "budget_tokens": budget}),
-        );
-    }
-    if let Some(rf) = &req.response_format
-        && !matches!(rf, CanonicalResponseFormat::Text)
-    {
-        warnings.warn_or_reject(
-            "dropped:response_format",
-            "anthropic messages API does not natively support response_format JSON schema",
-        )?;
+            })
+        };
+        if req.parallel_tool_calls == Some(false) {
+            let tc = tc_obj.get_or_insert_with(|| json!({"type": "auto"}));
+            if tc.get("type").and_then(Value::as_str) != Some("none") {
+                tc["disable_parallel_tool_use"] = json!(true);
+            }
+        }
+        if let Some(tc) = tc_obj {
+            body.insert("tool_choice".into(), tc);
+        }
     }
 
     Ok(Value::Object(body))
+}
+
+fn collect_history_tool_names(msgs: &[Value]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut seen = BTreeSet::new();
+    for m in msgs {
+        if let Some(blocks) = m.get("content").and_then(Value::as_array) {
+            for b in blocks {
+                if b.get("type").and_then(Value::as_str) == Some("tool_use")
+                    && let Some(n) = b.get("name").and_then(Value::as_str)
+                    && !n.is_empty()
+                    && seen.insert(n.to_string())
+                {
+                    names.push(n.to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// 修复 Anthropic messages 中的 `tool_use` / `tool_result` 配对，防止中断/孤立块引发 400。
+fn pair_tool_blocks(msgs: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(msgs.len());
+    let mut pending: Vec<String> = Vec::new();
+    let mut open: BTreeSet<String> = BTreeSet::new();
+    let mut answered: BTreeSet<String> = BTreeSet::new();
+
+    let synthetic = |id: &str| {
+        json!({
+            "type": "tool_result",
+            "tool_use_id": id,
+            "content": INTERRUPTED_TOOL_NOTE,
+            "is_error": true,
+        })
+    };
+
+    let close_exchange = |out: &mut Vec<Value>,
+                          pending: &mut Vec<String>,
+                          open: &mut BTreeSet<String>,
+                          answered: &mut BTreeSet<String>| {
+        let mut synth = Vec::new();
+        for id in pending.drain(..) {
+            if !answered.contains(&id) {
+                synth.push(synthetic(&id));
+            }
+        }
+        if !synth.is_empty() {
+            out.push(json!({"role": "user", "content": synth}));
+        }
+        open.clear();
+        answered.clear();
+    };
+
+    for m in msgs {
+        let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
+        let blocks = m
+            .get("content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if role == "assistant" {
+            close_exchange(&mut out, &mut pending, &mut open, &mut answered);
+            let ordered = order_assistant_blocks_calls_last(blocks);
+            for b in &ordered {
+                if b.get("type").and_then(Value::as_str) == Some("tool_use")
+                    && let Some(id) = b.get("id").and_then(Value::as_str)
+                {
+                    pending.push(id.to_string());
+                    open.insert(id.to_string());
+                }
+            }
+            out.push(json!({"role": "assistant", "content": ordered}));
+            continue;
+        }
+
+        let mut kept_results = Vec::new();
+        let mut rest = Vec::new();
+        for b in blocks {
+            if b.get("type").and_then(Value::as_str) != Some("tool_result") {
+                rest.push(b);
+                continue;
+            }
+            let tid = b
+                .get("tool_use_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !open.contains(tid) {
+                // 孤立 tool_result 降级为普通内容块，保留信息不丢
+                rest.extend(tool_result_as_blocks(&b));
+                continue;
+            }
+            if answered.insert(tid.to_string()) {
+                kept_results.push(b);
+            }
+        }
+        for id in pending.drain(..) {
+            if !answered.contains(&id) {
+                kept_results.push(synthetic(&id));
+            }
+        }
+        open.clear();
+        answered.clear();
+        kept_results.extend(rest);
+        if !kept_results.is_empty() {
+            out.push(json!({"role": "user", "content": kept_results}));
+        }
+    }
+    close_exchange(&mut out, &mut pending, &mut open, &mut answered);
+    out
+}
+
+/// 将 assistant 回合里夹在 `tool_use` 之后的非思考文本块提前到首个 `tool_use` 之前。
+fn order_assistant_blocks_calls_last(blocks: Vec<Value>) -> Vec<Value> {
+    let mut head = Vec::new();
+    let mut calls = Vec::new();
+    let mut seen_call = false;
+    for b in blocks {
+        let ty = b.get("type").and_then(Value::as_str).unwrap_or("");
+        match ty {
+            "tool_use" => {
+                seen_call = true;
+                calls.push(b);
+            }
+            _ if !seen_call => head.push(b),
+            "thinking" | "redacted_thinking" => calls.push(b),
+            _ => head.push(b),
+        }
+    }
+    head.extend(calls);
+    head
+}
+
+fn tool_result_as_blocks(b: &Value) -> Vec<Value> {
+    match b.get("content") {
+        Some(Value::String(s)) => {
+            let txt = if s.trim().is_empty() {
+                "Tool result received."
+            } else {
+                s.as_str()
+            };
+            vec![json!({"type": "text", "text": txt})]
+        }
+        Some(Value::Array(arr)) if !arr.is_empty() => arr.clone(),
+        _ => vec![json!({"type": "text", "text": "Tool result received."})],
+    }
 }
 
 pub fn decode_response(
@@ -472,6 +949,7 @@ pub fn decode_response(
         .unwrap_or(&meta.inbound_model)
         .to_string();
     let mut parts = Vec::new();
+    let mut has_tool_use = false;
     if let Some(blocks) = body.get("content").and_then(Value::as_array) {
         for b in blocks {
             let ty = b.get("type").and_then(Value::as_str).unwrap_or("text");
@@ -492,17 +970,30 @@ pub fn decode_response(
                     let signature = b
                         .get("signature")
                         .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
                         .map(str::to_string);
-                    if !text.is_empty() {
-                        parts.push(CanonicalPart::Thinking { text, signature });
+                    if !text.is_empty() || signature.is_some() {
+                        parts.push(CanonicalPart::Thinking {
+                            text,
+                            signature,
+                            sealed: None,
+                        });
                     }
                 }
+                "redacted_thinking" => {
+                    parts.push(CanonicalPart::Thinking {
+                        text: String::new(),
+                        signature: None,
+                        sealed: Some(SealedThinking {
+                            protocol: ProtocolKind::Anthropic,
+                            raw: b.clone(),
+                        }),
+                    });
+                }
                 "tool_use" => {
-                    let call_id = b
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("toolu_0")
-                        .to_string();
+                    has_tool_use = true;
+                    let raw_id = b.get("id").and_then(Value::as_str).unwrap_or("toolu_0");
+                    let call_id = decode_safe_anthropic_id(raw_id);
                     let name = b
                         .get("name")
                         .and_then(Value::as_str)
@@ -513,13 +1004,17 @@ pub fn decode_response(
                         id: call_id,
                         name,
                         arguments,
+                        thought_signature: None,
                     });
                 }
                 _ => {}
             }
         }
     }
-    let finish_reason = parse_stop_reason(body.get("stop_reason").and_then(Value::as_str));
+    let mut finish_reason = parse_stop_reason(body.get("stop_reason").and_then(Value::as_str));
+    if has_tool_use && finish_reason == FinishReason::Stop {
+        finish_reason = FinishReason::ToolCalls;
+    }
     let usage = parse_usage(body.get("usage"));
 
     Ok(CanonicalResponse {
@@ -539,24 +1034,38 @@ pub fn encode_response(
     let mut content = Vec::new();
     for p in &resp.parts {
         match p {
-            CanonicalPart::Thinking { text, signature } => {
-                let mut b = json!({"type": "thinking", "thinking": text});
-                if let Some(sig) = signature {
-                    b["signature"] = json!(sig);
+            CanonicalPart::Thinking {
+                text,
+                signature,
+                sealed,
+            } => {
+                if let Some(s) = sealed
+                    && s.protocol == ProtocolKind::Anthropic
+                {
+                    content.push(s.raw.clone());
+                    continue;
                 }
-                content.push(b);
+                // Anthropic 强类型客户端要求 thinking 块始终带 signature 字段（无签名时写 ""）
+                content.push(json!({
+                    "type": "thinking",
+                    "thinking": text,
+                    "signature": signature.as_deref().unwrap_or(""),
+                }));
             }
             CanonicalPart::Text(t) => {
-                content.push(json!({"type": "text", "text": t}));
+                if !t.is_empty() {
+                    content.push(json!({"type": "text", "text": t}));
+                }
             }
             CanonicalPart::ToolCall {
                 id,
                 name,
                 arguments,
+                ..
             } => {
                 content.push(json!({
                     "type": "tool_use",
-                    "id": id,
+                    "id": encode_safe_anthropic_id(id),
                     "name": name,
                     "input": arguments,
                 }));
@@ -570,17 +1079,14 @@ pub fn encode_response(
         meta.inbound_model.as_str()
     };
     json!({
-        "id": if resp.id.is_empty() { meta.response_id.as_str() } else { resp.id.as_str() },
+        "id": ensure_id_prefix(&resp.id, "msg_", &meta.response_id),
         "type": "message",
         "role": "assistant",
         "model": model,
         "content": content,
         "stop_reason": encode_stop_reason(resp.finish_reason),
         "stop_sequence": Value::Null,
-        "usage": {
-            "input_tokens": resp.usage.input_tokens,
-            "output_tokens": resp.usage.output_tokens,
-        }
+        "usage": encode_usage(resp.usage),
     })
 }
 
@@ -635,9 +1141,13 @@ fn default_error_type(status: u16) -> &'static str {
 
 fn parse_stop_reason(raw: Option<&str>) -> FinishReason {
     match raw {
-        Some("max_tokens") => FinishReason::Length,
-        Some("tool_use") => FinishReason::ToolCalls,
-        Some("refusal") => FinishReason::ContentFilter,
+        Some("max_tokens") | Some("model_context_window_exceeded") | Some("length") => {
+            FinishReason::Length
+        }
+        Some("tool_use") | Some("tool_calls") | Some("function_call") => FinishReason::ToolCalls,
+        Some("refusal") | Some("content_filter") | Some("content-filter") => {
+            FinishReason::ContentFilter
+        }
         Some("end_turn") | Some("stop_sequence") | None => FinishReason::Stop,
         Some(_) => FinishReason::Other,
     }
@@ -659,21 +1169,47 @@ fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
     let input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
     let output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
     let cached_tokens = u.get("cache_read_input_tokens").and_then(Value::as_u64);
+    let cache_write_tokens = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+    let reasoning_tokens = u
+        .get("output_tokens_details")
+        .and_then(|d| d.get("thinking_tokens"))
+        .and_then(Value::as_u64);
     CanonicalUsage {
         input_tokens,
         output_tokens,
         total_tokens: None,
         cached_tokens,
-        reasoning_tokens: None,
+        cache_write_tokens,
+        reasoning_tokens,
     }
+}
+
+fn encode_usage(u: CanonicalUsage) -> Value {
+    let mut obj = json!({
+        "input_tokens": u.input_tokens,
+        "output_tokens": u.output_tokens,
+    });
+    if let Some(c) = u.cached_tokens {
+        obj["cache_read_input_tokens"] = json!(c);
+    }
+    if let Some(w) = u.cache_write_tokens {
+        obj["cache_creation_input_tokens"] = json!(w);
+    }
+    if let Some(r) = u.reasoning_tokens {
+        obj["output_tokens_details"] = json!({"thinking_tokens": r});
+    }
+    obj
 }
 
 /// Anthropic Messages 增量 SSE 解码器。
 #[derive(Debug, Default)]
 pub struct StreamDecoder {
     finished: bool,
+    had_tool: bool,
     usage: CanonicalUsage,
     block_to_tool_index: BTreeMap<usize, usize>,
+    block_had_full_input: BTreeSet<usize>,
+    server_blocks: BTreeSet<usize>,
     next_tool_index: usize,
     stop_reason: FinishReason,
 }
@@ -710,37 +1246,67 @@ impl StreamDecoder {
                 let block_idx = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let block = v.get("content_block").unwrap_or(&Value::Null);
                 let bty = block.get("type").and_then(Value::as_str).unwrap_or("");
-                if bty == "tool_use" {
-                    let tool_idx = self.next_tool_index;
-                    self.next_tool_index += 1;
-                    self.block_to_tool_index.insert(block_idx, tool_idx);
-                    let id = block
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("toolu_0")
-                        .to_string();
-                    let name = block
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    events.push(CanonicalStreamEvent::ToolCallStart {
-                        index: tool_idx,
-                        id,
-                        name,
-                    });
-                    if let Some(inp) = block.get("input").and_then(Value::as_object)
-                        && !inp.is_empty()
-                    {
-                        events.push(CanonicalStreamEvent::ToolCallArgsDelta {
-                            index: tool_idx,
-                            arguments_delta: arguments_to_string(&Value::Object(inp.clone())),
-                        });
+                match bty {
+                    "server_tool_use" | "web_search_tool_result" => {
+                        self.server_blocks.insert(block_idx);
                     }
+                    "text" => {
+                        if let Some(t) = block.get("text").and_then(Value::as_str)
+                            && !t.is_empty()
+                        {
+                            events.push(CanonicalStreamEvent::TextDelta(t.to_string()));
+                        }
+                    }
+                    "thinking" => {
+                        if let Some(t) = block.get("thinking").and_then(Value::as_str)
+                            && !t.is_empty()
+                        {
+                            events.push(CanonicalStreamEvent::ThinkingDelta(t.to_string()));
+                        }
+                        if let Some(sig) = block.get("signature").and_then(Value::as_str)
+                            && !sig.is_empty()
+                        {
+                            events.push(CanonicalStreamEvent::ThinkingSignatureDelta(
+                                sig.to_string(),
+                            ));
+                        }
+                    }
+                    "tool_use" => {
+                        self.had_tool = true;
+                        let tool_idx = self.next_tool_index;
+                        self.next_tool_index += 1;
+                        self.block_to_tool_index.insert(block_idx, tool_idx);
+                        let raw_id = block.get("id").and_then(Value::as_str).unwrap_or("toolu_0");
+                        let id = decode_safe_anthropic_id(raw_id);
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        events.push(CanonicalStreamEvent::ToolCallStart {
+                            index: tool_idx,
+                            id,
+                            name,
+                            thought_signature: None,
+                        });
+                        if let Some(inp) = block.get("input").and_then(Value::as_object)
+                            && !inp.is_empty()
+                        {
+                            self.block_had_full_input.insert(block_idx);
+                            events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                                index: tool_idx,
+                                arguments_delta: arguments_to_string(&Value::Object(inp.clone())),
+                            });
+                        }
+                    }
+                    _ => {}
                 }
             }
             "content_block_delta" => {
                 let block_idx = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if self.server_blocks.contains(&block_idx) {
+                    return events;
+                }
                 let delta = v.get("delta").unwrap_or(&Value::Null);
                 let dty = delta.get("type").and_then(Value::as_str).unwrap_or("");
                 match dty {
@@ -758,8 +1324,18 @@ impl StreamDecoder {
                             events.push(CanonicalStreamEvent::ThinkingDelta(t.to_string()));
                         }
                     }
+                    "signature_delta" => {
+                        if let Some(sig) = delta.get("signature").and_then(Value::as_str)
+                            && !sig.is_empty()
+                        {
+                            events.push(CanonicalStreamEvent::ThinkingSignatureDelta(
+                                sig.to_string(),
+                            ));
+                        }
+                    }
                     "input_json_delta" => {
-                        if let Some(pj) = delta.get("partial_json").and_then(Value::as_str)
+                        if !self.block_had_full_input.contains(&block_idx)
+                            && let Some(pj) = delta.get("partial_json").and_then(Value::as_str)
                             && !pj.is_empty()
                         {
                             let tool_idx = self
@@ -778,6 +1354,8 @@ impl StreamDecoder {
             }
             "content_block_stop" => {
                 let block_idx = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                self.server_blocks.remove(&block_idx);
+                self.block_had_full_input.remove(&block_idx);
                 if let Some(tool_idx) = self.block_to_tool_index.remove(&block_idx) {
                     events.push(CanonicalStreamEvent::ToolCallEnd { index: tool_idx });
                 }
@@ -798,8 +1376,13 @@ impl StreamDecoder {
             }
             "message_stop" => {
                 self.finished = true;
+                let reason = if self.had_tool && self.stop_reason == FinishReason::Stop {
+                    FinishReason::ToolCalls
+                } else {
+                    self.stop_reason
+                };
                 events.push(CanonicalStreamEvent::Finish {
-                    reason: self.stop_reason,
+                    reason,
                     usage: (!self.usage.is_empty()).then_some(self.usage),
                 });
             }
@@ -819,7 +1402,25 @@ impl StreamDecoder {
                         .to_string(),
                 });
             }
-            _ => {}
+            _ => {
+                if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+                    self.finished = true;
+                    events.push(CanonicalStreamEvent::Error {
+                        error_type: err
+                            .get("type")
+                            .or_else(|| err.get("status"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("api_error")
+                            .to_string(),
+                        message: err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .or_else(|| err.as_str())
+                            .unwrap_or("upstream error")
+                            .to_string(),
+                    });
+                }
+            }
         }
         events
     }
@@ -829,8 +1430,13 @@ impl StreamDecoder {
             return Vec::new();
         }
         self.finished = true;
+        let reason = if self.had_tool && self.stop_reason == FinishReason::Stop {
+            FinishReason::ToolCalls
+        } else {
+            self.stop_reason
+        };
         vec![CanonicalStreamEvent::Finish {
-            reason: self.stop_reason,
+            reason,
             usage: (!self.usage.is_empty()).then_some(self.usage),
         }]
     }
@@ -840,7 +1446,17 @@ impl StreamDecoder {
 enum ActiveBlock {
     Text(usize),
     Thinking(usize),
-    Tool { block_idx: usize, tool_idx: usize },
+    Tool {
+        block_idx: usize,
+        tool_idx: usize,
+        sent_args: bool,
+    },
+}
+
+struct QueuedTool {
+    id: String,
+    name: String,
+    args: String,
 }
 
 /// Anthropic Messages 增量 SSE 编码器。
@@ -851,24 +1467,21 @@ pub struct StreamEncoder {
     finished: bool,
     next_block_idx: usize,
     active_block: Option<ActiveBlock>,
-    tool_to_block: BTreeMap<usize, usize>,
+    /// 交错并行工具调用等待队列（防止向已关闭的 block 发送 delta）
+    queued_tools: BTreeMap<usize, QueuedTool>,
     usage: CanonicalUsage,
 }
 
 impl StreamEncoder {
     pub fn new(meta: RequestMeta) -> Self {
         Self {
-            id: if meta.response_id.is_empty() {
-                "msg_zenpie".into()
-            } else {
-                meta.response_id
-            },
+            id: ensure_id_prefix(&meta.response_id, "msg_", "msg_zenpie"),
             model: meta.inbound_model,
             started: false,
             finished: false,
             next_block_idx: 0,
             active_block: None,
-            tool_to_block: BTreeMap::new(),
+            queued_tools: BTreeMap::new(),
             usage: CanonicalUsage::default(),
         }
     }
@@ -876,6 +1489,16 @@ impl StreamEncoder {
     fn ensure_started(&mut self, out: &mut Vec<Vec<u8>>) {
         if !self.started {
             self.started = true;
+            let mut u = json!({
+                "input_tokens": self.usage.input_tokens,
+                "output_tokens": 0,
+            });
+            if let Some(c) = self.usage.cached_tokens {
+                u["cache_read_input_tokens"] = json!(c);
+            }
+            if let Some(w) = self.usage.cache_write_tokens {
+                u["cache_creation_input_tokens"] = json!(w);
+            }
             let payload = json!({
                 "type": "message_start",
                 "message": {
@@ -886,10 +1509,7 @@ impl StreamEncoder {
                     "content": [],
                     "stop_reason": Value::Null,
                     "stop_sequence": Value::Null,
-                    "usage": {
-                        "input_tokens": self.usage.input_tokens,
-                        "output_tokens": 0,
-                    }
+                    "usage": u,
                 }
             });
             out.push(format_sse(Some("message_start"), &payload.to_string()));
@@ -900,10 +1520,97 @@ impl StreamEncoder {
         if let Some(active) = self.active_block.take() {
             let idx = match active {
                 ActiveBlock::Text(i) | ActiveBlock::Thinking(i) => i,
-                ActiveBlock::Tool { block_idx, .. } => block_idx,
+                ActiveBlock::Tool {
+                    block_idx,
+                    sent_args,
+                    ..
+                } => {
+                    if !sent_args {
+                        let empty_args = json!({
+                            "type": "content_block_delta",
+                            "index": block_idx,
+                            "delta": {"type": "input_json_delta", "partial_json": "{}"},
+                        });
+                        out.push(format_sse(
+                            Some("content_block_delta"),
+                            &empty_args.to_string(),
+                        ));
+                    }
+                    block_idx
+                }
             };
             let payload = json!({"type": "content_block_stop", "index": idx});
             out.push(format_sse(Some("content_block_stop"), &payload.to_string()));
+        }
+    }
+
+    fn open_tool_block(
+        &mut self,
+        tool_idx: usize,
+        id: &str,
+        name: &str,
+        out: &mut Vec<Vec<u8>>,
+    ) -> usize {
+        self.close_active_block(out);
+        let b_idx = self.next_block_idx;
+        self.next_block_idx += 1;
+        self.active_block = Some(ActiveBlock::Tool {
+            block_idx: b_idx,
+            tool_idx,
+            sent_args: false,
+        });
+        let start = json!({
+            "type": "content_block_start",
+            "index": b_idx,
+            "content_block": {
+                "type": "tool_use",
+                "id": encode_safe_anthropic_id(id),
+                "name": name,
+                "input": {},
+            },
+        });
+        out.push(format_sse(Some("content_block_start"), &start.to_string()));
+        b_idx
+    }
+
+    fn flush_queued_tools(&mut self, out: &mut Vec<Vec<u8>>) {
+        let keys: Vec<usize> = self.queued_tools.keys().copied().collect();
+        for tool_idx in keys {
+            if let Some(qt) = self.queued_tools.remove(&tool_idx) {
+                let b_idx = self.open_tool_block(tool_idx, &qt.id, &qt.name, out);
+                if !qt.args.is_empty() {
+                    if let Some(ActiveBlock::Tool { sent_args, .. }) = self.active_block.as_mut() {
+                        *sent_args = true;
+                    }
+                    let delta = json!({
+                        "type": "content_block_delta",
+                        "index": b_idx,
+                        "delta": {"type": "input_json_delta", "partial_json": qt.args},
+                    });
+                    out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
+                }
+                self.close_active_block(out);
+            }
+        }
+    }
+
+    fn ensure_thinking_block(&mut self, out: &mut Vec<Vec<u8>>) -> usize {
+        match self.active_block {
+            Some(ActiveBlock::Thinking(i)) => i,
+            _ => {
+                self.close_active_block(out);
+                let i = self.next_block_idx;
+                self.next_block_idx += 1;
+                self.active_block = Some(ActiveBlock::Thinking(i));
+                // Anthropic 规范：thinking content_block_start 始终包含 "signature": ""
+                let start = json!({
+                    "type": "content_block_start",
+                    "index": i,
+                    "content_block": {"type": "thinking", "thinking": "", "signature": ""},
+                });
+                out.push(format_sse(Some("content_block_start"), &start.to_string()));
+                i
+            }
         }
     }
 
@@ -912,7 +1619,7 @@ impl StreamEncoder {
         match ev {
             CanonicalStreamEvent::Start { id, model } => {
                 if let Some(i) = id.filter(|s| !s.is_empty()) {
-                    self.id = i;
+                    self.id = ensure_id_prefix(&i, "msg_", &self.id);
                 }
                 if self.model.is_empty()
                     && let Some(m) = model
@@ -922,23 +1629,11 @@ impl StreamEncoder {
                 self.ensure_started(&mut out);
             }
             CanonicalStreamEvent::ThinkingDelta(t) => {
+                if t.is_empty() {
+                    return out;
+                }
                 self.ensure_started(&mut out);
-                let idx = match self.active_block {
-                    Some(ActiveBlock::Thinking(i)) => i,
-                    _ => {
-                        self.close_active_block(&mut out);
-                        let i = self.next_block_idx;
-                        self.next_block_idx += 1;
-                        self.active_block = Some(ActiveBlock::Thinking(i));
-                        let start = json!({
-                            "type": "content_block_start",
-                            "index": i,
-                            "content_block": {"type": "thinking", "thinking": ""},
-                        });
-                        out.push(format_sse(Some("content_block_start"), &start.to_string()));
-                        i
-                    }
-                };
+                let idx = self.ensure_thinking_block(&mut out);
                 let delta = json!({
                     "type": "content_block_delta",
                     "index": idx,
@@ -946,7 +1641,23 @@ impl StreamEncoder {
                 });
                 out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
             }
+            CanonicalStreamEvent::ThinkingSignatureDelta(sig) => {
+                if sig.is_empty() {
+                    return out;
+                }
+                self.ensure_started(&mut out);
+                let idx = self.ensure_thinking_block(&mut out);
+                let delta = json!({
+                    "type": "content_block_delta",
+                    "index": idx,
+                    "delta": {"type": "signature_delta", "signature": sig},
+                });
+                out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
+            }
             CanonicalStreamEvent::TextDelta(t) => {
+                if t.is_empty() {
+                    return out;
+                }
                 self.ensure_started(&mut out);
                 let idx = match self.active_block {
                     Some(ActiveBlock::Text(i)) => i,
@@ -971,40 +1682,48 @@ impl StreamEncoder {
                 });
                 out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
             }
-            CanonicalStreamEvent::ToolCallStart { index, id, name } => {
+            CanonicalStreamEvent::ToolCallStart {
+                index, id, name, ..
+            } => {
                 self.ensure_started(&mut out);
-                self.close_active_block(&mut out);
-                let b_idx = self.next_block_idx;
-                self.next_block_idx += 1;
-                self.tool_to_block.insert(index, b_idx);
-                self.active_block = Some(ActiveBlock::Tool {
-                    block_idx: b_idx,
-                    tool_idx: index,
-                });
-                let start = json!({
-                    "type": "content_block_start",
-                    "index": b_idx,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": id,
-                        "name": name,
-                        "input": {},
-                    },
-                });
-                out.push(format_sse(Some("content_block_start"), &start.to_string()));
+                if matches!(self.active_block, Some(ActiveBlock::Tool { .. })) {
+                    self.queued_tools.insert(
+                        index,
+                        QueuedTool {
+                            id,
+                            name,
+                            args: String::new(),
+                        },
+                    );
+                } else {
+                    self.open_tool_block(index, &id, &name, &mut out);
+                }
             }
             CanonicalStreamEvent::ToolCallArgsDelta {
                 index,
                 arguments_delta,
             } => {
+                if arguments_delta.is_empty() {
+                    return out;
+                }
                 self.ensure_started(&mut out);
-                if let Some(&b_idx) = self.tool_to_block.get(&index) {
+                if let Some(ActiveBlock::Tool {
+                    block_idx,
+                    tool_idx,
+                    sent_args,
+                }) = self.active_block.as_mut()
+                    && *tool_idx == index
+                {
+                    *sent_args = true;
+                    let b_idx = *block_idx;
                     let delta = json!({
                         "type": "content_block_delta",
                         "index": b_idx,
                         "delta": {"type": "input_json_delta", "partial_json": arguments_delta},
                     });
                     out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
+                } else if let Some(qt) = self.queued_tools.get_mut(&index) {
+                    qt.args.push_str(&arguments_delta);
                 }
             }
             CanonicalStreamEvent::ToolCallEnd { index } => {
@@ -1012,6 +1731,24 @@ impl StreamEncoder {
                     && tool_idx == index
                 {
                     self.close_active_block(&mut out);
+                    if let Some((&next_idx, _)) = self.queued_tools.iter().next()
+                        && let Some(qt) = self.queued_tools.remove(&next_idx)
+                    {
+                        let b_idx = self.open_tool_block(next_idx, &qt.id, &qt.name, &mut out);
+                        if !qt.args.is_empty() {
+                            if let Some(ActiveBlock::Tool { sent_args, .. }) =
+                                self.active_block.as_mut()
+                            {
+                                *sent_args = true;
+                            }
+                            let delta = json!({
+                                "type": "content_block_delta",
+                                "index": b_idx,
+                                "delta": {"type": "input_json_delta", "partial_json": qt.args},
+                            });
+                            out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
+                        }
+                    }
                 }
             }
             CanonicalStreamEvent::Usage(u) => {
@@ -1025,16 +1762,14 @@ impl StreamEncoder {
                     self.finished = true;
                     self.ensure_started(&mut out);
                     self.close_active_block(&mut out);
+                    self.flush_queued_tools(&mut out);
                     let md = json!({
                         "type": "message_delta",
                         "delta": {
                             "stop_reason": encode_stop_reason(reason),
                             "stop_sequence": Value::Null,
                         },
-                        "usage": {
-                            "input_tokens": self.usage.input_tokens,
-                            "output_tokens": self.usage.output_tokens,
-                        },
+                        "usage": encode_usage(self.usage),
                     });
                     out.push(format_sse(Some("message_delta"), &md.to_string()));
                     let ms = json!({"type": "message_stop"});
@@ -1046,6 +1781,7 @@ impl StreamEncoder {
                 message,
             } => {
                 self.finished = true;
+                self.close_active_block(&mut out);
                 let payload = json!({
                     "type": "error",
                     "error": {"type": error_type, "message": message},
