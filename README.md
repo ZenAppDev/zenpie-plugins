@@ -63,7 +63,7 @@ All released plugins are indexed in [`registry.json`](./registry.json):
 
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `router-core` | [`core/router-core`](./core/router-core) | `router` | `eager` | `zenpied` | Routing engine supporting `random`, `round_robin`, and `failover` scheduling, two-tier cross-protocol fallback, and automatic cooldown recovery |
+| `router-core` | [`core/router-core`](./core/router-core) | `router` | `eager` | `zenpied` | Routing engine supporting `random`, `round_robin`, and `failover` scheduling, two-tier cross-protocol fallback, automatic cooldown recovery, dynamic decision-model routing, and in-memory session affinity |
 | `protocol-hub` | [`core/protocol-hub`](./core/protocol-hub) | `protocol` | `eager` | `zenpied` | Official exclusive MxN protocol translator for OpenAI Chat/Responses, Anthropic, and Gemini (non-streaming and streaming SSE) |
 
 > **Note:** The former `mcp-hub` (`core/mcp-hub`) and `skills-hub` (`core/skills-hub`) plugins have been retired — MCP aggregation (including built-in `web_search` / `fetch`) and Skills management are now built directly into ZenPie Core (`zenpied` and `zenpie-agent`). The exclusive `mcp` and `skills` ABI slots remain available if you want to install a custom replacement hub plugin.

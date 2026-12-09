@@ -4,14 +4,31 @@ Default **exclusive** routing control plugin for ZenPie (`slot = "router"`, `car
 
 ## Overview
 
-`router-core` implements ZenPie's `router` WIT interface (`select-candidates` and `on-outcome`) to orchestrate route groups across registered model providers and multi-key pools without requiring any external network or filesystem privileges.
+`router-core` implements ZenPie's `router` WIT interface (`select-candidates` and `on-outcome`) to orchestrate route groups across registered model providers, single-hop peer candidates, and optional per-group dynamic decision routing.
 
 ### Scheduling Strategies
 
-- **`random`**: Distributes eligible upstream candidates randomly across healthy providers and keys.
-- **`round_robin`**: Rotates through candidates sequentially (with optional weight distribution).
+- **`random`**: Distributes eligible upstream candidates deterministically using a cursor-backed Fisher–Yates shuffle.
+- **`round_robin`**: Rotates through candidates sequentially.
 - **`failover`**: Evaluates candidates in priority order and falls back automatically when an upstream fails.
-- **Automatic Cooldown & Recovery**: Respects HTTP `429` (`Retry-After`), `5xx`, and timeout signals reported via `on-outcome`, placing degraded candidates into temporary cooldown and probing them automatically after recovery; `401` invalid credentials are flagged and skipped immediately.
+- **Automatic Failure Demotion**: Tracks consecutive target failures reported via `on-outcome` (`>= 3` demotes a candidate to the tail until it succeeds again).
+
+### Dynamic Decision Routing & Session Affinity (`1.2.0`)
+
+Design specification: `ZenAppDev/zenpie` [`docs/specs/decision-routing-scope.md`](https://github.com/ZenAppDev/zenpie/blob/main/docs/specs/decision-routing-scope.md).
+
+A route group may optionally enable a lightweight decision backend (`kind = "systemone"` for Jev or `kind = "openai_chat"` for any OpenAI-compatible chat model) while keeping static groups at zero overhead:
+
+- **Session Affinity (Prompt-Cache First)**:
+  - Stores up to `10,000` sessions (64 FNV-1a shards in host volatile memory `mem.aff.00`..`mem.aff.63`, degrading to a single exact-LRU shard when configured capacity `< 64`).
+  - Default sliding TTL is `3600s` (60 minutes), renewed on every hit with zero prompt digest extraction and zero external decision calls.
+  - Breaks affinity only on target unhealthiness (`>= 3` consecutive failures or runtime `401`/`403`/`429`/`5xx`/connect/timeout), capability mismatch (`has_images` vs `supports_images: false` or protocol mismatch), context compaction (`is_compact` or changed `first_user_hash`), or switching the requested model name.
+  - Failover rebinds affinity in place to the succeeding fallback target and never switches back automatically when the previous target recovers.
+- **Adaptive `p50/p90` Timeout & Unified Breaker**:
+  - Tracks the last `50` decision latencies in `mem.lat.<group>`.
+  - After `10` samples, tightens timeout dynamically to `clamp(round(p90 * 1.5), 200, timeout_ms)`.
+  - Opens a unified `30s` cooldown breaker on `3` consecutive timeouts/5xx/connect errors, `p50 > timeout_ms / 2`, or `> 30%` failure ratio; after cooldown, allows a single half-open probe at `timeout_ms` and clears the old window upon healthy fast recovery (`<= timeout_ms / 2`).
+- **Permissions**: Reuses existing `storage = true` and keeps `http_allow_hosts = []`; external decision domains are authorized explicitly at runtime via host `granted_hosts`.
 
 ### Protocol Filtering (`openai` / `anthropic` / `gemini`)
 
@@ -50,7 +67,6 @@ Since `0.2.0` a route group may mix local providers with **single-hop peer candi
 - **Zone safety**: `allow_cross_zone_fallback` defaults to `false` and can be set per route group or per candidate (candidate wins). The router only passes the switch through; `zenpied` blocks silent fallback from `local`/`intranet` to `external` nodes.
 - **Logical aliases** bind an unprefixed name to `<peer_id>/<model>` or to another route group. Lookup order: route name → alias → `default_route`. `list-models` returns route names followed by aliases with their resolved `protocols`.
 - **Breaker keys**: peer candidates are tracked as `peer:<peer_id>/<model>` (hosts that report `target` / `peer_id` in `on-outcome`).
-- **Minimum host**: `zenpie` v0.3.0 (`min_host_version`, 1.0 plugin SDK). Peer candidates need v0.2.0+; hosts v0.2.x stay on `router-core` 0.2.0.
 
 ## Manifest Summary
 
@@ -58,10 +74,11 @@ Since `0.2.0` a route group may mix local providers with **single-hop peer candi
 | --- | --- |
 | Slot / Cardinality | `router` / `exclusive` |
 | Runtime Host | `zenpied` |
-| Minimum Host | `zenpie` v0.3.0 (`min_host_version`) |
+| Version | `1.2.0` |
+| Minimum Host | `0.3.0` (bumped to the host release containing Slice 1 upon release) |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
-| UI Layout | `form_settings` (mounted inside **Models & Routing**) |
-| Capabilities | None (`http_allow_hosts = []`, `use_slots = []`, `storage = true`) |
+| UI Layout | `form_settings` (6-column route group table + alias table, mounted inside **Models & Routing**) |
+| Capabilities | `storage = true`, `http_allow_hosts = []`, `use_slots = []` |
 
 ## Build & Install
 
