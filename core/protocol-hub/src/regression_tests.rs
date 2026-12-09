@@ -921,10 +921,12 @@ fn openai_chat_interleaved_tools_think_tags_and_reasoning_models() {
     assert_eq!(th_text, "plan A");
     assert_eq!(body_text, "Final answer");
 
-    // 4. o3 / gpt-5 uses max_completion_tokens, omits reasoning_content, and encodes disabled reasoning as "none"
+    // 4. o3-mini uses max_completion_tokens, omits reasoning_content & unsupported reasoning_effort="none";
+    //    gpt-5.2 encodes disabled reasoning as "none"
     let anth_hist = serde_json::to_vec(&json!({
         "model": "claude-sonnet-4-5",
         "max_tokens": 512,
+        "temperature": 0.5,
         "thinking": {"type": "disabled"},
         "messages": [
             {"role": "user", "content": "Hi"},
@@ -951,8 +953,24 @@ fn openai_chat_interleaved_tools_think_tags_and_reasoning_models() {
     let o3: Value = serde_json::from_slice(&to_o3.body).unwrap();
     assert_eq!(o3["max_completion_tokens"], 512);
     assert!(o3.get("max_tokens").is_none());
-    assert_eq!(o3["reasoning_effort"], "none");
+    assert!(o3.get("temperature").is_none());
+    assert!(o3.get("reasoning_effort").is_none());
     assert!(o3["messages"][1].get("reasoning_content").is_none());
+
+    let to_gpt52 = translate_request_pure(
+        &json!({
+            "from_protocol": "anthropic",
+            "to_protocol": "openai_chat",
+            "inbound_model": "claude-sonnet-4-5",
+            "target_model": "gpt-5.2",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &anth_hist,
+    )
+    .unwrap();
+    let gpt52: Value = serde_json::from_slice(&to_gpt52.body).unwrap();
+    assert_eq!(gpt52["reasoning_effort"], "none");
 }
 
 #[test]
