@@ -21,6 +21,48 @@ const DEFAULT_ANTHROPIC_MAX_TOKENS: u64 = 4096;
 /// 历史调用补齐占位工具的说明文本。
 const STUB_TOOL_DESCRIPTION: &str = "Called earlier in this conversation; not available now.";
 
+/// 检测 JSON Schema 中是否包含动态字典结构（`additionalProperties` 为子 Schema 对象而非布尔值），
+/// Anthropic `output_config.format` 原生结构化输出强制要求所有对象 `additionalProperties: false`，无法承载自由键字典。
+fn schema_has_map_additional_properties(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => {
+            if map
+                .get("additionalProperties")
+                .is_some_and(Value::is_object)
+            {
+                return true;
+            }
+            for (k, v) in map {
+                match k.as_str() {
+                    "properties" | "$defs" | "definitions" => {
+                        if let Some(pm) = v.as_object()
+                            && pm.values().any(schema_has_map_additional_properties)
+                        {
+                            return true;
+                        }
+                    }
+                    "items" => {
+                        if schema_has_map_additional_properties(v) {
+                            return true;
+                        }
+                    }
+                    "prefixItems" | "anyOf" | "oneOf" | "allOf" => {
+                        if let Some(arr) = v.as_array()
+                            && arr.iter().any(schema_has_map_additional_properties)
+                        {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        Value::Array(arr) => arr.iter().any(schema_has_map_additional_properties),
+        _ => false,
+    }
+}
+
 /// Anthropic Structured Outputs (`output_config.format.type = "json_schema"`) 强制要求每个
 /// object 节点均显式声明 `"additionalProperties": false`，否则 API 返回 HTTP 400。
 fn enforce_anthropic_json_schema(schema: &Value) -> Value {
@@ -29,6 +71,9 @@ fn enforce_anthropic_json_schema(schema: &Value) -> Value {
             let mut out = Map::new();
             let is_obj = map.get("type").and_then(Value::as_str) == Some("object")
                 || map.get("properties").is_some_and(Value::is_object);
+            let has_map_additional = map
+                .get("additionalProperties")
+                .is_some_and(Value::is_object);
             for (k, v) in map {
                 let new_val = match k.as_str() {
                     "properties" | "$defs" | "definitions" => {
@@ -55,7 +100,7 @@ fn enforce_anthropic_json_schema(schema: &Value) -> Value {
                 };
                 out.insert(k.clone(), new_val);
             }
-            if is_obj {
+            if is_obj && !has_map_additional {
                 out.insert("additionalProperties".into(), json!(false));
             }
             Value::Object(out)
@@ -65,32 +110,61 @@ fn enforce_anthropic_json_schema(schema: &Value) -> Value {
     }
 }
 
-/// 识别要求 adaptive thinking 的 Claude 4.6+ 模型（如 claude-opus-4-6 / claude-sonnet-4.6 / claude-*-5*）。
+/// 识别要求 adaptive thinking 的 Claude 4.6+ 模型（兼容 `claude-opus-4-6` 与 `claude-4.6-opus` 两种命名）。
 fn is_adaptive_claude_model(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
-    if !lower.contains("claude")
-        && !lower.contains("opus-")
-        && !lower.contains("sonnet-")
-        && !lower.contains("haiku-")
-    {
-        return false;
-    }
-    let Some((major, minor)) = parse_claude_version(&lower) else {
+    let Some((_, major, minor)) = parse_claude_family_and_version(&lower) else {
         return false;
     };
     major > 4 || (major == 4 && minor >= 6)
 }
 
 fn is_claude_4_6(model: &str) -> bool {
-    parse_claude_version(&model.to_ascii_lowercase()) == Some((4, 6))
+    parse_claude_family_and_version(&model.to_ascii_lowercase())
+        .is_some_and(|(_, major, minor)| (major, minor) == (4, 6))
 }
 
-fn parse_claude_version(lower: &str) -> Option<(u32, u32)> {
-    for family in ["opus-", "sonnet-", "haiku-", "fable-", "mythos-"] {
-        if let Some(pos) = lower.find(family) {
-            let rest = &lower[pos + family.len()..];
-            if let Some(v) = parse_leading_ver(rest) {
-                return Some(v);
+/// 识别即使在未开启思考时也已彻底废弃并拒收 `temperature` / `top_p` / `top_k` 的新代 Claude 模型
+/// （Anthropic 官方规则：Opus 4.7+ 与 Claude 5+ 系列传入采样参数返回 HTTP 400）。
+fn claude_refuses_sampling(model: &str) -> bool {
+    let Some((family, major, minor)) = parse_claude_family_and_version(&model.to_ascii_lowercase())
+    else {
+        return false;
+    };
+    match family {
+        "opus" => (major == 4 && minor >= 7) || major >= 5,
+        "sonnet" | "haiku" | "fable" | "mythos" => major >= 5,
+        _ => false,
+    }
+}
+
+fn parse_claude_family_and_version(lower: &str) -> Option<(&'static str, u32, u32)> {
+    const FAMILIES: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "mythos"];
+    if !lower.contains("claude")
+        && !FAMILIES
+            .iter()
+            .any(|f| lower.contains(&format!("{f}-")) || lower.contains(&format!("-{f}")))
+    {
+        return None;
+    }
+    // 1. 匹配 `{family}-{major}[.-]{minor}`（如 `claude-sonnet-4-6` / `claude-opus-4.7`）
+    for family in FAMILIES {
+        let pat = format!("{family}-");
+        if let Some(pos) = lower.find(&pat) {
+            let rest = &lower[pos + pat.len()..];
+            if let Some((maj, min)) = parse_leading_ver(rest) {
+                return Some((family, maj, min));
+            }
+        }
+    }
+    // 2. 匹配 `claude-{major}[.-]{minor}-{family}`（如 `claude-4.6-sonnet` / `claude-3-5-sonnet-20241022`）
+    if let Some(pos) = lower.find("claude-") {
+        let rest = &lower[pos + "claude-".len()..];
+        if let Some((maj, min)) = parse_leading_ver(rest) {
+            for family in FAMILIES {
+                if rest.contains(&format!("-{family}")) {
+                    return Some((family, maj, min));
+                }
             }
         }
     }
@@ -283,10 +357,7 @@ pub fn decode_request(
                                 });
                             }
                             "redacted_thinking" => {
-                                warnings.warn_or_reject(
-                                    "dropped:redacted_thinking",
-                                    "anthropic redacted_thinking cannot be decoded across vendors",
-                                )?;
+                                warnings.note("dropped:redacted_thinking");
                                 parts.push(CanonicalPart::Thinking {
                                     text: String::new(),
                                     signature: None,
@@ -382,6 +453,7 @@ pub fn decode_request(
                 description,
                 parameters,
                 strict: None,
+                responses_shape: None,
             });
         }
     }
@@ -425,7 +497,9 @@ pub fn decode_request(
         .and_then(Value::as_str)
         .and_then(CanonicalThinking::normalize_effort);
 
-    let thinking = if let Some(t) = obj.get("thinking") {
+    // Anthropic 官方规范：仅当顶层显式传入 `thinking` 时才控制思考开关；
+    // 未传 `thinking` 时（即使附带 `output_config.effort`，如 Claude Code 标题/快速分类请求）思考为关闭状态。
+    let thinking = obj.get("thinking").map(|t| {
         let ty = t.get("type").and_then(Value::as_str).unwrap_or("disabled");
         let enabled = matches!(ty, "enabled" | "adaptive");
         let budget_tokens = t.get("budget_tokens").and_then(Value::as_u64);
@@ -434,18 +508,12 @@ pub fn decode_request(
                 .filter(|&b| b > 0)
                 .map(|b| CanonicalThinking::effort_for_budget(b).to_string())
         });
-        Some(CanonicalThinking {
+        CanonicalThinking {
             enabled,
             budget_tokens,
             effort,
-        })
-    } else {
-        output_effort.map(|eff| CanonicalThinking {
-            enabled: true,
-            budget_tokens: None,
-            effort: Some(eff),
-        })
-    };
+        }
+    });
 
     let response_format = obj
         .get("output_config")
@@ -635,10 +703,7 @@ pub fn encode_request(
                             "signature": sig,
                         }));
                     } else {
-                        warnings.warn_or_reject(
-                            "dropped:thinking.unsigned_block",
-                            "anthropic requires cryptographic signature on historical thinking blocks",
-                        )?;
+                        warnings.note("dropped:thinking.unsigned_block");
                     }
                 }
                 CanonicalPart::ToolCall {
@@ -724,6 +789,7 @@ pub fn encode_request(
                 description: Some(STUB_TOOL_DESCRIPTION.into()),
                 parameters: json!({"type": "object", "properties": {}}),
                 strict: None,
+                responses_shape: None,
             });
             stubbed = true;
         }
@@ -741,13 +807,27 @@ pub fn encode_request(
         match rf {
             CanonicalResponseFormat::Text => {}
             CanonicalResponseFormat::JsonSchema { schema, .. } => {
-                output_config.insert(
-                    "format".into(),
-                    json!({
-                        "type": "json_schema",
-                        "schema": enforce_anthropic_json_schema(schema),
-                    }),
-                );
+                if schema_has_map_additional_properties(schema) {
+                    warnings.warn_or_reject(
+                        "degraded:response_format_map_schema",
+                        "anthropic output_config.format requires additionalProperties: false and cannot natively enforce dynamic map/dictionary schemas",
+                    )?;
+                    let note = format!(
+                        "Respond with a single JSON value and nothing else, matching this JSON schema:\n{schema}"
+                    );
+                    merged_sys = Some(match merged_sys {
+                        Some(s) => format!("{s}\n\n{note}"),
+                        None => note,
+                    });
+                } else {
+                    output_config.insert(
+                        "format".into(),
+                        json!({
+                            "type": "json_schema",
+                            "schema": enforce_anthropic_json_schema(schema),
+                        }),
+                    );
+                }
             }
             CanonicalResponseFormat::JsonObject => {
                 warnings.warn_or_reject(
@@ -777,13 +857,21 @@ pub fn encode_request(
             req.tool_choice,
             Some(CanonicalToolChoice::Required | CanonicalToolChoice::Named(_))
         );
+    let adaptive_claude = is_adaptive_claude_model(&req.model);
     let history_missing_thinking_sig = history_has_unsigned_tool_turn(&out_msgs);
     let want_thinking = req.thinking.as_ref().is_some_and(|th| th.enabled);
+    let explicit_cap_too_small_for_budget =
+        !adaptive_claude && req.max_tokens.is_some_and(|m| m <= 1024);
     let thinking_enabled = if want_thinking && forces_tool_use {
         warnings.note("disabled:thinking_with_forced_tool_choice");
         false
     } else if want_thinking && history_missing_thinking_sig {
         warnings.note("disabled:thinking_missing_history_signature");
+        false
+    } else if want_thinking && explicit_cap_too_small_for_budget {
+        // 调用方显式指定小 max_tokens（如探活 max_tokens=1 或短分类 <=1024）容不下最低 budget_tokens(1024) 时，
+        // 关闭当次 budget thinking，严禁擅自把调用方的 max_tokens 放大至 2048
+        warnings.note("disabled:thinking_max_tokens_too_small");
         false
     } else {
         want_thinking
@@ -794,7 +882,7 @@ pub fn encode_request(
             if req.temperature.is_some() || req.top_p.is_some() || req.top_k.is_some() {
                 warnings.note("omitted:sampling_with_thinking");
             }
-            if is_adaptive_claude_model(&req.model) {
+            if adaptive_claude {
                 body.insert(
                     "thinking".into(),
                     json!({"type": "adaptive", "display": "summarized"}),
@@ -810,11 +898,11 @@ pub fn encode_request(
                 if req.max_tokens.is_some() {
                     if max_tokens >= 2048 {
                         if budget >= max_tokens {
-                            budget = max_tokens - 1024;
+                            budget = (max_tokens - 1024).max(1024);
                         }
                     } else {
+                        // 1025..=2047：钳制到最低合法 budget=1024，严格满足 budget < max_tokens 且不篡改 max_tokens
                         budget = 1024;
-                        max_tokens = budget + 1024;
                     }
                 } else if max_tokens < budget + 4096 {
                     max_tokens = budget + 4096;
@@ -832,18 +920,25 @@ pub fn encode_request(
     body.insert("max_tokens".into(), json!(max_tokens));
 
     // Anthropic 启用 thinking 时禁止传 temperature / top_p / top_k；
-    // 未开 thinking 时 Claude 4.1+ 禁止同时传 temperature 和 top_p，且 temperature 上限为 1.0。
+    // Opus 4.7+ 与 Claude 5+ 已彻底废弃采样参数，传任意值均返回 400；
+    // 其余未开 thinking 的 Claude 4.1+ 禁止同时传 temperature 和 top_p，且 temperature 上限为 1.0。
     if !thinking_enabled {
-        if let Some(t) = req.temperature {
-            body.insert("temperature".into(), json!(t.clamp(0.0, 1.0)));
-            if req.top_p.is_some() {
-                warnings.note("omitted:top_p_with_temperature");
+        if claude_refuses_sampling(&req.model) {
+            if req.temperature.is_some() || req.top_p.is_some() || req.top_k.is_some() {
+                warnings.note("omitted:sampling_deprecated_for_model");
             }
-        } else if let Some(p) = req.top_p {
-            body.insert("top_p".into(), json!(p));
-        }
-        if let Some(k) = req.top_k {
-            body.insert("top_k".into(), json!(k));
+        } else {
+            if let Some(t) = req.temperature {
+                body.insert("temperature".into(), json!(t.clamp(0.0, 1.0)));
+                if req.top_p.is_some() {
+                    warnings.note("omitted:top_p_with_temperature");
+                }
+            } else if let Some(p) = req.top_p {
+                body.insert("top_p".into(), json!(p));
+            }
+            if let Some(k) = req.top_k {
+                body.insert("top_k".into(), json!(k));
+            }
         }
     }
 
@@ -1236,6 +1331,15 @@ pub fn encode_response(
                 if !t.is_empty() {
                     content.push(json!({"type": "text", "text": t}));
                 }
+            }
+            CanonicalPart::Image(src) => {
+                let md = match src {
+                    ImageSource::Base64 { media_type, data } => {
+                        format!("![image](data:{media_type};base64,{data})")
+                    }
+                    ImageSource::Url(u) => format!("![image]({u})"),
+                };
+                content.push(json!({"type": "text", "text": md}));
             }
             CanonicalPart::ToolCall {
                 id,

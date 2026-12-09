@@ -2,6 +2,8 @@
 //!
 //! Canonical IR 仅存在于 `protocol-hub` 插件内部，不暴露到 WIT ABI。
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
@@ -147,23 +149,52 @@ impl WarningSink {
     }
 }
 
-/// 单次请求转换透传给响应转换的轻量元数据（`meta`，受宿主 `<= 4 KiB` 限制）。
+/// OpenAI Responses 入站工具原始形态（供响应侧精确还原 `custom_tool_call` 与 `namespace`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResponsesToolShape {
+    /// 是否为 Responses `"type": "custom"` 自由文本/语法工具（如 Codex `apply_patch`）。
+    pub is_custom: bool,
+    /// 拍平前所属的 `"namespace"` 名称。
+    pub namespace: Option<String>,
+    /// 拍平前的短工具名（无 `namespace` 时与 IR `name` 一致）。
+    pub raw_name: String,
+}
+
+/// 单次请求转换透传给响应转换的轻量元数据（`meta`，受宿主 `<= 64 KiB` 限制）。
 #[derive(Debug, Clone, Default)]
 pub struct RequestMeta {
     pub inbound_model: String,
     pub target_model: String,
     pub stream: bool,
     pub response_id: String,
+    /// OpenAI Responses 入站特殊工具形态映射（key 为 IR 工具名）。
+    pub responses_tools: BTreeMap<String, ResponsesToolShape>,
 }
 
 impl RequestMeta {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut obj = json!({
             "inbound_model": self.inbound_model,
             "target_model": self.target_model,
             "stream": self.stream,
             "response_id": self.response_id,
-        })
+        });
+        if !self.responses_tools.is_empty() {
+            let mut tools_map = Map::new();
+            for (k, shape) in &self.responses_tools {
+                let mut s = Map::new();
+                if shape.is_custom {
+                    s.insert("custom".into(), json!(true));
+                }
+                if let Some(ns) = &shape.namespace {
+                    s.insert("namespace".into(), json!(ns));
+                }
+                s.insert("raw_name".into(), json!(shape.raw_name));
+                tools_map.insert(k.clone(), Value::Object(s));
+            }
+            obj["responses_tools"] = Value::Object(tools_map);
+        }
+        obj
     }
 
     pub fn from_json(v: &Value, fallback_model: &str, fallback_stream: bool) -> Self {
@@ -189,11 +220,37 @@ impl RequestMeta {
             .filter(|s| !s.is_empty())
             .unwrap_or("resp_zenpie")
             .to_string();
+        let mut responses_tools = BTreeMap::new();
+        if let Some(tm) = v.get("responses_tools").and_then(Value::as_object) {
+            for (k, sv) in tm {
+                let is_custom = sv.get("custom").and_then(Value::as_bool).unwrap_or(false);
+                let namespace = sv
+                    .get("namespace")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let raw_name = sv
+                    .get("raw_name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(k.as_str())
+                    .to_string();
+                responses_tools.insert(
+                    k.clone(),
+                    ResponsesToolShape {
+                        is_custom,
+                        namespace,
+                        raw_name,
+                    },
+                );
+            }
+        }
         Self {
             inbound_model,
             target_model,
             stream,
             response_id,
+            responses_tools,
         }
     }
 }
@@ -314,6 +371,7 @@ pub struct CanonicalTool {
     pub description: Option<String>,
     pub parameters: Value,
     pub strict: Option<bool>,
+    pub responses_shape: Option<ResponsesToolShape>,
 }
 
 /// 工具选择策略。
@@ -799,17 +857,24 @@ pub fn parse_arguments_object(v: &Value) -> Value {
     }
 }
 
-/// 辅助函数：将 `data:<media>;base64,<data>` URL 拆分为 `(media_type, base64_data)`。
+/// 辅助函数：将 `data:<media>;base64,<data>` URL 拆分为 `(media_type, base64_data)`（大小写不敏感，兼容附加参数如 `;charset=utf-8;BASE64`）。
 pub fn parse_data_url(url: &str) -> Option<(String, String)> {
-    let rest = url.strip_prefix("data:")?;
+    let trimmed = url.trim();
+    if trimmed.len() < 5 || !trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
+        return None;
+    }
+    let rest = &trimmed[5..];
     let (meta, data) = rest.split_once(',')?;
-    let media_type = meta
-        .split(';')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("image/png");
-    if meta.contains(";base64") {
-        Some((media_type.to_string(), data.to_string()))
+    let mut parts = meta.split(';');
+    let first = parts.next().unwrap_or("").trim();
+    let (media_type, first_is_b64) = if first.eq_ignore_ascii_case("base64") {
+        ("image/png", true)
+    } else {
+        (if first.is_empty() { "image/png" } else { first }, false)
+    };
+    let is_base64 = first_is_b64 || parts.any(|p| p.trim().eq_ignore_ascii_case("base64"));
+    if is_base64 {
+        Some((media_type.to_string(), data.trim().to_string()))
     } else {
         None
     }

@@ -409,6 +409,7 @@ pub fn decode_request(
                         description,
                         parameters,
                         strict: None,
+                        responses_shape: None,
                     });
                 }
             }
@@ -884,10 +885,12 @@ fn clean_schema_node(
                             .and_then(Value::as_str)
                             .map(str::to_ascii_lowercase)
                             .unwrap_or_else(|| "object".into());
+                        // 打破无终止递归 $ref 环：标记为 nullable（或提供合法子项类型），
+                        // 并带内部标记供父对象将其移出 required，满足 Gemini / Vertex AI 递归环校验。
                         if ty == "array" {
-                            json!({"type": "array", "items": {}})
+                            json!({"type": "array", "items": {"type": "object"}, "nullable": true, "__zenpie_cycle_broken": true})
                         } else {
-                            json!({"type": ty})
+                            json!({"type": ty, "nullable": true, "__zenpie_cycle_broken": true})
                         }
                     } else {
                         let v = clean_schema_node(target, root, defs, expanding, depth + 1);
@@ -1137,6 +1140,8 @@ fn clean_schema_node(
                 }
             }
 
+            let mut cycle_broken_props: BTreeSet<String> = BTreeSet::new();
+            let mut cycle_broken_items = false;
             let mut out = Map::new();
             for (k, v) in map {
                 match k.as_str() {
@@ -1177,30 +1182,42 @@ fn clean_schema_node(
                                 if pk.is_empty() || pv == &Value::Bool(false) {
                                     continue;
                                 }
-                                cleaned_props.insert(
-                                    pk.clone(),
-                                    clean_schema_node(pv, root, defs, expanding, depth + 1),
-                                );
+                                let mut cp =
+                                    clean_schema_node(pv, root, defs, expanding, depth + 1);
+                                if let Some(cm) = cp.as_object_mut()
+                                    && cm.remove("__zenpie_cycle_broken").is_some()
+                                {
+                                    cycle_broken_props.insert(pk.clone());
+                                }
+                                cleaned_props.insert(pk.clone(), cp);
                             }
                             out.insert("properties".into(), Value::Object(cleaned_props));
                         }
                     }
                     "items" => {
                         if v == &Value::Bool(false) {
-                            out.insert("items".into(), json!({}));
+                            out.insert("items".into(), json!({"type": "string"}));
                             out.entry("maxItems".to_string())
                                 .or_insert_with(|| json!(0));
                         } else if let Some(arr) = v.as_array() {
-                            let item = arr
+                            let mut item = arr
                                 .first()
                                 .map(|f| clean_schema_node(f, root, defs, expanding, depth + 1))
-                                .unwrap_or_else(|| json!({}));
+                                .unwrap_or_else(|| json!({"type": "string"}));
+                            if let Some(im) = item.as_object_mut()
+                                && im.remove("__zenpie_cycle_broken").is_some()
+                            {
+                                cycle_broken_items = true;
+                            }
                             out.insert("items".into(), item);
                         } else {
-                            out.insert(
-                                "items".into(),
-                                clean_schema_node(v, root, defs, expanding, depth + 1),
-                            );
+                            let mut item = clean_schema_node(v, root, defs, expanding, depth + 1);
+                            if let Some(im) = item.as_object_mut()
+                                && im.remove("__zenpie_cycle_broken").is_some()
+                            {
+                                cycle_broken_items = true;
+                            }
+                            out.insert("items".into(), item);
                         }
                     }
                     "enum" => {
@@ -1251,7 +1268,10 @@ fn clean_schema_node(
             if out.get("type").and_then(Value::as_str) == Some("array")
                 && !out.contains_key("items")
             {
-                out.insert("items".into(), json!({}));
+                out.insert("items".into(), json!({"type": "string"}));
+            }
+            if cycle_broken_items {
+                out.remove("minItems");
             }
             if let Some(ty) = out.get("type").and_then(Value::as_str).map(str::to_string) {
                 if ty != "array" {
@@ -1272,8 +1292,10 @@ fn clean_schema_node(
                 let kept: Vec<Value> = req_arr
                     .iter()
                     .filter(|r| {
-                        r.as_str()
-                            .is_some_and(|name| props.is_some_and(|p| p.contains_key(name)))
+                        r.as_str().is_some_and(|name| {
+                            !cycle_broken_props.contains(name)
+                                && props.is_some_and(|p| p.contains_key(name))
+                        })
                     })
                     .cloned()
                     .collect();
@@ -1372,24 +1394,53 @@ pub fn encode_request(
                     FileSource::Url {
                         media_type, url, ..
                     } => {
-                        let mut fd = json!({"fileUri": url});
-                        if let Some(mt) = media_type {
-                            fd["mimeType"] = json!(mt);
+                        let is_gemini_file_uri = url.starts_with("gs://")
+                            || url.contains("generativelanguage.googleapis.com");
+                        if is_gemini_file_uri {
+                            let mut fd = json!({
+                                "fileUri": url,
+                                "mimeType": media_type.as_deref().unwrap_or("application/pdf"),
+                            });
+                            if let Some(mt) = media_type {
+                                fd["mimeType"] = json!(mt);
+                            }
+                            normal_parts.push(json!({"fileData": fd}));
+                        } else {
+                            warnings.warn_or_reject(
+                                "degraded:file_attachment",
+                                "gemini fileData requires a Gemini Files API or gs:// URI rather than cross-vendor file_id or external URL",
+                            )?;
+                            normal_parts.push(json!({"text": src.attachment_text()}));
                         }
-                        normal_parts.push(json!({"fileData": fd}));
                     }
                 },
                 CanonicalPart::Thinking {
+                    text,
                     signature,
                     signature_protocol,
                     ..
                 } => {
-                    // 不将跨厂商历史 thinking 作为 thought:true 回传给 Gemini，防止 Google 校验签名拒收
-                    if signature.is_some() && *signature_protocol != Some(ProtocolKind::Gemini) {
-                        warnings.warn_or_reject(
-                            "dropped:thinking.signature",
-                            "gemini cannot verify cross-vendor thinking signatures",
-                        )?;
+                    // Gemini 3 普通文本附带的 thoughtSignature 还原回前一个非 thought 文本块；
+                    // 绝不将跨厂商历史 thinking 作为 thought:true 回传给 Gemini，防止 Google 校验签名拒收。
+                    if *signature_protocol == Some(ProtocolKind::Gemini)
+                        && let Some(sig) = signature.as_deref().filter(|s| !s.is_empty())
+                    {
+                        if text.is_empty()
+                            && let Some(prev) = normal_parts.last_mut()
+                            && prev.get("text").is_some()
+                            && prev.get("thought").is_none()
+                            && prev.get("thoughtSignature").is_none()
+                        {
+                            prev["thoughtSignature"] = json!(sig);
+                        } else if !text.is_empty() {
+                            normal_parts.push(json!({
+                                "text": text,
+                                "thought": true,
+                                "thoughtSignature": sig,
+                            }));
+                        }
+                    } else if signature.is_some() {
+                        warnings.note("dropped:thinking.signature");
                     }
                 }
                 CanonicalPart::ToolCall {
@@ -1954,6 +2005,32 @@ pub fn decode_response(
                     signature_protocol: Some(ProtocolKind::Gemini),
                     sealed: None,
                 });
+            } else if let Some(inline) = p.get("inlineData").or_else(|| p.get("inline_data")) {
+                let media_type = inline
+                    .get("mimeType")
+                    .or_else(|| inline.get("mime_type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("image/png")
+                    .to_string();
+                let data = inline
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if !data.is_empty() {
+                    if media_type.to_ascii_lowercase().starts_with("image/") {
+                        parts.push(CanonicalPart::Image(ImageSource::Base64 {
+                            media_type,
+                            data,
+                        }));
+                    } else {
+                        parts.push(CanonicalPart::File(FileSource::Base64 {
+                            media_type,
+                            data,
+                            filename: None,
+                        }));
+                    }
+                }
             } else if let Some(fc) = p.get("functionCall").or_else(|| p.get("function_call")) {
                 has_tool = true;
                 let call_id = fc
@@ -2008,17 +2085,39 @@ pub fn encode_response(
     meta: &RequestMeta,
     warnings: &mut WarningSink,
 ) -> Value {
-    let mut parts = Vec::new();
+    let mut parts: Vec<Value> = Vec::new();
     for p in &resp.parts {
         match p {
             CanonicalPart::Thinking {
-                text, signature, ..
+                text,
+                signature,
+                signature_protocol,
+                ..
             } => {
-                if signature.is_some() {
-                    warnings.note("dropped:thinking.signature");
-                }
-                if !text.is_empty() {
-                    parts.push(json!({"text": text, "thought": true}));
+                if *signature_protocol == Some(ProtocolKind::Gemini)
+                    && let Some(sig) = signature.as_deref().filter(|s| !s.is_empty())
+                {
+                    if text.is_empty()
+                        && let Some(prev) = parts.last_mut()
+                        && prev.get("text").is_some()
+                        && prev.get("thought").is_none()
+                        && prev.get("thoughtSignature").is_none()
+                    {
+                        prev["thoughtSignature"] = json!(sig);
+                    } else {
+                        parts.push(json!({
+                            "text": text,
+                            "thought": true,
+                            "thoughtSignature": sig,
+                        }));
+                    }
+                } else {
+                    if signature.is_some() {
+                        warnings.note("dropped:thinking.signature");
+                    }
+                    if !text.is_empty() {
+                        parts.push(json!({"text": text, "thought": true}));
+                    }
                 }
             }
             CanonicalPart::Text(t) => {
@@ -2026,6 +2125,19 @@ pub fn encode_response(
                     parts.push(json!({"text": t}));
                 }
             }
+            CanonicalPart::Image(src) => match src {
+                ImageSource::Base64 { media_type, data } => {
+                    parts.push(json!({
+                        "inlineData": {
+                            "mimeType": media_type,
+                            "data": data,
+                        }
+                    }));
+                }
+                ImageSource::Url(u) => {
+                    parts.push(json!({"text": format!("![image]({u})")}));
+                }
+            },
             CanonicalPart::ToolCall {
                 id,
                 name,
@@ -2355,6 +2467,24 @@ impl StreamDecoder {
                             protocol: ProtocolKind::Gemini,
                             signature: sig,
                         });
+                    } else if let Some(inline) =
+                        p.get("inlineData").or_else(|| p.get("inline_data"))
+                    {
+                        let media_type = inline
+                            .get("mimeType")
+                            .or_else(|| inline.get("mime_type"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/png");
+                        let data = inline
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if !data.is_empty() && media_type.to_ascii_lowercase().starts_with("image/")
+                        {
+                            events.push(CanonicalStreamEvent::TextDelta(format!(
+                                "![image](data:{media_type};base64,{data})"
+                            )));
+                        }
                     } else if let Some(fc) =
                         p.get("functionCall").or_else(|| p.get("function_call"))
                     {
@@ -2519,7 +2649,25 @@ impl StreamEncoder {
                     out.push(format_sse(None, &chunk.to_string()));
                 }
             }
-            CanonicalStreamEvent::ThinkingSignatureDelta { .. } => {}
+            CanonicalStreamEvent::ThinkingSignatureDelta {
+                protocol,
+                signature,
+            } => {
+                if protocol == ProtocolKind::Gemini && !signature.is_empty() {
+                    let chunk = json!({
+                        "candidates": [{
+                            "index": 0,
+                            "content": {
+                                "role": "model",
+                                "parts": [{"text": "", "thought": true, "thoughtSignature": signature}]
+                            },
+                        }],
+                        "modelVersion": self.model,
+                        "responseId": self.id,
+                    });
+                    out.push(format_sse(None, &chunk.to_string()));
+                }
+            }
             CanonicalStreamEvent::ToolCallStart {
                 index,
                 id,

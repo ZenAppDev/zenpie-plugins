@@ -9,11 +9,11 @@ use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
     CanonicalError, CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse,
     CanonicalResponseFormat, CanonicalStreamEvent, CanonicalThinking, CanonicalTool,
-    CanonicalToolChoice, CanonicalUsage, FileSource, FinishReason, INTERRUPTED_TOOL_NOTE,
-    ImageSource, JsonWholeTracker, PromptUsageTracker, RequestMeta, Role, WarningSink,
-    arguments_to_string, bound_call_id_max, ensure_id_prefix, ensure_object_root_schema,
-    get_non_empty_str_val, get_u64_any, merge_consecutive_turns, parse_arguments_object,
-    parse_data_url,
+    CanonicalToolChoice, CanonicalUsage, FileSource, FinishReason, GEMINI_SKIP_THOUGHT_SIGNATURE,
+    INTERRUPTED_TOOL_NOTE, ImageSource, JsonWholeTracker, PromptUsageTracker, RequestMeta, Role,
+    WarningSink, arguments_to_string, bound_call_id_max, ensure_id_prefix,
+    ensure_object_root_schema, get_non_empty_str_val, get_u64_any, merge_consecutive_turns,
+    parse_arguments_object, parse_data_url,
 };
 
 /// OpenAI Chat API 对 `tool_calls[].id` / `tool_call_id` 强制 40 字符上限。
@@ -70,6 +70,23 @@ fn is_adaptive_openai_reasoning_model(model: &str) -> bool {
         && !is_fixed_reasoning_model(model)
 }
 
+fn is_openai_family_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare.starts_with("gpt-")
+        || bare.starts_with("o1")
+        || bare.starts_with("o3")
+        || bare.starts_with("o4")
+        || bare.starts_with("chatgpt-")
+        || bare.starts_with("codex-")
+}
+
+fn is_gemini_family_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare.starts_with("gemini") || lower.starts_with("google/")
+}
+
 fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
@@ -86,12 +103,15 @@ fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
         };
     }
     let fixed = is_fixed_reasoning_model(model);
+    let adaptive_openai = is_adaptive_openai_reasoning_model(model);
+    // 仅明确支持 `xhigh` 的 OpenAI 5.2+ / 6+ / codex-max 保留 `xhigh`；其他 OpenAI 兼容模型统一钳制到 `high`
     let supports_xhigh = bare.contains("codex-max")
         || bare.starts_with("gpt-5.2")
         || bare.starts_with("gpt-5.3")
         || bare.starts_with("gpt-6")
-        || (!fixed && !bare.starts_with("gpt-5.1"));
+        || (adaptive_openai && !bare.starts_with("gpt-5.1"));
     let rejects_minimal = fixed
+        || !is_openai_family_model(model)
         || bare.starts_with("gpt-5.1")
         || bare.starts_with("gpt-5.2")
         || bare.starts_with("gpt-5.3");
@@ -117,15 +137,18 @@ fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
     }
 }
 
-/// 判断目标模型在 Chat 请求历史中是否应避免附带非标准 `reasoning_content` 字段（OpenAI 官方模型拒绝未知消息字段）。
+/// 判断目标模型在 Chat 请求历史中是否应避免附带非标准 `reasoning_content` 字段（OpenAI / Mistral / Claude / Grok / Gemini 严格校验消息字段）。
 fn rejects_request_reasoning_content(model: &str) -> bool {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
-    bare.starts_with("gpt-")
-        || bare.starts_with("o1")
-        || bare.starts_with("o3")
-        || bare.starts_with("o4")
-        || bare.starts_with("chatgpt-")
+    is_openai_family_model(model)
+        || is_gemini_family_model(model)
+        || bare.starts_with("claude-")
+        || bare.starts_with("mistral-")
+        || bare.starts_with("ministral-")
+        || bare.starts_with("codestral-")
+        || bare.starts_with("pixtral-")
+        || bare.starts_with("grok-")
 }
 
 pub fn decode_request(
@@ -317,6 +340,7 @@ pub fn decode_request(
                 description,
                 parameters,
                 strict,
+                responses_shape: None,
             });
         }
     }
@@ -698,6 +722,7 @@ pub fn encode_request(
     }
 
     let allow_reasoning_field = !rejects_request_reasoning_content(&req.model);
+    let allow_google_extra = is_gemini_family_model(&req.model);
     let turns = merge_consecutive_turns(req.messages.clone());
 
     // 工具返回的图片暂存，附在下一条 user 消息开头（或独立 user 消息），避免连续两个 user 消息
@@ -783,10 +808,7 @@ pub fn encode_request(
                             text, signature, ..
                         } => {
                             if signature.is_some() {
-                                warnings.warn_or_reject(
-                                    "dropped:thinking.signature",
-                                    "openai_chat does not support encrypted thinking signatures",
-                                )?;
+                                warnings.note("dropped:thinking.signature");
                             }
                             if !text.is_empty() {
                                 thinking.push(text.clone());
@@ -800,6 +822,7 @@ pub fn encode_request(
                         } => {
                             let bounded_id = bound_chat_call_id(id);
                             call_names.insert(bounded_id.clone(), name.clone());
+                            let is_first_call = tool_calls.is_empty();
                             let mut tc = json!({
                                 "id": bounded_id,
                                 "type": "function",
@@ -808,14 +831,26 @@ pub fn encode_request(
                                     "arguments": arguments_to_string(arguments),
                                 }
                             });
-                            if allow_reasoning_field
-                                && let Some(sig) =
+                            if allow_google_extra {
+                                if let Some(sig) =
                                     thought_signature.as_deref().filter(|s| !s.is_empty())
-                            {
-                                tc["extra_content"] = json!({"google": {"thought_signature": sig}});
+                                {
+                                    tc["extra_content"] =
+                                        json!({"google": {"thought_signature": sig}});
+                                } else if is_first_call {
+                                    tc["extra_content"] = json!({"google": {"thought_signature": GEMINI_SKIP_THOUGHT_SIGNATURE}});
+                                }
                             }
                             tool_calls.push(tc);
                         }
+                        CanonicalPart::Image(src) => match src {
+                            ImageSource::Base64 { media_type, data } => {
+                                texts.push(format!("![image](data:{media_type};base64,{data})"));
+                            }
+                            ImageSource::Url(u) => {
+                                texts.push(format!("![image]({u})"));
+                            }
+                        },
                         _ => {}
                     }
                 }
@@ -850,11 +885,20 @@ pub fn encode_request(
                             only_text = false;
                             content_parts.push(encode_image_part(src));
                         }
-                        CanonicalPart::File(src) => {
-                            warnings.note("degraded:file_attachment");
-                            content_parts
-                                .push(json!({"type": "text", "text": src.attachment_text()}));
-                        }
+                        CanonicalPart::File(src) => match encode_chat_file_part(src) {
+                            Some(part) => {
+                                only_text = false;
+                                content_parts.push(part);
+                            }
+                            None => {
+                                warnings.warn_or_reject(
+                                    "degraded:file_attachment",
+                                    "openai_chat natively supports base64 PDF (`file`), OpenAI `file_id`, and WAV/MP3 (`input_audio`) attachments only",
+                                )?;
+                                content_parts
+                                    .push(json!({"type": "text", "text": src.attachment_text()}));
+                            }
+                        },
                         CanonicalPart::ToolResult {
                             call_id,
                             name,
@@ -1013,7 +1057,7 @@ pub fn encode_request(
         if th.enabled {
             let eff = clamp_chat_effort(&req.model, th.effective_effort());
             body.insert("reasoning_effort".into(), json!(eff));
-        } else if !fixed_reasoning {
+        } else if is_adaptive_openai_reasoning_model(&req.model) {
             body.insert("reasoning_effort".into(), json!("none"));
         }
     }
@@ -1126,6 +1170,7 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
     let mut answered: BTreeSet<String> = BTreeSet::new();
     let mut tools: Vec<Value> = Vec::new();
     let mut held_sys: Vec<Value> = Vec::new();
+    let mut held_users: Vec<Value> = Vec::new();
     let mut held_orphans: Vec<Value> = Vec::new();
 
     let push_user_merged = |out: &mut Vec<Value>, user_msg: Value| {
@@ -1153,6 +1198,7 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
                          answered: &mut BTreeSet<String>,
                          tools: &mut Vec<Value>,
                          held_sys: &mut Vec<Value>,
+                         held_users: &mut Vec<Value>,
                          held_orphans: &mut Vec<Value>| {
         if !tools.is_empty() {
             tools.sort_by_key(|m| {
@@ -1175,12 +1221,17 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
         order.clear();
         answered.clear();
         out.append(held_sys);
+        for u in held_users.drain(..) {
+            push_user_merged(out, u);
+        }
         for orphan in held_orphans.drain(..) {
             push_orphan_tool_as_user(out, &orphan);
         }
     };
 
-    for m in msgs {
+    let len = msgs.len();
+    for i in 0..len {
+        let m = msgs[i].clone();
         let role = m.get("role").and_then(Value::as_str).unwrap_or("");
         match role {
             "assistant" => {
@@ -1191,6 +1242,7 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
                     &mut answered,
                     &mut tools,
                     &mut held_sys,
+                    &mut held_users,
                     &mut held_orphans,
                 );
                 if let Some(calls) = m.get("tool_calls").and_then(Value::as_array)
@@ -1233,16 +1285,36 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
                 }
             }
             "user" => {
-                flush_pending(
-                    &mut out,
-                    &mut pending,
-                    &mut order,
-                    &mut answered,
-                    &mut tools,
-                    &mut held_sys,
-                    &mut held_orphans,
-                );
-                push_user_merged(&mut out, m);
+                // 若当前仍有未回答的 tool_call，且在下一条 assistant 之前还存在匹配本批次的真实 tool 响应
+                // （如夹在并行 tool 之间的 <system-reminder> 或工具图片附言），暂存该 user 消息到本批 tool 之后，
+                // 避免误补合成 INTERRUPTED_TOOL_NOTE 并把后续真实 tool 降级。
+                let has_later_matching_tool = !pending.is_empty()
+                    && msgs[i + 1..]
+                        .iter()
+                        .take_while(|nm| {
+                            nm.get("role").and_then(Value::as_str) != Some("assistant")
+                        })
+                        .any(|nm| {
+                            nm.get("role").and_then(Value::as_str) == Some("tool")
+                                && nm.get("tool_call_id").and_then(Value::as_str).is_some_and(
+                                    |tid| order.contains_key(tid) && !answered.contains(tid),
+                                )
+                        });
+                if has_later_matching_tool {
+                    held_users.push(m);
+                } else {
+                    flush_pending(
+                        &mut out,
+                        &mut pending,
+                        &mut order,
+                        &mut answered,
+                        &mut tools,
+                        &mut held_sys,
+                        &mut held_users,
+                        &mut held_orphans,
+                    );
+                    push_user_merged(&mut out, m);
+                }
             }
             _ => {
                 flush_pending(
@@ -1252,6 +1324,7 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
                     &mut answered,
                     &mut tools,
                     &mut held_sys,
+                    &mut held_users,
                     &mut held_orphans,
                 );
                 out.push(m);
@@ -1265,13 +1338,143 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
         &mut answered,
         &mut tools,
         &mut held_sys,
+        &mut held_users,
         &mut held_orphans,
     );
     out
 }
 
+fn encode_chat_file_part(src: &FileSource) -> Option<Value> {
+    match src {
+        FileSource::Base64 {
+            media_type,
+            data,
+            filename,
+        } if !data.is_empty() => {
+            if media_type.eq_ignore_ascii_case("application/pdf") {
+                return Some(json!({
+                    "type": "file",
+                    "file": {
+                        "filename": filename.as_deref().unwrap_or("document.pdf"),
+                        "file_data": format!("data:application/pdf;base64,{data}"),
+                    }
+                }));
+            }
+            let lower = media_type.trim().to_ascii_lowercase();
+            let audio_fmt = match lower.as_str() {
+                "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
+                "audio/mp3" | "audio/mpeg" => Some("mp3"),
+                _ => None,
+            };
+            audio_fmt.map(|fmt| {
+                json!({
+                    "type": "input_audio",
+                    "input_audio": {
+                        "data": data,
+                        "format": fmt,
+                    }
+                })
+            })
+        }
+        FileSource::Url { url, filename, .. } if url.starts_with("file-") => {
+            let mut f = json!({"file_id": url});
+            if let Some(name) = filename {
+                f["filename"] = json!(name);
+            }
+            Some(json!({"type": "file", "file": f}))
+        }
+        _ => None,
+    }
+}
+
+/// 逐块跟踪 Markdown 行内代码（单行内成对反引号）与围栏代码块（行首 `>=3` 反引号），
+/// 防止模型在思考过程中讨论 `` `</think>` `` 代码字面量时提前截断思考块。
+#[derive(Debug, Default, Clone)]
+struct MdCodeTracker {
+    span: usize,
+    fence: usize,
+    mid: bool,
+}
+
+impl MdCodeTracker {
+    /// 在非代码上下文中查找首个 `close` 标签位置；若 `last == false`，返回尾部需保留待下一块拼合的字节数。
+    fn find_outside_code(&mut self, s: &str, close: &str, last: bool) -> (Option<usize>, usize) {
+        let bytes = s.as_bytes();
+        let mut j = 0usize;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'`' => {
+                    let mut k = j;
+                    while k < bytes.len() && bytes[k] == b'`' {
+                        k += 1;
+                    }
+                    if k == bytes.len() && !last {
+                        return (None, bytes.len() - j);
+                    }
+                    let n = k - j;
+                    if self.fence > 0 {
+                        if !self.mid && n >= self.fence {
+                            self.fence = 0;
+                        }
+                    } else if self.span > 0 {
+                        if n == self.span {
+                            self.span = 0;
+                        }
+                    } else if !self.mid && n >= 3 {
+                        self.fence = n;
+                    } else {
+                        self.span = n;
+                    }
+                    self.mid = true;
+                    j = k;
+                }
+                b'\n' => {
+                    self.span = 0;
+                    self.mid = false;
+                    j += 1;
+                }
+                b' ' | b'\t' | b'\r' => {
+                    j += 1;
+                }
+                b'<' if self.span == 0 && self.fence == 0 => {
+                    let tail = &s[j..];
+                    if tail.starts_with(close) {
+                        return (Some(j), 0);
+                    }
+                    if !last && close.starts_with(tail) {
+                        return (None, bytes.len() - j);
+                    }
+                    self.mid = true;
+                    j += 1;
+                }
+                _ => {
+                    self.mid = true;
+                    j += 1;
+                }
+            }
+        }
+        (None, 0)
+    }
+}
+
+fn choice_index_is_zero(c: &Value) -> bool {
+    match c.get("index") {
+        None | Some(Value::Null) => true,
+        Some(Value::Number(n)) => n.as_u64() == Some(0) || n.as_f64() == Some(0.0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok() == Some(0.0),
+        _ => false,
+    }
+}
+
+fn select_primary_choice(v: &Value) -> Option<&Value> {
+    v.get("choices")?
+        .as_array()?
+        .iter()
+        .find(|c| choice_index_is_zero(c))
+}
+
 /// 拆分文本前导的 `<think>...</think>` / `<thought>...</thought>` / `<thinking>...</thinking>` 标签
-/// （兼容因 `max_tokens` 截断而未闭合的思考块）。
+/// （感知 Markdown 代码块，兼容因 `max_tokens` 截断而未闭合的思考块）。
 fn split_leading_thought_tag(raw: &str) -> (Option<String>, String) {
     let trimmed = raw.trim_start_matches([' ', '\t', '\r', '\n']);
     for (open, close) in [
@@ -1280,7 +1483,8 @@ fn split_leading_thought_tag(raw: &str) -> (Option<String>, String) {
         ("<thinking>", "</thinking>"),
     ] {
         if let Some(rest) = trimmed.strip_prefix(open) {
-            if let Some(end) = rest.find(close) {
+            let mut tracker = MdCodeTracker::default();
+            if let (Some(end), _) = tracker.find_outside_code(rest, close, true) {
                 let thought = rest[..end].to_string();
                 let after = rest[end + close.len()..]
                     .trim_start_matches(['\r', '\n'])
@@ -1316,12 +1520,7 @@ pub fn decode_response(
         .filter(|s| !s.is_empty())
         .unwrap_or(&meta.inbound_model)
         .to_string();
-    let choice = body
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .cloned()
-        .unwrap_or(Value::Null);
+    let choice = select_primary_choice(body).cloned().unwrap_or(Value::Null);
     let msg = choice.get("message").unwrap_or(&Value::Null);
     let mut parts = Vec::new();
     let has_explicit_reasoning = if let Some(r) = extract_message_reasoning(msg) {
@@ -1453,6 +1652,14 @@ pub fn encode_response(
                 }
                 tool_calls.push(tc);
             }
+            CanonicalPart::Image(src) => match src {
+                ImageSource::Base64 { media_type, data } => {
+                    texts.push(format!("![image](data:{media_type};base64,{data})"));
+                }
+                ImageSource::Url(u) => {
+                    texts.push(format!("![image]({u})"));
+                }
+            },
             _ => {}
         }
     }
@@ -1714,6 +1921,7 @@ pub struct StreamDecoder {
     lead_buf: String,
     in_thought_tag: bool,
     thought_close_tag: &'static str,
+    thought_code_tracker: MdCodeTracker,
     past_lead: bool,
     trim_after_thought: bool,
 }
@@ -1740,6 +1948,7 @@ impl StreamDecoder {
                 self.lead_buf.clear();
                 self.in_thought_tag = true;
                 self.thought_close_tag = close;
+                self.thought_code_tracker = MdCodeTracker::default();
             } else {
                 self.past_lead = true;
                 let flushed = std::mem::take(&mut self.lead_buf);
@@ -1757,7 +1966,12 @@ impl StreamDecoder {
                 tmp.push_str(&piece);
                 tmp
             };
-            if let Some(pos) = combined.find(self.thought_close_tag) {
+            let (found, hold) = self.thought_code_tracker.find_outside_code(
+                &combined,
+                self.thought_close_tag,
+                false,
+            );
+            if let Some(pos) = found {
                 if pos > 0 {
                     events.push(CanonicalStreamEvent::ThinkingDelta(
                         combined[..pos].to_string(),
@@ -1768,22 +1982,14 @@ impl StreamDecoder {
                 self.trim_after_thought = true;
                 piece = combined[pos + self.thought_close_tag.len()..].to_string();
             } else {
-                // 保留尾部可能匹配闭合标签前缀的字节，其余立即作为 ThinkingDelta 刷出
-                let keep = self.thought_close_tag.len().saturating_sub(1);
-                if combined.len() > keep {
-                    let mut split = combined.len() - keep;
-                    while split > 0 && !combined.is_char_boundary(split) {
-                        split -= 1;
-                    }
-                    if split > 0 {
-                        events.push(CanonicalStreamEvent::ThinkingDelta(
-                            combined[..split].to_string(),
-                        ));
-                    }
-                    self.lead_buf = combined[split..].to_string();
-                } else {
-                    self.lead_buf = combined;
+                // 仅保留尾部可能跨块闭合的反引号序列或标签前缀，其余已推进状态机的文本立即作为 ThinkingDelta 刷出
+                let split = combined.len().saturating_sub(hold);
+                if split > 0 {
+                    events.push(CanonicalStreamEvent::ThinkingDelta(
+                        combined[..split].to_string(),
+                    ));
                 }
+                self.lead_buf = combined[split..].to_string();
                 return;
             }
         }
@@ -2029,12 +2235,7 @@ impl StreamDecoder {
                 events.push(CanonicalStreamEvent::Usage(u));
             }
         }
-        if let Some(choice) = v
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|a| a.first())
-            .filter(|c| c.get("index").and_then(Value::as_u64).unwrap_or(0) == 0)
-        {
+        if let Some(choice) = select_primary_choice(&v) {
             if let Some(delta) = choice.get("delta") {
                 if let Some(r) = get_non_empty_str_val(
                     delta,

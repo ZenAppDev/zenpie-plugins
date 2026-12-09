@@ -9,9 +9,9 @@ use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
     CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse, CanonicalResponseFormat,
     CanonicalStreamEvent, CanonicalThinking, CanonicalTool, CanonicalToolChoice, CanonicalUsage,
-    FileSource, FinishReason, INTERRUPTED_TOOL_NOTE, ImageSource, ProtocolKind, RequestMeta, Role,
-    SealedThinking, WarningSink, arguments_to_string, bound_call_id, ensure_id_prefix,
-    ensure_object_root_schema, get_non_empty_str_val, merge_consecutive_turns,
+    FileSource, FinishReason, INTERRUPTED_TOOL_NOTE, ImageSource, ProtocolKind, RequestMeta,
+    ResponsesToolShape, Role, SealedThinking, WarningSink, arguments_to_string, bound_call_id,
+    ensure_id_prefix, ensure_object_root_schema, get_non_empty_str_val, merge_consecutive_turns,
     parse_arguments_object, parse_data_url,
 };
 
@@ -22,9 +22,12 @@ enum ResponsesReasoningTier {
     /// 固定推理模型（o1 / o3 / o4 / codex-mini / 初代 gpt-5 / gpt-5*-codex* / gpt-5*-pro*）：
     /// 不支持 `effort: "none"` / `temperature` / `top_p`。
     Fixed,
-    /// 自适应推理模型（gpt-5.1 / gpt-5.2 / gpt-5.3 / gpt-6+ / 其他兼容模型）：
+    /// OpenAI 自适应推理模型（gpt-5.1 / gpt-5.2 / gpt-5.3 / gpt-6+）：
     /// 支持 `effort: "none"`，开启推理时不支持 `temperature` / `top_p`。
     Adaptive,
+    /// 其他第三方 Responses 兼容模型（DeepSeek / Grok / Qwen / Mistral 等）：
+    /// 开启推理时仅发送标准 `low | medium | high`，关闭推理时省略 `reasoning`（避免不支持 `"none"` 报 400）。
+    Compatible,
 }
 
 fn responses_reasoning_tier(model: &str) -> ResponsesReasoningTier {
@@ -49,7 +52,10 @@ fn responses_reasoning_tier(model: &str) -> ResponsesReasoningTier {
     {
         return ResponsesReasoningTier::Fixed;
     }
-    ResponsesReasoningTier::Adaptive
+    if bare.starts_with("gpt-5") || bare.starts_with("gpt-6") {
+        return ResponsesReasoningTier::Adaptive;
+    }
+    ResponsesReasoningTier::Compatible
 }
 
 fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
@@ -75,6 +81,7 @@ fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
         || bare.starts_with("gpt-6")
         || (tier == ResponsesReasoningTier::Adaptive && !bare.starts_with("gpt-5.1"));
     let rejects_minimal = tier == ResponsesReasoningTier::Fixed
+        || tier == ResponsesReasoningTier::Compatible
         || bare.starts_with("gpt-5.1")
         || bare.starts_with("gpt-5.2")
         || bare.starts_with("gpt-5.3");
@@ -262,14 +269,23 @@ pub fn decode_request(
                     }
                     "reasoning" => {
                         let text = extract_reasoning_text(item);
-                        let sealed = item
-                            .get("encrypted_content")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(|_| SealedThinking {
-                                protocol: ProtocolKind::OpenAiResponses,
-                                raw: item.clone(),
-                            });
+                        let has_plain_content = item
+                            .get("content")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| !a.is_empty());
+                        // OpenAI 官方 `/v1/responses` 仅接受 `content` 为空的原生加密 reasoning 项；
+                        // 若第三方 Responses 端点写入了非空 `content` (`reasoning_text`)，不将其作为原样 Sealed 回放，防 OpenAI 400
+                        let sealed = (!has_plain_content)
+                            .then(|| {
+                                item.get("encrypted_content")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                    .map(|_| SealedThinking {
+                                        protocol: ProtocolKind::OpenAiResponses,
+                                        raw: item.clone(),
+                                    })
+                            })
+                            .flatten();
                         if !text.is_empty() || sealed.is_some() {
                             messages.push(CanonicalMessage {
                                 role: Role::Assistant,
@@ -350,16 +366,35 @@ pub fn decode_request(
                         tools.push(tool);
                     }
                 }
+                "custom" => {
+                    if let Some(tool) = decode_custom_tool(t, None) {
+                        tools.push(tool);
+                    }
+                }
                 "namespace" => {
                     let ns = t.get("name").and_then(Value::as_str).unwrap_or_default();
+                    let ns_opt = (!ns.is_empty()).then_some(ns);
                     if let Some(nested) = t.get("tools").and_then(Value::as_array) {
                         for nt in nested {
-                            if nt.get("type").and_then(Value::as_str).unwrap_or("function")
-                                == "function"
-                                && let Some(tool) =
-                                    decode_function_tool(nt, (!ns.is_empty()).then_some(ns))
-                            {
-                                tools.push(tool);
+                            match nt.get("type").and_then(Value::as_str).unwrap_or("function") {
+                                "function" => {
+                                    if let Some(tool) = decode_function_tool(nt, ns_opt) {
+                                        tools.push(tool);
+                                    }
+                                }
+                                "custom" => {
+                                    if let Some(tool) = decode_custom_tool(nt, ns_opt) {
+                                        tools.push(tool);
+                                    }
+                                }
+                                other => {
+                                    warnings.warn_or_reject(
+                                        &format!("dropped:hosted_tool:{other}"),
+                                        &format!(
+                                            "openai_responses built-in tool `{other}` is not portable"
+                                        ),
+                                    )?;
+                                }
                             }
                         }
                     }
@@ -509,12 +544,108 @@ fn decode_function_tool(t: &Value, namespace: Option<&str>) -> Option<CanonicalT
         .cloned()
         .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
     let strict = t.get("strict").and_then(Value::as_bool);
+    let responses_shape = namespace.map(|ns| ResponsesToolShape {
+        is_custom: false,
+        namespace: Some(ns.to_string()),
+        raw_name: raw_name.to_string(),
+    });
     Some(CanonicalTool {
         name,
         description,
         parameters,
         strict,
+        responses_shape,
     })
+}
+
+/// 将 Responses `"type": "custom"` 客户端自由文本/语法工具（如 Codex `apply_patch`）映射为标准单字符串参数工具。
+fn decode_custom_tool(t: &Value, namespace: Option<&str>) -> Option<CanonicalTool> {
+    let raw_name = t.get("name").and_then(Value::as_str)?;
+    let name = match namespace {
+        Some(ns) => format!("{ns}__{raw_name}"),
+        None => raw_name.to_string(),
+    };
+    let mut desc = t
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if let Some(fmt) = t.get("format") {
+        let syntax = fmt
+            .get("syntax")
+            .and_then(Value::as_str)
+            .unwrap_or("grammar");
+        if let Some(def) = fmt
+            .get("definition")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            let grammar_note = format!(
+                "Pass the raw tool payload in `input` following this {syntax} specification:\n{def}"
+            );
+            if desc.is_empty() {
+                desc = grammar_note;
+            } else {
+                desc = format!("{desc}\n\n{grammar_note}");
+            }
+        }
+    }
+    Some(CanonicalTool {
+        name,
+        description: (!desc.is_empty()).then_some(desc),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "input": {
+                    "type": "string",
+                    "description": "Raw input text passed directly to the custom tool."
+                }
+            },
+            "required": ["input"],
+            "additionalProperties": false
+        }),
+        strict: None,
+        responses_shape: Some(ResponsesToolShape {
+            is_custom: true,
+            namespace: namespace.map(str::to_string),
+            raw_name: raw_name.to_string(),
+        }),
+    })
+}
+
+fn extract_custom_tool_input_from_value(arguments: &Value) -> String {
+    match arguments {
+        Value::String(s) => {
+            if let Ok(Value::Object(m)) = serde_json::from_str::<Value>(s.trim())
+                && let Some(inp) = m.get("input").and_then(Value::as_str)
+            {
+                return inp.to_string();
+            }
+            s.clone()
+        }
+        Value::Object(m) => {
+            if let Some(inp) = m.get("input").and_then(Value::as_str) {
+                return inp.to_string();
+            }
+            if let Some(raw) = m.get("_raw").and_then(Value::as_str) {
+                return raw.to_string();
+            }
+            arguments_to_string(arguments)
+        }
+        _ => arguments_to_string(arguments),
+    }
+}
+
+fn extract_custom_tool_input_from_str(raw_args: &str) -> String {
+    let trimmed = raw_args.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        return extract_custom_tool_input_from_value(&v);
+    }
+    raw_args.to_string()
 }
 
 fn decode_tool_output(val: Option<&Value>) -> (String, Vec<ImageSource>) {
@@ -756,19 +887,20 @@ pub fn encode_request(
                         CanonicalPart::Thinking {
                             signature, sealed, ..
                         } => {
-                            // 仅回传 OpenAI Responses 原生 sealed reasoning 项；
+                            // 仅回传 OpenAI Responses 原生（且 content 为空）的 sealed reasoning 项；
                             // 绝不把跨厂商思考文本伪造成无 id / 无 encrypted_content 的 reasoning 项（OpenAI 400）。
                             if let Some(s) = sealed
                                 && s.protocol == ProtocolKind::OpenAiResponses
                             {
-                                sealed_reasoning.push(s.raw.clone());
+                                let mut clean = s.raw.clone();
+                                if let Some(m) = clean.as_object_mut() {
+                                    m.remove("content");
+                                }
+                                sealed_reasoning.push(clean);
                                 continue;
                             }
                             if signature.is_some() {
-                                warnings.warn_or_reject(
-                                    "dropped:thinking.signature",
-                                    "openai_responses cannot verify cross-vendor thinking signatures",
-                                )?;
+                                warnings.note("dropped:thinking.signature");
                             }
                         }
                         CanonicalPart::ToolCall {
@@ -881,29 +1013,41 @@ pub fn encode_request(
     }
 
     // 修复未配对的工具调用与孤立工具输出，防止 Responses 上游 400
-    let input_items = pair_tool_items(input_items);
+    let mut input_items = pair_tool_items(input_items);
+
+    let merged_sys = req.merged_system(warnings);
+    if matches!(
+        req.response_format,
+        Some(CanonicalResponseFormat::JsonObject)
+    ) {
+        // OpenAI `/v1/responses` 强制校验 `input` 消息数组（而非顶层 `instructions`）必须包含 "json" 字样
+        let input_has_json = input_items.iter().any(item_contains_json_word);
+        if !input_has_json {
+            let note = "Respond with a valid JSON object.";
+            if let Some(last_user) = input_items.iter_mut().rev().find(|it| {
+                it.get("type").and_then(Value::as_str) == Some("message")
+                    && it.get("role").and_then(Value::as_str) == Some("user")
+            }) && let Some(arr) = last_user.get_mut("content").and_then(Value::as_array_mut)
+            {
+                arr.push(json!({"type": "input_text", "text": note}));
+            } else {
+                input_items.insert(
+                    0,
+                    json!({
+                        "type": "message",
+                        "role": "developer",
+                        "content": [{"type": "input_text", "text": note}],
+                    }),
+                );
+            }
+        }
+    }
 
     let mut body = Map::new();
     body.insert("model".into(), json!(req.model));
     body.insert("input".into(), Value::Array(input_items));
     body.insert("stream".into(), json!(req.stream));
-    let mut merged_sys = req.merged_system(warnings);
-    if matches!(
-        req.response_format,
-        Some(CanonicalResponseFormat::JsonObject)
-    ) {
-        // OpenAI 要求 json_object 模式的提示词中包含 "JSON"
-        let has_json_word = merged_sys
-            .as_deref()
-            .is_some_and(|s| s.to_ascii_lowercase().contains("json"));
-        if !has_json_word {
-            let note = "Respond with a valid JSON object.";
-            merged_sys = Some(match merged_sys {
-                Some(s) => format!("{s}\n\n{note}"),
-                None => note.into(),
-            });
-        }
-    }
+    body.insert("store".into(), json!(false));
     if let Some(sys) = merged_sys {
         body.insert("instructions".into(), json!(sys));
     }
@@ -996,6 +1140,18 @@ pub fn encode_request(
                     body.insert("reasoning".into(), json!({"effort": "none"}));
                 }
             }
+            ResponsesReasoningTier::Compatible => {
+                if th.enabled {
+                    let eff = clamp_responses_effort(&req.model, th.effective_effort());
+                    body.insert(
+                        "reasoning".into(),
+                        json!({
+                            "effort": eff,
+                            "summary": "auto",
+                        }),
+                    );
+                }
+            }
         }
     }
     if let Some(rf) = &req.response_format {
@@ -1007,11 +1163,14 @@ pub fn encode_request(
                 schema,
                 strict,
             } => {
-                let mut o = json!({"type": "json_schema", "name": name, "schema": schema});
-                if let Some(s) = strict {
-                    o["strict"] = json!(s);
-                }
-                o
+                // OpenAI `/v1/responses` 省略 `strict` 时默认按 `strict: true` 强校验全部可选字段与 additionalProperties；
+                // 跨协议来源未显式声明 `strict` 时统一默认 `false`，与第 944 行 `tools[].strict` 保持一致。
+                json!({
+                    "type": "json_schema",
+                    "name": name,
+                    "schema": schema,
+                    "strict": strict.unwrap_or(false),
+                })
             }
         };
         body.insert("text".into(), json!({"format": format}));
@@ -1020,35 +1179,57 @@ pub fn encode_request(
     Ok(Value::Object(body))
 }
 
+fn item_contains_json_word(item: &Value) -> bool {
+    if item.get("type").and_then(Value::as_str) != Some("message") {
+        return false;
+    }
+    match item.get("content") {
+        Some(Value::String(s)) => s.to_ascii_lowercase().contains("json"),
+        Some(Value::Array(arr)) => arr.iter().any(|p| {
+            p.get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.to_ascii_lowercase().contains("json"))
+        }),
+        _ => false,
+    }
+}
+
 /// 修复 Responses input 列表中不配对的 `function_call` / `function_call_output`：
 /// - 去除对同一 `call_id` 的重复输出（保留第一条）；
 /// - 孤立 `function_call_output`（之前无对应 call）降级为 `user` 消息；
+/// - 夹在调用与同批剩余输出之间的 `<system-reminder>` / 通知消息自动暂存至该批输出之后；
 /// - 未获得回答的 `function_call` 在当前调用段结束处补合成中断输出。
 fn pair_tool_items(items: Vec<Value>) -> Vec<Value> {
     let mut out = Vec::with_capacity(items.len());
     let mut pending: Vec<String> = Vec::new();
     let mut answered: BTreeSet<String> = BTreeSet::new();
+    let mut held_between: Vec<Value> = Vec::new();
 
-    let flush_pending =
-        |out: &mut Vec<Value>, pending: &mut Vec<String>, answered: &mut BTreeSet<String>| {
-            for id in pending.drain(..) {
-                if !answered.contains(&id) {
-                    out.push(json!({
-                        "type": "function_call_output",
-                        "call_id": id,
-                        "output": INTERRUPTED_TOOL_NOTE,
-                    }));
-                }
+    let flush_pending = |out: &mut Vec<Value>,
+                         pending: &mut Vec<String>,
+                         answered: &mut BTreeSet<String>,
+                         held_between: &mut Vec<Value>| {
+        for id in pending.drain(..) {
+            if !answered.contains(&id) {
+                out.push(json!({
+                    "type": "function_call_output",
+                    "call_id": id,
+                    "output": INTERRUPTED_TOOL_NOTE,
+                }));
             }
-            answered.clear();
-        };
+        }
+        answered.clear();
+        out.append(held_between);
+    };
 
-    for item in items {
+    let len = items.len();
+    for i in 0..len {
+        let item = items[i].clone();
         let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
         match ty {
-            "function_call" => {
-                if !answered.is_empty() {
-                    flush_pending(&mut out, &mut pending, &mut answered);
+            "function_call" | "custom_tool_call" => {
+                if !answered.is_empty() || !held_between.is_empty() {
+                    flush_pending(&mut out, &mut pending, &mut answered, &mut held_between);
                 }
                 if let Some(cid) = item
                     .get("call_id")
@@ -1059,7 +1240,7 @@ fn pair_tool_items(items: Vec<Value>) -> Vec<Value> {
                 }
                 out.push(item);
             }
-            "function_call_output" => {
+            "function_call_output" | "custom_tool_call_output" => {
                 let cid = item
                     .get("call_id")
                     .and_then(Value::as_str)
@@ -1069,43 +1250,96 @@ fn pair_tool_items(items: Vec<Value>) -> Vec<Value> {
                         out.push(item);
                     }
                 } else {
-                    flush_pending(&mut out, &mut pending, &mut answered);
-                    let (txt, imgs) = decode_tool_output(item.get("output"));
-                    let mut parts = Vec::new();
-                    if !txt.trim().is_empty() {
-                        parts.push(json!({"type": "input_text", "text": txt}));
+                    let degraded = {
+                        let (txt, imgs) = decode_tool_output(item.get("output"));
+                        let mut parts = Vec::new();
+                        if !txt.trim().is_empty() {
+                            parts.push(json!({"type": "input_text", "text": txt}));
+                        }
+                        for im in imgs {
+                            let url = match im {
+                                ImageSource::Url(u) => u,
+                                ImageSource::Base64 { media_type, data } => {
+                                    format!("data:{media_type};base64,{data}")
+                                }
+                            };
+                            parts.push(json!({"type": "input_image", "image_url": url}));
+                        }
+                        if parts.is_empty() {
+                            parts.push(
+                                json!({"type": "input_text", "text": "Tool result received."}),
+                            );
+                        }
+                        json!({
+                            "type": "message",
+                            "role": "user",
+                            "content": parts,
+                        })
+                    };
+                    let has_later_match = !pending.is_empty()
+                        && items[i + 1..]
+                            .iter()
+                            .take_while(|ni| {
+                                let nty = ni.get("type").and_then(Value::as_str).unwrap_or("");
+                                !matches!(nty, "function_call" | "custom_tool_call" | "reasoning")
+                                    && !(nty == "message"
+                                        && ni.get("role").and_then(Value::as_str)
+                                            == Some("assistant"))
+                            })
+                            .any(|ni| {
+                                matches!(
+                                    ni.get("type").and_then(Value::as_str),
+                                    Some("function_call_output" | "custom_tool_call_output")
+                                ) && ni.get("call_id").and_then(Value::as_str).is_some_and(|nc| {
+                                    pending.iter().any(|p| p == nc) && !answered.contains(nc)
+                                })
+                            });
+                    if has_later_match {
+                        held_between.push(degraded);
+                    } else {
+                        flush_pending(&mut out, &mut pending, &mut answered, &mut held_between);
+                        out.push(degraded);
                     }
-                    for im in imgs {
-                        let url = match im {
-                            ImageSource::Url(u) => u,
-                            ImageSource::Base64 { media_type, data } => {
-                                format!("data:{media_type};base64,{data}")
-                            }
-                        };
-                        parts.push(json!({"type": "input_image", "image_url": url}));
-                    }
-                    if parts.is_empty() {
-                        parts.push(json!({"type": "input_text", "text": "Tool result received."}));
-                    }
-                    out.push(json!({
-                        "type": "message",
-                        "role": "user",
-                        "content": parts,
-                    }));
                 }
             }
             _ => {
                 let is_same_turn_assistant = ty == "reasoning"
                     || (ty == "message"
                         && item.get("role").and_then(Value::as_str) == Some("assistant"));
-                if !pending.is_empty() && (!is_same_turn_assistant || !answered.is_empty()) {
-                    flush_pending(&mut out, &mut pending, &mut answered);
+                if !pending.is_empty() {
+                    if is_same_turn_assistant && answered.is_empty() && held_between.is_empty() {
+                        out.push(item);
+                        continue;
+                    }
+                    let has_later_match = !is_same_turn_assistant
+                        && items[i + 1..]
+                            .iter()
+                            .take_while(|ni| {
+                                let nty = ni.get("type").and_then(Value::as_str).unwrap_or("");
+                                !matches!(nty, "function_call" | "custom_tool_call" | "reasoning")
+                                    && !(nty == "message"
+                                        && ni.get("role").and_then(Value::as_str)
+                                            == Some("assistant"))
+                            })
+                            .any(|ni| {
+                                matches!(
+                                    ni.get("type").and_then(Value::as_str),
+                                    Some("function_call_output" | "custom_tool_call_output")
+                                ) && ni.get("call_id").and_then(Value::as_str).is_some_and(|nc| {
+                                    pending.iter().any(|p| p == nc) && !answered.contains(nc)
+                                })
+                            });
+                    if has_later_match {
+                        held_between.push(item);
+                        continue;
+                    }
+                    flush_pending(&mut out, &mut pending, &mut answered, &mut held_between);
                 }
                 out.push(item);
             }
         }
     }
-    flush_pending(&mut out, &mut pending, &mut answered);
+    flush_pending(&mut out, &mut pending, &mut answered, &mut held_between);
     out
 }
 
@@ -1185,6 +1419,24 @@ pub fn decode_response(
                     let name = qualify_tool_name(item);
                     let arguments =
                         parse_arguments_object(item.get("arguments").unwrap_or(&Value::Null));
+                    parts.push(CanonicalPart::ToolCall {
+                        id: call_id,
+                        name,
+                        arguments,
+                        thought_signature: None,
+                    });
+                }
+                "custom_tool_call" => {
+                    has_tool_call = true;
+                    let call_id = get_non_empty_str_val(item, &["call_id", "id"])
+                        .unwrap_or("call_0")
+                        .to_string();
+                    let name = qualify_tool_name(item);
+                    let arguments = match item.get("input") {
+                        Some(Value::String(s)) => json!({"input": s}),
+                        Some(v) => parse_arguments_object(v),
+                        None => json!({}),
+                    };
                     parts.push(CanonicalPart::ToolCall {
                         id: call_id,
                         name,
@@ -1288,6 +1540,16 @@ pub fn encode_response(
                 full_text.push_str(t);
                 text_parts.push(json!({"type": "output_text", "text": t, "annotations": []}));
             }
+            CanonicalPart::Image(src) => {
+                let md = match src {
+                    ImageSource::Base64 { media_type, data } => {
+                        format!("![image](data:{media_type};base64,{data})")
+                    }
+                    ImageSource::Url(u) => format!("![image]({u})"),
+                };
+                full_text.push_str(&md);
+                text_parts.push(json!({"type": "output_text", "text": md, "annotations": []}));
+            }
             CanonicalPart::ToolCall {
                 id,
                 name,
@@ -1295,14 +1557,44 @@ pub fn encode_response(
                 ..
             } => {
                 flush_text(&mut output, &mut text_parts, &mut msg_seq);
-                output.push(json!({
-                    "id": format!("fc_{}", output.len()),
-                    "type": "function_call",
-                    "status": "completed",
-                    "call_id": id,
-                    "name": name,
-                    "arguments": arguments_to_string(arguments),
-                }));
+                if let Some(shape) = meta.responses_tools.get(name) {
+                    if shape.is_custom {
+                        let mut item = json!({
+                            "id": format!("ct_{}", output.len()),
+                            "type": "custom_tool_call",
+                            "status": "completed",
+                            "call_id": id,
+                            "name": shape.raw_name,
+                            "input": extract_custom_tool_input_from_value(arguments),
+                        });
+                        if let Some(ns) = &shape.namespace {
+                            item["namespace"] = json!(ns);
+                        }
+                        output.push(item);
+                    } else {
+                        let mut item = json!({
+                            "id": format!("fc_{}", output.len()),
+                            "type": "function_call",
+                            "status": "completed",
+                            "call_id": id,
+                            "name": shape.raw_name,
+                            "arguments": arguments_to_string(arguments),
+                        });
+                        if let Some(ns) = &shape.namespace {
+                            item["namespace"] = json!(ns);
+                        }
+                        output.push(item);
+                    }
+                } else {
+                    output.push(json!({
+                        "id": format!("fc_{}", output.len()),
+                        "type": "function_call",
+                        "status": "completed",
+                        "call_id": id,
+                        "name": name,
+                        "arguments": arguments_to_string(arguments),
+                    }));
+                }
             }
             _ => {}
         }
@@ -1513,7 +1805,7 @@ impl StreamDecoder {
                 let item_ty = item.get("type").and_then(Value::as_str).unwrap_or("");
                 if item_ty == "reasoning" {
                     self.thought_has_text = false;
-                } else if item_ty == "function_call" {
+                } else if matches!(item_ty, "function_call" | "custom_tool_call") {
                     self.had_tool = true;
                     let item_id = get_non_empty_str_val(item, &["id"])
                         .unwrap_or("")
@@ -1540,6 +1832,44 @@ impl StreamDecoder {
                         name,
                         thought_signature: None,
                     });
+                }
+            }
+            "response.custom_tool_call_input.delta" => {
+                if let Some(d) = v.get("delta").and_then(Value::as_str)
+                    && !d.is_empty()
+                    && let Some(idx) = self.resolve_tool_index(&v)
+                {
+                    let first = self.tool_streamed_args.insert(idx);
+                    let encoded = serde_json::to_string(d).unwrap_or_else(|_| "\"\"".into());
+                    let inner = &encoded[1..encoded.len() - 1];
+                    let frag = if first {
+                        format!("{{\"input\":\"{inner}")
+                    } else {
+                        inner.to_string()
+                    };
+                    events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                        index: idx,
+                        arguments_delta: frag,
+                    });
+                }
+            }
+            "response.custom_tool_call_input.done" => {
+                if let Some(idx) = self.resolve_tool_index(&v) {
+                    if self.tool_streamed_args.contains(&idx) {
+                        events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                            index: idx,
+                            arguments_delta: "\"}".into(),
+                        });
+                    } else if let Some(inp) = v.get("input").and_then(Value::as_str) {
+                        self.tool_streamed_args.insert(idx);
+                        events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                            index: idx,
+                            arguments_delta: json!({"input": inp}).to_string(),
+                        });
+                    }
+                    if self.tool_ended.insert(idx) {
+                        events.push(CanonicalStreamEvent::ToolCallEnd { index: idx });
+                    }
                 }
             }
             "response.function_call_arguments.delta" => {
@@ -1573,7 +1903,8 @@ impl StreamDecoder {
             }
             "response.output_item.done" => {
                 let item = v.get("item").unwrap_or(&Value::Null);
-                if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                let ity = item.get("type").and_then(Value::as_str).unwrap_or("");
+                if matches!(ity, "function_call" | "custom_tool_call") {
                     let existing = get_non_empty_str_val(item, &["id"])
                         .and_then(|id| self.item_to_tool_index.get(id).copied())
                         .or_else(|| self.resolve_tool_index(&v));
@@ -1601,14 +1932,28 @@ impl StreamDecoder {
                         });
                         i
                     };
-                    if !self.tool_streamed_args.contains(&idx)
-                        && let Some(args) = item.get("arguments").and_then(Value::as_str)
-                        && !args.is_empty()
-                    {
-                        self.tool_streamed_args.insert(idx);
+                    if !self.tool_streamed_args.contains(&idx) {
+                        if ity == "custom_tool_call" {
+                            if let Some(inp) = item.get("input").and_then(Value::as_str) {
+                                self.tool_streamed_args.insert(idx);
+                                events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                                    index: idx,
+                                    arguments_delta: json!({"input": inp}).to_string(),
+                                });
+                            }
+                        } else if let Some(args) = item.get("arguments").and_then(Value::as_str)
+                            && !args.is_empty()
+                        {
+                            self.tool_streamed_args.insert(idx);
+                            events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                                index: idx,
+                                arguments_delta: args.to_string(),
+                            });
+                        }
+                    } else if ity == "custom_tool_call" && !self.tool_ended.contains(&idx) {
                         events.push(CanonicalStreamEvent::ToolCallArgsDelta {
                             index: idx,
-                            arguments_delta: args.to_string(),
+                            arguments_delta: "\"}".into(),
                         });
                     }
                     if self.tool_ended.insert(idx) {
@@ -1643,7 +1988,10 @@ impl StreamDecoder {
                         .and_then(Value::as_array)
                         .is_some_and(|arr| {
                             arr.iter().any(|it| {
-                                it.get("type").and_then(Value::as_str) == Some("function_call")
+                                matches!(
+                                    it.get("type").and_then(Value::as_str),
+                                    Some("function_call" | "custom_tool_call")
+                                )
                             })
                         });
                 let is_incomplete = ev_type == "response.incomplete"
@@ -1747,6 +2095,8 @@ enum ActiveItem {
         tool_idx: usize,
         call_id: String,
         name: String,
+        namespace: Option<String>,
+        is_custom: bool,
         args: String,
     },
 }
@@ -1762,6 +2112,7 @@ struct PendingTool {
 pub struct StreamEncoder {
     id: String,
     model: String,
+    responses_tools: BTreeMap<String, ResponsesToolShape>,
     seq: u64,
     created: bool,
     finished: bool,
@@ -1781,6 +2132,7 @@ impl StreamEncoder {
         Self {
             id,
             model: meta.inbound_model,
+            responses_tools: meta.responses_tools,
             seq: 0,
             created: false,
             finished: false,
@@ -1938,50 +2290,98 @@ impl StreamEncoder {
                 item_id,
                 call_id,
                 name,
+                namespace,
+                is_custom,
                 args,
                 ..
             } => {
-                let final_args = if args.trim().is_empty() {
-                    if args.is_empty() {
+                if is_custom {
+                    let input_str = extract_custom_tool_input_from_str(&args);
+                    if !input_str.is_empty() {
                         self.emit_event(
                             out,
-                            "response.function_call_arguments.delta",
+                            "response.custom_tool_call_input.delta",
                             json!({
                                 "item_id": item_id,
                                 "output_index": output_index,
-                                "delta": "{}",
+                                "delta": input_str,
                             }),
                         );
                     }
-                    "{}".to_string()
+                    let mut done_ev = json!({
+                        "item_id": item_id,
+                        "output_index": output_index,
+                        "call_id": call_id,
+                        "name": name,
+                        "input": input_str,
+                    });
+                    if let Some(ns) = &namespace {
+                        done_ev["namespace"] = json!(ns);
+                    }
+                    self.emit_event(out, "response.custom_tool_call_input.done", done_ev);
+                    let mut item = json!({
+                        "id": item_id,
+                        "type": "custom_tool_call",
+                        "status": "completed",
+                        "call_id": call_id,
+                        "name": name,
+                        "input": input_str,
+                    });
+                    if let Some(ns) = &namespace {
+                        item["namespace"] = json!(ns);
+                    }
+                    self.emit_event(
+                        out,
+                        "response.output_item.done",
+                        json!({"output_index": output_index, "item": item}),
+                    );
+                    self.completed_output.push(item);
                 } else {
-                    args
-                };
-                self.emit_event(
-                    out,
-                    "response.function_call_arguments.done",
-                    json!({
+                    let final_args = if args.trim().is_empty() {
+                        if args.is_empty() {
+                            self.emit_event(
+                                out,
+                                "response.function_call_arguments.delta",
+                                json!({
+                                    "item_id": item_id,
+                                    "output_index": output_index,
+                                    "delta": "{}",
+                                }),
+                            );
+                        }
+                        "{}".to_string()
+                    } else {
+                        args
+                    };
+                    let mut done_ev = json!({
                         "item_id": item_id,
                         "output_index": output_index,
                         "call_id": call_id,
                         "name": name,
                         "arguments": final_args,
-                    }),
-                );
-                let item = json!({
-                    "id": item_id,
-                    "type": "function_call",
-                    "status": "completed",
-                    "call_id": call_id,
-                    "name": name,
-                    "arguments": final_args,
-                });
-                self.emit_event(
-                    out,
-                    "response.output_item.done",
-                    json!({"output_index": output_index, "item": item}),
-                );
-                self.completed_output.push(item);
+                    });
+                    if let Some(ns) = &namespace {
+                        done_ev["namespace"] = json!(ns);
+                    }
+                    self.emit_event(out, "response.function_call_arguments.done", done_ev);
+                    let mut item = json!({
+                        "id": item_id,
+                        "type": "function_call",
+                        "status": "completed",
+                        "call_id": call_id,
+                        "name": name,
+                        "arguments": final_args,
+                    });
+                    if let Some(ns) = &namespace {
+                        item["namespace"] = json!(ns);
+                    }
+                    self.emit_event(
+                        out,
+                        "response.output_item.done",
+                        json!({"output_index": output_index, "item": item}),
+                    );
+                    self.completed_output.push(item);
+                }
             }
         }
     }
@@ -1995,22 +2395,25 @@ impl StreamEncoder {
                     && let Some(ActiveItem::ToolCall {
                         output_index,
                         item_id,
+                        is_custom,
                         args,
                         ..
                     }) = self.active.as_mut()
                 {
                     args.push_str(&pending.args);
-                    let oi = *output_index;
-                    let iid = item_id.clone();
-                    self.emit_event(
-                        out,
-                        "response.function_call_arguments.delta",
-                        json!({
-                            "item_id": iid,
-                            "output_index": oi,
-                            "delta": pending.args,
-                        }),
-                    );
+                    if !*is_custom {
+                        let oi = *output_index;
+                        let iid = item_id.clone();
+                        self.emit_event(
+                            out,
+                            "response.function_call_arguments.delta",
+                            json!({
+                                "item_id": iid,
+                                "output_index": oi,
+                                "delta": pending.args,
+                            }),
+                        );
+                    }
                 }
                 self.close_active(out);
             }
@@ -2021,26 +2424,49 @@ impl StreamEncoder {
         &mut self,
         tool_idx: usize,
         call_id: String,
-        name: String,
+        ir_name: String,
         out: &mut Vec<Vec<u8>>,
     ) {
         self.close_active(out);
         let output_index = self.next_output_index;
         self.next_output_index += 1;
-        let item_id = format!("fc_{output_index}");
+        let shape = self.responses_tools.get(&ir_name).cloned();
+        let is_custom = shape.as_ref().is_some_and(|s| s.is_custom);
+        let namespace = shape.as_ref().and_then(|s| s.namespace.clone());
+        let wire_name = shape.map(|s| s.raw_name).unwrap_or(ir_name);
+        let item_id = if is_custom {
+            format!("ct_{output_index}")
+        } else {
+            format!("fc_{output_index}")
+        };
+        let mut added_item = if is_custom {
+            json!({
+                "id": item_id,
+                "type": "custom_tool_call",
+                "status": "in_progress",
+                "call_id": call_id,
+                "name": wire_name,
+                "input": "",
+            })
+        } else {
+            json!({
+                "id": item_id,
+                "type": "function_call",
+                "status": "in_progress",
+                "call_id": call_id,
+                "name": wire_name,
+                "arguments": "",
+            })
+        };
+        if let Some(ns) = &namespace {
+            added_item["namespace"] = json!(ns);
+        }
         self.emit_event(
             out,
             "response.output_item.added",
             json!({
                 "output_index": output_index,
-                "item": {
-                    "id": item_id,
-                    "type": "function_call",
-                    "status": "in_progress",
-                    "call_id": call_id,
-                    "name": name,
-                    "arguments": "",
-                }
+                "item": added_item,
             }),
         );
         self.active = Some(ActiveItem::ToolCall {
@@ -2048,7 +2474,9 @@ impl StreamEncoder {
             item_id,
             tool_idx,
             call_id,
-            name,
+            name: wire_name,
+            namespace,
+            is_custom,
             args: String::new(),
         });
     }
@@ -2238,23 +2666,26 @@ impl StreamEncoder {
                     output_index,
                     item_id,
                     tool_idx,
+                    is_custom,
                     args,
                     ..
                 }) = self.active.as_mut()
                     && *tool_idx == index
                 {
                     args.push_str(&arguments_delta);
-                    let oi = *output_index;
-                    let iid = item_id.clone();
-                    self.emit_event(
-                        &mut out,
-                        "response.function_call_arguments.delta",
-                        json!({
-                            "item_id": iid,
-                            "output_index": oi,
-                            "delta": arguments_delta,
-                        }),
-                    );
+                    if !*is_custom {
+                        let oi = *output_index;
+                        let iid = item_id.clone();
+                        self.emit_event(
+                            &mut out,
+                            "response.function_call_arguments.delta",
+                            json!({
+                                "item_id": iid,
+                                "output_index": oi,
+                                "delta": arguments_delta,
+                            }),
+                        );
+                    }
                 } else if let Some(pending) = self.queued_tools.get_mut(&index) {
                     pending.args.push_str(&arguments_delta);
                 }
