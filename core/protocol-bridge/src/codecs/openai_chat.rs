@@ -13,7 +13,7 @@ use crate::ir::{
     INTERRUPTED_TOOL_NOTE, ImageSource, JsonWholeTracker, PromptUsageTracker, RequestMeta, Role,
     WarningSink, arguments_to_string, bound_call_id_max, ensure_id_prefix,
     ensure_object_root_schema, get_non_empty_str_val, get_u64_any, merge_consecutive_turns,
-    parse_arguments_object, parse_data_url,
+    parse_arguments_object, parse_data_url, resolve_local_ref,
 };
 
 /// OpenAI Chat API 对 `tool_calls[].id` / `tool_call_id` 强制 40 字符上限。
@@ -85,6 +85,489 @@ fn is_gemini_family_model(model: &str) -> bool {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
     bare.starts_with("gemini") || lower.starts_with("google/")
+}
+
+fn bare_model_lower(model: &str) -> String {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.rsplit('/').next().unwrap_or(&lower).to_string()
+}
+
+fn is_deepseek_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare.contains("deepseek") || lower.starts_with("deepseek/") || lower.starts_with("deepseek-ai/")
+}
+
+fn is_deepseek_reasoner_model(model: &str) -> bool {
+    bare_model_lower(model).contains("deepseek-reasoner")
+}
+
+fn is_deepseek_always_thinking_model(model: &str) -> bool {
+    let bare = bare_model_lower(model);
+    bare.contains("deepseek-reasoner") || bare.starts_with("deepseek-r1")
+}
+
+fn is_glm_model(model: &str) -> bool {
+    let bare = bare_model_lower(model);
+    bare == "glm"
+        || bare.starts_with("glm-")
+        || bare.starts_with("chatglm")
+        || bare.starts_with("zai-glm-")
+}
+
+/// `glm-5.3*` 始终开启思考，传 `thinking.type = "disabled"` 会触发智谱 HTTP 400（code `1210`）。
+fn is_glm_always_thinking_model(model: &str) -> bool {
+    let bare = bare_model_lower(model);
+    let stripped = bare.strip_prefix("zai-").unwrap_or(&bare);
+    stripped.starts_with("glm-5.3") || stripped.starts_with("glm-5-3")
+}
+
+fn is_minimax_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare.starts_with("minimax") || lower.starts_with("minimax/")
+}
+
+fn is_kimi_or_moonshot_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare == "kimi"
+        || bare.starts_with("kimi-")
+        || bare.starts_with("moonshot-")
+        || lower.starts_with("moonshotai/")
+        || lower.starts_with("kimi/")
+}
+
+/// 判断是否为 `kimi-k2.5+` / `kimi-k2.6+` / `kimi-k3+` / `kimi-for-coding*` 系列模型。
+fn is_kimi_modern_k_series(bare: &str) -> bool {
+    if bare.starts_with("kimi-for-coding") {
+        return true;
+    }
+    if let Some(rest) = bare.strip_prefix("kimi-k") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(major) = digits.parse::<u32>() {
+            if major >= 3 {
+                return true;
+            }
+            if major == 2 {
+                let after_major = &rest[digits.len()..];
+                if let Some(minor_rest) = after_major
+                    .strip_prefix('.')
+                    .or_else(|| after_major.strip_prefix('d'))
+                {
+                    let m_digits: String = minor_rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    if let Ok(minor) = m_digits.parse::<u32>() {
+                        return minor >= 5;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Moonshot 对 `kimi-k2.5+`、`kimi-k2-thinking*`、`kimi-k3*`、`kimi-for-coding*` 锁死采样参数，传 `temperature`/`top_p` 会触发 400。
+fn is_kimi_locked_sampling_model(model: &str) -> bool {
+    let bare = bare_model_lower(model);
+    bare.starts_with("kimi-k2-thinking") || is_kimi_modern_k_series(&bare)
+}
+
+/// Kimi K2.5+ / K3+ / For Coding 通过 `"thinking": {"type": "enabled" | "disabled"}` 控制思考开关。
+fn is_kimi_thinking_switch_model(model: &str) -> bool {
+    is_kimi_modern_k_series(&bare_model_lower(model))
+}
+
+fn is_qwen_model(model: &str) -> bool {
+    if is_deepseek_model(model) {
+        return false;
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    bare.starts_with("qwen")
+        || bare.starts_with("qwq")
+        || bare.starts_with("qvq")
+        || lower.starts_with("qwen/")
+}
+
+/// 判断在多轮工具循环中历史 `assistant` 缺失思考内容时，是否必须注入 `"reasoning_content": " "` 兜底（对齐 magpie `chatWantsReasoning`）。
+fn wants_tool_reasoning_fallback(model: &str, thinking: Option<&CanonicalThinking>) -> bool {
+    let bare = bare_model_lower(model);
+    if is_deepseek_always_thinking_model(model) || bare.starts_with("kimi-k2-thinking") {
+        return true;
+    }
+    let is_ds = is_deepseek_model(model);
+    let is_kimi_thinking = is_kimi_modern_k_series(&bare);
+    if !is_ds && !is_kimi_thinking {
+        return false;
+    }
+    match thinking {
+        Some(th) => th.enabled,
+        None => {
+            is_kimi_thinking
+                || bare.starts_with("deepseek-v4")
+                || bare.starts_with("deepseek-flash")
+        }
+    }
+}
+
+fn gemini_generation_and_minor(model: &str) -> (u32, u32) {
+    let bare = bare_model_lower(model);
+    let Some(pos) = bare.find("gemini-") else {
+        return (0, 0);
+    };
+    let rest = &bare[pos + "gemini-".len()..];
+    let major_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let major = major_str.parse().unwrap_or(0);
+    let after_major = &rest[major_str.len()..];
+    let minor = after_major
+        .strip_prefix('.')
+        .map(|s| {
+            s.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+        })
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(0);
+    (major, minor)
+}
+
+fn is_gemini_2_5_pro(model: &str) -> bool {
+    bare_model_lower(model).contains("gemini-2.5-pro")
+}
+
+/// 为 AI Studio `/v1beta/openai` 生成 `extra_body.google.thinking_config`（对齐 V6 规范与 `gemini.rs` 代际预算钳制）。
+fn build_gemini_openai_thinking_config(model: &str, th: &CanonicalThinking) -> Value {
+    let (generation, minor) = gemini_generation_and_minor(model);
+    let bare = bare_model_lower(model);
+    let is_flash = bare.contains("flash");
+    let supports_medium = is_flash || generation >= 4 || (generation == 3 && minor >= 1);
+    if th.enabled {
+        if generation >= 3 {
+            let eff = th.effective_effort().trim().to_ascii_lowercase();
+            let level = match eff.as_str() {
+                "minimal" => {
+                    if is_flash {
+                        "minimal"
+                    } else {
+                        "low"
+                    }
+                }
+                "low" => "low",
+                "medium" if supports_medium => "medium",
+                // Gemini 3.0 Pro 的 medium 及 Gemini 3/4+ 的 high/xhigh/max 均归入 high（严禁发送 xhigh）
+                _ => "high",
+            };
+            json!({
+                "include_thoughts": true,
+                "thinking_level": level,
+            })
+        } else {
+            let raw_budget = th.effective_budget();
+            let budget = if is_gemini_2_5_pro(model) {
+                raw_budget.clamp(128, 32_768)
+            } else if bare.contains("flash-lite") {
+                raw_budget.clamp(512, 24_576)
+            } else {
+                raw_budget.clamp(1, 24_576)
+            };
+            json!({
+                "include_thoughts": true,
+                "thinking_budget": budget,
+            })
+        }
+    } else if generation >= 3 {
+        let level = if is_flash { "minimal" } else { "low" };
+        json!({
+            "include_thoughts": false,
+            "thinking_level": level,
+        })
+    } else if is_gemini_2_5_pro(model) {
+        json!({
+            "include_thoughts": false,
+            "thinking_budget": 128,
+        })
+    } else {
+        json!({
+            "include_thoughts": false,
+            "thinking_budget": 0,
+        })
+    }
+}
+
+/// 将正则 `pattern` 中未转义的 `\0`（奇数个反斜杠后紧跟非八进制数字的 `0`）归一化为 `\u0000`，
+/// 避免 DeepSeek 语法编译器拒绝 ECMAScript `\0` 转义（对齐 magpie `unicodeNullEscape`）。
+fn escape_deepseek_null_in_pattern(pattern: &str) -> String {
+    if !pattern.contains("\\0") {
+        return pattern.to_string();
+    }
+    let bytes = pattern.as_bytes();
+    let mut out = String::with_capacity(pattern.len() + 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next == b'0' && (i + 2 >= bytes.len() || !bytes[i + 2].is_ascii_digit()) {
+                out.push_str("\\u0000");
+                i += 2;
+                continue;
+            }
+            out.push('\\');
+            if let Some(ch) = pattern[i + 1..].chars().next() {
+                out.push(ch);
+                i += 1 + ch.len_utf8();
+                continue;
+            }
+        }
+        if let Some(ch) = pattern[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+const SCHEMA_MAP_KEYWORDS: &[&str] = &[
+    "properties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+    "patternProperties",
+];
+
+const SCHEMA_CHILD_KEYWORDS: &[&str] = &[
+    "items",
+    "additionalProperties",
+    "contains",
+    "propertyNames",
+    "not",
+    "if",
+    "then",
+    "else",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "prefixItems",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+    "contentSchema",
+];
+
+fn sanitize_deepseek_schema(schema: &Value) -> Value {
+    let mut cloned = schema.clone();
+    sanitize_deepseek_schema_in_place(&mut cloned);
+    cloned
+}
+
+fn sanitize_deepseek_schema_in_place(node: &mut Value) {
+    match node {
+        Value::Array(arr) => {
+            for item in arr {
+                sanitize_deepseek_schema_in_place(item);
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(Value::String(pat)) = obj.get_mut("pattern") {
+                let fixed = escape_deepseek_null_in_pattern(pat);
+                if fixed != *pat {
+                    *pat = fixed;
+                }
+            }
+            for &k in SCHEMA_MAP_KEYWORDS {
+                if let Some(Value::Object(map)) = obj.get_mut(k) {
+                    for sub in map.values_mut() {
+                        sanitize_deepseek_schema_in_place(sub);
+                    }
+                }
+            }
+            for &k in SCHEMA_CHILD_KEYWORDS {
+                if let Some(sub) = obj.get_mut(k) {
+                    sanitize_deepseek_schema_in_place(sub);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn infer_kimi_literal_type(vals: &[Value]) -> Option<&'static str> {
+    if vals.is_empty() {
+        return None;
+    }
+    let mut inferred: Option<&'static str> = None;
+    let mut saw_null = false;
+    for v in vals {
+        let vt = match v {
+            Value::Null => {
+                saw_null = true;
+                continue;
+            }
+            Value::String(_) => "string",
+            Value::Bool(_) => "boolean",
+            Value::Number(n) => {
+                if n.is_i64() || n.is_u64() {
+                    "integer"
+                } else {
+                    "number"
+                }
+            }
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        };
+        match inferred {
+            None => inferred = Some(vt),
+            Some(prev) if prev == vt => {}
+            Some("integer") if vt == "number" => inferred = Some("number"),
+            Some("number") if vt == "integer" => inferred = Some("number"),
+            Some(_) => return None,
+        }
+    }
+    if inferred.is_none() && saw_null {
+        return Some("null");
+    }
+    inferred
+}
+
+/// 清洗 Kimi / Moonshot 自研 JSON Schema 校验器的三大拒绝形态（参考 magpie `kimi_schema.go`）：
+/// 1. `enum` / `const` 缺少 `"type"` 时按字面量自动推断（忽略与单一非空类型混排的 `null`）；
+/// 2. 本地 `$ref` 指向缺少直接 `"type"` 的定义（如 `anyOf` 联合）时安全内联展开（带环检测与深度上限）；
+/// 3. 同级并存 `"type"` 与 `"anyOf"`（或 `"type"` 与 `"$ref"`）时移除并列 `"type"`。
+fn sanitize_kimi_schema(schema: &Value) -> Value {
+    let mut normalized = schema.clone();
+    normalize_kimi_types_in_place(&mut normalized);
+    let snapshot = normalized.clone();
+    let mut visited = BTreeSet::new();
+    inline_kimi_untyped_refs(&mut normalized, &snapshot, &mut visited, 0);
+    normalized
+}
+
+fn has_direct_kimi_type(obj: &Map<String, Value>) -> bool {
+    match obj.get("type") {
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Array(arr)) => !arr.is_empty(),
+        _ => false,
+    }
+}
+
+fn apply_kimi_local_type_rules(obj: &mut Map<String, Value>) {
+    if obj.contains_key("anyOf") || obj.contains_key("$ref") {
+        obj.remove("type");
+        return;
+    }
+    if !has_direct_kimi_type(obj) {
+        obj.remove("type");
+        let inferred = if obj.contains_key("properties") {
+            if obj.contains_key("enum") || obj.contains_key("const") {
+                Some("object")
+            } else {
+                None
+            }
+        } else if obj.contains_key("items") {
+            if obj.contains_key("enum") || obj.contains_key("const") {
+                Some("array")
+            } else {
+                None
+            }
+        } else if let Some(arr) = obj.get("enum").and_then(Value::as_array) {
+            infer_kimi_literal_type(arr)
+        } else if let Some(c) = obj.get("const") {
+            infer_kimi_literal_type(std::slice::from_ref(c))
+        } else {
+            None
+        };
+        if let Some(ty) = inferred {
+            obj.insert("type".into(), json!(ty));
+        }
+    }
+}
+
+fn normalize_kimi_types_in_place(node: &mut Value) {
+    match node {
+        Value::Array(arr) => {
+            for item in arr {
+                normalize_kimi_types_in_place(item);
+            }
+        }
+        Value::Object(obj) => {
+            apply_kimi_local_type_rules(obj);
+            for &k in SCHEMA_MAP_KEYWORDS {
+                if let Some(Value::Object(map)) = obj.get_mut(k) {
+                    for sub in map.values_mut() {
+                        normalize_kimi_types_in_place(sub);
+                    }
+                }
+            }
+            for &k in SCHEMA_CHILD_KEYWORDS {
+                if let Some(sub) = obj.get_mut(k) {
+                    normalize_kimi_types_in_place(sub);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn inline_kimi_untyped_refs(
+    node: &mut Value,
+    root: &Value,
+    visited: &mut BTreeSet<String>,
+    depth: usize,
+) {
+    match node {
+        Value::Array(arr) => {
+            for item in arr {
+                inline_kimi_untyped_refs(item, root, visited, depth);
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str).map(str::to_string)
+                && (ref_str == "#" || ref_str.starts_with("#/"))
+                && let Some(Value::Object(target_obj)) = resolve_local_ref(&ref_str, root, None)
+                && !has_direct_kimi_type(target_obj)
+            {
+                if visited.contains(&ref_str) || depth > 12 {
+                    obj.remove("$ref");
+                    obj.insert(
+                        "type".into(),
+                        json!([
+                            "string", "number", "integer", "boolean", "object", "array", "null"
+                        ]),
+                    );
+                } else {
+                    let mut merged = target_obj.clone();
+                    for (k, v) in obj.iter() {
+                        if k != "$ref" && k != "type" && !merged.contains_key(k) {
+                            merged.insert(k.clone(), v.clone());
+                        }
+                    }
+                    *obj = merged;
+                    visited.insert(ref_str.clone());
+                    inline_kimi_untyped_refs(node, root, visited, depth + 1);
+                    visited.remove(&ref_str);
+                    return;
+                }
+            }
+
+            apply_kimi_local_type_rules(obj);
+            for &k in SCHEMA_MAP_KEYWORDS {
+                if let Some(Value::Object(map)) = obj.get_mut(k) {
+                    for sub in map.values_mut() {
+                        inline_kimi_untyped_refs(sub, root, visited, depth);
+                    }
+                }
+            }
+            for &k in SCHEMA_CHILD_KEYWORDS {
+                if let Some(sub) = obj.get_mut(k) {
+                    inline_kimi_untyped_refs(sub, root, visited, depth);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
@@ -477,6 +960,119 @@ fn decode_chat_thinking(obj: &Map<String, Value>) -> Option<CanonicalThinking> {
             effort,
         });
     }
+
+    // Qwen / DashScope: 顶层或 extra_body / chat_template_kwargs 中的 enable_thinking + thinking_budget
+    let enable_thinking = obj
+        .get("enable_thinking")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            obj.get("extra_body")
+                .and_then(|eb| eb.get("enable_thinking"))
+                .and_then(Value::as_bool)
+        })
+        .or_else(|| {
+            obj.get("chat_template_kwargs")
+                .and_then(|kw| kw.get("enable_thinking"))
+                .and_then(Value::as_bool)
+        });
+    let qwen_budget = obj
+        .get("thinking_budget")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            obj.get("extra_body")
+                .and_then(|eb| eb.get("thinking_budget"))
+                .and_then(Value::as_u64)
+        });
+    if let Some(enabled) = enable_thinking {
+        if !enabled {
+            return Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: None,
+                effort: None,
+            });
+        }
+        let budget = qwen_budget.filter(|&b| b > 0);
+        let effort = budget.map(|b| CanonicalThinking::effort_for_budget(b).to_string());
+        return Some(CanonicalThinking {
+            enabled: true,
+            budget_tokens: budget,
+            effort,
+        });
+    }
+    if let Some(b) = qwen_budget {
+        return Some(if b == 0 {
+            CanonicalThinking {
+                enabled: false,
+                budget_tokens: Some(0),
+                effort: None,
+            }
+        } else {
+            CanonicalThinking {
+                enabled: true,
+                budget_tokens: Some(b),
+                effort: Some(CanonicalThinking::effort_for_budget(b).to_string()),
+            }
+        });
+    }
+
+    // Google AI Studio `/v1beta/openai`: extra_body.google.thinking_config（兼容顶层 google.thinking_config）
+    let google_tc = obj
+        .get("extra_body")
+        .and_then(|eb| eb.get("google"))
+        .or_else(|| obj.get("google"))
+        .and_then(|g| g.get("thinking_config").or_else(|| g.get("thinkingConfig")));
+    if let Some(tc) = google_tc.filter(|v| v.is_object()) {
+        let raw_level = get_non_empty_str_val(tc, &["thinking_level", "thinkingLevel"]);
+        let level_is_off = raw_level.is_some_and(|l| l.trim().eq_ignore_ascii_case("none"));
+        let level = raw_level.and_then(CanonicalThinking::normalize_effort);
+        let raw_budget = tc
+            .get("thinking_budget")
+            .or_else(|| tc.get("thinkingBudget"))
+            .and_then(Value::as_i64);
+        let include = tc
+            .get("include_thoughts")
+            .or_else(|| tc.get("includeThoughts"))
+            .and_then(Value::as_bool);
+        if include == Some(false) || level_is_off {
+            return Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: raw_budget.filter(|&b| b >= 0).map(|b| b as u64),
+                effort: None,
+            });
+        }
+        return match (level, raw_budget, include) {
+            (Some(lv), _, _) => Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: Some(lv),
+            }),
+            (None, Some(0), _) => Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: Some(0),
+                effort: None,
+            }),
+            (None, Some(b), _) if b < 0 => Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: Some("medium".into()),
+            }),
+            (None, Some(b), _) => {
+                let bu = b as u64;
+                Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: Some(bu),
+                    effort: Some(CanonicalThinking::effort_for_budget(bu).to_string()),
+                })
+            }
+            (None, None, Some(true)) => Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: None,
+            }),
+            (None, None, _) => None,
+        };
+    }
+
     None
 }
 
@@ -723,6 +1319,12 @@ pub fn encode_request(
 
     let allow_reasoning_field = !rejects_request_reasoning_content(&req.model);
     let allow_google_extra = is_gemini_family_model(&req.model);
+    let is_deepseek = is_deepseek_model(&req.model);
+    let is_glm = is_glm_model(&req.model);
+    let is_minimax = is_minimax_model(&req.model);
+    let is_kimi_or_moonshot = is_kimi_or_moonshot_model(&req.model);
+    let is_qwen = is_qwen_model(&req.model);
+    let tool_reasoning_fallback = wants_tool_reasoning_fallback(&req.model, req.thinking.as_ref());
     let turns = merge_consecutive_turns(req.messages.clone());
 
     // 工具返回的图片暂存，附在下一条 user 消息开头（或独立 user 消息），避免连续两个 user 消息
@@ -856,14 +1458,20 @@ pub fn encode_request(
                 }
                 let mut m = Map::new();
                 m.insert("role".into(), json!("assistant"));
-                if !texts.is_empty() {
-                    m.insert("content".into(), json!(texts.join("")));
+                let mut joined_text = texts.join("");
+                if is_minimax && !thinking.is_empty() {
+                    // MiniMax Chat 端点要求多轮 Interleaved Thinking 以内联 `<think>` 标签回传在 assistant.content 中
+                    let inline_think = format!("<think>{}</think>\n\n", thinking.join(""));
+                    joined_text = format!("{inline_think}{joined_text}");
+                }
+                if !joined_text.is_empty() {
+                    m.insert("content".into(), json!(joined_text));
                 } else if tool_calls.is_empty() {
                     m.insert("content".into(), json!(""));
                 } else {
                     m.insert("content".into(), Value::Null);
                 }
-                if allow_reasoning_field && !thinking.is_empty() {
+                if !is_minimax && allow_reasoning_field && !thinking.is_empty() {
                     m.insert("reasoning_content".into(), json!(thinking.join("")));
                 }
                 if !tool_calls.is_empty() {
@@ -872,7 +1480,7 @@ pub fn encode_request(
                 out_msgs.push(Value::Object(m));
             }
             Role::User => {
-                // 如果用户消息里混入 ToolResult（如 Anthropic 风格），拆成标准 tool 消息放在最前面
+                // 如果用户消息里混入 ToolResult（如 Anthropic / Gemini 风格），拆成标准 tool 消息放在最前面
                 let mut content_parts = Vec::new();
                 let mut only_text = true;
                 let mut tool_results = Vec::new();
@@ -978,7 +1586,10 @@ pub fn encode_request(
 
     // 清理无内容无调用的空 assistant 回合，并修复 tool_calls / tool 配对顺序
     let out_msgs = without_silent_assistants(out_msgs);
-    let out_msgs = pair_tool_messages(out_msgs);
+    let mut out_msgs = pair_tool_messages(out_msgs);
+    if tool_reasoning_fallback && !is_minimax {
+        fill_tool_loop_reasoning_fallback(&mut out_msgs);
+    }
 
     let mut body = Map::new();
     body.insert("model".into(), json!(req.model));
@@ -994,14 +1605,36 @@ pub fn encode_request(
             "max_tokens"
         };
         body.insert(key.into(), json!(m));
+    } else if is_deepseek_reasoner_model(&req.model) {
+        // DeepSeek Reasoner 缺省上限偏小（8K），未显式传 max_tokens 时默认抬升至 32768 防长推理截断
+        body.insert("max_tokens".into(), json!(32_768));
     }
     let non_reasoning_openai = is_non_reasoning_openai_model(&req.model);
     let fixed_reasoning = is_fixed_reasoning_model(&req.model);
     let adaptive_openai_reasoning_active = is_adaptive_openai_reasoning_model(&req.model)
         && req.thinking.as_ref().is_some_and(|th| th.enabled);
-    if !fixed_reasoning && !adaptive_openai_reasoning_active {
+    let deepseek_thinking_active = is_deepseek_always_thinking_model(&req.model)
+        || (is_deepseek && req.thinking.as_ref().is_some_and(|th| th.enabled));
+    let kimi_locked_sampling = is_kimi_locked_sampling_model(&req.model);
+    if !fixed_reasoning
+        && !adaptive_openai_reasoning_active
+        && !deepseek_thinking_active
+        && !kimi_locked_sampling
+    {
         if let Some(t) = req.temperature {
-            body.insert("temperature".into(), json!(t));
+            let clamped = if is_minimax {
+                // MiniMax 硬性要求 temperature ∈ (0.0, 1.0]，传入 0.0 会触发 HTTP 400
+                if t <= 0.0 {
+                    0.01
+                } else if t > 1.0 {
+                    1.0
+                } else {
+                    t
+                }
+            } else {
+                t
+            };
+            body.insert("temperature".into(), json!(clamped));
         }
         if let Some(p) = req.top_p {
             body.insert("top_p".into(), json!(p));
@@ -1020,9 +1653,15 @@ pub fn encode_request(
             .tools
             .iter()
             .map(|t| {
+                let mut params = ensure_object_root_schema(&t.parameters);
+                if is_deepseek {
+                    params = sanitize_deepseek_schema(&params);
+                } else if is_kimi_or_moonshot {
+                    params = sanitize_kimi_schema(&params);
+                }
                 let mut f = json!({
                     "name": t.name,
-                    "parameters": ensure_object_root_schema(&t.parameters),
+                    "parameters": params,
                 });
                 if let Some(d) = &t.description {
                     f["description"] = json!(d);
@@ -1051,8 +1690,55 @@ pub fn encode_request(
             );
         }
     }
-    if let Some(th) = &req.thinking
+
+    if is_qwen {
+        // 严格遵循决策 #2：Qwen 非流式调用（stream == false）必须固定写 enable_thinking: false，绝不擅自升级 stream
+        if !req.stream {
+            body.insert("enable_thinking".into(), json!(false));
+        } else if let Some(th) = &req.thinking {
+            if th.enabled {
+                body.insert("enable_thinking".into(), json!(true));
+                body.insert("thinking_budget".into(), json!(th.effective_budget()));
+            } else {
+                body.insert("enable_thinking".into(), json!(false));
+            }
+        }
+    } else if allow_google_extra {
+        if let Some(th) = &req.thinking {
+            let tc = build_gemini_openai_thinking_config(&req.model, th);
+            body.insert(
+                "extra_body".into(),
+                json!({"google": {"thinking_config": tc}}),
+            );
+        }
+    } else if is_glm {
+        if let Some(th) = &req.thinking {
+            if th.enabled {
+                body.insert("thinking".into(), json!({"type": "enabled"}));
+            } else if !is_glm_always_thinking_model(&req.model) {
+                body.insert("thinking".into(), json!({"type": "disabled"}));
+            }
+        }
+    } else if is_kimi_thinking_switch_model(&req.model) {
+        if let Some(th) = &req.thinking {
+            body.insert(
+                "thinking".into(),
+                json!({"type": if th.enabled { "enabled" } else { "disabled" }}),
+            );
+        }
+    } else if is_deepseek {
+        if let Some(th) = &req.thinking {
+            if th.enabled {
+                body.insert("thinking".into(), json!({"type": "enabled"}));
+                let eff = clamp_chat_effort(&req.model, th.effective_effort());
+                body.insert("reasoning_effort".into(), json!(eff));
+            } else if !is_deepseek_always_thinking_model(&req.model) {
+                body.insert("thinking".into(), json!({"type": "disabled"}));
+            }
+        }
+    } else if let Some(th) = &req.thinking
         && !non_reasoning_openai
+        && !bare_model_lower(&req.model).starts_with("kimi-k2-thinking")
     {
         if th.enabled {
             let eff = clamp_chat_effort(&req.model, th.effective_effort());
@@ -1061,6 +1747,7 @@ pub fn encode_request(
             body.insert("reasoning_effort".into(), json!("none"));
         }
     }
+
     if let Some(rf) = &req.response_format {
         body.insert(
             "response_format".into(),
@@ -1072,7 +1759,13 @@ pub fn encode_request(
                     schema,
                     strict,
                 } => {
-                    let mut js = json!({"name": name, "schema": schema});
+                    let mut cleaned = schema.clone();
+                    if is_deepseek {
+                        cleaned = sanitize_deepseek_schema(&cleaned);
+                    } else if is_kimi_or_moonshot {
+                        cleaned = sanitize_kimi_schema(&cleaned);
+                    }
+                    let mut js = json!({"name": name, "schema": cleaned});
                     if let Some(s) = strict {
                         js["strict"] = json!(s);
                     }
@@ -2551,5 +3244,965 @@ impl StreamEncoder {
             },
             usage: None,
         })
+    }
+}
+
+/// 在最终配对后的消息序列上为 DeepSeek / Kimi 工具循环注入单空格 `"reasoning_content": " "` 兜底：
+/// 仅命中携带 `tool_calls` 或紧跟 `role: "tool"` 之后且尚无 `reasoning_content` 的 `assistant` 消息，
+/// 普通无工具问答回合保持原貌（对齐 magpie `chatWantsReasoning` / `withReasoningOnToolTurns`）。
+fn fill_tool_loop_reasoning_fallback(msgs: &mut [Value]) {
+    let mut after_tool = false;
+    for msg in msgs.iter_mut() {
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
+        match role {
+            "tool" => {
+                after_tool = true;
+            }
+            "assistant" => {
+                let has_calls = msg
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+                let has_reasoning = msg
+                    .get("reasoning_content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty());
+                if !has_reasoning
+                    && (has_calls || after_tool)
+                    && let Some(obj) = msg.as_object_mut()
+                {
+                    obj.insert("reasoning_content".into(), json!(" "));
+                }
+                after_tool = false;
+            }
+            _ => {
+                after_tool = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::LossyMode;
+
+    fn encode_strict(req: &CanonicalRequest) -> Value {
+        let mut w = WarningSink::new(LossyMode::Strict);
+        encode_request(req, &mut w).expect("encode_request should succeed in strict mode")
+    }
+
+    fn decode_strict(
+        body: &Value,
+        fallback_model: &str,
+        fallback_stream: bool,
+    ) -> CanonicalRequest {
+        let mut w = WarningSink::new(LossyMode::Strict);
+        decode_request(body, fallback_model, fallback_stream, &mut w)
+            .expect("decode_request should succeed in strict mode")
+    }
+
+    fn sample_tool_loop_messages() -> Vec<CanonicalMessage> {
+        vec![
+            CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("Read config".into())],
+            },
+            // Turn 1 assistant: tool_calls without thinking
+            CanonicalMessage {
+                role: Role::Assistant,
+                parts: vec![CanonicalPart::ToolCall {
+                    id: "call_1".into(),
+                    name: "read_file".into(),
+                    arguments: json!({"path": "Cargo.toml"}),
+                    thought_signature: None,
+                }],
+            },
+            // Turn 2 tool result (no user message after)
+            CanonicalMessage {
+                role: Role::Tool,
+                parts: vec![CanonicalPart::ToolResult {
+                    call_id: "call_1".into(),
+                    name: Some("read_file".into()),
+                    content: "[package]\nname = \"demo\"".into(),
+                    images: Vec::new(),
+                    is_error: false,
+                }],
+            },
+            // Turn 3 assistant: reply immediately after tool result, without thinking
+            CanonicalMessage {
+                role: Role::Assistant,
+                parts: vec![CanonicalPart::Text("Package is demo.".into())],
+            },
+            // Turn 4 plain user question
+            CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("What is 2+2?".into())],
+            },
+            // Turn 5 plain assistant reply (neither tool_calls nor after_tool)
+            CanonicalMessage {
+                role: Role::Assistant,
+                parts: vec![CanonicalPart::Text("4".into())],
+            },
+            CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("Thanks".into())],
+            },
+        ]
+    }
+
+    #[test]
+    fn v7_v11_deepseek_and_kimi_tool_loop_reasoning_content_fallback() {
+        // 1. Always-thinking models (deepseek-reasoner, kimi-k2-thinking) and default-thinking Kimi models
+        for model in [
+            "deepseek-reasoner",
+            "deepseek-ai/deepseek-r1",
+            "kimi-k2-thinking",
+            "kimi-k2.5",
+            "kimi-k2.6",
+            "kimi-k3",
+            "kimi-for-coding",
+        ] {
+            let req = CanonicalRequest {
+                model: model.into(),
+                messages: sample_tool_loop_messages(),
+                ..Default::default()
+            };
+            let out = encode_strict(&req);
+            let msgs = out["messages"].as_array().unwrap();
+            // msgs[1]: assistant with tool_calls -> " "
+            assert_eq!(msgs[1]["reasoning_content"], " ", "model={model}");
+            // msgs[3]: assistant immediately after tool -> " "
+            assert_eq!(msgs[3]["reasoning_content"], " ", "model={model}");
+            // msgs[5]: plain assistant reply after user -> no fake reasoning_content
+            assert!(
+                msgs[5].get("reasoning_content").is_none(),
+                "plain non-tool assistant turn must not get fake reasoning_content on {model}: {msgs:#?}"
+            );
+        }
+
+        // 2. deepseek-chat: injects fallback when thinking is enabled, omits when disabled or unset,
+        //    and preserves real non-empty thinking verbatim.
+        let mut ds_enabled = CanonicalRequest {
+            model: "deepseek-chat".into(),
+            messages: sample_tool_loop_messages(),
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: Some("high".into()),
+            }),
+            ..Default::default()
+        };
+        // Give the first tool turn an explicit thought to verify it is preserved
+        ds_enabled.messages[1].parts.insert(
+            0,
+            CanonicalPart::Thinking {
+                text: "let me inspect Cargo.toml".into(),
+                signature: None,
+                signature_protocol: None,
+                sealed: None,
+            },
+        );
+        let out_ds_on = encode_strict(&ds_enabled);
+        assert_eq!(
+            out_ds_on["messages"][1]["reasoning_content"],
+            "let me inspect Cargo.toml"
+        );
+        assert_eq!(out_ds_on["messages"][3]["reasoning_content"], " ");
+        assert!(out_ds_on["messages"][5].get("reasoning_content").is_none());
+
+        let ds_disabled = CanonicalRequest {
+            model: "deepseek-chat".into(),
+            messages: sample_tool_loop_messages(),
+            thinking: Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: None,
+                effort: None,
+            }),
+            ..Default::default()
+        };
+        let out_ds_off = encode_strict(&ds_disabled);
+        assert!(out_ds_off["messages"][1].get("reasoning_content").is_none());
+        assert!(out_ds_off["messages"][3].get("reasoning_content").is_none());
+
+        // 3. Anthropic/Gemini-style Role::User wrapping ToolResult (with no user text) triggers after_tool
+        let anth_style_req = CanonicalRequest {
+            model: "kimi-k2.5".into(),
+            messages: vec![
+                CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::Text("Run ls".into())],
+                },
+                CanonicalMessage {
+                    role: Role::Assistant,
+                    parts: vec![CanonicalPart::ToolCall {
+                        id: "t1".into(),
+                        name: "bash".into(),
+                        arguments: json!({"cmd": "ls"}),
+                        thought_signature: None,
+                    }],
+                },
+                CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::ToolResult {
+                        call_id: "t1".into(),
+                        name: Some("bash".into()),
+                        content: "README.md".into(),
+                        images: Vec::new(),
+                        is_error: false,
+                    }],
+                },
+                CanonicalMessage {
+                    role: Role::Assistant,
+                    parts: vec![CanonicalPart::Text("Found README.md".into())],
+                },
+                CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::Text("Great".into())],
+                },
+            ],
+            ..Default::default()
+        };
+        let out_anth = encode_strict(&anth_style_req);
+        assert_eq!(out_anth["messages"][1]["reasoning_content"], " ");
+        assert_eq!(out_anth["messages"][3]["reasoning_content"], " ");
+    }
+
+    #[test]
+    fn v8_deepseek_sampling_max_tokens_pattern_escape_and_decode_thinking() {
+        // 1. deepseek-reasoner omits temperature/top_p and defaults max_tokens to 32768
+        let reasoner_req = CanonicalRequest {
+            model: "deepseek-reasoner".into(),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("Solve this".into())],
+            }],
+            temperature: Some(0.2),
+            top_p: Some(0.9),
+            ..Default::default()
+        };
+        let out_r = encode_strict(&reasoner_req);
+        assert_eq!(out_r["max_tokens"], 32_768);
+        assert!(out_r.get("temperature").is_none());
+        assert!(out_r.get("top_p").is_none());
+
+        // Explicit max_tokens on deepseek-reasoner is respected
+        let mut reasoner_explicit = reasoner_req.clone();
+        reasoner_explicit.max_tokens = Some(8_000);
+        assert_eq!(encode_strict(&reasoner_explicit)["max_tokens"], 8_000);
+
+        // Plain non-thinking deepseek-chat keeps temperature/top_p and does NOT force 32768 max_tokens
+        let plain_chat = CanonicalRequest {
+            model: "deepseek-chat".into(),
+            messages: reasoner_req.messages.clone(),
+            temperature: Some(0.3),
+            top_p: Some(0.8),
+            ..Default::default()
+        };
+        let out_plain = encode_strict(&plain_chat);
+        assert!(out_plain.get("max_tokens").is_none());
+        assert_eq!(out_plain["temperature"], 0.3);
+        assert_eq!(out_plain["top_p"], 0.8);
+
+        // deepseek-chat with thinking enabled omits temperature/top_p and emits thinking + reasoning_effort
+        let mut thinking_chat = plain_chat.clone();
+        thinking_chat.thinking = Some(CanonicalThinking {
+            enabled: true,
+            budget_tokens: None,
+            effort: Some("max".into()),
+        });
+        let out_th = encode_strict(&thinking_chat);
+        assert!(out_th.get("temperature").is_none());
+        assert!(out_th.get("top_p").is_none());
+        assert_eq!(out_th["thinking"], json!({"type": "enabled"}));
+        assert_eq!(out_th["reasoning_effort"], "high");
+
+        // 2. Schema pattern \0 escape on deepseek* (handles odd/even backslashes, octal \07, and property named "pattern")
+        let schema_req = CanonicalRequest {
+            model: "deepseek-chat".into(),
+            messages: reasoner_req.messages.clone(),
+            tools: vec![CanonicalTool {
+                name: "grep".into(),
+                description: None,
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "pattern": r"^[^\0]+$"},
+                        "escaped_backslash": {"type": "string", "pattern": r"^\\0+$"},
+                        "odd_backslash": {"type": "string", "pattern": r"^\\\0+$"},
+                        "octal": {"type": "string", "pattern": r"^\07+$"},
+                        "pattern": {
+                            "type": "string",
+                            "pattern": r"^\0$",
+                            "default": {"pattern": r"^\0$"}
+                        }
+                    }
+                }),
+                strict: None,
+                responses_shape: None,
+            }],
+            ..Default::default()
+        };
+        let out_schema = encode_strict(&schema_req);
+        let props = &out_schema["tools"][0]["function"]["parameters"]["properties"];
+        assert_eq!(props["path"]["pattern"], r"^[^\u0000]+$");
+        assert_eq!(props["escaped_backslash"]["pattern"], r"^\\0+$");
+        assert_eq!(props["odd_backslash"]["pattern"], r"^\\\u0000+$");
+        assert_eq!(props["octal"]["pattern"], r"^\07+$");
+        assert_eq!(props["pattern"]["pattern"], r"^\u0000$");
+        // Non-schema literal inside `default` must remain untouched
+        assert_eq!(props["pattern"]["default"]["pattern"], r"^\0$");
+
+        // 3. decode_chat_thinking supports Qwen enable_thinking + thinking_budget and extra_body.google.thinking_config
+        let qwen_in = json!({
+            "model": "qwen3-coder-plus",
+            "stream": true,
+            "enable_thinking": true,
+            "thinking_budget": 16000,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let ir_qwen = decode_strict(&qwen_in, "qwen3-coder-plus", true);
+        assert_eq!(
+            ir_qwen.thinking,
+            Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: Some(16_000),
+                effort: Some("high".into()),
+            })
+        );
+
+        let qwen_off_in = json!({
+            "model": "qwen3-coder-plus",
+            "enable_thinking": false,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        assert_eq!(
+            decode_strict(&qwen_off_in, "qwen3-coder-plus", false).thinking,
+            Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: None,
+                effort: None,
+            })
+        );
+
+        let google_eb_in = json!({
+            "model": "gemini-3-pro",
+            "extra_body": {
+                "google": {
+                    "thinking_config": {
+                        "include_thoughts": true,
+                        "thinking_level": "high"
+                    }
+                }
+            },
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        assert_eq!(
+            decode_strict(&google_eb_in, "gemini-3-pro", false).thinking,
+            Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: Some("high".into()),
+            })
+        );
+
+        let google_eb_off = json!({
+            "model": "gemini-2.5-pro",
+            "extra_body": {
+                "google": {
+                    "thinking_config": {
+                        "include_thoughts": false,
+                        "thinking_budget": 128
+                    }
+                }
+            },
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        assert_eq!(
+            decode_strict(&google_eb_off, "gemini-2.5-pro", false).thinking,
+            Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: Some(128),
+                effort: None,
+            })
+        );
+    }
+
+    #[test]
+    fn v9_glm_thinking_switch_and_glm_5_3_always_thinks() {
+        let user_msgs = vec![CanonicalMessage {
+            role: Role::User,
+            parts: vec![CanonicalPart::Text("hi".into())],
+        }];
+
+        // Regular GLM / ChatGLM models emit thinking: {type: enabled | disabled}, never reasoning_effort
+        for model in ["glm-4.7", "glm-5", "glm-5.2", "chatglm-4"] {
+            let on = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: user_msgs.clone(),
+                thinking: Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: None,
+                    effort: Some("high".into()),
+                }),
+                ..Default::default()
+            });
+            assert_eq!(on["thinking"], json!({"type": "enabled"}), "model={model}");
+            assert!(on.get("reasoning_effort").is_none(), "model={model}");
+
+            let off = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: user_msgs.clone(),
+                thinking: Some(CanonicalThinking {
+                    enabled: false,
+                    budget_tokens: None,
+                    effort: None,
+                }),
+                ..Default::default()
+            });
+            assert_eq!(
+                off["thinking"],
+                json!({"type": "disabled"}),
+                "model={model}"
+            );
+            assert!(off.get("reasoning_effort").is_none(), "model={model}");
+        }
+
+        // glm-5.3* always thinks: enabled emits {type: enabled}, disabled omits both thinking and reasoning_effort
+        for model in [
+            "glm-5.3",
+            "glm-5.3-flash",
+            "zai-org/glm-5.3",
+            "zai-glm-5-3-flash",
+        ] {
+            let on = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: user_msgs.clone(),
+                thinking: Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: None,
+                    effort: Some("high".into()),
+                }),
+                ..Default::default()
+            });
+            assert_eq!(on["thinking"], json!({"type": "enabled"}), "model={model}");
+            assert!(on.get("reasoning_effort").is_none(), "model={model}");
+
+            let off = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: user_msgs.clone(),
+                thinking: Some(CanonicalThinking {
+                    enabled: false,
+                    budget_tokens: None,
+                    effort: None,
+                }),
+                ..Default::default()
+            });
+            assert!(
+                off.get("thinking").is_none(),
+                "glm-5.3 family must never receive thinking.type=disabled: {off}"
+            );
+            assert!(off.get("reasoning_effort").is_none(), "model={model}");
+        }
+    }
+
+    #[test]
+    fn v10_minimax_temperature_clamp_inline_think_and_m2_7_no_disabled() {
+        let base_msgs = vec![CanonicalMessage {
+            role: Role::User,
+            parts: vec![CanonicalPart::Text("hi".into())],
+        }];
+
+        // 1. Temperature clamped strictly into (0.0, 1.0]
+        for (raw_temp, expected) in [(0.0, 0.01), (-0.2, 0.01), (1.5, 1.0), (0.6, 0.6)] {
+            let out = encode_strict(&CanonicalRequest {
+                model: "MiniMax-M2.7".into(),
+                messages: base_msgs.clone(),
+                temperature: Some(raw_temp),
+                ..Default::default()
+            });
+            assert_eq!(out["temperature"], json!(expected), "raw_temp={raw_temp}");
+        }
+
+        // 2. Interleaved <think> history prepended to assistant.content (both text+think and tool_call+think)
+        let hist_req = CanonicalRequest {
+            model: "minimax/MiniMax-M2.7".into(),
+            messages: vec![
+                CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::Text("Check file".into())],
+                },
+                // Assistant turn with thinking + tool_calls and empty text -> content becomes "<think>...</think>\n\n"
+                CanonicalMessage {
+                    role: Role::Assistant,
+                    parts: vec![
+                        CanonicalPart::Thinking {
+                            text: "need to read file".into(),
+                            signature: None,
+                            signature_protocol: None,
+                            sealed: None,
+                        },
+                        CanonicalPart::ToolCall {
+                            id: "c1".into(),
+                            name: "read".into(),
+                            arguments: json!({}),
+                            thought_signature: None,
+                        },
+                    ],
+                },
+                CanonicalMessage {
+                    role: Role::Tool,
+                    parts: vec![CanonicalPart::ToolResult {
+                        call_id: "c1".into(),
+                        name: Some("read".into()),
+                        content: "ok".into(),
+                        images: Vec::new(),
+                        is_error: false,
+                    }],
+                },
+                // Assistant turn with thinking + text -> prepended inline
+                CanonicalMessage {
+                    role: Role::Assistant,
+                    parts: vec![
+                        CanonicalPart::Thinking {
+                            text: "all clear".into(),
+                            signature: None,
+                            signature_protocol: None,
+                            sealed: None,
+                        },
+                        CanonicalPart::Text("Done!".into()),
+                    ],
+                },
+                CanonicalMessage {
+                    role: Role::User,
+                    parts: vec![CanonicalPart::Text("Next".into())],
+                },
+            ],
+            thinking: Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: None,
+                effort: None,
+            }),
+            ..Default::default()
+        };
+        let out_hist = encode_strict(&hist_req);
+        assert_eq!(
+            out_hist["messages"][1]["content"],
+            "<think>need to read file</think>\n\n"
+        );
+        assert!(out_hist["messages"][1].get("reasoning_content").is_none());
+        assert_eq!(
+            out_hist["messages"][3]["content"],
+            "<think>all clear</think>\n\nDone!"
+        );
+        assert!(out_hist["messages"][3].get("reasoning_content").is_none());
+        // MiniMax-M2.7 / M3 never receives disabled thinking or reasoning_effort="none"
+        assert!(out_hist.get("thinking").is_none());
+        assert!(out_hist.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn v11_kimi_locked_sampling_thinking_switch_and_moonshot_schema_sanitizer() {
+        let msgs = vec![CanonicalMessage {
+            role: Role::User,
+            parts: vec![CanonicalPart::Text("hi".into())],
+        }];
+
+        // 1. Locked sampling & thinking switch on Kimi K2.5+/K2-thinking/K3/For-Coding
+        for model in [
+            "kimi-k2.5",
+            "kimi-k2.6",
+            "kimi-k3",
+            "kimi-for-coding",
+            "moonshotai/kimi-k3.1-pro",
+        ] {
+            let out_on = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: msgs.clone(),
+                temperature: Some(0.0),
+                top_p: Some(0.9),
+                thinking: Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: None,
+                    effort: Some("high".into()),
+                }),
+                ..Default::default()
+            });
+            assert!(out_on.get("temperature").is_none(), "model={model}");
+            assert!(out_on.get("top_p").is_none(), "model={model}");
+            assert_eq!(
+                out_on["thinking"],
+                json!({"type": "enabled"}),
+                "model={model}"
+            );
+            assert!(out_on.get("reasoning_effort").is_none(), "model={model}");
+
+            let out_off = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: msgs.clone(),
+                temperature: Some(0.6),
+                thinking: Some(CanonicalThinking {
+                    enabled: false,
+                    budget_tokens: None,
+                    effort: None,
+                }),
+                ..Default::default()
+            });
+            assert!(out_off.get("temperature").is_none(), "model={model}");
+            assert_eq!(
+                out_off["thinking"],
+                json!({"type": "disabled"}),
+                "model={model}"
+            );
+            assert!(out_off.get("reasoning_effort").is_none(), "model={model}");
+        }
+
+        // kimi-k2-thinking also omits locked sampling; moonshot-v1-8k keeps sampling
+        let out_k2_th = encode_strict(&CanonicalRequest {
+            model: "kimi-k2-thinking".into(),
+            messages: msgs.clone(),
+            temperature: Some(0.2),
+            top_p: Some(0.8),
+            ..Default::default()
+        });
+        assert!(out_k2_th.get("temperature").is_none());
+        assert!(out_k2_th.get("top_p").is_none());
+
+        let out_v1 = encode_strict(&CanonicalRequest {
+            model: "moonshot-v1-8k".into(),
+            messages: msgs.clone(),
+            temperature: Some(0.3),
+            top_p: Some(0.8),
+            ..Default::default()
+        });
+        assert_eq!(out_v1["temperature"], 0.3);
+        assert_eq!(out_v1["top_p"], 0.8);
+
+        // 2. Moonshot JSON Schema 3-rule sanitizer (enum/const type, untyped $ref inline + cycle guard, strip sibling type)
+        let kimi_schema_req = CanonicalRequest {
+            model: "kimi-k2.5".into(),
+            messages: msgs,
+            tools: vec![CanonicalTool {
+                name: "complex_tool".into(),
+                description: None,
+                parameters: json!({
+                    "type": "object",
+                    "$defs": {
+                        "TypedRecord": {
+                            "type": "object",
+                            "properties": {"id": {"const": 7}}
+                        },
+                        "UntypedUnion": {
+                            "type": "object",
+                            "anyOf": [
+                                {"enum": ["fast", "deep"]},
+                                {"type": "null"}
+                            ]
+                        },
+                        "ChainedUnion": {
+                            "$ref": "#/$defs/UntypedUnion"
+                        },
+                        "CyclicExpr": {
+                            "anyOf": [
+                                {"type": "string"},
+                                {"type": "array", "items": {"$ref": "#/$defs/CyclicExpr"}}
+                            ]
+                        }
+                    },
+                    "properties": {
+                        "str_enum": {"enum": [null, "a", "b"]},
+                        "bool_const": {"const": true},
+                        "int_enum": {"enum": [1, 2]},
+                        "num_enum": {"enum": [1, 2.5]},
+                        "arr_const": {"const": [1, 2]},
+                        "obj_const": {"const": {"k": "v"}},
+                        "typed_ref": {
+                            "type": "object",
+                            "$ref": "#/$defs/TypedRecord"
+                        },
+                        "union_ref": {
+                            "type": "string",
+                            "$ref": "#/$defs/ChainedUnion",
+                            "description": "mode union"
+                        },
+                        " inline_anyof": {
+                            "type": "string",
+                            "anyOf": [{"type": "string"}, {"type": "integer"}]
+                        },
+                        "expr": {
+                            "$ref": "#/$defs/CyclicExpr"
+                        }
+                    }
+                }),
+                strict: None,
+                responses_shape: None,
+            }],
+            ..Default::default()
+        };
+        let out_ks = encode_strict(&kimi_schema_req);
+        let params = &out_ks["tools"][0]["function"]["parameters"];
+        let props = &params["properties"];
+        // Rule 1: enum / const type inference (skipping null when mixed with single non-null type)
+        assert_eq!(props["str_enum"]["type"], "string");
+        assert_eq!(props["bool_const"]["type"], "boolean");
+        assert_eq!(props["int_enum"]["type"], "integer");
+        assert_eq!(props["num_enum"]["type"], "number");
+        assert_eq!(props["arr_const"]["type"], "array");
+        assert_eq!(props["obj_const"]["type"], "object");
+        assert_eq!(
+            params["$defs"]["TypedRecord"]["properties"]["id"]["type"],
+            "integer"
+        );
+        // Rule 3: sibling `type` removed beside `$ref` and `anyOf`
+        assert!(props["typed_ref"].get("type").is_none());
+        assert_eq!(props["typed_ref"]["$ref"], "#/$defs/TypedRecord");
+        assert!(props[" inline_anyof"].get("type").is_none());
+        // Rule 2: `$ref` to untyped `ChainedUnion -> UntypedUnion` inlined cleanly, keeping description & stripping sibling type
+        assert!(props["union_ref"].get("$ref").is_none());
+        assert!(props["union_ref"].get("type").is_none());
+        assert_eq!(props["union_ref"]["description"], "mode union");
+        assert_eq!(props["union_ref"]["anyOf"][0]["type"], "string");
+        // Cyclic untyped `$ref` terminates cleanly with cycle guard and no remaining untyped `$ref`
+        assert!(props["expr"].get("$ref").is_none());
+        assert!(
+            props["expr"]["anyOf"][1]["items"].get("$ref").is_none(),
+            "cyclic untyped $ref must be broken cleanly: {}",
+            props["expr"]
+        );
+    }
+
+    #[test]
+    fn v12_qwen_enable_thinking_strictly_follows_decision_2() {
+        let msgs = vec![CanonicalMessage {
+            role: Role::User,
+            parts: vec![CanonicalPart::Text("hi".into())],
+        }];
+
+        for model in ["qwen3-coder-plus", "qwq-32b", "qvq-max", "qwen/qwen3.8-max"] {
+            // 1. stream == false: ALWAYS force enable_thinking = false and NEVER upgrade stream to true
+            for th in [
+                None,
+                Some(CanonicalThinking {
+                    enabled: false,
+                    budget_tokens: None,
+                    effort: None,
+                }),
+                Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: Some(16_000),
+                    effort: Some("high".into()),
+                }),
+            ] {
+                let out = encode_strict(&CanonicalRequest {
+                    model: model.into(),
+                    messages: msgs.clone(),
+                    stream: false,
+                    thinking: th,
+                    ..Default::default()
+                });
+                assert_eq!(out["stream"], false, "must never upgrade stream on {model}");
+                assert_eq!(out["enable_thinking"], false, "model={model}");
+                assert!(out.get("thinking_budget").is_none(), "model={model}");
+                assert!(out.get("reasoning_effort").is_none(), "model={model}");
+            }
+
+            // 2. stream == true + thinking enabled: enable_thinking = true + thinking_budget
+            let stream_on = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: msgs.clone(),
+                stream: true,
+                thinking: Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: Some(12_345),
+                    effort: Some("high".into()),
+                }),
+                ..Default::default()
+            });
+            assert_eq!(stream_on["stream"], true);
+            assert_eq!(stream_on["enable_thinking"], true);
+            assert_eq!(stream_on["thinking_budget"], 12_345);
+            assert!(stream_on.get("reasoning_effort").is_none());
+
+            // 3. stream == true + thinking disabled: enable_thinking = false
+            let stream_off = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: msgs.clone(),
+                stream: true,
+                thinking: Some(CanonicalThinking {
+                    enabled: false,
+                    budget_tokens: None,
+                    effort: None,
+                }),
+                ..Default::default()
+            });
+            assert_eq!(stream_off["stream"], true);
+            assert_eq!(stream_off["enable_thinking"], false);
+            assert!(stream_off.get("thinking_budget").is_none());
+            assert!(stream_off.get("reasoning_effort").is_none());
+        }
+    }
+
+    #[test]
+    fn v6_gemini_openai_compat_extra_body_thinking_config() {
+        let msgs = vec![CanonicalMessage {
+            role: Role::User,
+            parts: vec![CanonicalPart::Text("hi".into())],
+        }];
+
+        // Gemini 3.0 Pro: minimal -> low, medium -> high, xhigh -> high; disabled -> include_thoughts=false, level=low
+        for (eff, expected_level) in [("minimal", "low"), ("medium", "high"), ("xhigh", "high")] {
+            let out = encode_strict(&CanonicalRequest {
+                model: "gemini-3-pro".into(),
+                messages: msgs.clone(),
+                thinking: Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: None,
+                    effort: Some(eff.into()),
+                }),
+                ..Default::default()
+            });
+            assert!(out.get("reasoning_effort").is_none());
+            assert_eq!(
+                out["extra_body"]["google"]["thinking_config"],
+                json!({"include_thoughts": true, "thinking_level": expected_level})
+            );
+        }
+        let g3_off = encode_strict(&CanonicalRequest {
+            model: "gemini-3-pro".into(),
+            messages: msgs.clone(),
+            thinking: Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: None,
+                effort: None,
+            }),
+            ..Default::default()
+        });
+        assert!(g3_off.get("reasoning_effort").is_none());
+        assert_eq!(
+            g3_off["extra_body"]["google"]["thinking_config"],
+            json!({"include_thoughts": false, "thinking_level": "low"})
+        );
+
+        // Gemini 3 Flash: supports minimal and medium; disabled -> level=minimal
+        let g3_flash = encode_strict(&CanonicalRequest {
+            model: "gemini-3-flash".into(),
+            messages: msgs.clone(),
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: Some("minimal".into()),
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            g3_flash["extra_body"]["google"]["thinking_config"],
+            json!({"include_thoughts": true, "thinking_level": "minimal"})
+        );
+
+        // Gemini 3.1 Pro & Gemini 4 Pro: support medium, clamp xhigh/max -> high (never xhigh)
+        for model in ["gemini-3.1-pro", "gemini-4-pro"] {
+            let med = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: msgs.clone(),
+                thinking: Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: None,
+                    effort: Some("medium".into()),
+                }),
+                ..Default::default()
+            });
+            assert_eq!(
+                med["extra_body"]["google"]["thinking_config"]["thinking_level"],
+                "medium"
+            );
+
+            let xh = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: msgs.clone(),
+                thinking: Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: None,
+                    effort: Some("xhigh".into()),
+                }),
+                ..Default::default()
+            });
+            assert_eq!(
+                xh["extra_body"]["google"]["thinking_config"]["thinking_level"],
+                "high"
+            );
+        }
+
+        // Gemini 2.5 budget clamping: 2.5-pro [128, 32768] (disabled=128), flash-lite [512, 24576] (disabled=0), flash [1, 24576]
+        let g25_pro_low = encode_strict(&CanonicalRequest {
+            model: "gemini-2.5-pro".into(),
+            messages: msgs.clone(),
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: Some(64),
+                effort: None,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            g25_pro_low["extra_body"]["google"]["thinking_config"],
+            json!({"include_thoughts": true, "thinking_budget": 128})
+        );
+        let g25_pro_off = encode_strict(&CanonicalRequest {
+            model: "gemini-2.5-pro".into(),
+            messages: msgs.clone(),
+            thinking: Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: None,
+                effort: None,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            g25_pro_off["extra_body"]["google"]["thinking_config"],
+            json!({"include_thoughts": false, "thinking_budget": 128})
+        );
+
+        let g25_lite = encode_strict(&CanonicalRequest {
+            model: "gemini-2.5-flash-lite".into(),
+            messages: msgs.clone(),
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: Some(100),
+                effort: None,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            g25_lite["extra_body"]["google"]["thinking_config"],
+            json!({"include_thoughts": true, "thinking_budget": 512})
+        );
+        let g25_lite_high = encode_strict(&CanonicalRequest {
+            model: "gemini-2.5-flash-lite".into(),
+            messages: msgs.clone(),
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: Some(50_000),
+                effort: None,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            g25_lite_high["extra_body"]["google"]["thinking_config"],
+            json!({"include_thoughts": true, "thinking_budget": 24_576})
+        );
+        let g25_flash_off = encode_strict(&CanonicalRequest {
+            model: "gemini-2.5-flash".into(),
+            messages: msgs,
+            thinking: Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: None,
+                effort: None,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            g25_flash_off["extra_body"]["google"]["thinking_config"],
+            json!({"include_thoughts": false, "thinking_budget": 0})
+        );
     }
 }
