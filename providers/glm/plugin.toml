@@ -1,0 +1,38 @@
+schema_version = 1
+id = "provider-glm"
+name = "Zhipu GLM / Z.ai"
+version = "0.1.0"
+abi_version = "1.0"
+decl_version = "1.0"
+# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
+min_host_version = "0.3.0"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "Zhipu GLM (BigModel) and Z.ai provider supporting Coding Plan and Pay As You Go via API Key or ZCode OAuth, OpenAI/Responses/Anthropic routing, and quota/balance reporting."
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "GLM"
+
+[capabilities]
+# open.bigmodel.cn / api.z.ai：推理、模型目录、额度与余额接口
+# bigmodel.cn：BigModel OAuth 业务接口（项目密钥与短期访问令牌）
+# zcode.z.ai：ZCode 浏览器 OAuth 授权与轮询流程
+http_allow_hosts = ["open.bigmodel.cn", "bigmodel.cn", "api.z.ai", "zcode.z.ai"]
+use_slots = []
+# 保存进行中的 OAuth 授权流程状态与短期项目访问令牌（PAT）缓存
+storage = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+# 推理请求的流式响应可能持续很久，与网关给单次请求的预算（600 s）对齐；宿主按自己的硬上限钳制
+call_timeout_ms = 600000

@@ -33,7 +33,11 @@ zenpie-plugins/
 │   └── skills-hub/        # id = "skills-hub"
 ├── providers/             # Multi-instance model & subscription providers
 │   ├── std/               # id = "provider-std" (openai, anthropic, gemini)
-│   └── zenmux/            # id = "provider-zenmux" (ZenMux Builder Plan / Pay As You Go)
+│   ├── copilot/           # id = "provider-copilot" (GitHub Copilot OAuth)
+│   ├── zenmux/            # id = "provider-zenmux" (ZenMux Builder Plan / Pay As You Go)
+│   ├── minimax/           # id = "provider-minimax" (MiniMax Global / China)
+│   ├── opendesign/        # id = "provider-opendesign" (Open Design Cloud API Key / OAuth)
+│   └── glm/               # id = "provider-glm" (Zhipu GLM BigModel / Z.ai API Key / OAuth)
 ├── agents/                # Multi-instance plan-only Agent adapters
 │   ├── opencode/          # id = "agent-opencode"
 │   ├── claude/            # id = "agent-claude"
@@ -68,16 +72,20 @@ All released plugins are indexed in [`registry.json`](./registry.json):
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
 | `provider-std` | [`providers/std`](./providers/std) | `provider` | `lazy` | `zenpied` | Exports `openai`, `anthropic`, and `gemini` standard protocol adapters with multi-key `KeyPool` scheduling |
-| `provider-zenmux` | [`providers/zenmux`](./providers/zenmux) | `provider` | `lazy` | `zenpied` | ZenMux with isolated per-plan `KeyPool`s: exports `zenmux-builder` (Builder Plan) and `zenmux-payg` (Pay As You Go) over the OpenAI and Anthropic protocols, plus management API quota |
+| `provider-copilot` | [`providers/copilot`](./providers/copilot) | `provider` | `lazy` | `zenpied` | Subscription provider for GitHub Copilot via OAuth device flow with short-lived token exchange |
+| `provider-zenmux` | [`providers/zenmux`](./providers/zenmux) | `provider` | `lazy` | `zenpied` | ZenMux with isolated per-plan `KeyPool`s: exports `zenmux-builder` (Builder Plan) and `zenmux-payg` (Pay As You Go) over OpenAI (Chat Completions & Responses), Anthropic, and Gemini protocols, dual-source catalog metadata, and management API quota |
+| `provider-minimax` | [`providers/minimax`](./providers/minimax) | `provider` | `lazy` | `zenpied` | MiniMax Global (`api.minimax.io`) and China (`api.minimaxi.com` / `api.minimax.cn`) selectable-region API Key provider over OpenAI Chat/Responses and Anthropic Messages, live model catalog, and Coding/Token Plan quota windows |
+| `provider-opendesign` | [`providers/opendesign`](./providers/opendesign) | `provider` | `lazy` | `zenpied` | Open Design Cloud (Design Plan) provider supporting OAuth device authorization and API Key (`sk-amr-*`), OpenAI Chat/Responses and Anthropic Messages routing, live catalog, and quota/balance reporting |
+| `provider-glm` | [`providers/glm`](./providers/glm) | `provider` | `lazy` | `zenpied` | Zhipu GLM (China `open.bigmodel.cn`) and Z.ai (Global `api.z.ai`) selectable-region provider supporting Coding Plan and Pay As You Go via API Key or ZCode OAuth, OpenAI/Responses/Anthropic routing, and quota/balance reporting |
 
 ### Multi-Instance Agent Adapters (`agents/`) / 多例 Agent 接入插件
 
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `agent-opencode` | [`agents/opencode`](./agents/opencode) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for OpenCode |
+| `agent-opencode` | [`agents/opencode`](./agents/opencode) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for OpenCode V2 (`~/.config/opencode/opencode.json`) |
 | `agent-claude` | [`agents/claude`](./agents/claude) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Claude Code |
 | `agent-codex` | [`agents/codex`](./agents/codex) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Codex |
-| `agent-pi` | [`agents/pi`](./agents/pi) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Pi |
+| `agent-pi` | [`agents/pi`](./agents/pi) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Pi (models, settings, native `mcp.json`, skills, `AGENTS.md`) |
 | `agent-dsh` | [`agents/dsh`](./agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Dsh |
 | `agent-zed` | [`agents/zed`](./agents/zed) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Zed |
 

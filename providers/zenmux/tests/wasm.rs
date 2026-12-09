@@ -24,7 +24,12 @@ const PAYG: &str = "zenmux-payg";
 /// 存放管理 Key 的池。
 const MANAGEMENT: &str = "zenmux-management";
 const CHAT_PATH: &str = "/v1/chat/completions";
+const RESPONSES_PATH: &str = "/v1/responses";
 const MESSAGES_PATH: &str = "/v1/messages";
+const GEMINI_GENERATE_PATH: &str = "/v1beta/models/google/gemini-2.5-pro:generateContent";
+const GEMINI_STREAM_PATH: &str =
+    "/v1beta/models/google/gemini-2.5-pro:streamGenerateContent?key=zpk_gateway_key&alt=sse";
+const AGENT_UA: &str = "claude-cli/1.0.42 (external, cli)";
 const CHAT_BODY: &[u8] =
     br#"{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 const ACCESS_DENIED: &[u8] =
@@ -37,8 +42,10 @@ const PAYG_KEY: &str = "sk-payg-1";
 const CLIENT_HEADERS: &[(&str, &str)] = &[
     ("content-type", "application/json"),
     ("accept", "text/event-stream"),
+    ("user-agent", AGENT_UA),
     ("authorization", "Bearer zpk_gateway_key"),
     ("x-api-key", "zpk_gateway_key"),
+    ("x-goog-api-key", "zpk_gateway_key"),
     ("host", "zenmux.ai"),
     ("content-length", "12"),
 ];
@@ -70,11 +77,11 @@ async fn stage4_accepts_the_real_manifest_and_lists_both_plans() {
         json!([
             {
                 "id": "zenmux-builder", "name": "ZenMux Builder Plan", "kind": "zenmux",
-                "protocols": ["openai", "anthropic"], "auth": ["api_key"],
+                "protocols": ["openai", "anthropic", "gemini"], "auth": ["api_key"],
             },
             {
                 "id": "zenmux-payg", "name": "ZenMux Pay As You Go", "kind": "zenmux",
-                "protocols": ["openai", "anthropic"], "auth": ["api_key"],
+                "protocols": ["openai", "anthropic", "gemini"], "auth": ["api_key"],
             }
         ])
     );
@@ -126,7 +133,7 @@ async fn chat_completions_is_forwarded_with_the_plan_key_and_bodies_pass_through
 
     let resp = chat(&fx, PAYG).await.expect("call");
 
-    // 恰好一个请求：池里的 Key、网关透传的头、逐字节直通的请求体；凭据与保留头都被去掉
+    // 恰好一个请求：池里的 Key、原生 User-Agent 与网关透传头、逐字节直通请求体；凭据与保留头都被去掉
     assert_eq!(
         fx.http.sent(),
         vec![Sent {
@@ -135,6 +142,7 @@ async fn chat_completions_is_forwarded_with_the_plan_key_and_bodies_pass_through
             headers: vec![
                 ("content-type".into(), "application/json".into()),
                 ("accept".into(), "text/event-stream".into()),
+                ("user-agent".into(), AGENT_UA.into()),
                 ("authorization".into(), format!("Bearer {PAYG_KEY}")),
             ],
             body: CHAT_BODY.to_vec(),
@@ -229,11 +237,130 @@ async fn messages_go_to_the_anthropic_endpoint_and_keep_the_client_version() {
 }
 
 #[tokio::test]
-async fn unknown_paths_and_wrong_plan_keys_never_reach_zenmux() {
+async fn responses_and_gemini_endpoints_forward_with_vertex_rewrite_and_ua_passthrough() {
+    let fx = Fixture::new(&[(PAYG, PAYG_KEY)]);
+    let responses_body = br#"{"model":"openai/gpt-5.3-codex","input":"hi"}"#;
+    let gemini_body = br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#;
+    let gemini_sse =
+        ["data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}\n\n"];
+    fx.http
+        .push(Reply::json(200, &json!({"id": "resp_1", "output": []})));
+    fx.http.push(Reply::json(
+        200,
+        &json!({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}),
+    ));
+    fx.http.push(Reply::sse(&gemini_sse));
+    fx.http.push(Reply::ok(b"[{\"candidates\":[]}]".to_vec()));
+
+    let resp = fx
+        .inference(
+            PAYG,
+            json!({}),
+            RESPONSES_PATH,
+            &[
+                ("content-type", "application/json"),
+                ("user-agent", "codex-cli/0.9.0"),
+                ("authorization", "Bearer zpk_gateway_key"),
+            ],
+            responses_body,
+        )
+        .await
+        .expect("responses");
+    assert_eq!(resp.status, 200);
+
+    let g1 = fx
+        .inference(
+            PAYG,
+            json!({}),
+            GEMINI_GENERATE_PATH,
+            &[
+                ("content-type", "application/json"),
+                ("user-agent", "google-genai-sdk/1.5.0"),
+                ("x-goog-api-client", "genai-js/1.5.0"),
+                ("x-goog-api-key", "zpk_gateway_key"),
+            ],
+            gemini_body,
+        )
+        .await
+        .expect("gemini generateContent");
+    assert_eq!(g1.status, 200);
+
+    let g2 = fx
+        .inference(
+            PAYG,
+            json!({}),
+            GEMINI_STREAM_PATH,
+            &[
+                ("content-type", "application/json"),
+                ("accept", "text/event-stream"),
+                ("user-agent", "google-genai-sdk/1.5.0"),
+                ("x-goog-api-key", "zpk_gateway_key"),
+            ],
+            gemini_body,
+        )
+        .await
+        .expect("gemini streamGenerateContent");
+    assert_eq!(g2.status, 200);
+    assert_eq!(g2.body, gemini_sse.concat().into_bytes());
+
+    // 未带 alt=sse 且带 %2F 编码斜杠：重写为 publishers 路径且不强加 ?alt=sse
+    let g3 = fx
+        .inference(
+            PAYG,
+            json!({}),
+            "/v1beta/models/google%2Fgemini-4-neon:streamGenerateContent",
+            &[("content-type", "application/json")],
+            gemini_body,
+        )
+        .await
+        .expect("gemini chunked stream");
+    assert_eq!(g3.status, 200);
+
+    let sent = fx.http.sent();
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[0].url, "https://zenmux.ai/api/v1/responses");
+    assert_eq!(sent[0].header("authorization"), Some("Bearer sk-payg-1"));
+    assert_eq!(sent[0].header("user-agent"), Some("codex-cli/0.9.0"));
+    assert_eq!(sent[0].body, responses_body);
+
+    assert_eq!(
+        sent[1].url,
+        "https://zenmux.ai/api/vertex-ai/v1/publishers/google/models/gemini-2.5-pro:generateContent"
+    );
+    assert_eq!(sent[1].header("authorization"), Some("Bearer sk-payg-1"));
+    assert_eq!(sent[1].header("x-goog-api-key"), None);
+    assert_eq!(sent[1].header("user-agent"), Some("google-genai-sdk/1.5.0"));
+    assert_eq!(sent[1].header("x-goog-api-client"), Some("genai-js/1.5.0"));
+    assert_eq!(sent[1].body, gemini_body);
+
+    assert_eq!(
+        sent[2].url,
+        "https://zenmux.ai/api/vertex-ai/v1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+        "保留 alt=sse 并剥离网关 key= 查询参数"
+    );
+    assert_eq!(sent[2].header("x-goog-api-key"), None);
+    assert_eq!(sent[2].header("user-agent"), Some("google-genai-sdk/1.5.0"));
+
+    assert_eq!(
+        sent[3].url,
+        "https://zenmux.ai/api/vertex-ai/v1/publishers/google/models/gemini-4-neon:streamGenerateContent"
+    );
+    assert_eq!(
+        sent[3].header("user-agent"),
+        None,
+        "客户端未带 UA 时不私自注入"
+    );
+    assert_eq!(fx.health(PAYG), vec![Health::Healthy]);
+}
+
+#[tokio::test]
+async fn unknown_paths_methods_and_wrong_plan_keys_never_reach_zenmux() {
     let fx = Fixture::new(&[(PAYG, PAYG_KEY)]);
     for path in [
-        "/v1/responses",
         "/v1/models",
+        "/v1beta/models/gemini-2.5-pro:generateContent",
+        "/v1beta/models/google/gemini-2.5-pro:countTokens",
+        "/v1beta/models/../etc/passwd:generateContent",
         "https://evil.example/v1/messages",
     ] {
         let err = fx
@@ -242,7 +369,12 @@ async fn unknown_paths_and_wrong_plan_keys_never_reach_zenmux() {
             .expect_err(path);
         assert_eq!(err.code, ErrorCode::InvalidInput, "{path}");
     }
-    assert!(fx.http.sent().is_empty(), "未知路径不发请求");
+    let err = fx
+        .inference_with_method("GET", PAYG, json!({}), CHAT_PATH, &[], CHAT_BODY)
+        .await
+        .expect_err("GET inference");
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    assert!(fx.http.sent().is_empty(), "未知路径或非 POST 不发请求");
     assert_eq!(
         fx.health(PAYG),
         vec![Health::Healthy],
@@ -259,6 +391,13 @@ async fn unknown_paths_and_wrong_plan_keys_never_reach_zenmux() {
     let err = chat(&fx, BUILDER).await.expect_err("池里已没有有效 Key");
     assert_eq!(err.code, ErrorCode::NeedsReauth);
     assert!(fx.http.sent().is_empty());
+
+    // 含空格的非法 Key 后缀同样不发请求并标记失效
+    let fx = Fixture::new(&[(PAYG, "sk-payg-bad key")]);
+    let err = chat(&fx, PAYG).await.expect_err("非法字符");
+    assert_eq!(err.code, ErrorCode::Unauthorized);
+    assert!(fx.http.sent().is_empty());
+    assert_eq!(fx.health(PAYG), vec![Health::Invalid]);
 }
 
 #[tokio::test]
@@ -458,30 +597,110 @@ async fn only_unreachable_upstreams_cool_the_key_on_transport_failures() {
 }
 
 #[tokio::test]
-async fn models_lists_chat_models_with_the_plan_key() {
-    let fx = Fixture::new(&[(BUILDER, BUILDER_KEY)]);
+async fn models_merges_catalog_and_details_without_leaking_key_to_frontend() {
+    let fx = Fixture::new(&[(PAYG, PAYG_KEY)]);
     fx.http.push(Reply::json(
         200,
         &json!({"data": [
-            {"id": "anthropic/claude-sonnet-4.5", "object": "model", "output_modalities": ["text"]},
+            {
+                "id": "anthropic/claude-sonnet-4.5",
+                "object": "model",
+                "output_modalities": ["text"],
+                "context_length": 200000,
+                "pricings": {
+                    "prompt": [{"value": 3, "unit": "perMTokens", "currency": "USD"}],
+                    "completion": [{"value": 15, "unit": "perMTokens", "currency": "USD"}]
+                }
+            },
             {"id": "alibaba/happywan", "object": "model", "output_modalities": ["video"]}
         ]}),
     ));
-    let models = fx.provider("models", args(BUILDER)).await.expect("models");
+    fx.http.push(Reply::json(
+        200,
+        &json!({"success": true, "data": [
+            {
+                "slug": "anthropic/claude-sonnet-4.5",
+                "name": "Anthropic: Claude Sonnet 4.5",
+                "output_modalities": ["text"],
+                "context_length": 200000,
+                "max_completion_tokens": 64000,
+                "supports_reasoning": 2,
+                "endpoints": [{"suitable_api": "messages,chat.completions"}]
+            },
+            {
+                "slug": "google/gemini-3-pro-image",
+                "name": "Google: Gemini 3 Pro Image",
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["image", "text"],
+                "context_length": 65536,
+                "max_completion_tokens": 8192,
+                "endpoints": [{"suitable_api": "gemini"}]
+            }
+        ]}),
+    ));
+
+    let models = fx.provider("models", args(PAYG)).await.expect("models");
+    let arr = models.as_array().expect("array");
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], "anthropic/claude-sonnet-4.5");
+    assert_eq!(arr[0]["preferred_api"], "messages");
+    assert_eq!(arr[0]["preferred_protocol"], "anthropic");
+    assert_eq!(arr[0]["protocols"], json!(["openai", "anthropic"]));
+    assert_eq!(arr[0]["limit"], json!({"context": 200000, "output": 64000}));
     assert_eq!(
-        models,
-        json!([{"id": "anthropic/claude-sonnet-4.5", "object": "model", "output_modalities": ["text"]}])
+        arr[0]["cost"],
+        json!({"input": 3.0, "output": 15.0, "cache": {}})
     );
+    assert_eq!(arr[1]["id"], "google/gemini-3-pro-image");
+    assert_eq!(arr[1]["preferred_api"], "gemini");
+    assert_eq!(arr[1]["protocols"], json!(["gemini"]));
+
     let sent = fx.http.sent();
+    assert_eq!(sent.len(), 2);
     assert_eq!(
         (sent[0].method.as_str(), sent[0].url.as_str()),
         ("GET", "https://zenmux.ai/api/v1/models")
     );
-    assert_eq!(sent[0].header("authorization"), Some("Bearer sk-subs-1"));
-    assert!(sent[0].body.is_empty());
-    assert_eq!(fx.health(BUILDER), vec![Health::Healthy]);
+    assert_eq!(sent[0].header("authorization"), Some("Bearer sk-payg-1"));
+    assert_eq!(
+        (sent[1].method.as_str(), sent[1].url.as_str()),
+        ("GET", "https://zenmux.ai/api/frontend/model/available/list")
+    );
+    assert_eq!(
+        sent[1].header("authorization"),
+        None,
+        "前端公开接口绝不能带推理 Key"
+    );
+    assert_eq!(fx.health(PAYG), vec![Health::Healthy]);
+
+    // 前端详情接口故障时平滑降级到 /api/v1/models
+    let fx = Fixture::new(&[(BUILDER, BUILDER_KEY)]);
+    fx.http.push(Reply::json(
+        200,
+        &json!({"data": [
+            {"id": "google/gemini-4-neon", "output_modalities": ["text"]}
+        ]}),
+    ));
+    fx.http.push(Reply::raw(503, &[b"down"]));
+    let fallback = fx
+        .provider("models", args(BUILDER))
+        .await
+        .expect("fallback models");
+    assert_eq!(fallback[0]["id"], "google/gemini-4-neon");
+    assert_eq!(fallback[0]["preferred_api"], "gemini");
+    assert!(fallback[0].get("cost").is_none());
+
+    // 可选设置白名单过滤与空白名单短路（不发任何网络请求）
+    let fx = Fixture::with_settings(
+        &[(BUILDER, BUILDER_KEY)],
+        json!({"builder": {"models": []}}),
+    );
+    let empty = fx.provider("models", args(BUILDER)).await.expect("empty");
+    assert_eq!(empty, json!([]));
+    assert!(fx.http.sent().is_empty());
 
     // 被限流：报额度问题并带上上游的 Retry-After
+    let fx = Fixture::new(&[(BUILDER, BUILDER_KEY)]);
     fx.http
         .push(Reply::raw(429, &[b""]).with_header("retry-after", "3"));
     let err = fx
@@ -572,15 +791,29 @@ async fn quota_uses_the_management_key() {
     assert!(fx.http.sent().is_empty());
     assert_eq!(fx.health(MANAGEMENT), vec![Health::Invalid]);
 
-    // 管理接口的 422 是限流：报额度问题，管理 Key 冷却
+    // 管理接口的 403（即使没有 error.type）也代表管理 Key 无权或已吊销：标记失效
     let fx = Fixture::new(&[(MANAGEMENT, "sk-mgmt-1")]);
     fx.http.push(Reply::raw(
-        422,
-        &[br#"{"success":false,"message":"rate limited"}"#],
+        403,
+        &[br#"{"success":false,"message":"invalid management key"}"#],
     ));
     let err = fx.provider("quota", args(PAYG)).await.expect_err("quota");
-    assert_eq!(err.code, ErrorCode::QuotaExhausted);
+    assert_eq!(err.code, ErrorCode::Unauthorized);
+    assert_eq!(fx.health(MANAGEMENT), vec![Health::Invalid]);
+
+    // 管理接口的 422 是限流：报额度问题，管理 Key 冷却并保留 Retry-After
+    let fx = Fixture::new(&[(MANAGEMENT, "sk-mgmt-1")]);
+    fx.http.push(
+        Reply::raw(422, &[br#"{"success":false,"message":"rate limited"}"#])
+            .with_header("retry-after", "11"),
+    );
+    let err = fx.provider("quota", args(PAYG)).await.expect_err("quota");
+    assert_eq!(
+        (err.code, err.retry_after_ms),
+        (ErrorCode::QuotaExhausted, Some(11_000))
+    );
     assert_eq!(fx.health(MANAGEMENT), vec![Health::Cooldown]);
+    assert_eq!(fx.cooldown_left(MANAGEMENT), Some(Duration::from_secs(11)));
 }
 
 #[tokio::test]

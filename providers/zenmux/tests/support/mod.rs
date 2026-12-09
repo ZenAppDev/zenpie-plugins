@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use zenpie_core::{Clock, Health, KeyId, KeySlot, ManualClock, PoolConfig, Strategy};
 use zenpie_host::bus::{BoxFuture, CallContext, PluginError};
 use zenpie_host::wasm::{
-    Body, CallOutput, HostKeyPools, HostServices, HttpTransport, InboundResponse, OutboundRequest,
-    WasmPlugin, WasmRuntime, unwrap_result,
+    Body, CallOutput, HostKeyPools, HostServices, HttpTransport, InboundResponse, MemorySettings,
+    OutboundRequest, WasmPlugin, WasmRuntime, unwrap_result,
 };
 use zenpie_host::{HostPolicy, Manifest};
 use zenpie_plugins_kit::{b64_decode, header};
@@ -234,6 +234,11 @@ pub struct Fixture {
 impl Fixture {
     /// 加载插件；`keys` 为 `(池名, Key 明文)`，池内 Key 按出现顺序编号并按 `failover` 调度。
     pub fn new(keys: &[(&str, &str)]) -> Self {
+        Self::with_settings(keys, json!({}))
+    }
+
+    /// 加载插件并注入 `default` 模块设置（如模型白名单）。
+    pub fn with_settings(keys: &[(&str, &str)], module_settings: Value) -> Self {
         let manifest = manifest();
         manifest
             .validate(&HostPolicy::default())
@@ -267,9 +272,12 @@ impl Fixture {
             );
         }
         let http = FakeHttp::default();
+        let settings = Arc::new(MemorySettings::default());
+        settings.set(PLUGIN_ID, "default", module_settings);
         let services = HostServices {
             http: Some(Arc::new(http.clone())),
             keypools: Some(pools.clone()),
+            settings: Some(settings),
             ..HostServices::default()
         };
         let plugin = runtime.plugin(module, &manifest, services);
@@ -306,10 +314,24 @@ impl Fixture {
         self.call("provider", function, args).await
     }
 
-    /// 按网关的方式调用 `provider.call`：请求体经句柄传入，响应体经句柄取回。
+    /// 按网关的方式调用 `provider.call`（`POST`）：请求体经句柄传入，响应体经句柄取回。
     /// `cred` 是网关给的凭据参数，`{"pool": ...}` 指定用哪个 KeyPool。
     pub async fn inference(
         &self,
+        provider: &str,
+        cred: Value,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<Response, PluginError> {
+        self.inference_with_method("POST", provider, cred, path, headers, body)
+            .await
+    }
+
+    /// 按指定 HTTP 方法调用 `provider.call`。
+    pub async fn inference_with_method(
+        &self,
+        method: &str,
         provider: &str,
         cred: Value,
         path: &str,
@@ -329,7 +351,7 @@ impl Fixture {
                         "provider-id": provider,
                         "cred": cred,
                         "req": {
-                            "method": "POST", "url": path, "headers": headers,
+                            "method": method, "url": path, "headers": headers,
                             "body": handles[0], "timeout-ms": 600_000,
                         },
                     }))

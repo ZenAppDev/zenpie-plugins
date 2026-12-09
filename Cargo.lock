@@ -1000,6 +1000,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-glm"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
+name = "provider-minimax"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
+name = "provider-opendesign"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
 name = "provider-std"
 version = "0.1.0"
 dependencies = [
@@ -2104,11 +2143,11 @@ dependencies = [
 
 [[package]]
 name = "zenpie-abi"
-version = "0.0.0"
+version = "1.0.0"
 
 [[package]]
 name = "zenpie-core"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -2129,7 +2168,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-decl"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2138,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "arc-swap",
  "base64",
@@ -2163,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -2179,22 +2218,29 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
+ "aes-gcm",
+ "base64",
  "bytes",
  "dunce",
  "flate2",
  "futures-util",
+ "getrandom 0.3.4",
+ "hkdf",
+ "hmac",
  "reqwest",
  "rustls",
  "rustls-graviola",
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tar",
  "tempfile",
  "thiserror",
  "tokio",
+ "toml_edit",
  "webpki-roots",
  "zip",
 ]

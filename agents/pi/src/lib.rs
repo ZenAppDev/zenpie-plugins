@@ -1,24 +1,49 @@
 //! `agent-pi`：Pi Agent 接入（Plan-Only）。
 //!
-//! - `models.json`：`providers.zenpie`（OpenAI 兼容，指向网关 `/v1`，带模型目录）；
-//! - `settings.json`：`defaultProvider = "zenpie"`，有模型时同时设 `defaultModel`；
+//! 对齐 Pi 1.0+（`@earendil-works/pi-coding-agent` / `pi.dev`）官方 Schema：
+//! - `~/.pi/agent/models.json`：`providers.zenpie`（OpenAI 兼容，指向网关 `/v1`，带模型目录、
+//!   占位/转义后的 `apiKey` 以及 `compat` 会话亲和与缓存键开关）；
+//! - `~/.pi/agent/settings.json` / `$WORKSPACE/.pi/settings.json`：`defaultProvider = "zenpie"`，
+//!   有模型时同时设 `defaultModel`；
+//! - `~/.pi/agent/mcp.json` / `$WORKSPACE/.pi/mcp.json`：Pi 原生内置 MCP 配置，写 `mcpServers.zenpie`
+//!   指向网关 `/mcp`（Streamable HTTP；携带 `Authorization` 头时自动跳过 OAuth）；
 //! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本。
-//!
-//! Pi 没有原生 MCP 客户端配置，MCP 维度由网关 `/mcp` 经 Pi 扩展接入，这里不写。
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
 
+/// Pi 对 `models.json` 的 `apiKey` 与 `mcp.json` 的 `headers` 统一使用同一套配置值解析器，
+/// 会把 `$NAME` / `${NAME}` 当作环境变量、把行首 `!cmd` 当作命令执行；
+/// 官网约定用 `$$` 与 `$!` 表示字面 `$` 与行首 `!`。
+fn escape_pi_config_value(raw: &str) -> String {
+    let escaped = raw.replace('$', "$$");
+    if escaped.starts_with('!') {
+        format!("${escaped}")
+    } else {
+        escaped
+    }
+}
+
 fn models(gw: &Gateway) -> Vec<Entry> {
     let list: Vec<Value> = gw.models.iter().map(|m| json!({"id": m})).collect();
-    let mut provider = json!({
+    // Pi 要求自定义 provider 必须配置可用认证（无 apiKey 时 provider-composer 报
+    // "no authentication method configured"，模型不会出现在 /model 中）；本地无鉴权网关时
+    // 按 Pi 官方 Ollama/本地端点约定写入占位 apiKey。
+    let api_key = match &gw.key {
+        Some(k) => escape_pi_config_value(k),
+        None => "zenpie".to_string(),
+    };
+    let provider = json!({
+        "name": "ZenPie",
         "baseUrl": gw.v1,
         "api": "openai-completions",
+        "apiKey": api_key,
+        "compat": {
+            "sendSessionAffinityHeaders": true,
+            "promptCacheKeyMode": "enabled",
+        },
         "models": list,
     });
-    if let Some(k) = &gw.key {
-        provider["apiKey"] = json!(k);
-    }
     vec![entry(&["providers", "zenpie"], provider)]
 }
 
@@ -30,8 +55,20 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     v
 }
 
+fn mcp(gw: &Gateway) -> Vec<Entry> {
+    let mut server = json!({
+        "type": "http",
+        "url": gw.mcp,
+    });
+    if let Some(b) = gw.bearer() {
+        server["headers"] = json!({"Authorization": escape_pi_config_value(&b)});
+    }
+    vec![entry(&["mcpServers", "zenpie"], server)]
+}
+
 const MODELS_OWNED: &[&[&str]] = &[&["providers", "zenpie"]];
 const SETTINGS_OWNED: &[&[&str]] = &[&["defaultProvider"], &["defaultModel"]];
+const MCP_OWNED: &[&[&str]] = &[&["mcpServers", "zenpie"]];
 
 /// Pi Agent 接入描述。
 pub static PROFILE: Profile = Profile {
@@ -53,20 +90,243 @@ pub static PROFILE: Profile = Profile {
                 entries: settings,
                 owned: SETTINGS_OWNED,
             },
+            Structured {
+                path: "~/.pi/agent/mcp.json",
+                format: "jsonc",
+                entries: mcp,
+                owned: MCP_OWNED,
+            },
         ],
         rules: Some("~/.pi/agent/AGENTS.md"),
         skills: Some("~/.pi/agent/skills"),
     },
     workspace: Some(Scope {
-        structured: &[Structured {
-            path: "$WORKSPACE/.pi/settings.json",
-            format: "jsonc",
-            entries: settings,
-            owned: SETTINGS_OWNED,
-        }],
+        structured: &[
+            Structured {
+                path: "$WORKSPACE/.pi/settings.json",
+                format: "jsonc",
+                entries: settings,
+                owned: SETTINGS_OWNED,
+            },
+            Structured {
+                path: "$WORKSPACE/.pi/mcp.json",
+                format: "jsonc",
+                entries: mcp,
+                owned: MCP_OWNED,
+            },
+        ],
         rules: Some("$WORKSPACE/AGENTS.md"),
         skills: Some("$WORKSPACE/.pi/skills"),
     }),
 };
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenpie_plugins_kit::agent::{describe, list_agents, plan};
+
+    #[test]
+    fn global_sync_writes_models_settings_and_native_mcp() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625/",
+                "api_key": "zpk_secret",
+                "models": ["claude-sonnet", "gpt-5"],
+            },
+            "rules": "Use ZenPie MCP.",
+            "skills": [{"name": "pdf", "files": {"SKILL.md": "# pdf\n"}}],
+        });
+        let p = plan(&PROFILE, &input, false).expect("global plan");
+        assert_eq!(p["agent"], "agent-pi");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(ops.len(), 5);
+
+        assert_eq!(ops[0]["path"], "~/.pi/agent/models.json");
+        assert_eq!(ops[0]["edits"][0]["keys"], json!(["providers", "zenpie"]));
+        assert_eq!(
+            ops[0]["edits"][0]["value"],
+            json!({
+                "name": "ZenPie",
+                "baseUrl": "http://127.0.0.1:3625/v1",
+                "api": "openai-completions",
+                "apiKey": "zpk_secret",
+                "compat": {
+                    "sendSessionAffinityHeaders": true,
+                    "promptCacheKeyMode": "enabled",
+                },
+                "models": [{"id": "claude-sonnet"}, {"id": "gpt-5"}],
+            })
+        );
+
+        assert_eq!(ops[1]["path"], "~/.pi/agent/settings.json");
+        assert_eq!(
+            ops[1]["edits"],
+            json!([
+                {"keys": ["defaultProvider"], "value": "zenpie"},
+                {"keys": ["defaultModel"], "value": "claude-sonnet"},
+            ])
+        );
+
+        assert_eq!(ops[2]["path"], "~/.pi/agent/mcp.json");
+        assert_eq!(ops[2]["edits"][0]["keys"], json!(["mcpServers", "zenpie"]));
+        assert_eq!(
+            ops[2]["edits"][0]["value"],
+            json!({
+                "type": "http",
+                "url": "http://127.0.0.1:3625/mcp",
+                "headers": {"Authorization": "Bearer zpk_secret"},
+            })
+        );
+
+        assert_eq!(ops[3]["path"], "~/.pi/agent/AGENTS.md");
+        assert_eq!(ops[3]["body"], "Use ZenPie MCP.");
+
+        assert_eq!(ops[4]["kind"], "sync_skill");
+        assert_eq!(ops[4]["target"], "~/.pi/agent/skills");
+        assert_eq!(ops[4]["name"], "pdf");
+    }
+
+    #[test]
+    fn keyless_gateway_uses_placeholder_model_key_and_omits_mcp_headers() {
+        let input = json!({
+            "gateway": {"base_url": "http://127.0.0.1:3625", "models": ["sonnet"]},
+        });
+        let p = plan(&PROFILE, &input, false).expect("plan");
+        let ops = p["operations"].as_array().expect("ops");
+
+        assert_eq!(ops[0]["edits"][0]["value"]["apiKey"], "zenpie");
+        assert_eq!(
+            ops[2]["edits"][0]["value"],
+            json!({
+                "type": "http",
+                "url": "http://127.0.0.1:3625/mcp",
+            })
+        );
+        assert!(ops[2]["edits"][0]["value"].get("headers").is_none());
+    }
+
+    #[test]
+    fn escapes_special_chars_in_models_api_key_and_mcp_headers() {
+        assert_eq!(escape_pi_config_value("zpk_123"), "zpk_123");
+        assert_eq!(escape_pi_config_value("!cmd"), "$!cmd");
+        assert_eq!(escape_pi_config_value("a$HOME"), "a$$HOME");
+        assert_eq!(escape_pi_config_value("$!raw"), "$$!raw");
+
+        for (raw_key, expect_models_key, expect_mcp_auth) in [
+            ("a$HOME", "a$$HOME", "Bearer a$$HOME"),
+            (
+                "pre_${TOKEN}_post",
+                "pre_$${TOKEN}_post",
+                "Bearer pre_$${TOKEN}_post",
+            ),
+            ("!cmd", "$!cmd", "Bearer !cmd"),
+            ("$!raw", "$$!raw", "Bearer $$!raw"),
+        ] {
+            let input = json!({
+                "gateway": {
+                    "base_url": "http://127.0.0.1:3625",
+                    "api_key": raw_key,
+                    "models": ["sonnet"],
+                },
+            });
+            let p = plan(&PROFILE, &input, false).expect("plan");
+            let ops = p["operations"].as_array().expect("ops");
+            assert_eq!(ops[0]["edits"][0]["value"]["apiKey"], expect_models_key);
+            assert_eq!(
+                ops[2]["edits"][0]["value"]["headers"]["Authorization"],
+                expect_mcp_auth
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_sync_and_unsync_cover_settings_and_project_mcp() {
+        let sync_input = json!({
+            "scope": "workspace",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "api_key": "zpk_ws",
+                "models": ["sonnet"],
+            },
+            "rules": "Workspace rule.",
+            "skills": [{"name": "lint", "files": {"SKILL.md": "# lint\n"}}],
+        });
+        let p = plan(&PROFILE, &sync_input, false).expect("workspace plan");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(ops.len(), 4);
+        assert_eq!(ops[0]["path"], "$WORKSPACE/.pi/settings.json");
+        assert_eq!(ops[1]["path"], "$WORKSPACE/.pi/mcp.json");
+        assert_eq!(
+            ops[1]["edits"][0],
+            json!({
+                "keys": ["mcpServers", "zenpie"],
+                "value": {
+                    "type": "http",
+                    "url": "http://127.0.0.1:3625/mcp",
+                    "headers": {"Authorization": "Bearer zpk_ws"},
+                }
+            })
+        );
+        assert_eq!(ops[2]["path"], "$WORKSPACE/AGENTS.md");
+        assert_eq!(ops[3]["target"], "$WORKSPACE/.pi/skills");
+
+        let unsync = plan(
+            &PROFILE,
+            &json!({"scope": "workspace", "skills": ["lint"]}),
+            true,
+        )
+        .expect("workspace unsync");
+        let uops = unsync["operations"].as_array().expect("uops");
+        assert_eq!(uops[0]["path"], "$WORKSPACE/.pi/settings.json");
+        assert_eq!(
+            uops[0]["edits"],
+            json!([{"keys": ["defaultProvider"]}, {"keys": ["defaultModel"]}])
+        );
+        assert_eq!(uops[1]["path"], "$WORKSPACE/.pi/mcp.json");
+        assert_eq!(
+            uops[1]["edits"],
+            json!([{"keys": ["mcpServers", "zenpie"]}])
+        );
+        assert_eq!(uops[2]["path"], "$WORKSPACE/AGENTS.md");
+        assert!(uops[2]["body"].is_null());
+        assert_eq!(uops[3]["name"], "lint");
+        assert!(uops[3]["files"].as_object().expect("files").is_empty());
+    }
+
+    #[test]
+    fn global_unsync_removes_only_zenpie_owned_entries() {
+        let p = plan(
+            &PROFILE,
+            &json!({"scope": "global", "skills": ["pdf"]}),
+            true,
+        )
+        .expect("global unsync");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(ops[0]["path"], "~/.pi/agent/models.json");
+        assert_eq!(ops[0]["edits"], json!([{"keys": ["providers", "zenpie"]}]));
+        assert_eq!(ops[1]["path"], "~/.pi/agent/settings.json");
+        assert_eq!(
+            ops[1]["edits"],
+            json!([{"keys": ["defaultProvider"]}, {"keys": ["defaultModel"]}])
+        );
+        assert_eq!(ops[2]["path"], "~/.pi/agent/mcp.json");
+        assert_eq!(ops[2]["edits"], json!([{"keys": ["mcpServers", "zenpie"]}]));
+        assert_eq!(ops[3]["path"], "~/.pi/agent/AGENTS.md");
+        assert!(ops[3]["body"].is_null());
+    }
+
+    #[test]
+    fn metadata_lists_mcp_config_and_both_scopes() {
+        let agents = list_agents(&PROFILE);
+        assert_eq!(agents[0]["id"], "pi");
+        assert_eq!(agents[0]["scopes"], json!(["global", "workspace"]));
+        let ui = describe(&PROFILE);
+        let rows = ui["nodes"][0]["children"][2]["rows"]
+            .as_array()
+            .expect("rows");
+        assert!(rows.contains(&json!(["~/.pi/agent/mcp.json", "jsonc"])));
+    }
+}

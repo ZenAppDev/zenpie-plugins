@@ -1,0 +1,25 @@
+[package]
+name = "provider-opendesign"
+description = "ZenPie provider 插件：Open Design Cloud（Design Plan，支持 OAuth 设备码与 API Key）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[dev-dependencies]
+# tests/wasm.rs：把真实 plugin.wasm 放进宿主的 wasmi 运行时里跑
+zenpie-core.workspace = true
+zenpie-decl.workspace = true
+zenpie-host.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

@@ -1,7 +1,7 @@
 schema_version = 1
 id = "router-core"
 name = "Router Core"
-version = "0.3.0"
+version = "0.3.1"
 abi_version = "1.0"
 decl_version = "1.0"
 # 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
@@ -9,7 +9,7 @@ min_host_version = "0.3.0"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Default exclusive routing engine supporting random, round-robin, and failover scheduling, single-hop peer candidates with zone-safe fallback, and logical model aliases."
+description = "Exclusive router for OpenAI, Anthropic, and Gemini protocols with failover/round-robin/random scheduling, peer candidates, and aliases."
 
 [[modules]]
 slot = "router"
