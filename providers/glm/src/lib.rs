@@ -332,6 +332,15 @@ impl ProviderSpec {
             &["api_key"]
         }
     }
+
+    /// 该规格原生支持的 ZenPie 协议列表（仅 Coding Plan 提供 `/v1/responses`）。
+    pub const fn protocols(&self) -> &'static [&'static str] {
+        if self.responses_base().is_some() {
+            &["openai", "openai_responses", "anthropic"]
+        } else {
+            &["openai", "anthropic"]
+        }
+    }
 }
 
 /// 国内 BigModel Coding Plan。
@@ -416,7 +425,7 @@ pub fn providers_payload(cfg: PluginSettings) -> Value {
                     "region": p.site.region_code(),
                     "site": p.site.as_str(),
                     "plan": p.plan.as_str(),
-                    "protocols": ["openai", "anthropic"],
+                    "protocols": p.protocols(),
                     "auth": p.auth_methods(),
                     "quota_supported": true,
                 })
@@ -1670,6 +1679,63 @@ mod tests {
             PluginSettings::parse(&json!({"region": null, "default_plan": null})).expect("nulls"),
             PluginSettings::default()
         );
+    }
+
+    #[test]
+    fn protocols_advertise_openai_responses_only_on_coding_plan() {
+        let cfg = PluginSettings::default();
+        let payload = providers_payload(cfg);
+        let items = payload.as_array().expect("providers array");
+        assert_eq!(items.len(), 4);
+        assert_eq!(
+            items[0]["protocols"],
+            json!(["openai", "openai_responses", "anthropic"])
+        );
+        assert_eq!(items[1]["protocols"], json!(["openai", "anthropic"]));
+        assert_eq!(
+            items[2]["protocols"],
+            json!(["openai", "openai_responses", "anthropic"])
+        );
+        assert_eq!(items[3]["protocols"], json!(["openai", "anthropic"]));
+
+        // 逻辑别名解析后的规格同样按套餐区分协议声明
+        assert_eq!(
+            resolve_provider("glm-coding", cfg).unwrap().protocols(),
+            ["openai", "openai_responses", "anthropic"]
+        );
+        assert_eq!(
+            resolve_provider("glm-payg", cfg).unwrap().protocols(),
+            ["openai", "anthropic"]
+        );
+
+        // catalog 条目：Coding Plan 含 responses 与 openai_responses；PAYG 均不含
+        let coding_models = curated_models(&BIGMODEL_CODING);
+        assert!(!coding_models.is_empty());
+        for m in &coding_models {
+            assert_eq!(
+                m["supported_apis"],
+                json!(["chat.completions", "responses", "messages"])
+            );
+            assert_eq!(
+                m["protocols"],
+                json!(["openai", "openai_responses", "anthropic"])
+            );
+        }
+        let merged_coding =
+            merge_upstream_models(&ZAI_CODING, &json!({"data": [{"id": "glm-5.3"}]}));
+        assert_eq!(
+            merged_coding[0]["protocols"],
+            json!(["openai", "openai_responses", "anthropic"])
+        );
+
+        let payg_models = curated_models(&BIGMODEL_PAYG);
+        assert!(!payg_models.is_empty());
+        for m in &payg_models {
+            assert_eq!(m["supported_apis"], json!(["chat.completions", "messages"]));
+            assert_eq!(m["protocols"], json!(["openai", "anthropic"]));
+        }
+        let merged_payg = merge_upstream_models(&ZAI_PAYG, &json!({"data": [{"id": "glm-4.7"}]}));
+        assert_eq!(merged_payg[0]["protocols"], json!(["openai", "anthropic"]));
     }
 
     #[test]

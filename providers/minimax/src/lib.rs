@@ -67,7 +67,7 @@ pub const COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
 pub const CODING_PLAN_KEY_PREFIX: &str = "sk-cp-";
 
 /// 本插件支持的 ZenPie 协议集合。
-pub const PROTOCOLS: [&str; 2] = ["openai", "anthropic"];
+pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 
 /// 客户端没带 `anthropic-version` 时使用的版本。
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -366,7 +366,7 @@ pub fn describe(settings_value: &Value) -> Value {
             {"type": "section", "title": "网关入口与上游", "children": [
                 {"type": "table", "columns": ["网关路径", "协议", "MiniMax 上游"], "rows": [
                     [CHAT_PATH, "openai", format!("https://{endpoint_host}/v1/chat/completions")],
-                    [RESPONSES_PATH, "openai", format!("https://{endpoint_host}/v1/responses")],
+                    [RESPONSES_PATH, "openai_responses", format!("https://{endpoint_host}/v1/responses")],
                     [MESSAGES_PATH, "anthropic", format!("https://{endpoint_host}/anthropic/v1/messages")],
                     [COUNT_TOKENS_PATH, "anthropic", format!("https://{endpoint_host}/anthropic/v1/messages/count_tokens")]
                 ]}
@@ -1091,7 +1091,10 @@ mod tests {
         assert_eq!(models[0]["capabilities"]["input"]["image"], true);
         assert_eq!(models[0]["capabilities"]["input"]["video"], true);
         assert_eq!(models[0]["preferred_protocol"], "anthropic");
-        assert_eq!(models[0]["protocols"], json!(["openai", "anthropic"]));
+        assert_eq!(
+            models[0]["protocols"],
+            json!(["openai", "openai_responses", "anthropic"])
+        );
         assert_eq!(
             models[1]["limit"],
             json!({"context": 1_048_576, "output": 524_288})
@@ -1102,6 +1105,10 @@ mod tests {
         );
         assert_eq!(models[2]["capabilities"]["input"]["image"], false);
         assert_eq!(models[3]["preferred_protocol"], "openai");
+        assert_eq!(
+            models[3]["protocols"],
+            json!(["openai", "openai_responses", "anthropic"])
+        );
 
         let allow = vec!["MiniMax-M4".to_string(), "MiniMax-M2.7".to_string()];
         let filtered = catalog_models(&body, Some(&allow));

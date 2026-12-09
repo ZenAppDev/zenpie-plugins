@@ -15,7 +15,7 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 
 | 导出 | 行为 |
 | --- | --- |
-| `list-providers` | 列出上表两个 provider，协议 `openai` + `anthropic` + `gemini`，鉴权 `api_key`，并通用声明 `quota_supported: true`、`quota_pool: "zenmux-management"` 及 `extra_pools`（独立 Management Key 池元数据），供宿主与桌面端无硬编码渲染第二把密钥入口 |
+| `list-providers` | 列出上表两个 provider，协议 `openai` + `openai_responses` + `anthropic` + `gemini`，鉴权 `api_key`，并通用声明 `quota_supported: true`、`quota_pool: "zenmux-management"` 及 `extra_pools`（独立 Management Key 池元数据），供宿主与桌面端无硬编码渲染第二把密钥入口 |
 | `call` | 网关同协议直通（见下表，仅接受 `POST`）。请求体与响应体句柄原样交回，字节不进 Wasm 线性内存，流式 SSE 与工具调用不受影响 |
 | `models` | 合并 `GET https://zenmux.ai/api/v1/models`（带推理 Key）与 `GET https://zenmux.ai/api/frontend/model/available/list`（公开接口，**不发 Key**），只保留输出模态含 `text` 且支持本插件已接入协议的模型，附带 `supported_apis`、`protocols`、`preferred_api`、`preferred_protocol`、`limit`、归一化 `capabilities`，PAYG 额外附带统一 USD/M token `cost`；前端详情不可用时自动降级到 `/api/v1/models` |
 | `quota` | 用独立管理 Key（`sk-mg-v1-` 或 `sk-mgmt-`，存放在 KeyPool `zenmux-management`）查 Builder 订阅额度（`GET /api/v1/management/subscription/detail`）或 PAYG 余额（`GET /api/v1/management/payg/balance`），输出 ZenPie 归一化视图；未配置管理 Key 时返回可操作提示（宿主归类为 `unconfigured`），不影响推理 |
@@ -27,7 +27,7 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 | 网关路径 | 协议 | ZenMux 上游 |
 | --- | --- | --- |
 | `/v1/chat/completions` | `openai` | `https://zenmux.ai/api/v1/chat/completions` |
-| `/v1/responses` | `openai` | `https://zenmux.ai/api/v1/responses` |
+| `/v1/responses` | `openai_responses` | `https://zenmux.ai/api/v1/responses` |
 | `/v1/messages` | `anthropic` | `https://zenmux.ai/api/anthropic/v1/messages` |
 | `/v1beta/models/{vendor}/{model}:generateContent` | `gemini` | `https://zenmux.ai/api/vertex-ai/v1/publishers/{vendor}/models/{model}:generateContent` |
 | `/v1beta/models/{vendor}/{model}:streamGenerateContent[?alt=sse]` | `gemini` | `https://zenmux.ai/api/vertex-ai/v1/publishers/{vendor}/models/{model}:streamGenerateContent[?alt=sse]` |
@@ -43,7 +43,7 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 
 - `google/gemini-*` → 优先 `gemini`
 - `anthropic/claude-*`、`minimax/minimax-m3` 及以上 → 优先 `messages`（`anthropic`）
-- `openai/(gpt|chatgpt|codex|chat)-*`、`openai/o{N}` → 优先 `responses`（`openai`）
+- `openai/(gpt|chatgpt|codex|chat)-*`、`openai/o{N}` → 优先 `responses`（`openai_responses`）
 - 其它（含国产开源模型、`google/gemma-*`）→ 优先 `chat.completions`（`openai`）
 
 ### Key 健康判定

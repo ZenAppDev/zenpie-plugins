@@ -143,7 +143,8 @@ fn is_openai_responses_family(lower: &str) -> bool {
 /// ZenMux `suitable_api` 标识 → ZenPie 网关协议名。
 pub fn api_to_protocol(api: &str) -> Option<&'static str> {
     match api {
-        "chat.completions" | "responses" => Some("openai"),
+        "chat.completions" => Some("openai"),
+        "responses" => Some("openai_responses"),
         "messages" => Some("anthropic"),
         "gemini" => Some("gemini"),
         _ => None,
@@ -178,7 +179,8 @@ pub fn select_preferred_api(
 pub fn protocols_for_apis(supported_apis: &[String]) -> Vec<&'static str> {
     let mut out = Vec::new();
     for (api_match, proto) in [
-        (&["chat.completions", "responses"][..], "openai"),
+        (&["chat.completions"][..], "openai"),
+        (&["responses"][..], "openai_responses"),
         (&["messages"][..], "anthropic"),
         (&["gemini"][..], "gemini"),
     ] {
@@ -613,6 +615,14 @@ mod tests {
             json!(["low", "medium", "high", "xhigh"])
         );
         assert_eq!(
+            by_id("openai/gpt-5")["protocols"],
+            json!(["openai_responses"])
+        );
+        assert_eq!(
+            by_id("openai/gpt-5")["preferred_protocol"],
+            json!("openai_responses")
+        );
+        assert_eq!(
             by_id("google/gemini-2.5-pro")["reasoning_efforts"],
             json!(["low", "medium", "high"])
         );
@@ -620,6 +630,7 @@ mod tests {
             by_id("openai/gpt-4o-mini")["capabilities"]["reasoning"],
             json!(false)
         );
+        assert_eq!(by_id("openai/gpt-4o-mini")["protocols"], json!(["openai"]));
         assert!(
             by_id("openai/gpt-4o-mini")
                 .get("reasoning_efforts")

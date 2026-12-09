@@ -43,6 +43,16 @@ async fn list_providers_and_ui_decl_reflect_region_settings() {
     for item in items {
         assert_eq!(item["quota_supported"], true);
     }
+    assert_eq!(
+        items[0]["protocols"],
+        json!(["openai", "openai_responses", "anthropic"])
+    );
+    assert_eq!(items[1]["protocols"], json!(["openai", "anthropic"]));
+    assert_eq!(
+        items[2]["protocols"],
+        json!(["openai", "openai_responses", "anthropic"])
+    );
+    assert_eq!(items[3]["protocols"], json!(["openai", "anthropic"]));
 
     // 声明式页面通过 zenpie-decl 校验，invoke-action 返回 unsupported
     for func in ["describe", "render-view"] {
@@ -1060,7 +1070,19 @@ async fn models_merges_upstream_falls_back_on_404_and_reports_auth_errors() {
     assert_eq!(items[0]["id"], "glm-5.3");
     assert_eq!(items[0]["limit"]["context"], 1_000_000);
     assert_eq!(items[0]["limit"]["output"], 131_072);
+    assert_eq!(
+        items[0]["supported_apis"],
+        json!(["chat.completions", "responses", "messages"])
+    );
+    assert_eq!(
+        items[0]["protocols"],
+        json!(["openai", "openai_responses", "anthropic"])
+    );
     assert_eq!(items[1]["id"], "glm-next-experimental");
+    assert_eq!(
+        items[1]["protocols"],
+        json!(["openai", "openai_responses", "anthropic"])
+    );
     assert_eq!(
         f.http.sent()[0].url,
         "https://open.bigmodel.cn/api/coding/paas/v4/models"
@@ -1076,7 +1098,12 @@ async fn models_merges_upstream_falls_back_on_404_and_reports_auth_errors() {
         )
         .await
         .expect("models 404 fallback");
-    assert!(fallback.as_array().unwrap().len() >= 5);
+    let fallback_items = fallback.as_array().unwrap();
+    assert!(fallback_items.len() >= 5);
+    for m in fallback_items {
+        assert_eq!(m["supported_apis"], json!(["chat.completions", "messages"]));
+        assert_eq!(m["protocols"], json!(["openai", "anthropic"]));
+    }
     assert_eq!(f.health(ZAI_PAYG), [Health::Healthy]);
 
     // HTTP 200 智谱 code:1000 拒绝信封 → Unauthorized + Key Invalid

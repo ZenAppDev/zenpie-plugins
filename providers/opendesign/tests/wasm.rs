@@ -54,7 +54,7 @@ async fn stage4_accepts_manifest_lists_provider_and_serves_ui_decl() {
             "id": "opendesign",
             "name": "Open Design",
             "kind": "opendesign",
-            "protocols": ["openai", "anthropic"],
+            "protocols": ["openai", "openai_responses", "anthropic"],
             "auth": ["device_code", "api_key"],
             "quota_supported": true,
         }])
@@ -638,8 +638,16 @@ async fn models_fetches_live_catalog_applies_seed_caps_rates_and_allowlist() {
     assert_eq!(arr[0]["id"], "glm-5.3-flash");
     assert_eq!(arr[0]["limit"]["output"], 131_072);
     assert_eq!(arr[0]["preferred_api"], "messages");
+    assert_eq!(
+        arr[0]["protocols"],
+        json!(["openai", "openai_responses", "anthropic"])
+    );
     assert_eq!(arr[0]["rate"], "x1");
     assert_eq!(arr[1]["id"], "deepseek-v4.1-flash-eco");
+    assert_eq!(
+        arr[1]["protocols"],
+        json!(["openai", "openai_responses", "anthropic"])
+    );
     assert_eq!(arr[1]["capabilities"]["input"]["image"], true);
     assert_eq!(arr[1]["rate"], "x0.27");
 

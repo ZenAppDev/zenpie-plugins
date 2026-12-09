@@ -65,7 +65,7 @@ async fn stage4_accepts_manifest_and_lists_regions_per_settings() {
                 "kind": "minimax",
                 "region": "global",
                 "endpoint": "https://api.minimax.io",
-                "protocols": ["openai", "anthropic"],
+                "protocols": ["openai", "openai_responses", "anthropic"],
                 "auth": ["api_key"],
                 "quota_supported": true
             },
@@ -75,7 +75,7 @@ async fn stage4_accepts_manifest_and_lists_regions_per_settings() {
                 "kind": "minimax",
                 "region": "cn",
                 "endpoint": "https://api.minimaxi.com",
-                "protocols": ["openai", "anthropic"],
+                "protocols": ["openai", "openai_responses", "anthropic"],
                 "auth": ["api_key"],
                 "quota_supported": true
             }
@@ -96,7 +96,7 @@ async fn stage4_accepts_manifest_and_lists_regions_per_settings() {
             "kind": "minimax",
             "region": "cn",
             "endpoint": "https://api.minimax.cn",
-            "protocols": ["openai", "anthropic"],
+            "protocols": ["openai", "openai_responses", "anthropic"],
             "auth": ["api_key"],
             "quota_supported": true
         }])
@@ -488,7 +488,10 @@ async fn models_fetches_enriches_filters_and_handles_errors() {
         arr[0]["limit"],
         json!({"context": 1_048_536, "output": 262_144})
     );
-    assert_eq!(arr[0]["protocols"], json!(["openai", "anthropic"]));
+    assert_eq!(
+        arr[0]["protocols"],
+        json!(["openai", "openai_responses", "anthropic"])
+    );
     assert_eq!(arr[0]["preferred_protocol"], "anthropic");
     assert_eq!(arr[2]["id"], "MiniMax-M2.7");
     assert_eq!(

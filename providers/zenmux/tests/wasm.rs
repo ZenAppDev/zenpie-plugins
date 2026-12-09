@@ -82,7 +82,10 @@ async fn stage4_accepts_the_real_manifest_and_lists_both_plans() {
         assert_eq!(item["id"], id);
         assert_eq!(item["name"], name);
         assert_eq!(item["kind"], "zenmux");
-        assert_eq!(item["protocols"], json!(["openai", "anthropic", "gemini"]));
+        assert_eq!(
+            item["protocols"],
+            json!(["openai", "openai_responses", "anthropic", "gemini"])
+        );
         assert_eq!(item["auth"], json!(["api_key"]));
         assert_eq!(item["quota_supported"], true);
         assert_eq!(item["quota_pool"], MANAGEMENT);
@@ -645,13 +648,23 @@ async fn models_merges_catalog_and_details_without_leaking_key_to_frontend() {
                 "context_length": 65536,
                 "max_completion_tokens": 8192,
                 "endpoints": [{"suitable_api": "gemini"}]
+            },
+            {
+                "slug": "openai/gpt-5.3-codex",
+                "name": "OpenAI: GPT-5.3 Codex",
+                "input_modalities": ["text"],
+                "output_modalities": ["text"],
+                "context_length": 400000,
+                "max_completion_tokens": 128000,
+                "supports_reasoning": 2,
+                "endpoints": [{"suitable_api": "responses,chat.completions"}]
             }
         ]}),
     ));
 
     let models = fx.provider("models", args(PAYG)).await.expect("models");
     let arr = models.as_array().expect("array");
-    assert_eq!(arr.len(), 2);
+    assert_eq!(arr.len(), 3);
     assert_eq!(arr[0]["id"], "anthropic/claude-sonnet-4.5");
     assert_eq!(arr[0]["preferred_api"], "messages");
     assert_eq!(arr[0]["preferred_protocol"], "anthropic");
@@ -664,6 +677,10 @@ async fn models_merges_catalog_and_details_without_leaking_key_to_frontend() {
     assert_eq!(arr[1]["id"], "google/gemini-3-pro-image");
     assert_eq!(arr[1]["preferred_api"], "gemini");
     assert_eq!(arr[1]["protocols"], json!(["gemini"]));
+    assert_eq!(arr[2]["id"], "openai/gpt-5.3-codex");
+    assert_eq!(arr[2]["preferred_api"], "responses");
+    assert_eq!(arr[2]["preferred_protocol"], "openai_responses");
+    assert_eq!(arr[2]["protocols"], json!(["openai", "openai_responses"]));
 
     let sent = fx.http.sent();
     assert_eq!(sent.len(), 2);

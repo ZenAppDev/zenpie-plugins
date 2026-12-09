@@ -54,7 +54,7 @@ pub const PROVIDER_ID: &str = "opendesign";
 /// 展示名。
 pub const PROVIDER_NAME: &str = "Open Design";
 /// 本插件支持的 ZenPie 协议集合。
-pub const PROTOCOLS: [&str; 2] = ["openai", "anthropic"];
+pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 /// 本插件声明的鉴权方式（OAuth 设备码 + API Key）。
 pub const AUTH_METHODS: [&str; 2] = ["device_code", "api_key"];
 
@@ -118,7 +118,7 @@ pub fn describe() -> Value {
                  "columns": ["网关路径", "协议", "鉴权头", "Open Design 上游"],
                  "rows": [
                     [CHAT_PATH, "openai", "Authorization: Bearer", format!("{DEFAULT_API_BASE}/chat/completions")],
-                    [RESPONSES_PATH, "openai", "Authorization: Bearer", format!("{DEFAULT_API_BASE}/responses")],
+                    [RESPONSES_PATH, "openai_responses", "Authorization: Bearer", format!("{DEFAULT_API_BASE}/responses")],
                     [MESSAGES_PATH, "anthropic", "x-api-key", format!("{DEFAULT_API_BASE}/messages")],
                     [MESSAGES_COUNT_TOKENS_PATH, "anthropic", "x-api-key", format!("{DEFAULT_API_BASE}/messages/count_tokens")]
                  ]}
@@ -1094,6 +1094,11 @@ mod tests {
         assert_eq!(models[0]["rate"], "x4");
         assert_eq!(models[0]["capabilities"]["reasoning"], false);
         assert_eq!(models[0]["reasoning_efforts"], json!([]));
+        assert_eq!(models[0]["preferred_protocol"], "openai");
+        assert_eq!(
+            models[0]["protocols"],
+            json!(["openai", "openai_responses", "anthropic"])
+        );
         // GLM 5.3 Flash：实测输出上限钳制到 131072、首选 messages
         assert_eq!(models[1]["limit"]["output"], 131_072);
         assert_eq!(models[1]["preferred_api"], "messages");
@@ -1104,6 +1109,11 @@ mod tests {
         assert_eq!(models[2]["rate"], "x0.27");
         // DeepSeek V4 Pro：首选 responses、x1 倍率
         assert_eq!(models[3]["preferred_api"], "responses");
+        assert_eq!(models[3]["preferred_protocol"], "openai_responses");
+        assert_eq!(
+            models[3]["protocols"],
+            json!(["openai", "openai_responses", "anthropic"])
+        );
         assert_eq!(models[3]["rate"], "x1");
         // 未知新模型：沿用目录 cost 词 high -> x2、默认上限 200k/32k、advanced -> reasoning=true
         assert_eq!(models[4]["rate"], "x2");
