@@ -49,13 +49,15 @@ cardinality = "multi"    # 必须等于槽位固有基数，否则 CardinalityMi
 ```toml
 [capabilities]
 http_allow_hosts = ["api.example.com"]  # 纯主机名：不能带 scheme、端口、路径、通配符 *
+allow_private_network = false            # 仅纯 provider 插件可设 true：允许解析/访问内网地址
 use_slots = []                          # 允许 bus_invoke 的槽位；不能包含自己所在的槽位
 storage = false                         # 用到 storage_read/write/delete 才设 true
 agent_paths = []                        # 仅 agent / skills 槽位可用
 probe_binaries = []                     # 仅 agent / skills 槽位可用；只写可执行文件名，不含路径分隔符
 ```
 
-- 五个键都要写出（即使为空），与现有插件保持一致，方便审阅。
+- 六个键都要写出（即使为空），与现有插件保持一致，方便审阅。
+- `allow_private_network = true` 会同时放行 IP 字面量和 DNS 解析到的私有、回环、链路本地地址，并切换独立客户端；主机白名单与禁止自动重定向仍然生效。仅内部模型服务确有需要时声明。
 - `agent_paths` 必须以 `$HOME/`、`~/`、`$CONFIG_DIR/`、`$WORKSPACE/` 开头，禁止 `..`；可用 `/**` 通配子树。
   agent 插件的 `Profile` 里每个写入路径都必须被它覆盖（`agent_plugin!` 自带的单测会检查）。
 - 能力扩大或包 SHA-256 变化都会触发用户重新确认。

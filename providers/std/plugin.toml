@@ -1,11 +1,11 @@
 schema_version = 1
 id = "provider-std"
 name = "Standard Model Providers"
-version = "1.0.0"
+version = "1.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
-min_host_version = "0.3.0"
+# HTTP 与显式内网访问需要 ZenPie v0.4.2 的宿主权限策略和独立内网客户端。
+min_host_version = "0.4.2"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -27,6 +27,8 @@ http_allow_hosts = [
   "api.anthropic.com",
   "generativelanguage.googleapis.com",
 ]
+# 自定义 provider 可指向 Ollama、vLLM 或企业内网服务；安装/升级时需用户确认。
+allow_private_network = true
 use_slots = []
 storage = false
 agent_paths = []
