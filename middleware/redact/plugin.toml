@@ -1,0 +1,37 @@
+schema_version = 1
+id = "middleware-redact"
+name = "Request Redaction"
+version = "1.0.0"
+abi_version = "1.0"
+decl_version = "1.0"
+# 中间件洋葱链（on-request / on-response、middleware_meta、body-new-pipe 提前返回）随宿主 v0.4.0 提供
+min_host_version = "0.4.0"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "Replaces secrets, emails, phone and ID numbers, user names, host names, IP/MAC addresses, custom words and patterns in inference requests with placeholders and restores them in responses."
+
+[[modules]]
+slot = "middleware"
+name = "default"
+cardinality = "multi"
+
+[ui]
+# 多例插件：归入「模型与路由」的请求管线子区，不挂侧边栏
+nav_slot = "none"
+layout = "form_settings"
+label = "Request Redaction"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = []
+use_slots = []
+# 存插件自己的 HMAC 密钥和识别出的用户名（只在本机）；不存占位符与原文的对照表
+storage = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+# 整段对话（最大 16 MiB）要在 Wasm 里解析成 JSON
+max_memory_mb = 256
