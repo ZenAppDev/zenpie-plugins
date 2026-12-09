@@ -10,8 +10,8 @@ use crate::ir::{
     CanonicalError, CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse,
     CanonicalResponseFormat, CanonicalStreamEvent, CanonicalThinking, CanonicalTool,
     CanonicalToolChoice, CanonicalUsage, FileSource, FinishReason, GEMINI_SKIP_THOUGHT_SIGNATURE,
-    INTERRUPTED_TOOL_NOTE, ImageSource, PromptUsageTracker, RequestMeta, Role, WarningSink,
-    arguments_to_string, ensure_object_root_schema, parse_arguments_object,
+    INTERRUPTED_TOOL_NOTE, ImageSource, PromptUsageTracker, ProtocolKind, RequestMeta, Role,
+    WarningSink, arguments_to_string, ensure_object_root_schema, parse_arguments_object,
 };
 
 const GEMINI_NAME_LEAD: &str = "_x_";
@@ -218,6 +218,9 @@ pub fn decode_request(
                             if is_thought {
                                 cur_parts.push(CanonicalPart::Thinking {
                                     text: text.to_string(),
+                                    signature_protocol: part_sig
+                                        .as_ref()
+                                        .map(|_| ProtocolKind::Gemini),
                                     signature: part_sig,
                                     sealed: None,
                                 });
@@ -1081,9 +1084,13 @@ pub fn encode_request(
                         normal_parts.push(json!({"fileData": fd}));
                     }
                 },
-                CanonicalPart::Thinking { signature, .. } => {
+                CanonicalPart::Thinking {
+                    signature,
+                    signature_protocol,
+                    ..
+                } => {
                     // 不将跨厂商历史 thinking 作为 thought:true 回传给 Gemini，防止 Google 校验签名拒收
-                    if signature.is_some() {
+                    if signature.is_some() && *signature_protocol != Some(ProtocolKind::Gemini) {
                         warnings.warn_or_reject(
                             "dropped:thinking.signature",
                             "gemini cannot verify cross-vendor thinking signatures",
@@ -1423,6 +1430,7 @@ pub fn decode_response(
                     if !t.is_empty() || part_sig.is_some() {
                         parts.push(CanonicalPart::Thinking {
                             text: t.to_string(),
+                            signature_protocol: part_sig.as_ref().map(|_| ProtocolKind::Gemini),
                             signature: part_sig,
                             sealed: None,
                         });
@@ -1801,7 +1809,10 @@ impl StreamDecoder {
                                 events.push(CanonicalStreamEvent::ThinkingDelta(t.to_string()));
                             }
                             if let Some(sig) = part_sig {
-                                events.push(CanonicalStreamEvent::ThinkingSignatureDelta(sig));
+                                events.push(CanonicalStreamEvent::ThinkingSignatureDelta {
+                                    protocol: ProtocolKind::Gemini,
+                                    signature: sig,
+                                });
                             }
                         } else if !t.is_empty() {
                             events.push(CanonicalStreamEvent::TextDelta(t.to_string()));
@@ -1968,7 +1979,7 @@ impl StreamEncoder {
                     out.push(format_sse(None, &chunk.to_string()));
                 }
             }
-            CanonicalStreamEvent::ThinkingSignatureDelta(_) => {}
+            CanonicalStreamEvent::ThinkingSignatureDelta { .. } => {}
             CanonicalStreamEvent::ToolCallStart {
                 index,
                 id,

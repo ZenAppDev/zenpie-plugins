@@ -161,6 +161,7 @@ pub fn decode_request(
                                 parts: vec![CanonicalPart::Thinking {
                                     text,
                                     signature: None,
+                                    signature_protocol: None,
                                     sealed,
                                 }],
                             });
@@ -638,6 +639,7 @@ pub fn encode_request(
                             text,
                             signature,
                             sealed,
+                            ..
                         } => {
                             flush_assistant_text(&mut input_items, &mut content_parts);
                             if let Some(s) = sealed
@@ -1001,6 +1003,7 @@ pub fn decode_response(
                         parts.push(CanonicalPart::Thinking {
                             text,
                             signature: None,
+                            signature_protocol: None,
                             sealed,
                         });
                     }
@@ -1097,6 +1100,7 @@ pub fn encode_response(
                 text,
                 signature,
                 sealed,
+                ..
             } => {
                 flush_text(&mut output, &mut text_parts, &mut msg_seq);
                 if let Some(s) = sealed
@@ -1903,7 +1907,7 @@ impl StreamEncoder {
                     );
                 }
             }
-            CanonicalStreamEvent::ThinkingSignatureDelta(_) => {}
+            CanonicalStreamEvent::ThinkingSignatureDelta { .. } => {}
             CanonicalStreamEvent::TextDelta(t) => {
                 if t.is_empty() {
                     return out;

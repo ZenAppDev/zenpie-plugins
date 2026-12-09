@@ -139,6 +139,7 @@ pub fn decode_request(
                         parts.push(CanonicalPart::Thinking {
                             text: r,
                             signature: None,
+                            signature_protocol: None,
                             sealed: None,
                         });
                     }
@@ -479,6 +480,7 @@ fn decode_content_parts(val: Option<&Value>, out: &mut Vec<CanonicalPart>) {
                             out.push(CanonicalPart::Thinking {
                                 text: t.to_string(),
                                 signature: None,
+                                signature_protocol: None,
                                 sealed: None,
                             });
                         }
@@ -1192,6 +1194,7 @@ pub fn decode_response(
         parts.push(CanonicalPart::Thinking {
             text: r,
             signature: None,
+            signature_protocol: None,
             sealed: None,
         });
         true
@@ -1209,6 +1212,7 @@ pub fn decode_response(
                     parts.push(CanonicalPart::Thinking {
                         text: th,
                         signature: None,
+                        signature_protocol: None,
                         sealed: None,
                     });
                 }
@@ -2056,7 +2060,7 @@ impl StreamEncoder {
                     out.push(self.chunk_json(json!({"reasoning_content": t}), None));
                 }
             }
-            CanonicalStreamEvent::ThinkingSignatureDelta(_) => {}
+            CanonicalStreamEvent::ThinkingSignatureDelta { .. } => {}
             CanonicalStreamEvent::ToolCallStart {
                 index, id, name, ..
             } => {

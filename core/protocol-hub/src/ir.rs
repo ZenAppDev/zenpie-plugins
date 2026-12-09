@@ -259,6 +259,8 @@ pub enum CanonicalPart {
     Thinking {
         text: String,
         signature: Option<String>,
+        /// 签名来源协议（仅回传给同协议时透传，避免把 Gemini `thoughtSignature` 当 Anthropic 签名发出触发 400）。
+        signature_protocol: Option<ProtocolKind>,
         sealed: Option<SealedThinking>,
     },
     ToolCall {
@@ -497,10 +499,12 @@ impl CanonicalUsage {
             .saturating_add(self.cache_write_tokens.unwrap_or(0))
     }
 
-    /// 总 Token 数。
+    /// 总 Token 数（始终不低于 `prompt_tokens() + output_tokens`，防止旧帧 `total_tokens` 滞后）。
     pub fn total(self) -> u64 {
+        let computed = self.prompt_tokens().saturating_add(self.output_tokens);
         self.total_tokens
-            .unwrap_or_else(|| self.prompt_tokens().saturating_add(self.output_tokens))
+            .map(|t| t.max(computed))
+            .unwrap_or(computed)
     }
 
     pub fn is_empty(self) -> bool {
@@ -513,33 +517,59 @@ impl CanonicalUsage {
     }
 
     pub fn merge_from(&mut self, other: CanonicalUsage) {
+        let prev_cache = self
+            .cached_tokens
+            .unwrap_or(0)
+            .saturating_add(self.cache_write_tokens.unwrap_or(0));
+
+        if let Some(c) = other.cached_tokens
+            && (c > 0 || self.cached_tokens.is_none())
+        {
+            self.cached_tokens = Some(c);
+        }
+        if let Some(w) = other.cache_write_tokens
+            && (w > 0 || self.cache_write_tokens.is_none())
+        {
+            self.cache_write_tokens = Some(w);
+        }
+        if let Some(r) = other.reasoning_tokens
+            && (r > 0 || self.reasoning_tokens.is_none())
+        {
+            self.reasoning_tokens = Some(r);
+        }
+
+        let next_cache = self
+            .cached_tokens
+            .unwrap_or(0)
+            .saturating_add(self.cache_write_tokens.unwrap_or(0));
+
         if other.input_tokens > 0 {
             self.input_tokens = other.input_tokens;
+        } else if next_cache > prev_cache {
+            // 100% 缓存命中场景：前序帧先报 prompt_tokens（记在 input_tokens），后序帧揭示 cached_tokens，
+            // 此时 net input_tokens 为 0，需从旧 input_tokens 中扣除新增缓存部分，避免 prompt_tokens 翻倍。
+            self.input_tokens = self.input_tokens.saturating_sub(next_cache - prev_cache);
         }
+
         if other.output_tokens > 0 {
-            self.output_tokens = other.output_tokens;
+            self.output_tokens = self.output_tokens.max(other.output_tokens);
         }
-        if other.total_tokens.is_some() {
-            self.total_tokens = other.total_tokens;
-        }
-        if other.cached_tokens.is_some() {
-            self.cached_tokens = other.cached_tokens;
-        }
-        if other.cache_write_tokens.is_some() {
-            self.cache_write_tokens = other.cache_write_tokens;
-        }
-        if other.reasoning_tokens.is_some() {
-            self.reasoning_tokens = other.reasoning_tokens;
+        if let Some(t) = other.total_tokens
+            && (t > 0 || self.total_tokens.is_none())
+        {
+            self.total_tokens = Some(t);
         }
     }
 }
 
 /// 面向「总 Prompt 口径」流式响应（OpenAI Chat / Gemini）的多帧 Usage 合并器，
-/// 防止后续帧只报 `prompt_tokens` 不报 `cached_tokens` 时把缓存重复计入 `input_tokens`。
+/// 防止后续帧只报 `prompt_tokens` 不报 `cached_tokens` 时把缓存重复计入 `input_tokens`，
+/// 并支持 Gemini 拆分的 `candidatesTokenCount` / `thoughtsTokenCount` 独立累计。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PromptUsageTracker {
     prompt: u64,
     output: u64,
+    candidates_output: u64,
     total: Option<u64>,
     cache_read: Option<u64>,
     cache_write: Option<u64>,
@@ -557,13 +587,15 @@ impl PromptUsageTracker {
         reasoning_tokens: Option<u64>,
     ) -> CanonicalUsage {
         if total_prompt > 0 {
-            self.prompt = total_prompt;
+            self.prompt = self.prompt.max(total_prompt);
         }
         if output_tokens > 0 {
-            self.output = output_tokens;
+            self.output = self.output.max(output_tokens);
         }
-        if total_tokens.is_some() {
-            self.total = total_tokens;
+        if let Some(t) = total_tokens
+            && (t > 0 || self.total.is_none())
+        {
+            self.total = Some(t);
         }
         if let Some(c) = cache_read
             && (c > 0 || self.cache_read.is_none())
@@ -579,6 +611,49 @@ impl PromptUsageTracker {
             && (r > 0 || self.reasoning.is_none())
         {
             self.reasoning = Some(r);
+        }
+        CanonicalUsage::from_total_prompt(
+            self.prompt,
+            self.output,
+            self.total,
+            self.cache_read,
+            self.cache_write,
+            self.reasoning,
+        )
+    }
+
+    /// 面向 Gemini 独立拆分字段（`candidatesTokenCount` 与 `thoughtsTokenCount` 互不包含且可能分帧到达）的合并入口。
+    pub fn fit_split_output(
+        &mut self,
+        total_prompt: u64,
+        candidates_tokens: u64,
+        thoughts_tokens: Option<u64>,
+        total_tokens: Option<u64>,
+        cache_read: Option<u64>,
+    ) -> CanonicalUsage {
+        if total_prompt > 0 {
+            self.prompt = self.prompt.max(total_prompt);
+        }
+        if candidates_tokens > 0 {
+            self.candidates_output = self.candidates_output.max(candidates_tokens);
+        }
+        if let Some(r) = thoughts_tokens
+            && (r > 0 || self.reasoning.is_none())
+        {
+            self.reasoning = Some(r);
+        }
+        self.output = self
+            .candidates_output
+            .saturating_add(self.reasoning.unwrap_or(0));
+        if let Some(t) = total_tokens
+            && (t > 0 || self.total.is_none())
+        {
+            self.total = Some(t);
+        }
+        if let Some(c) = cache_read
+            && (c > 0 || self.cache_read.is_none())
+        {
+            self.cache_read = Some(c);
         }
         CanonicalUsage::from_total_prompt(
             self.prompt,
@@ -610,7 +685,10 @@ pub enum CanonicalStreamEvent {
     },
     TextDelta(String),
     ThinkingDelta(String),
-    ThinkingSignatureDelta(String),
+    ThinkingSignatureDelta {
+        protocol: ProtocolKind,
+        signature: String,
+    },
     ToolCallStart {
         index: usize,
         id: String,
@@ -803,9 +881,14 @@ pub fn decode_safe_anthropic_id(id: &str) -> String {
     decoded
 }
 
-/// 确定性截断超过 64 字符的 `tool_call_id`（OpenAI / 部分中转校验 64 字符上限），保证调用与结果映射一致。
+/// 确定性截断超过 64 字符的 `tool_call_id`（Responses / Anthropic 上限），保证调用与结果映射一致。
 pub fn bound_call_id(id: &str) -> String {
-    if id.len() <= 64 {
+    bound_call_id_max(id, 64)
+}
+
+/// 确定性截断超过 `max_len` 字符的 `tool_call_id`（OpenAI Chat 上限 40，Responses 上限 64）。
+pub fn bound_call_id_max(id: &str, max_len: usize) -> String {
+    if id.len() <= max_len {
         return id.to_string();
     }
     // 64-bit FNV-1a 确定性摘要（纯 Rust 零外部依赖）
@@ -814,10 +897,14 @@ pub fn bound_call_id(id: &str) -> String {
         hash ^= u64::from(*b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    // 保留前 47 字节安全 ASCII 前缀 + "_" + 16 字节 hex = 64 字节
+    if max_len <= 17 {
+        let hex = format!("{hash:016x}");
+        return hex[..max_len.min(hex.len())].to_string();
+    }
+    let keep = max_len - 17; // prefix + "_" + 16 hex = max_len
     let prefix: String = id
         .chars()
-        .take(47)
+        .take(keep)
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
                 c
@@ -827,6 +914,46 @@ pub fn bound_call_id(id: &str) -> String {
         })
         .collect();
     format!("{prefix}_{hash:016x}")
+}
+
+/// 依次尝试多个候选键，返回首个非 `null` 且非空的字符串值（避免 `.get(a).or_else(|| .get(b))` 遇 `null` 短路）。
+pub fn get_non_empty_str<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    for key in keys {
+        if let Some(s) = obj.get(*key).and_then(Value::as_str)
+            && !s.is_empty()
+        {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// 同 [`get_non_empty_str`]，接受任意 `&Value`。
+pub fn get_non_empty_str_val<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    let obj = v.as_object()?;
+    get_non_empty_str(obj, keys)
+}
+
+/// 依次尝试多个候选键，返回首个合法 `u64`（避免 JSON `null` 短路）。
+pub fn get_u64_any(v: &Value, keys: &[&str]) -> Option<u64> {
+    let obj = v.as_object()?;
+    for key in keys {
+        if let Some(n) = obj.get(*key).and_then(Value::as_u64) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// 依次尝试多个候选键，返回首个合法 `i64`（避免 JSON `null` 短路）。
+pub fn get_i64_any(v: &Value, keys: &[&str]) -> Option<i64> {
+    let obj = v.as_object()?;
+    for key in keys {
+        if let Some(n) = obj.get(*key).and_then(Value::as_i64) {
+            return Some(n);
+        }
+    }
+    None
 }
 
 /// 确保工具参数 JSON Schema 的根节点是 `type: "object"`，并把顶层 `oneOf` / `anyOf` / `allOf` 折叠进对象属性

@@ -231,6 +231,9 @@ pub fn decode_request(
                                     .map(str::to_string);
                                 parts.push(CanonicalPart::Thinking {
                                     text,
+                                    signature_protocol: signature
+                                        .as_ref()
+                                        .map(|_| ProtocolKind::Anthropic),
                                     signature,
                                     sealed: None,
                                 });
@@ -243,6 +246,7 @@ pub fn decode_request(
                                 parts.push(CanonicalPart::Thinking {
                                     text: String::new(),
                                     signature: None,
+                                    signature_protocol: Some(ProtocolKind::Anthropic),
                                     sealed: Some(SealedThinking {
                                         protocol: ProtocolKind::Anthropic,
                                         raw: b.clone(),
@@ -547,6 +551,7 @@ pub fn encode_request(
                 CanonicalPart::Thinking {
                     text,
                     signature,
+                    signature_protocol,
                     sealed,
                 } => {
                     if let Some(s) = sealed
@@ -555,7 +560,9 @@ pub fn encode_request(
                         rest.push(s.raw.clone());
                         continue;
                     }
-                    if let Some(sig) = signature.as_deref().filter(|s| !s.is_empty()) {
+                    if *signature_protocol == Some(ProtocolKind::Anthropic)
+                        && let Some(sig) = signature.as_deref().filter(|s| !s.is_empty())
+                    {
                         rest.push(json!({
                             "type": "thinking",
                             "thinking": text,
@@ -975,6 +982,7 @@ pub fn decode_response(
                     if !text.is_empty() || signature.is_some() {
                         parts.push(CanonicalPart::Thinking {
                             text,
+                            signature_protocol: signature.as_ref().map(|_| ProtocolKind::Anthropic),
                             signature,
                             sealed: None,
                         });
@@ -984,6 +992,7 @@ pub fn decode_response(
                     parts.push(CanonicalPart::Thinking {
                         text: String::new(),
                         signature: None,
+                        signature_protocol: Some(ProtocolKind::Anthropic),
                         sealed: Some(SealedThinking {
                             protocol: ProtocolKind::Anthropic,
                             raw: b.clone(),
@@ -1037,6 +1046,7 @@ pub fn encode_response(
             CanonicalPart::Thinking {
                 text,
                 signature,
+                signature_protocol,
                 sealed,
             } => {
                 if let Some(s) = sealed
@@ -1045,11 +1055,19 @@ pub fn encode_response(
                     content.push(s.raw.clone());
                     continue;
                 }
+                let sig = if *signature_protocol == Some(ProtocolKind::Anthropic) {
+                    signature.as_deref().unwrap_or("")
+                } else {
+                    ""
+                };
+                if text.is_empty() && sig.is_empty() {
+                    continue;
+                }
                 // Anthropic 强类型客户端要求 thinking 块始终带 signature 字段（无签名时写 ""）
                 content.push(json!({
                     "type": "thinking",
                     "thinking": text,
-                    "signature": signature.as_deref().unwrap_or(""),
+                    "signature": sig,
                 }));
             }
             CanonicalPart::Text(t) => {
@@ -1266,9 +1284,10 @@ impl StreamDecoder {
                         if let Some(sig) = block.get("signature").and_then(Value::as_str)
                             && !sig.is_empty()
                         {
-                            events.push(CanonicalStreamEvent::ThinkingSignatureDelta(
-                                sig.to_string(),
-                            ));
+                            events.push(CanonicalStreamEvent::ThinkingSignatureDelta {
+                                protocol: ProtocolKind::Anthropic,
+                                signature: sig.to_string(),
+                            });
                         }
                     }
                     "tool_use" => {
@@ -1328,9 +1347,10 @@ impl StreamDecoder {
                         if let Some(sig) = delta.get("signature").and_then(Value::as_str)
                             && !sig.is_empty()
                         {
-                            events.push(CanonicalStreamEvent::ThinkingSignatureDelta(
-                                sig.to_string(),
-                            ));
+                            events.push(CanonicalStreamEvent::ThinkingSignatureDelta {
+                                protocol: ProtocolKind::Anthropic,
+                                signature: sig.to_string(),
+                            });
                         }
                     }
                     "input_json_delta" => {
@@ -1641,8 +1661,11 @@ impl StreamEncoder {
                 });
                 out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
             }
-            CanonicalStreamEvent::ThinkingSignatureDelta(sig) => {
-                if sig.is_empty() {
+            CanonicalStreamEvent::ThinkingSignatureDelta {
+                protocol,
+                signature,
+            } => {
+                if protocol != ProtocolKind::Anthropic || signature.is_empty() {
                     return out;
                 }
                 self.ensure_started(&mut out);
@@ -1650,7 +1673,7 @@ impl StreamEncoder {
                 let delta = json!({
                     "type": "content_block_delta",
                     "index": idx,
-                    "delta": {"type": "signature_delta", "signature": sig},
+                    "delta": {"type": "signature_delta", "signature": signature},
                 });
                 out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
             }
