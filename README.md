@@ -29,7 +29,7 @@ Plugins are organized by category directory while preserving canonical plugin ID
 zenpie-plugins/
 ├── core/                  # Exclusive control hubs (router, protocol; MCP & Skills hubs are now built into ZenPie Core)
 │   ├── router-core/       # id = "router-core"
-│   └── protocol-hub/      # id = "protocol-hub" (MxN OpenAI/Anthropic/Gemini translator)
+│   └── protocol-bridge/   # id = "protocol-bridge" (MxN OpenAI/Anthropic/Gemini translator)
 ├── providers/             # Multi-instance model & subscription providers
 │   ├── std/               # id = "provider-std" (openai, anthropic, gemini)
 │   ├── copilot/           # id = "provider-copilot" (GitHub Copilot OAuth)
@@ -64,7 +64,7 @@ All released plugins are indexed in [`registry.json`](./registry.json):
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
 | `router-core` | [`core/router-core`](./core/router-core) | `router` | `eager` | `zenpied` | Routing engine supporting `random`, `round_robin`, and `failover` scheduling, two-tier cross-protocol fallback, automatic cooldown recovery, dynamic decision-model routing, and in-memory session affinity |
-| `protocol-hub` | [`core/protocol-hub`](./core/protocol-hub) | `protocol` | `eager` | `zenpied` | Official exclusive MxN protocol translator for OpenAI Chat/Responses, Anthropic, and Gemini (non-streaming and streaming SSE) |
+| `protocol-bridge` | [`core/protocol-bridge`](./core/protocol-bridge) | `protocol` | `eager` | `zenpied` | Official exclusive MxN protocol translator for OpenAI Chat/Responses, Anthropic, and Gemini (non-streaming and streaming SSE) |
 
 > **Note:** The former `mcp-hub` (`core/mcp-hub`) and `skills-hub` (`core/skills-hub`) plugins have been retired — MCP aggregation (including built-in `web_search` / `fetch`) and Skills management are now built directly into ZenPie Core (`zenpied` and `zenpie-agent`). The exclusive `mcp` and `skills` ABI slots remain available if you want to install a custom replacement hub plugin.
 

@@ -1,6 +1,6 @@
 schema_version = 1
-id = "protocol-hub"
-name = "Protocol Hub"
+id = "protocol-bridge"
+name = "Protocol Bridge"
 version = "1.0.0"
 abi_version = "1.1"
 decl_version = "1.0"
@@ -18,7 +18,7 @@ cardinality = "exclusive"
 [ui]
 nav_slot = "none"
 layout = "form_settings"
-label = "Protocol Hub"
+label = "Protocol Bridge"
 
 [capabilities]
 http_allow_hosts = []

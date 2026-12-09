@@ -1,5 +1,5 @@
 [package]
-name = "protocol-hub"
+name = "protocol-bridge"
 description = "ZenPie 官方 M×N 模型协议转换独占插件（OpenAI Chat / OpenAI Responses / Anthropic / Gemini 全量互转）"
 version.workspace = true
 edition.workspace = true

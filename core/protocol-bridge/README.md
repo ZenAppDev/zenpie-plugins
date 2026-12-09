@@ -1,4 +1,4 @@
-# Protocol Hub (`protocol-hub`)
+# Protocol Bridge (`protocol-bridge`)
 
 ZenPie 官方 M×N 模型协议转换独占插件（`slot = "protocol"`，`abi_version = "1.1"`，纯 Rust `wasm32-unknown-unknown`，零网络权限 `http_allow_hosts = []`）。
 

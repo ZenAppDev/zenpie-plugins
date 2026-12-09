@@ -1,6 +1,6 @@
 //! 内部星型中间表示（Canonical IR）与协议元数据（14-protocol-translation.md §6.1 / §6.2）。
 //!
-//! Canonical IR 仅存在于 `protocol-hub` 插件内部，不暴露到 WIT ABI。
+//! Canonical IR 仅存在于 `protocol-bridge` 插件内部，不暴露到 WIT ABI。
 
 use std::collections::BTreeMap;
 
