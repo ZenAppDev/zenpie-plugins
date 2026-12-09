@@ -32,6 +32,7 @@ icon = "icon.svg"
 
 [capabilities]
 http_allow_hosts = ["api.foo.example"]
+allow_private_network = false
 use_slots = []
 storage = false
 agent_paths = []

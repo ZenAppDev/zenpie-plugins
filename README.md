@@ -122,7 +122,7 @@ All plugins and host crates stay 100% pure Rust. Do **not** depend on crates req
 
 ### Build & Package
 
-All 15 official plugins version at `1.0.0` (`abi_version = "1.0"`, `decl_version = "1.0"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
+Official plugins use independent versions (`abi_version = "1.0"`, `decl_version = "1.0"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
 
 ```bash
 cargo test --workspace            # native unit tests of plugin logic
@@ -153,7 +153,7 @@ ZenPie intentionally **does not require cryptographic plugin signing**. Trust an
 
 1. **Source Repository URL** — explicit GitHub repository provenance.
 2. **SHA-256 Digest Verification** — pinned content checksum for every package and binary.
-3. **Explicit Capability Confirmation** — users review and confirm `plugin.toml` `[capabilities]` (`http_allow_hosts`, `use_slots`, `storage`, `agent_paths`, `probe_binaries`) before activation, and re-confirm whenever capabilities expand or the SHA-256 digest changes.
+3. **Explicit Capability Confirmation** — users review and confirm `plugin.toml` `[capabilities]` (`http_allow_hosts`, `allow_private_network`, `use_slots`, `storage`, `agent_paths`, `probe_binaries`) before activation, and re-confirm whenever capabilities expand or the SHA-256 digest changes.
 
 ### Option A: Submit a PR to `ZenAppDev/zenpie-plugins`
 
