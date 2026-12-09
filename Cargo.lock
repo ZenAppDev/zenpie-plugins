@@ -991,6 +991,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocol-hub"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
 name = "provider-copilot"
 version = "0.1.0"
 dependencies = [
@@ -2147,7 +2156,7 @@ version = "1.0.0"
 
 [[package]]
 name = "zenpie-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -2162,6 +2171,7 @@ dependencies = [
  "sha2",
  "subtle",
  "thiserror",
+ "tokio",
  "webpki-roots",
  "zenpie-x",
 ]
@@ -2177,7 +2187,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arc-swap",
  "base64",
@@ -2218,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "base64",

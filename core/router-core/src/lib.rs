@@ -48,6 +48,24 @@ pub const BREAKER_THRESHOLD: u64 = 3;
 /// 网关原生支持的推理协议集合（未显式限制协议的 Peer 候选默认覆盖全部标准协议）。
 pub const STANDARD_PROTOCOLS: &[&str] = &["openai", "anthropic", "gemini"];
 
+/// 将协议别名归一化为规范协议 ID（与 14-protocol-translation.md §2.1 对齐）。
+pub fn normalize_protocol(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "openai" | "openai_chat" | "openai-chat" | "chat_completions" => "openai_chat".into(),
+        "responses" | "openai_responses" | "openai-responses" => "openai_responses".into(),
+        "anthropic" | "anthropic_messages" | "anthropic-messages" | "messages" => {
+            "anthropic".into()
+        }
+        "gemini" | "google" | "google_gemini" => "gemini".into(),
+        other => other.to_string(),
+    }
+}
+
+/// 两个协议名在归一化语义下是否等价（例如 `"openai"` 与 `"openai_chat"`）。
+pub fn same_protocol(a: &str, b: &str) -> bool {
+    normalize_protocol(a) == normalize_protocol(b)
+}
+
 /// 运行期状态（存于插件隔离存储 `state.json`）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
@@ -183,13 +201,48 @@ pub fn candidate_protocols(c: &Value) -> Vec<String> {
     out
 }
 
-fn protocol_matches(c: &Value, protocol: &str) -> bool {
+/// 解析候选生效的规范协议列表（Peer 未声明时返回 `None` 表示全协议透传；本机未声明时缺省 `["openai_chat"]`）。
+fn effective_canonical_protocols(c: &Value) -> Option<Vec<String>> {
     let declared = candidate_protocols(c);
     if !declared.is_empty() {
-        return declared.iter().any(|p| p.eq_ignore_ascii_case(protocol));
+        let mut out = Vec::new();
+        for p in declared {
+            let norm = normalize_protocol(&p);
+            if !norm.is_empty() && !out.contains(&norm) {
+                out.push(norm);
+            }
+        }
+        return Some(out);
     }
-    // 对端节点自行按协议路由；本机 provider 缺省按 OpenAI 兼容处理
-    is_peer(c) || protocol.eq_ignore_ascii_case("openai")
+    if is_peer(c) {
+        None
+    } else {
+        Some(vec!["openai_chat".into()])
+    }
+}
+
+fn protocol_matches(c: &Value, protocol: &str) -> bool {
+    match effective_canonical_protocols(c) {
+        None => true,
+        Some(protos) => protos.iter().any(|p| same_protocol(p, protocol)),
+    }
+}
+
+/// 若候选不支持入站 `inbound` 协议，但支持 `translatable` 列表中的某个目标协议，按偏好顺序返回首个可转换目标协议。
+fn pick_translatable_protocol(c: &Value, inbound: &str, translatable: &[String]) -> Option<String> {
+    if translatable.is_empty() {
+        return None;
+    }
+    let protos = effective_canonical_protocols(c)?;
+    if protos.iter().any(|p| same_protocol(p, inbound)) {
+        return None;
+    }
+    for target in translatable {
+        if protos.iter().any(|p| same_protocol(p, target)) {
+            return Some(normalize_protocol(target));
+        }
+    }
+    None
 }
 
 /// 聚合路由组内全部候选支持的协议列表（按标准协议顺序归一化）。
@@ -235,26 +288,83 @@ pub fn route_protocols(route: &Value) -> Vec<String> {
 }
 
 /// 归一化成网关认识的候选形态（`target = "provider"` / `target = "peer"`）。
-fn emit(c: &Value, route_allows_cross_zone: bool) -> Value {
+fn emit(
+    c: &Value,
+    route_allows_cross_zone: bool,
+    route_allows_translation: bool,
+    selected_protocol: Option<&str>,
+    cross_protocol: bool,
+) -> Value {
+    let allow_tx = c
+        .get("allow_protocol_translation")
+        .and_then(Value::as_bool)
+        .unwrap_or(route_allows_translation);
     if is_peer(c) {
         let allow = c
             .get("allow_cross_zone_fallback")
             .and_then(Value::as_bool)
             .unwrap_or(route_allows_cross_zone);
-        return json!({
+        let mut obj = json!({
             "target": "peer",
             "peer_id": peer_id_of(c),
             "model": c.get("model"),
             "allow_cross_zone_fallback": allow,
         });
+        if cross_protocol && let Some(proto) = selected_protocol {
+            obj["protocol"] = Value::String(proto.to_string());
+        }
+        if !allow_tx {
+            obj["allow_protocol_translation"] = Value::Bool(false);
+        }
+        return obj;
     }
-    json!({
+    let mut obj = json!({
         "target": "provider",
         "plugin": c.get("plugin"),
         "provider": c.get("provider"),
         "pool": c.get("pool").cloned().unwrap_or_else(|| c.get("provider").cloned().unwrap_or(Value::Null)),
         "model": c.get("model"),
-    })
+    });
+    if let Some(proto) = selected_protocol {
+        obj["protocol"] = Value::String(proto.to_string());
+    }
+    if !allow_tx {
+        obj["allow_protocol_translation"] = Value::Bool(false);
+    }
+    obj
+}
+
+fn order_tier(cands: &mut [(Value, Option<String>)], strategy: &str, tick: u64, state: &State) {
+    if cands.is_empty() {
+        return;
+    }
+    match strategy {
+        "round_robin" => {
+            let n = cands.len();
+            cands.rotate_left((tick as usize) % n);
+        }
+        "random" => {
+            // 宿主不向插件开放随机源：用游标做确定性混洗（Fisher–Yates + LCG）
+            let mut x = tick
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            for i in (1..cands.len()).rev() {
+                x ^= x >> 33;
+                x = x.wrapping_mul(0xff51afd7ed558ccd);
+                cands.swap(i, (x % (i as u64 + 1)) as usize);
+            }
+        }
+        _ => {}
+    }
+    // 熔断：连续失败过多的候选稳定地降到队尾，仍保留作为最后兜底
+    cands.sort_by_key(|(c, _)| {
+        state
+            .failures
+            .get(&candidate_key(c))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            >= BREAKER_THRESHOLD
+    });
 }
 
 /// 路由决策（纯函数）：返回候选列表并推进轮询游标。
@@ -268,16 +378,25 @@ pub fn select(settings: &Value, state: &mut State, ctx: &Value) -> Value {
                 continue;
             };
             seen.push(name.to_string());
-            items.push(json!({"id": name, "protocols": route_protocols(r)}));
+            let mut item = json!({"id": name, "protocols": route_protocols(r)});
+            if r.get("allow_protocol_translation").and_then(Value::as_bool) == Some(false) {
+                item["allow_protocol_translation"] = Value::Bool(false);
+            }
+            items.push(item);
         }
         for (alias, target_val) in aliases(settings) {
             if seen.contains(&alias) {
                 continue;
             }
             seen.push(alias.clone());
+            let mut allow_tx = true;
             let protocols: Vec<String> = match target_val.as_str() {
                 Some(target) => {
                     if let Some(r) = find_route(&all, target) {
+                        allow_tx = r
+                            .get("allow_protocol_translation")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
                         route_protocols(r)
                     } else if let Some((peer, remote)) = target.split_once('/')
                         && !peer.is_empty()
@@ -293,15 +412,37 @@ pub fn select(settings: &Value, state: &mut State, ctx: &Value) -> Value {
                 }
                 None => Vec::new(),
             };
-            items.push(json!({"id": alias, "protocols": protocols}));
+            let mut item = json!({"id": alias, "protocols": protocols});
+            if !allow_tx {
+                item["allow_protocol_translation"] = Value::Bool(false);
+            }
+            items.push(item);
         }
         return Value::Array(items);
     }
     let model = ctx.get("model").and_then(Value::as_str).unwrap_or_default();
-    let protocol = ctx
-        .get("protocol")
+    let raw_protocol = ctx
+        .get("canonical_protocol")
         .and_then(Value::as_str)
-        .unwrap_or("openai");
+        .or_else(|| ctx.get("protocol").and_then(Value::as_str))
+        .unwrap_or("openai_chat");
+    let inbound_protocol = normalize_protocol(raw_protocol);
+    let translatable: Vec<String> = ctx
+        .get("translatable_protocols")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            let mut out = Vec::new();
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let norm = normalize_protocol(s);
+                    if !norm.is_empty() && norm != inbound_protocol && !out.contains(&norm) {
+                        out.push(norm);
+                    }
+                }
+            }
+            out
+        })
+        .unwrap_or_default();
     let Some(route) = resolve_route(settings, &all, model) else {
         return json!([]);
     };
@@ -314,16 +455,46 @@ pub fn select(settings: &Value, state: &mut State, ctx: &Value) -> Value {
         .get("allow_cross_zone_fallback")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut cands: Vec<Value> = route
+    let route_allows_translation = route
+        .get("allow_protocol_translation")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    // 两档选路（14-protocol-translation.md §5.1）：
+    // Tier 1：同协议直通候选永远排在最前；
+    // Tier 2：允许跨协议转换且命中 `translatable_protocols` 的异协议候选排在 Tier 1 之后。
+    let mut tier1: Vec<(Value, Option<String>)> = Vec::new();
+    let mut tier2: Vec<(Value, Option<String>)> = Vec::new();
+    for c in route
         .get("candidates")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
-        .into_iter()
-        .filter(|c| protocol_matches(c, protocol))
-        .filter(|c| !is_peer(c) || peer_id_of(c).is_some())
-        .collect();
-    if cands.is_empty() {
+    {
+        if is_peer(&c) && peer_id_of(&c).is_none() {
+            continue;
+        }
+        if protocol_matches(&c, &inbound_protocol) {
+            let proto = if is_peer(&c) {
+                None
+            } else {
+                Some(inbound_protocol.clone())
+            };
+            tier1.push((c, proto));
+            continue;
+        }
+        let cand_allows_tx = c
+            .get("allow_protocol_translation")
+            .and_then(Value::as_bool)
+            .unwrap_or(route_allows_translation);
+        if cand_allows_tx
+            && let Some(target_proto) =
+                pick_translatable_protocol(&c, &inbound_protocol, &translatable)
+        {
+            tier2.push((c, Some(target_proto)));
+        }
+    }
+    if tier1.is_empty() && tier2.is_empty() {
         return json!([]);
     }
     let strategy = route
@@ -331,41 +502,32 @@ pub fn select(settings: &Value, state: &mut State, ctx: &Value) -> Value {
         .and_then(Value::as_str)
         .unwrap_or("failover");
     let tick = state.cursor.get(&name).and_then(Value::as_u64).unwrap_or(0);
-    match strategy {
-        "round_robin" => {
-            let n = cands.len();
-            cands.rotate_left((tick as usize) % n);
-            state.cursor.insert(name, json!(tick + 1));
-        }
-        "random" => {
-            // 宿主不向插件开放随机源：用游标做确定性混洗（Fisher–Yates + LCG）
-            let mut x = tick
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            for i in (1..cands.len()).rev() {
-                x ^= x >> 33;
-                x = x.wrapping_mul(0xff51afd7ed558ccd);
-                cands.swap(i, (x % (i as u64 + 1)) as usize);
-            }
-            state.cursor.insert(name, json!(tick + 1));
-        }
-        _ => {}
+    order_tier(&mut tier1, strategy, tick, state);
+    order_tier(&mut tier2, strategy, tick, state);
+    if matches!(strategy, "round_robin" | "random") {
+        state.cursor.insert(name, json!(tick + 1));
     }
-    // 熔断：连续失败过多的候选稳定地降到队尾，仍保留作为最后兜底
-    cands.sort_by_key(|c| {
-        state
-            .failures
-            .get(&candidate_key(c))
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            >= BREAKER_THRESHOLD
-    });
-    Value::Array(
-        cands
-            .iter()
-            .map(|c| emit(c, route_allows_cross_zone))
-            .collect(),
-    )
+
+    let mut emitted = Vec::with_capacity(tier1.len() + tier2.len());
+    for (c, proto) in &tier1 {
+        emitted.push(emit(
+            c,
+            route_allows_cross_zone,
+            route_allows_translation,
+            proto.as_deref(),
+            false,
+        ));
+    }
+    for (c, proto) in &tier2 {
+        emitted.push(emit(
+            c,
+            route_allows_cross_zone,
+            route_allows_translation,
+            proto.as_deref(),
+            true,
+        ));
+    }
+    Value::Array(emitted)
 }
 
 /// 记录一次结果（纯函数）。
@@ -840,5 +1002,105 @@ mod tests {
         let desc = describe(&cfg).to_string();
         assert!(desc.contains("[gemini, openai]"), "{desc}");
         assert!(desc.contains("[gemini]"), "{desc}");
+    }
+
+    #[test]
+    fn two_tier_cross_protocol_routing_and_opt_out_switch() {
+        let cfg = json!({
+            "routes": [
+                {"name": "hybrid", "strategy": "failover", "candidates": [
+                    {"plugin": "provider-std", "provider": "anthropic", "model": "claude-sonnet-4-5", "protocol": "anthropic"},
+                    {"plugin": "provider-std", "provider": "openai", "model": "gpt-4o", "protocol": "openai_chat"},
+                    {"plugin": "provider-std", "provider": "gemini", "model": "gemini-2.5-pro", "protocol": "gemini"}
+                ]},
+                {"name": "strict-anthropic", "allow_protocol_translation": false, "candidates": [
+                    {"plugin": "provider-std", "provider": "anthropic", "model": "claude-sonnet-4-5", "protocol": "anthropic"}
+                ]},
+                {"name": "per-cand-opt-out", "candidates": [
+                    {"plugin": "provider-std", "provider": "anthropic", "model": "claude-private", "protocol": "anthropic", "allow_protocol_translation": false},
+                    {"plugin": "provider-std", "provider": "gemini", "model": "gemini-2.5-pro", "protocol": "gemini"}
+                ]},
+                {"name": "multi-proto", "candidates": [
+                    {"plugin": "provider-zenmux", "provider": "zm", "model": "m", "protocols": ["gemini", "anthropic"]}
+                ]}
+            ]
+        });
+        let mut st = State::default();
+
+        // Tier 1（同协议 openai_chat）永远排在 Tier 2（anthropic/gemini）之前
+        let out = select(
+            &cfg,
+            &mut st,
+            &json!({
+                "op": "route",
+                "model": "hybrid",
+                "protocol": "openai",
+                "canonical_protocol": "openai_chat",
+                "translatable_protocols": ["anthropic", "gemini"]
+            }),
+        );
+        assert_eq!(providers(&out), ["openai", "anthropic", "gemini"]);
+        assert_eq!(out[0]["protocol"], "openai_chat");
+        assert_eq!(out[1]["protocol"], "anthropic");
+        assert_eq!(out[2]["protocol"], "gemini");
+
+        // 无 translatable_protocols 时严格退化为同协议过滤（兼容无 protocol 插件的旧网关）
+        let no_tx = select(
+            &cfg,
+            &mut st,
+            &json!({"op": "route", "model": "hybrid", "protocol": "openai"}),
+        );
+        assert_eq!(providers(&no_tx), ["openai"]);
+
+        // 路由级 allow_protocol_translation = false 禁止异协议候选
+        let blocked = select(
+            &cfg,
+            &mut st,
+            &json!({
+                "op": "route",
+                "model": "strict-anthropic",
+                "canonical_protocol": "openai_chat",
+                "translatable_protocols": ["anthropic"]
+            }),
+        );
+        assert_eq!(blocked, json!([]));
+
+        // 候选级 allow_protocol_translation = false 跳过该候选但允许其余可转换候选
+        let partial = select(
+            &cfg,
+            &mut st,
+            &json!({
+                "op": "route",
+                "model": "per-cand-opt-out",
+                "canonical_protocol": "openai_chat",
+                "translatable_protocols": ["anthropic", "gemini"]
+            }),
+        );
+        assert_eq!(providers(&partial), ["gemini"]);
+        assert_eq!(partial[0]["protocol"], "gemini");
+
+        // 多协议候选按 translatable_protocols 偏好顺序选取目标协议
+        let pref = select(
+            &cfg,
+            &mut st,
+            &json!({
+                "op": "route",
+                "model": "multi-proto",
+                "canonical_protocol": "openai_responses",
+                "translatable_protocols": ["anthropic", "gemini"]
+            }),
+        );
+        assert_eq!(providers(&pref), ["zm"]);
+        assert_eq!(pref[0]["protocol"], "anthropic");
+
+        // list-models 透传 allow_protocol_translation = false
+        let models = select(&cfg, &mut st, &json!({"op": "list-models"}));
+        let strict_entry = models
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "strict-anthropic")
+            .unwrap();
+        assert_eq!(strict_entry["allow_protocol_translation"], false);
     }
 }
