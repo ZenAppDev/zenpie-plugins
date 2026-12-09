@@ -1028,6 +1028,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocol-hub"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
 name = "provider-copilot"
 version = "1.0.0"
 dependencies = [
@@ -2210,10 +2219,12 @@ dependencies = [
 [[package]]
 name = "zenpie-abi"
 version = "1.0.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
 
 [[package]]
 name = "zenpie-core"
 version = "0.4.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -2236,6 +2247,7 @@ dependencies = [
 [[package]]
 name = "zenpie-decl"
 version = "1.0.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
 dependencies = [
  "serde",
  "serde_json",
@@ -2245,6 +2257,7 @@ dependencies = [
 [[package]]
 name = "zenpie-host"
 version = "0.4.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
 dependencies = [
  "arc-swap",
  "base64",
@@ -2270,6 +2283,7 @@ dependencies = [
 [[package]]
 name = "zenpie-plugin"
 version = "1.0.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -2286,6 +2300,7 @@ dependencies = [
 [[package]]
 name = "zenpie-x"
 version = "0.4.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#44f4294732e699bfc01e280686339f3db7a954f9"
 dependencies = [
  "aes-gcm",
  "base64",

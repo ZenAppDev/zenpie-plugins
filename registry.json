@@ -26,29 +26,54 @@
       "version": "1.0.0"
     },
     {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v1.0.0",
+      "abi_version": "1.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-hub-v1.0.0",
       "decl_version": "1.0",
-      "description": "Exclusive router for OpenAI, Anthropic, and Gemini protocols with failover/round-robin/random scheduling, peer candidates, and aliases.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v1.0.0/router-core-1.0.0.zenpie-plugin",
+      "description": "Official exclusive MxN protocol translator for OpenAI Chat, OpenAI Responses, Anthropic, and Gemini (non-streaming and streaming SSE).",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-hub-v1.0.0/protocol-hub-1.0.0.zenpie-plugin",
+      "id": "protocol-hub",
+      "kind": "wasm",
+      "min_host_version": "0.4.2",
+      "name": "Protocol Hub",
+      "path": "core/protocol-hub",
+      "published_at": "2026-12-09T08:03:33Z",
+      "sha256": "7218b5cffb34b49bf66c9ae5043fbe6c5659865e5cb63b92949e5c15e5fd0446",
+      "slots": [
+        {
+          "cardinality": "exclusive",
+          "slot": "protocol"
+        }
+      ],
+      "tag": "protocol-hub-v1.0.0",
+      "targets": [
+        "*"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v1.1.0",
+      "decl_version": "1.0",
+      "description": "Exclusive router for OpenAI Chat/Responses, Anthropic, and Gemini protocols with two-tier cross-protocol fallback, failover/round-robin/random scheduling, peer candidates, and aliases.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v1.1.0/router-core-1.1.0.zenpie-plugin",
       "id": "router-core",
       "kind": "wasm",
       "min_host_version": "0.3.0",
       "name": "Router Core",
       "path": "core/router-core",
-      "published_at": "2026-12-09T05:56:46Z",
-      "sha256": "6eb2ae6c3997c19d1f5a0cbbccdb55aeeaf02a92b2e282b67a8c32a52779b746",
+      "published_at": "2026-12-09T08:03:33Z",
+      "sha256": "65a6e5bb6fd4faa977e5e9e3db1b7ae0cda4c35f1ef015328feb1eb4b426d5ee",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "router"
         }
       ],
-      "tag": "router-core-v1.0.0",
+      "tag": "router-core-v1.1.0",
       "targets": [
         "*"
       ],
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "abi_version": "1.0",
@@ -382,7 +407,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 8,
+  "revision": 9,
   "schema_version": 1,
-  "updated_at": "2026-12-09T05:56:46Z"
+  "updated_at": "2026-12-09T08:03:33Z"
 }
