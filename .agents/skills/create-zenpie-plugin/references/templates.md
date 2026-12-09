@@ -8,7 +8,7 @@
 schema_version = 1
 id = "provider-foo"
 name = "Foo"
-version = "0.1.0"
+version = "1.0.0"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.3.0"

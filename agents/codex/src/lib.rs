@@ -4,29 +4,57 @@
 //!   （不改用户的默认 provider），`[mcp_servers.zenpie]` 指向网关 `/mcp`；
 //! - `AGENTS.md`：本插件的受管区块；`skills/`：静态模式技能的受管副本。
 
-use serde_json::json;
+use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
 
 fn config(gw: &Gateway) -> Vec<Entry> {
-    let mut v = vec![
-        entry(&["model_providers", "zenpie", "name"], json!("ZenPie")),
-        entry(&["model_providers", "zenpie", "base_url"], json!(gw.v1)),
-        entry(&["model_providers", "zenpie", "wire_api"], json!("chat")),
-        entry(&["profiles", "zenpie", "model_provider"], json!("zenpie")),
-        entry(&["mcp_servers", "zenpie", "url"], json!(gw.mcp)),
-    ];
-    if let Some(m) = gw.models.first() {
-        v.push(entry(&["profiles", "zenpie", "model"], json!(m)));
+    let mut v = Vec::new();
+    if gw.sync_models {
+        if gw.full_takeover {
+            // 先删除旧 [model_providers] 表再重建标准 TOML 表，避免 Table/InlineTable 冲突
+            v.push(entry(&["model_providers"], Value::Null));
+            v.push(entry(&["model_provider"], json!("zenpie")));
+            if let Some(m) = gw.models.first() {
+                v.push(entry(&["model"], json!(m)));
+            }
+        }
+        v.push(entry(
+            &["model_providers", "zenpie", "name"],
+            json!("ZenPie"),
+        ));
+        v.push(entry(
+            &["model_providers", "zenpie", "base_url"],
+            json!(gw.v1),
+        ));
+        v.push(entry(
+            &["model_providers", "zenpie", "wire_api"],
+            json!("chat"),
+        ));
+        v.push(entry(
+            &["profiles", "zenpie", "model_provider"],
+            json!("zenpie"),
+        ));
+        if let Some(m) = gw.models.first() {
+            v.push(entry(&["profiles", "zenpie", "model"], json!(m)));
+        }
+        if let Some(b) = gw.bearer() {
+            v.push(entry(
+                &["model_providers", "zenpie", "http_headers"],
+                json!({"Authorization": b}),
+            ));
+        }
     }
-    if let Some(b) = gw.bearer() {
-        v.push(entry(
-            &["model_providers", "zenpie", "http_headers"],
-            json!({"Authorization": b}),
-        ));
-        v.push(entry(
-            &["mcp_servers", "zenpie", "http_headers"],
-            json!({"Authorization": b}),
-        ));
+    if gw.sync_mcp {
+        if gw.full_takeover {
+            v.push(entry(&["mcp_servers"], Value::Null));
+        }
+        v.push(entry(&["mcp_servers", "zenpie", "url"], json!(gw.mcp)));
+        if let Some(b) = gw.bearer() {
+            v.push(entry(
+                &["mcp_servers", "zenpie", "http_headers"],
+                json!({"Authorization": b}),
+            ));
+        }
     }
     v
 }

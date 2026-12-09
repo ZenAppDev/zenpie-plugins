@@ -9,15 +9,23 @@
 //! ```json
 //! {
 //!   "scope": "global",
+//!   "mode": "merge",
+//!   "sync_models": true,
+//!   "sync_mcp": true,
 //!   "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "zpk_..."},
 //!   "rules": "Use ZenPie MCP.",
 //!   "skills": [{"name": "pdf", "files": {"SKILL.md": "..."}}],
-//!   "remove_skills": ["old-skill"]
+//!   "remove_skills": ["old-skill"],
+//!   "prune_files": ["~/.x/skills/private/SKILL.md"]
 //! }
 //! ```
 //!
-//! - `rules` 缺省时不碰规则文件，显式 `null` 时移除本插件的受管区块；
+//! - `mode`：`"merge"`（缺省，保留 Agent 原有私有配置，合并写入 ZenPie 受管项）或
+//!   `"full_takeover"`（由 ZenPie 接管已勾选维度的全部配置，落盘前仍展示完整 Diff 并自动创建回滚快照）；
+//! - `sync_models` / `sync_mcp`：缺省均为 `true`，关闭时对应结构化配置键完全跳过；
+//! - `rules` 缺省时不碰规则文件，显式 `null` 时移除本插件的受管区块；`full_takeover` 下覆盖整份规则文件；
 //! - `skills` 只包含静态模式（`static`）的技能，动态模式由网关 `/mcp` 按需暴露，不落盘；
+//! - `prune_files`：仅在 `full_takeover` 模式下清理目标技能目录内非 ZenPie 受管的私有文件（严格校验前缀）；
 //! - `plan-unsync` 只需要 `scope`、`skills`（要移除的技能名），删除本插件拥有的键、区块与技能副本。
 
 use serde_json::{Map, Value, json};
@@ -36,6 +44,12 @@ pub struct Gateway {
     pub key: Option<String>,
     /// 暴露给该 Agent 的模型别名（网关路由组）。
     pub models: Vec<String>,
+    /// 是否同步模型与路由配置（缺省 `true`）。
+    pub sync_models: bool,
+    /// 是否同步 MCP 聚合网关接入（缺省 `true`）。
+    pub sync_mcp: bool,
+    /// 是否为全权接管模式（`mode == "full_takeover"`；缺省 `false` 即合并共管）。
+    pub full_takeover: bool,
 }
 
 impl Gateway {
@@ -135,12 +149,28 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
                 .collect()
         })
         .unwrap_or_default();
+    let sync_models = input
+        .get("sync_models")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let sync_mcp = input
+        .get("sync_mcp")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let full_takeover = match input.get("mode").and_then(Value::as_str).unwrap_or("merge") {
+        "merge" => false,
+        "full_takeover" => true,
+        other => return Err(invalid(format!("未知接管模式 {other}"))),
+    };
     Ok(Gateway {
         v1: format!("{base}/v1"),
         mcp: format!("{base}/mcp"),
         base,
         key,
         models,
+        sync_models,
+        sync_mcp,
+        full_takeover,
     })
 }
 
@@ -199,7 +229,19 @@ pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginErr
                 ops.push(json!({"kind": "edit_managed_markdown", "path": path, "body": null}));
             }
             (false, Some(Value::String(body))) => {
-                ops.push(json!({"kind": "edit_managed_markdown", "path": path, "body": body}));
+                if gw.as_ref().is_some_and(|g| g.full_takeover) {
+                    let mut normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+                    if !normalized.is_empty() && !normalized.ends_with('\n') {
+                        normalized.push('\n');
+                    }
+                    ops.push(json!({
+                        "kind": "manage_owned_file",
+                        "path": path,
+                        "content": normalized,
+                    }));
+                } else {
+                    ops.push(json!({"kind": "edit_managed_markdown", "path": path, "body": body}));
+                }
             }
             (false, Some(other)) => return Err(invalid(format!("rules 必须是字符串：{other}"))),
             (false, None) => {}
@@ -232,6 +274,30 @@ pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginErr
         removed.dedup();
         for name in removed {
             ops.push(skill_op(target, &name, Map::new()));
+        }
+        if !unsync && gw.as_ref().is_some_and(|g| g.full_takeover) {
+            let prefix = format!("{}/", target.trim_end_matches('/'));
+            let mut prune: Vec<String> = input
+                .get("prune_files")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|p| {
+                    p.starts_with(&prefix)
+                        && !p.contains('\\')
+                        && !p
+                            .split('/')
+                            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+                })
+                .map(str::to_string)
+                .collect();
+            prune.sort();
+            prune.dedup();
+            for path in prune {
+                ops.push(json!({"kind": "manage_owned_file", "path": path, "content": null}));
+            }
         }
     }
     Ok(json!({"agent": p.plugin_id, "operations": ops}))
@@ -286,7 +352,7 @@ pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
     }
     Ok(json!({
         "agent": p.agent_id,
-        "installed": binary.is_some(),
+        "installed": binary.is_some() || !configs.is_empty(),
         "binary": binary,
         "configs": configs,
     }))
@@ -353,9 +419,10 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
         scopes.push("workspace");
     }
     for scope in scopes {
-        for unsync in [false, true] {
+        for (unsync, mode) in [(false, "merge"), (false, "full_takeover"), (true, "merge")] {
             let input = json!({
                 "scope": scope,
+                "mode": mode,
                 "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "k", "models": ["m"]},
                 "rules": "r",
                 "skills": [{"name": "s", "files": {"SKILL.md": "x"}}],
@@ -533,5 +600,28 @@ mod tests {
         // 规则缺省：不碰规则文件
         let plan = plan(&P, &json!({"gateway": {"base_url": "http://a"}}), false).expect("ok");
         assert_eq!(plan["operations"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn full_takeover_replaces_rules_and_prunes_only_scoped_skill_files() {
+        let input = json!({
+            "mode": "full_takeover",
+            "gateway": {"base_url": "http://127.0.0.1:3625"},
+            "rules": "# Takeover\r\nRule 1",
+            "prune_files": [
+                "~/.x/skills/private-a/SKILL.md",
+                "~/.x/skills/../escape.md",
+                "~/.other/secret.md"
+            ]
+        });
+        let p = plan(&P, &input, false).expect("takeover plan");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(ops[1]["kind"], "manage_owned_file");
+        assert_eq!(ops[1]["path"], "~/.x/AGENTS.md");
+        assert_eq!(ops[1]["content"], "# Takeover\nRule 1\n");
+        assert_eq!(ops.len(), 3);
+        assert_eq!(ops[2]["kind"], "manage_owned_file");
+        assert_eq!(ops[2]["path"], "~/.x/skills/private-a/SKILL.md");
+        assert!(ops[2]["content"].is_null());
     }
 }

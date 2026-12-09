@@ -25,6 +25,9 @@ fn escape_pi_config_value(raw: &str) -> String {
 }
 
 fn models(gw: &Gateway) -> Vec<Entry> {
+    if !gw.sync_models {
+        return Vec::new();
+    }
     let list: Vec<Value> = gw.models.iter().map(|m| json!({"id": m})).collect();
     // Pi 要求自定义 provider 必须配置可用认证（无 apiKey 时 provider-composer 报
     // "no authentication method configured"，模型不会出现在 /model 中）；本地无鉴权网关时
@@ -44,10 +47,17 @@ fn models(gw: &Gateway) -> Vec<Entry> {
         },
         "models": list,
     });
-    vec![entry(&["providers", "zenpie"], provider)]
+    if gw.full_takeover {
+        vec![entry(&["providers"], json!({"zenpie": provider}))]
+    } else {
+        vec![entry(&["providers", "zenpie"], provider)]
+    }
 }
 
 fn settings(gw: &Gateway) -> Vec<Entry> {
+    if !gw.sync_models {
+        return Vec::new();
+    }
     let mut v = vec![entry(&["defaultProvider"], json!("zenpie"))];
     if let Some(m) = gw.models.first() {
         v.push(entry(&["defaultModel"], json!(m)));
@@ -56,6 +66,9 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
 }
 
 fn mcp(gw: &Gateway) -> Vec<Entry> {
+    if !gw.sync_mcp {
+        return Vec::new();
+    }
     let mut server = json!({
         "type": "http",
         "url": gw.mcp,
@@ -63,7 +76,11 @@ fn mcp(gw: &Gateway) -> Vec<Entry> {
     if let Some(b) = gw.bearer() {
         server["headers"] = json!({"Authorization": escape_pi_config_value(&b)});
     }
-    vec![entry(&["mcpServers", "zenpie"], server)]
+    if gw.full_takeover {
+        vec![entry(&["mcpServers"], json!({"zenpie": server}))]
+    } else {
+        vec![entry(&["mcpServers", "zenpie"], server)]
+    }
 }
 
 const MODELS_OWNED: &[&[&str]] = &[&["providers", "zenpie"]];

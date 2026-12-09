@@ -179,8 +179,12 @@ pub fn visible_tools(settings: &Value, agent: Option<&str>) -> Vec<(&'static str
 /// 工具描述。
 pub fn description(tool: &str) -> &'static str {
     match tool {
-        WEB_SEARCH => "Search the web and return ranked results (title, url, snippet, source).",
-        _ => "Fetch a web page through the search provider's extract API and return readable text.",
+        WEB_SEARCH => {
+            "Search the web (web_search) and return ranked results (title, url, snippet, source)."
+        }
+        _ => {
+            "Fetch a web page (web_fetch / fetch) through the search provider's extract API and return readable text."
+        }
     }
 }
 

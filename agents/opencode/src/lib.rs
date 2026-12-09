@@ -5,7 +5,10 @@
 //!   避免 Windows 上 `$CONFIG_DIR` 解析为 `%APPDATA%` 导致配置未生效）；
 //! - `opencode.json`：
 //!   - `providers.zenpie`：使用原生包 `@opencode/ai/providers/openai-compatible`、
-//!     `settings.baseURL`（指向网关 `/v1`）与 `compatibility.supportsPromptCacheKey = true`；
+//!     `settings.baseURL`（指向网关 `/v1`）、`compatibility.supportsPromptCacheKey = true`
+//!     以及带 `name` / `capabilities` 的 OpenCode V2 `models` 条目；
+//!   - `model`：当网关返回了默认/可用模型时，设为 `"zenpie/<首项模型>"`（默认路由置顶），
+//!     让 OpenCode 启动即默认使用 ZenPie；
 //!   - `mcp.servers.zenpie`：`type = "remote"`、`url` 指向网关 `/mcp`、`oauth = false`
 //!     （避免对本地/Bearer 网关触发 OAuth 自动探测）；
 //!   - 若旧版 `agent-opencode` 遗留了 V1 键 `provider.zenpie` / `mcp.zenpie`，同步与解绑时一并清理；
@@ -15,37 +18,67 @@ use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
 
 fn config(gw: &Gateway) -> Vec<Entry> {
-    let mut settings = json!({"baseURL": gw.v1});
-    if let Some(k) = &gw.key {
-        settings["apiKey"] = json!(k);
+    let mut edits = Vec::new();
+    if gw.sync_models {
+        let mut settings = json!({"baseURL": gw.v1});
+        if let Some(k) = &gw.key {
+            settings["apiKey"] = json!(k);
+        }
+        let models: Map<String, Value> = gw
+            .models
+            .iter()
+            .map(|m| {
+                (
+                    m.clone(),
+                    json!({
+                        "name": m,
+                        "capabilities": {
+                            "tools": true,
+                            "input": ["text"],
+                            "output": ["text"],
+                        },
+                    }),
+                )
+            })
+            .collect();
+        let provider_obj = json!({
+            "name": "ZenPie",
+            "package": "@opencode/ai/providers/openai-compatible",
+            "compatibility": {
+                "supportsPromptCacheKey": true,
+            },
+            "settings": settings,
+            "models": models,
+        });
+        if gw.full_takeover {
+            edits.push(entry(&["providers"], json!({"zenpie": provider_obj})));
+            edits.push(entry(&["provider"], Value::Null));
+        } else {
+            edits.push(entry(&["providers", "zenpie"], provider_obj));
+            // 清理旧版插件写入的 OpenCode V1 键（不存在时 zenpie-edit 直接跳过）
+            edits.push(entry(&["provider", "zenpie"], Value::Null));
+        }
+        if let Some(default_model) = gw.models.first() {
+            edits.push(entry(&["model"], json!(format!("zenpie/{default_model}"))));
+        }
     }
-    let models: Map<String, Value> = gw.models.iter().map(|m| (m.clone(), json!({}))).collect();
-    let mut mcp = json!({
-        "type": "remote",
-        "url": gw.mcp,
-        "oauth": false,
-    });
-    if let Some(b) = gw.bearer() {
-        mcp["headers"] = json!({"Authorization": b});
+    if gw.sync_mcp {
+        let mut mcp = json!({
+            "type": "remote",
+            "url": gw.mcp,
+            "oauth": false,
+        });
+        if let Some(b) = gw.bearer() {
+            mcp["headers"] = json!({"Authorization": b});
+        }
+        if gw.full_takeover {
+            edits.push(entry(&["mcp", "servers"], json!({"zenpie": mcp})));
+        } else {
+            edits.push(entry(&["mcp", "servers", "zenpie"], mcp));
+        }
+        edits.push(entry(&["mcp", "zenpie"], Value::Null));
     }
-    vec![
-        entry(
-            &["providers", "zenpie"],
-            json!({
-                "name": "ZenPie",
-                "package": "@opencode/ai/providers/openai-compatible",
-                "compatibility": {
-                    "supportsPromptCacheKey": true,
-                },
-                "settings": settings,
-                "models": models,
-            }),
-        ),
-        entry(&["mcp", "servers", "zenpie"], mcp),
-        // 清理旧版插件写入的 OpenCode V1 键（不存在时 zenpie-edit 直接跳过，保持幂等且不报 V1/V2 冲突警告）
-        entry(&["provider", "zenpie"], Value::Null),
-        entry(&["mcp", "zenpie"], Value::Null),
-    ]
+    edits
 }
 
 const OWNED: &[&[&str]] = &[
@@ -53,6 +86,7 @@ const OWNED: &[&[&str]] = &[
     &["mcp", "servers", "zenpie"],
     &["provider", "zenpie"],
     &["mcp", "zenpie"],
+    &["model"],
 ];
 
 /// OpenCode 接入描述。
@@ -109,7 +143,7 @@ mod tests {
 
         assert_eq!(ops[0]["path"], "~/.config/opencode/opencode.json");
         let edits = ops[0]["edits"].as_array().expect("edits");
-        assert_eq!(edits.len(), 4);
+        assert_eq!(edits.len(), 5);
 
         assert_eq!(edits[0]["keys"], json!(["providers", "zenpie"]));
         assert_eq!(
@@ -123,15 +157,37 @@ mod tests {
                     "apiKey": "zpk_oc",
                 },
                 "models": {
-                    "claude-sonnet": {},
-                    "gpt-5": {},
+                    "claude-sonnet": {
+                        "name": "claude-sonnet",
+                        "capabilities": {
+                            "tools": true,
+                            "input": ["text"],
+                            "output": ["text"],
+                        },
+                    },
+                    "gpt-5": {
+                        "name": "gpt-5",
+                        "capabilities": {
+                            "tools": true,
+                            "input": ["text"],
+                            "output": ["text"],
+                        },
+                    },
                 },
             })
         );
 
-        assert_eq!(edits[1]["keys"], json!(["mcp", "servers", "zenpie"]));
         assert_eq!(
-            edits[1]["value"],
+            edits[1],
+            json!({"keys": ["provider", "zenpie"], "value": null})
+        );
+        assert_eq!(
+            edits[2],
+            json!({"keys": ["model"], "value": "zenpie/claude-sonnet"})
+        );
+        assert_eq!(edits[3]["keys"], json!(["mcp", "servers", "zenpie"]));
+        assert_eq!(
+            edits[3]["value"],
             json!({
                 "type": "remote",
                 "url": "http://127.0.0.1:3625/mcp",
@@ -140,19 +196,68 @@ mod tests {
             })
         );
         // V2 Mcp.RemoteConfigEncoded 禁止 enabled 字段
-        assert!(edits[1]["value"].get("enabled").is_none());
-
-        assert_eq!(
-            edits[2],
-            json!({"keys": ["provider", "zenpie"], "value": null})
-        );
-        assert_eq!(edits[3], json!({"keys": ["mcp", "zenpie"], "value": null}));
+        assert!(edits[3]["value"].get("enabled").is_none());
+        assert_eq!(edits[4], json!({"keys": ["mcp", "zenpie"], "value": null}));
 
         assert_eq!(ops[1]["path"], "~/.config/opencode/AGENTS.md");
         assert_eq!(ops[1]["body"], "Use ZenPie MCP.");
 
         assert_eq!(ops[2]["kind"], "sync_skill");
         assert_eq!(ops[2]["target"], "~/.config/opencode/skills");
+    }
+
+    #[test]
+    fn full_takeover_replaces_providers_mcp_and_rules() {
+        let input = json!({
+            "scope": "global",
+            "mode": "full_takeover",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "api_key": "zpk_oc",
+                "models": ["MiniMax-M4"],
+            },
+            "rules": "# Full Takeover\n",
+        });
+        let p = plan(&PROFILE, &input, false).expect("takeover plan");
+        let ops = p["operations"].as_array().expect("ops");
+        let edits = ops[0]["edits"].as_array().expect("edits");
+        assert_eq!(edits[0]["keys"], json!(["providers"]));
+        assert!(edits[0]["value"].get("zenpie").is_some());
+        assert_eq!(edits[1], json!({"keys": ["provider"], "value": null}));
+        assert_eq!(
+            edits[2],
+            json!({"keys": ["model"], "value": "zenpie/MiniMax-M4"})
+        );
+        assert_eq!(edits[3]["keys"], json!(["mcp", "servers"]));
+        assert!(edits[3]["value"].get("zenpie").is_some());
+        assert_eq!(ops[1]["kind"], "manage_owned_file");
+        assert_eq!(ops[1]["path"], "~/.config/opencode/AGENTS.md");
+    }
+
+    #[test]
+    fn dimension_toggles_skip_unchecked_sections() {
+        let input = json!({
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625", "models": ["MiniMax-M4"]},
+            "rules": "# Rules Only\n",
+        });
+        let p = plan(&PROFILE, &input, false).expect("rules only plan");
+        let ops = p["operations"].as_array().expect("ops");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["kind"], "edit_managed_markdown");
+        assert_eq!(ops[0]["path"], "~/.config/opencode/AGENTS.md");
+    }
+
+    #[test]
+    fn empty_models_omits_default_model_field() {
+        let input = json!({
+            "gateway": {"base_url": "http://127.0.0.1:3625", "models": []},
+        });
+        let p = plan(&PROFILE, &input, false).expect("plan");
+        let edits = p["operations"][0]["edits"].as_array().expect("edits");
+        assert_eq!(edits.len(), 4);
+        assert!(!edits.iter().any(|e| e["keys"] == json!(["model"])));
     }
 
     #[test]
@@ -168,7 +273,7 @@ mod tests {
             json!({"baseURL": "http://127.0.0.1:3625/v1"})
         );
         assert_eq!(
-            edits[1]["value"],
+            edits[3]["value"],
             json!({
                 "type": "remote",
                 "url": "http://127.0.0.1:3625/mcp",
@@ -210,6 +315,7 @@ mod tests {
                 {"keys": ["mcp", "servers", "zenpie"]},
                 {"keys": ["provider", "zenpie"]},
                 {"keys": ["mcp", "zenpie"]},
+                {"keys": ["model"]},
             ])
         );
         assert!(uops[1]["body"].is_null());

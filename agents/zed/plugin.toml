@@ -1,7 +1,7 @@
 schema_version = 1
 id = "agent-zed"
 name = "Zed Editor Adapter"
-version = "0.2.0"
+version = "1.0.0"
 abi_version = "1.0"
 decl_version = "1.0"
 # 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
@@ -29,6 +29,7 @@ use_slots = []
 storage = false
 agent_paths = [
   "$CONFIG_DIR/zed/settings.json",
+  "$CONFIG_DIR/zed/AGENTS.md",
   "$CONFIG_DIR/zed/prompts/**",
   "$WORKSPACE/.zed/settings.json",
   "$WORKSPACE/.rules",
@@ -39,5 +40,5 @@ probe_binaries = ["zed"]
 # [sync] metadata (informational; all writes execute Plan-Only via host zenpie-edit):
 # formats = ["jsonc", "markdown"]
 # structured_configs = ["$CONFIG_DIR/zed/settings.json", "$WORKSPACE/.zed/settings.json"]
-# managed_markdown = ["$CONFIG_DIR/zed/prompts/**", "$WORKSPACE/.rules", "$WORKSPACE/AGENTS.md"]
+# managed_markdown = ["$CONFIG_DIR/zed/AGENTS.md", "$CONFIG_DIR/zed/prompts/**", "$WORKSPACE/.rules", "$WORKSPACE/AGENTS.md"]
 # write_engine = "plan-only:zenpie-edit+managed-block"

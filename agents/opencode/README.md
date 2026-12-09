@@ -11,9 +11,9 @@ This plugin never executes shell commands or scans arbitrary directories. Detect
 
 ## 4-Dimensional `Plan-Only` Sync
 
-ZenPie Desktop composes a Global or Workspace Profile across four orthogonal dimensions and passes the desired state to `agent::plan-sync` (and `agent::plan-unsync` for clean detach):
+ZenPie Desktop composes a Global or Workspace Profile across four orthogonal dimensions (`sync_models`, `sync_mcp`, skills, `AGENTS.md`) and ownership modes (`merge` or `full_takeover`), passing the desired state to `agent::plan-sync` (and `agent::plan-unsync` for clean detach):
 
-1. **Models & Routing**: Configures `providers.zenpie` in `opencode.json` using OpenCode V2's built-in `"package": "@opencode/ai/providers/openai-compatible"`, `settings.baseURL` targeting `zenpied` (default `http://127.0.0.1:3625/v1`), optional `settings.apiKey`, `compatibility.supportsPromptCacheKey = true`, and the exposed `models` map. Any legacy OpenCode V1 `provider.zenpie` key from older adapter releases is cleaned up automatically.
+1. **Models & Routing**: Configures `providers.zenpie` and top-level default `"model": "zenpie/<first_model>"` in `opencode.json` using OpenCode V2's built-in `"package": "@opencode/ai/providers/openai-compatible"`, `settings.baseURL` targeting `zenpied` (default `http://127.0.0.1:3625/v1`), optional `settings.apiKey`, `compatibility.supportsPromptCacheKey = true`, and V2 `Config.ModelEncoded` descriptors (`name`, `capabilities`) in `models`. Any legacy OpenCode V1 `provider.zenpie` key from older adapter releases is cleaned up automatically.
 2. **MCP (Static / Dynamic)**: Registers `mcp.servers.zenpie` (`"type": "remote"`, `"url": "<base>/mcp"`, `"oauth": false`, and optional `headers.Authorization`) in `opencode.json`. Setting `"oauth": false` prevents OpenCode V2 from triggering OAuth auto-discovery against ZenPie's local/Bearer gateway, and any legacy V1 `mcp.zenpie` key is cleaned up automatically. Tool exposure (static full schemas vs. dynamic discovery) is governed server-side by `mcp-hub`.
 3. **Skills (Static / Dynamic)**:
    - **Static (`static`)**: Maps enabled skills into `~/.config/opencode/skills/` or `$WORKSPACE/.opencode/skills/` via hash-tracked managed copies (`SKILL.md` + supporting assets).

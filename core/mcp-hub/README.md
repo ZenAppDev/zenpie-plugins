@@ -25,6 +25,7 @@ Web search is **not** a separate slot or plugin: it is reflected as two standard
 Configured in ZenPie Desktop (MCP page) via `MasterDetail` layout. Upstream servers and the two search tools share the same `assignments` list:
 
 - **What to load**: enable or disable individual upstream MCP servers and the `web_search` / `fetch` tools.
+- **Server auth (`auth_pool` & `auth_headers`)**: upstream HTTP servers support both Bearer KeyPool auth (`auth_pool`) and custom multi-header credentials (`auth_headers`, e.g. `CONTEXT7_API_KEY`) backed by encrypted host `KeyPool`s, plus live `test-server` / `registry-capabilities` actions via `ui-decl/invoke-action`.
 - **Target agents (`SettingType::AgentTargets`)**: global or per agent. Search tools are **hidden until explicitly assigned**.
 - **Static vs. Dynamic (`SettingType::LoadMode`)**: `static` exposes full schemas up front; `dynamic` only exposes them through `zenpie_find_tools` / `zenpie_call_tool`.
 

@@ -64,15 +64,15 @@ All released plugins are indexed in [`registry.json`](./registry.json):
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
 | `router-core` | [`core/router-core`](./core/router-core) | `router` | `eager` | `zenpied` | Routing engine supporting `random`, `round_robin`, and `failover` scheduling with automatic cooldown recovery |
-| `mcp-hub` | [`core/mcp-hub`](./core/mcp-hub) | `mcp` | `eager` | `zenpied` | Unified MCP hub aggregating upstream MCP servers plus built-in `web_search` / `fetch` tools (multi-provider `KeyPool`, `fetch` via provider extract API), with per-agent targeting and `static`/`dynamic` progressive tool loading |
+| `mcp-hub` | [`core/mcp-hub`](./core/mcp-hub) | `mcp` | `eager` | `zenpied` | Unified MCP hub aggregating upstream HTTP MCP servers (with `auth_pool` / custom `auth_headers` & live `test-server`) plus built-in `web_search` / `fetch` tools (multi-provider `KeyPool`), per-agent targeting, and `static`/`dynamic` progressive tool loading |
 | `skills-hub` | [`core/skills-hub`](./core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Local, Git, and bundled skills discovery with per-agent assignment and `static` sync or `dynamic` 3-stage progressive disclosure |
 
 ### Multi-Instance Model Providers (`providers/`) / 多例模型供应商插件
 
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `provider-std` | [`providers/std`](./providers/std) | `provider` | `lazy` | `zenpied` | Exports `openai`, `anthropic`, and `gemini` standard protocol adapters with multi-key `KeyPool` scheduling |
-| `provider-copilot` | [`providers/copilot`](./providers/copilot) | `provider` | `lazy` | `zenpied` | Subscription provider for GitHub Copilot via OAuth device flow with short-lived token exchange |
+| `provider-std` | [`providers/std`](./providers/std) | `provider` | `lazy` | `zenpied` | Exports `openai`, `anthropic`, and `gemini` (plus custom instances) standard protocol adapters with multi-key `KeyPool` scheduling and live upstream `/models` discovery |
+| `provider-copilot` | [`providers/copilot`](./providers/copilot) | `provider` | `lazy` | `zenpied` | Subscription provider for GitHub Copilot via OAuth device flow with short-lived token exchange and live `/models` discovery |
 | `provider-zenmux` | [`providers/zenmux`](./providers/zenmux) | `provider` | `lazy` | `zenpied` | ZenMux with isolated per-plan `KeyPool`s: exports `zenmux-builder` (Builder Plan) and `zenmux-payg` (Pay As You Go) over OpenAI (Chat Completions & Responses), Anthropic, and Gemini protocols, dual-source catalog metadata, and management API quota |
 | `provider-minimax` | [`providers/minimax`](./providers/minimax) | `provider` | `lazy` | `zenpied` | MiniMax Global (`api.minimax.io`) and China (`api.minimaxi.com` / `api.minimax.cn`) selectable-region API Key provider over OpenAI Chat/Responses and Anthropic Messages, live model catalog, and Coding/Token Plan quota windows |
 | `provider-opendesign` | [`providers/opendesign`](./providers/opendesign) | `provider` | `lazy` | `zenpied` | Open Design Cloud (Design Plan) provider supporting OAuth device authorization and API Key (`sk-amr-*`), OpenAI Chat/Responses and Anthropic Messages routing, live catalog, and quota/balance reporting |
@@ -82,12 +82,12 @@ All released plugins are indexed in [`registry.json`](./registry.json):
 
 | Plugin ID | Path | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `agent-opencode` | [`agents/opencode`](./agents/opencode) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for OpenCode V2 (`~/.config/opencode/opencode.json`) |
-| `agent-claude` | [`agents/claude`](./agents/claude) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Claude Code |
-| `agent-codex` | [`agents/codex`](./agents/codex) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Codex |
-| `agent-pi` | [`agents/pi`](./agents/pi) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Pi (models, settings, native `mcp.json`, skills, `AGENTS.md`) |
-| `agent-dsh` | [`agents/dsh`](./agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Dsh |
-| `agent-zed` | [`agents/zed`](./agents/zed) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter for Zed |
+| `agent-opencode` | [`agents/opencode`](./agents/opencode) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`, default model & V2 capabilities) for OpenCode V2 (`~/.config/opencode/opencode.json`) |
+| `agent-claude` | [`agents/claude`](./agents/claude) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`) for Claude Code |
+| `agent-codex` | [`agents/codex`](./agents/codex) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`) for Codex |
+| `agent-pi` | [`agents/pi`](./agents/pi) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`) for Pi (models, settings, native `mcp.json`, skills, `AGENTS.md`) |
+| `agent-dsh` | [`agents/dsh`](./agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`) for Dsh |
+| `agent-zed` | [`agents/zed`](./agents/zed) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`, global `AGENTS.md`, `agent.default_model`, capabilities) for Zed |
 
 ---
 
@@ -122,7 +122,7 @@ All plugins and host crates stay 100% pure Rust. Do **not** depend on crates req
 
 ### Build & Package
 
-Official plugins in this repository share one Cargo workspace and the `xtask` toolchain:
+All 15 official plugins version at `1.0.0` (`abi_version = "1.0"`, `decl_version = "1.0"`) and build in one Cargo workspace using `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) via `xtask`:
 
 ```bash
 cargo test --workspace            # native unit tests of plugin logic

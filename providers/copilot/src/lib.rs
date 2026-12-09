@@ -6,7 +6,9 @@
 //! - `call` → 用 GitHub token 换短期 Copilot token（`{api_base}/copilot_internal/v2/token`，缓存于插件存储），
 //!   再调用 `{copilot_base}/chat/completions`；上游 `401` 时刷新 token 重试一次（插件没有时钟，不靠过期时间判断）。
 
-use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+use serde_json::{Map, Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::str_of;
 
@@ -79,12 +81,135 @@ pub fn interpret_token_response(v: &Value) -> Result<Value, PluginError> {
     }
 }
 
+/// 解析 Copilot `GET /models` 响应并归一化对话模型目录（纯函数）。
+///
+/// 过滤非对话类模型（如 `capabilities.type == "embeddings"` 或 embedding ID），
+/// 保留未知未来对话模型，避免新上线模型被误过滤。
+pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
+    let items = body
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| body.as_array())
+        .ok_or_else(|| PluginError::internal("Copilot 模型列表缺少 data 数组"))?;
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(id) = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if let Some(kind) = obj
+            .get("capabilities")
+            .and_then(|c| c.get("type"))
+            .and_then(Value::as_str)
+            && !kind.eq_ignore_ascii_case("chat")
+        {
+            continue;
+        }
+        let lower = id.to_ascii_lowercase();
+        if lower.starts_with("text-embedding-") || lower.starts_with("embedding-") {
+            continue;
+        }
+        if !seen.insert(id.to_string()) {
+            continue;
+        }
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        let mut entry = Map::new();
+        entry.insert("id".into(), json!(id));
+        entry.insert("name".into(), json!(name));
+        entry.insert("object".into(), json!("model"));
+        entry.insert(
+            "owned_by".into(),
+            json!(
+                obj.get("vendor")
+                    .or_else(|| obj.get("owned_by"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("github-copilot")
+            ),
+        );
+        entry.insert("protocols".into(), json!(["openai"]));
+        entry.insert("supported_apis".into(), json!(["chat.completions"]));
+        entry.insert("preferred_api".into(), json!("chat.completions"));
+        if let Some(picker) = obj.get("model_picker_enabled").and_then(Value::as_bool) {
+            entry.insert("model_picker_enabled".into(), json!(picker));
+        }
+        if let Some(limits) = obj
+            .get("capabilities")
+            .and_then(|c| c.get("limits"))
+            .and_then(Value::as_object)
+        {
+            let mut limit = Map::new();
+            if let Some(ctx) = limits
+                .get("max_context_window_tokens")
+                .or_else(|| limits.get("max_prompt_tokens"))
+                .and_then(Value::as_u64)
+            {
+                limit.insert("context".into(), json!(ctx));
+            }
+            if let Some(max_out) = limits.get("max_output_tokens").and_then(Value::as_u64) {
+                limit.insert("output".into(), json!(max_out));
+            }
+            if !limit.is_empty() {
+                entry.insert("limit".into(), Value::Object(limit));
+            }
+        }
+        if let Some(supports) = obj
+            .get("capabilities")
+            .and_then(|c| c.get("supports"))
+            .and_then(Value::as_object)
+        {
+            let tool_call = supports
+                .get("tool_calls")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let vision = supports
+                .get("vision")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let reasoning = supports
+                .get("adaptive_thinking")
+                .and_then(Value::as_bool)
+                .or_else(|| supports.get("thinking").and_then(Value::as_bool))
+                .or_else(|| {
+                    supports
+                        .get("reasoning_effort")
+                        .and_then(Value::as_array)
+                        .map(|a| !a.is_empty())
+                })
+                .unwrap_or(false);
+            entry.insert(
+                "capabilities".into(),
+                json!({
+                    "tool_call": tool_call,
+                    "reasoning": reasoning,
+                    "input": { "text": true, "image": vision },
+                    "output": { "text": true },
+                }),
+            );
+        }
+        out.push(Value::Object(entry));
+    }
+    Ok(out)
+}
+
 zenpie_plugin::abi_section!("provider-plugin");
 zenpie_plugin::export!("provider", "list-providers", list_providers);
 zenpie_plugin::export!("provider", "authorize", authorize);
 zenpie_plugin::export!("provider", "finish", finish);
 zenpie_plugin::export!("provider", "refresh", unsupported);
-zenpie_plugin::export!("provider", "models", unsupported);
+zenpie_plugin::export!("provider", "models", models);
 zenpie_plugin::export!("provider", "call", call);
 zenpie_plugin::export!("provider", "quota", unsupported);
 zenpie_plugin::export!("ui-decl", "describe", describe);
@@ -99,7 +224,7 @@ fn unsupported(_: Value) -> Option<Value> {
 
 fn list_providers(_: Value) -> Option<Value> {
     result(Ok(
-        json!([{"id": "copilot", "kind": "copilot", "protocols": ["openai"], "auth": ["device_code"]}]),
+        json!([{"id": "copilot", "name": "GitHub Copilot", "kind": "copilot", "protocols": ["openai"], "auth": ["device_code"], "quota_supported": false}]),
     ))
 }
 
@@ -212,13 +337,70 @@ mod wasm {
         Ok(token.to_string())
     }
 
+    fn pool_of(args: &Value) -> String {
+        let p = str_of(&args["cred"], "pool");
+        if p.is_empty() { "copilot" } else { p }.to_string()
+    }
+
+    pub fn models(args: Value) -> Option<Value> {
+        result((|| {
+            let s = Settings::from(&settings("default"));
+            let pool = pool_of(&args);
+            let (key_id, secret) = host::keypool_acquire(&pool)?;
+            let cred: Value = serde_json::from_str(&secret).unwrap_or(Value::Null);
+            let github_token = str_of(&cred, "github_token").to_string();
+            if github_token.is_empty() {
+                return Err(PluginError::new(
+                    "needs-reauth",
+                    "Copilot 凭据缺少 github_token，请重新完成 OAuth 设备码登录",
+                ));
+            }
+            let url = format!("{}/models", s.copilot_base);
+            let mut force = false;
+            loop {
+                let token = copilot_token(&s, &pool, &key_id, &github_token, force)?;
+                let headers = vec![
+                    header("authorization", &format!("Bearer {token}")),
+                    header("accept", "application/json"),
+                    header(
+                        "editor-version",
+                        concat!("ZenPie/", env!("CARGO_PKG_VERSION")),
+                    ),
+                    header("copilot-integration-id", "zenpie"),
+                    header("openai-intent", "conversation-panel"),
+                ];
+                let (status, resp_headers, raw) = match http("GET", &url, headers, None, 15_000) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        host::keypool_report(&pool, &key_id, "transient-error", None);
+                        return Err(e);
+                    }
+                };
+                if status == 401 && !force {
+                    force = true;
+                    continue;
+                }
+                let (outcome, retry) = key_outcome(status, retry_after_ms(&resp_headers));
+                host::keypool_report(&pool, &key_id, outcome, retry);
+                if status >= 400 {
+                    let msg = format!("获取 Copilot 模型列表失败：上游返回 {status}");
+                    return Err(match status {
+                        401 | 403 => PluginError::new("needs-reauth", msg),
+                        429 => PluginError::quota_exhausted(msg, retry),
+                        _ => PluginError::internal(msg),
+                    });
+                }
+                let body: Value = serde_json::from_slice(&raw)
+                    .map_err(|_| PluginError::internal("Copilot 模型列表不是合法 JSON"))?;
+                return Ok(Value::Array(parse_models_response(&body)?));
+            }
+        })())
+    }
+
     pub fn call(args: Value) -> Option<Value> {
         result((|| {
             let s = Settings::from(&settings("default"));
-            let pool = {
-                let p = str_of(&args["cred"], "pool");
-                if p.is_empty() { "copilot" } else { p }.to_string()
-            };
+            let pool = pool_of(&args);
             let (key_id, secret) = host::keypool_acquire(&pool)?;
             let cred: Value = serde_json::from_str(&secret).unwrap_or(Value::Null);
             let github_token = str_of(&cred, "github_token").to_string();
@@ -240,7 +422,10 @@ mod wasm {
                     &["authorization", "host"],
                 );
                 headers.push(header("authorization", &format!("Bearer {token}")));
-                headers.push(header("editor-version", "ZenPie/0.1.0"));
+                headers.push(header(
+                    "editor-version",
+                    concat!("ZenPie/", env!("CARGO_PKG_VERSION")),
+                ));
                 headers.push(header("copilot-integration-id", "zenpie"));
                 let resp = host::http_send(&json!({
                     "method": "POST", "url": format!("{}{}", s.copilot_base, path), "headers": headers,
@@ -261,7 +446,7 @@ mod wasm {
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{authorize, call, finish};
+use wasm::{authorize, call, finish, models};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn authorize(_: Value) -> Option<Value> {
@@ -269,6 +454,10 @@ fn authorize(_: Value) -> Option<Value> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn finish(_: Value) -> Option<Value> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn models(_: Value) -> Option<Value> {
     None
 }
 #[cfg(not(target_arch = "wasm32"))]
@@ -311,5 +500,66 @@ mod tests {
                 .code,
             "needs-reauth"
         );
+    }
+
+    #[test]
+    fn parse_models_filters_embeddings_and_normalizes_chat_models() {
+        let body = json!({
+            "data": [
+                {
+                    "id": "gpt-4.1",
+                    "name": "GPT-4.1",
+                    "vendor": "Azure OpenAI",
+                    "model_picker_enabled": true,
+                    "capabilities": {
+                        "type": "chat",
+                        "limits": {
+                            "max_context_window_tokens": 128000,
+                            "max_output_tokens": 16384
+                        },
+                        "supports": {
+                            "tool_calls": true,
+                            "vision": true,
+                            "adaptive_thinking": false
+                        }
+                    }
+                },
+                {
+                    "id": "claude-sonnet-4.5",
+                    "name": "Claude Sonnet 4.5",
+                    "vendor": "Anthropic",
+                    "capabilities": {
+                        "type": "chat",
+                        "limits": { "max_prompt_tokens": 200000, "max_output_tokens": 64000 },
+                        "supports": { "tool_calls": true, "vision": true, "thinking": true }
+                    }
+                },
+                {
+                    "id": "text-embedding-3-small",
+                    "capabilities": { "type": "embeddings" }
+                },
+                {
+                    "id": "gpt-4.1",
+                    "name": "Duplicate"
+                },
+                {
+                    "id": "future-copilot-next",
+                    "name": "Future Next"
+                }
+            ]
+        });
+        let models = parse_models_response(&body).expect("parse ok");
+        let ids: Vec<&str> = models
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(ids, ["gpt-4.1", "claude-sonnet-4.5", "future-copilot-next"]);
+        assert_eq!(
+            models[0]["limit"],
+            json!({"context": 128000, "output": 16384})
+        );
+        assert_eq!(models[0]["capabilities"]["input"]["image"], json!(true));
+        assert_eq!(models[1]["capabilities"]["reasoning"], json!(true));
+        assert_eq!(models[2]["protocols"], json!(["openai"]));
     }
 }
