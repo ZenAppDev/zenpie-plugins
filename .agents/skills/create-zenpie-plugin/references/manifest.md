@@ -7,14 +7,14 @@
 | 字段 | 必填 | 取值 / 规则 |
 | --- | --- | --- |
 | `schema_version` | 是 | 固定 `1` |
-| `id` | 是 | `[a-z0-9][a-z0-9-]*`，全局唯一，与 crate 名一致 |
+| `id` | 是 | `^[a-z0-9][a-z0-9-]{1,62}$`（2–63 字符），全局唯一，与 crate 名一致 |
 | `name` | 是 | 1–64 字符（展示名） |
 | `version` | 是 | SemVer；发布新版本必须递增 |
-| `abi_version` | 是 | 当前 `"1.0"`（`zenpie-plugin` 1.x SDK 产出；宿主 v0.3.0 起支持） |
-| `decl_version` | 否 | 当前 `"1.0"`；有声明式 UI 时写上（本仓库插件都写） |
-| `min_host_version` | 否 | 用 1.0 SDK 时至少 `"0.3.0"`；依赖更新的宿主行为时再调高，并加注释说明原因 |
+| `abi_version` | 是 | `"1.0"`（默认，宿主 v0.3.0+，配 `abi_section!` / `export!`）或 `"1.1"`（`protocol` 槽位必须使用，宿主 v0.4.2+，配 `abi_section_1_1!` / `export_1_1!`） |
+| `decl_version` | 否 | 固定 `"1.0"`（宿主 `SUPPORTED_DECL_VERSIONS` 当前仅接受 `"1.0"`；`zenpie-decl 1.1` 的配置/动作/状态 Schema 属于向后兼容的加法扩展）；有声明式 UI 时写上（本仓库插件都写） |
+| `min_host_version` | 否 | `abi 1.0` 至少 `"0.3.0"`；中间件洋葱链 `"0.4.0"`；`protocol` 槽位 / `abi 1.1` `"0.4.2"`；`allow_private_network` `"0.4.3"`；依赖更新宿主行为时调高并加注释说明原因 |
 | `kind` | 是 | `"wasm"`（默认推荐）/ `"rust-dylib"`（无头宿主默认禁用）/ `"declarative"`（无代码） |
-| `activation` | 是 | `"eager"`（随宿主启动，只给总控类如 router / mcp）/ `"lazy"`（首次命中才实例化，其余一律用它） |
+| `activation` | 是 | `"eager"`（随宿主启动，只给总控类如 `router` / `protocol` / `mcp`）/ `"lazy"`（首次命中才实例化，其余一律用它） |
 | `repository` | 是 | 必须 `https://` 开头；本仓库填 `https://github.com/ZenAppDev/zenpie-plugins` |
 | `description` | 是 | 1–200 字符，英文一句话 |
 | `license` | 否 | 如 `"MIT"` |
@@ -23,12 +23,12 @@
 
 ```toml
 [[modules]]
-slot = "provider"        # router | mcp | skills | provider | agent | middleware | observer
+slot = "provider"        # router | protocol | mcp | skills | provider | agent | middleware | observer
 name = "default"         # 模块名，同一插件内唯一；也是 host::settings(module) 的参数
 cardinality = "multi"    # 必须等于槽位固有基数，否则 CardinalityMismatch
 ```
 
-- `router` / `mcp` / `skills` → `"exclusive"`；`provider` / `agent` / `middleware` / `observer` → `"multi"`。
+- `router` / `protocol` / `mcp` / `skills` → `"exclusive"`；`provider` / `agent` / `middleware` / `observer` → `"multi"`。
 - 第一个模块的槽位是**主槽位**，决定目录分类。
 - agent 插件的 `name` 习惯填 agent id（如 `"dsh"`），其它槽位填 `"default"`。
 
@@ -42,7 +42,7 @@ cardinality = "multi"    # 必须等于槽位固有基数，否则 CardinalityMi
 | `icon` | 默认 `"icon.svg"` |
 
 `ui-decl` 的 `describe` 返回值形如 `{"layout": "<同上>", "nodes": [...]}`，节点 `type` 取
-`section` / `key_value` / `table` / `meter` / `chart` / `form` / `link`（主仓 `crates/zenpie-decl/src/node.rs`）。
+`section` / `key_value` / `table` / `meter` / `chart` / `form` / `link`（主仓 `crates/zenpie-decl/src/node.rs`，上限 300 节点、深度 6）；同时支持 `zenpie-decl 1.1` 向后兼容的可选字段 `config_schema`、`actions`、`status_items`（`crates/zenpie-decl/src/schema.rs`）。
 
 ## `[capabilities]`（用户安装时逐项确认，按最小权限声明）
 

@@ -1,6 +1,6 @@
 ---
 name: create-zenpie-plugin
-description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插件的完整指引：选槽位与目录、编写 plugin.toml / Cargo.toml / src/lib.rs / icon.svg / README.md、接入 workspace、实现 WIT 导出、单测，并用 cargo xtask 跑通与 CI 相同的校验。用户提到「新建插件」「加一个 provider / agent / middleware / observer 插件」「create plugin」「scaffold plugin」或要修改 plugin.toml 清单时使用。
+description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插件的完整指引：选槽位与目录、编写 plugin.toml / Cargo.toml / src/lib.rs / icon.svg / README.md、接入 workspace、实现 WIT 导出（含 ABI 1.0 / 1.1）、单测，并用 cargo xtask 跑通与 CI 相同的校验。用户提到「新建插件」「加一个 provider / agent / middleware / observer / protocol 插件」「create plugin」「scaffold plugin」或要修改 plugin.toml 清单时使用。
 ---
 
 # 新建 ZenPie 插件
@@ -12,7 +12,7 @@ description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插�
 参考资料（按需读取）：
 
 - [references/manifest.md](references/manifest.md)：`plugin.toml` 全字段与校验规则
-- [references/slots.md](references/slots.md)：7 类槽位各自要导出的 WIT 函数、入参键名、可用宿主能力
+- [references/slots.md](references/slots.md)：8 类槽位各自要导出的 WIT 函数、入参键名、可用宿主能力
 - [references/templates.md](references/templates.md)：可直接复制的文件模板
 - 权威来源（主仓 `../zenpie`，若存在）：`wit/zenpie-plugin.wit`、`crates/zenpie-host/src/manifest.rs`、
   `docs/specs/core-wasm-abi.md`、`docs/architecture/03-plugin-abi.md`
@@ -23,17 +23,18 @@ description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插�
 
 | 槽位 `slot` | 基数 | 目录 | id 约定 | 运行宿主 | 参考实现 |
 | --- | --- | --- | --- | --- | --- |
-| `router` | exclusive | `core/<name>/` | 无前缀，如 `router-core` | zenpied | `core/router-core` |
+| `router` | exclusive | `core/<name>/` | 如 `router-core` | zenpied | `core/router-core` |
+| `protocol` | exclusive | `core/<name>/` | 如 `protocol-<name>` | zenpied | `core/protocol-bridge`（ABI `1.1`） |
 | `mcp` | exclusive | `core/<name>/` | 如 `mcp-<name>` | zenpied | 宿主内置默认实现（可选社区覆写） |
 | `skills` | exclusive | `core/<name>/` | 如 `skills-<name>` | zenpie-agent | 宿主内置默认实现（可选社区覆写） |
-| `provider` | multi | `providers/<name>/` | `provider-<name>` | zenpied | `providers/std`（API Key）、`providers/copilot`（OAuth 设备码） |
+| `provider` | multi | `providers/<name>/` | `provider-<name>` | zenpied | `providers/std`（API Key）、`providers/copilot`（OAuth 设备码）、`providers/glm`（多区域 + 额度） |
 | `agent` | multi | `agents/<name>/` | `agent-<name>` | zenpie-agent | `agents/dsh`（最小）、`agents/claude` |
-| `middleware` | multi | `middleware/<name>/` | `middleware-<name>` | zenpied | 暂无 |
+| `middleware` | multi | `middleware/<name>/` | `middleware-<name>` | zenpied | `middleware/redact`（请求/SSE 流式改写 + `early_return`） |
 | `observer` | multi | `observers/<name>/` | `observer-<name>` | zenpied | 暂无 |
 
 - 目录必须与主槽位匹配，否则 `cargo xtask check` 报「槽位应放在 xxx/ 下」。
-- `id` 全局唯一：只能小写字母、数字、连字符，字母或数字开头；与 crate 的 `package.name` 保持一致。
-- `middleware/`、`observers/` 目前只有占位的 `.keep`，放入第一个插件后可以删掉它（`.gitignore` 与 `xtask` 都已覆盖这两个分类）。
+- `id` 全局唯一：2–63 字符，只能小写字母、数字、连字符，字母或数字开头；与 crate 的 `package.name` 保持一致。
+- `observers/` 目前只有占位的 `.keep`，放入第一个插件后可以删掉它（`.gitignore` 与 `xtask` 都已覆盖）。
 
 ## 第 2 步：创建文件
 
@@ -58,11 +59,15 @@ description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插�
 固定代码结构（参考 `providers/std/src/lib.rs`、`core/router-core/src/lib.rs`）：
 
 1. **纯函数层**：所有业务逻辑写成接收 `&Value`（设置、入参）返回 `Value` / `Result` 的普通函数，原生目标可单测。
-2. **导出声明**：`zenpie_plugin::abi_section!("<world>")` + 为该 world 接口的**每个函数**和
-   `ui-decl` 的 `describe` / `render-view` / `invoke-action` 各写一行 `zenpie_plugin::export!(iface, func, handler)`。
-   `<world>` 取 `<槽位接口>-plugin`：`provider-plugin`、`router-plugin`、`mcp-hub-plugin`、`skills-hub-plugin`、
-   `agent-plugin`、`middleware-plugin`、`observer-plugin`（每个接口的函数清单见 [references/slots.md](references/slots.md)）。
-   不支持的函数返回 `result(Err(PluginError::unsupported("原因")))`，不要省略导出。
+2. **导出声明**：
+   - ABI `1.0` 插件（`provider` / `router` / `mcp` / `skills` / `agent` / `middleware` / `observer` 默认）：使用 `zenpie_plugin::abi_section!("<world>")`、
+     `zenpie_plugin::export!(iface, func, handler)` 与 `zenpie_plugin::guest::host`。
+   - ABI `1.1` 插件（`protocol` 槽位必须使用）：使用 `zenpie_plugin::abi_section_1_1!("<world>")`、
+     `zenpie_plugin::export_1_1!(iface, func, handler)` 与 `zenpie_plugin::guest::v1_1::host`（不要通过 Cargo feature 切换版本，避免 workspace 混编触发特性统一）。
+   - 为该 world 接口的**每个函数**和 `ui-decl` 的 `describe` / `render-view` / `invoke-action` 各写一行导出。
+   - `<world>` 取 `<槽位接口>-plugin`：`provider-plugin`、`router-plugin`、`protocol-plugin`、`mcp-hub-plugin`、`skills-hub-plugin`、
+     `agent-plugin`、`middleware-plugin`、`observer-plugin`（每个接口的函数清单见 [references/slots.md](references/slots.md)）。
+   - 不支持的函数返回 `result(Err(PluginError::unsupported("原因")))`，不要省略导出。
 3. **wasm32 包装**：`#[cfg(target_arch = "wasm32")]` 下的 handler 读宿主能力（设置、存储、HTTP、KeyPool），调用纯函数。
 4. **原生桩**：`#[cfg(not(target_arch = "wasm32"))]` 下同名 handler 直接返回 `None`，保证 `cargo test` 能编译。
 5. **单测**：`#[cfg(test)] mod tests` 覆盖纯函数层。
@@ -72,7 +77,7 @@ handler 约定：
 - 签名 `fn(args: serde_json::Value) -> Option<serde_json::Value>`。
 - `args` 是一个 JSON 对象，键为 WIT 参数名（**kebab-case**），如 `args["provider-id"]`、`args["route-ctx"]`、`args["input"]`；
   `json-bytes` 参数是内联 JSON，`list<u8>`（如 header value）是 Base64。
-- 有返回值（`result<..>`）的函数返回 `zenpie_plugin::result(Ok(v) / Err(e))`；WIT 无返回值的函数（`on-outcome`）返回 `None`。
+- 有返回值（`result<..>`）的函数返回 `zenpie_plugin::result(Ok(v) / Err(e))`；WIT 无返回值的函数（`on-outcome`）或已通过 `host::early_return(...)` 提前返回的流式管道函数返回 `None`。
 - 设置用 `host::settings("<[[modules]].name>", None)` 或 kit 的 `wasm::settings(module)` 读取。
 - HTTP 一律走 `host::http_send`（或 kit 的 `wasm::http` / `wasm::http_json`），header 用 `kit::header()` 编码；
   大请求/响应体保持 body 句柄直通，不要读进 Wasm 内存。
@@ -85,7 +90,7 @@ handler 约定：
 
 - `unsafe_code = "forbid"`；crate 写 `[lints] workspace = true`。
 - **零 C 依赖**：禁止 `ring`、`openssl-sys`、`aws-lc-sys`、`*-sys` 等需要 `cc`/`cmake` 的 crate；TLS/代理/打码由宿主 `http-send` 提供。
-- **无 WASI / wasm-bindgen**：Stage 4 只允许 `zenpie:plugin/*` 与 `zenpie:abi@1.0` 导入，出现 `env`、`wasi_snapshot_preview1`、
+- **无 WASI / wasm-bindgen**：Stage 4 只允许对应 ABI 代的 `zenpie:plugin/*` 与 `zenpie:abi@1.0` / `zenpie:abi@1.1` 导入，出现 `env`、`wasi_snapshot_preview1`、
   `__wbindgen_placeholder__` 即报 `abi_import_unknown`。因此不要引入带 `js` / `wasmbind` 特性的 `getrandom`、`chrono` 等。
 
 *能编译通过、运行时才出错*（只能靠自觉和代码审阅）：
@@ -114,6 +119,7 @@ cargo test --workspace
 cargo xtask build                  # 编译 Core Wasm → <dir>/plugin.wasm
 cargo xtask check                  # Stage 0 清单 + Stage 4 wasmi + 图标守门 + id 去重 + 目录/槽位匹配
 cargo xtask pack --out dist        # 确定性打包冒烟（可选：再打一次 dist2 对比 .sha256）
+cargo xtask verify-registry        # registry.json 结构与清单一致性校验
 ```
 
 `check` 输出 `ok    <id>  Stage 4 通过` 才算完成。打包产物 `dist/`、`plugin.wasm` 已被 gitignore，不要提交。
@@ -144,7 +150,7 @@ cargo --config $C xtask check
 
 ## 第 5 步：收尾
 
-- 更新根 `README.md` 的插件目录表（对应分类小节加一行），同时修正小节标题和正文里写的插件数量；
+- 同步更新根 [`README.md`](../../../README.md) 与 [`README-ZH.md`](../../../README-ZH.md) 两份文档的插件目录表与代码入口表（保持中英结构一致）；
   若发现表格已经漏了现有插件，告诉用户，不要默默补上。
 - **不要手改 `registry.json`**：它由 Release 工作流生成。发布新版本需要提高 `plugin.toml` 的 `version`
   （依赖新宿主能力时同时设置 `min_host_version`）。
@@ -160,6 +166,6 @@ cargo --config $C xtask check
 - [ ] 导出了该 world 接口的全部函数 + `ui-decl` 三件套；原生桩齐全
 - [ ] 纯函数层有单测；agent 插件的自检单测通过
 - [ ] 已加入 workspace members；无 C / WASI / wasm-bindgen 依赖
-- [ ] fmt / clippy / test / xtask build / check / pack 全部通过
-- [ ] README.md、icon.svg 就绪；根 README 已更新（含插件数量）；未改 registry.json
+- [ ] fmt / clippy / test / xtask build / check / pack / verify-registry 全部通过
+- [ ] 插件 `README.md`、`icon.svg` 就绪；根 `README.md` 与 `README-ZH.md` 已同步更新；未改 `registry.json`
 - [ ] 没有 push，没有加 `[release]`；联调用过本地 SDK 的话，`Cargo.lock` 已从备份还原

@@ -172,6 +172,7 @@ mod tests {
 ```
 
 > 本骨架已实测通过 fmt / clippy / test / `xtask build` / `xtask check` / `xtask pack`。`models` / `call` 中的 `// ...` 处需替换为真实逻辑。
+> 若编写 ABI `1.1` 插件（如 `protocol` 槽位），将 `abi_section!` / `export!` / `guest::host` 替换为 `abi_section_1_1!` / `export_1_1!` / `guest::v1_1::host`，并将 `plugin.toml` 的 `abi_version` 设为 `"1.1"`、`min_host_version` 设为 `"0.4.2"`。
 
 ## icon.svg
 
