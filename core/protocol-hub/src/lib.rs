@@ -875,7 +875,7 @@ mod tests {
         let req = serde_json::to_vec(&json!({
             "model": "gpt-4o",
             "logprobs": true,
-            "response_format": {"type": "json_schema", "json_schema": {"name": "s", "schema": {"type": "object"}}},
+            "response_format": {"type": "json_object"},
             "messages": [{"role": "user", "content": "hi"}]
         }))
         .unwrap();
