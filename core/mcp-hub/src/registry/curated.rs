@@ -9,7 +9,7 @@ use crate::net::{clean_text, validate_public_https_url};
 
 use super::{
     BUNDLED_CURATED_JSON, CURATED_VERSION, Endpoint, HeaderField, Listing, MAX_CURATED_SERVERS,
-    Preview, SOURCE_CURATED, safe_header, valid_official_record,
+    Preview, SOURCE_CURATED, safe_header, valid_curated_category, valid_official_record,
 };
 
 /// A validated curated MCP server entry.
@@ -17,6 +17,7 @@ use super::{
 pub struct CuratedEntry {
     pub name: String,
     pub title: String,
+    pub category: Option<String>,
     pub description: String,
     pub url: String,
     pub host: String,
@@ -35,18 +36,20 @@ impl CuratedEntry {
             streamable_http: true,
             source: Some(SOURCE_CURATED.to_string()),
             attribution: None,
+            category: self.category.clone(),
         }
     }
 
-    /// True if all whitespace-separated lowercase tokens appear in name/title/description/url/keywords.
+    /// True if all whitespace-separated lowercase tokens appear in name/title/category/description/url/keywords.
     pub fn matches(&self, query: &str) -> bool {
         if query.is_empty() {
             return true;
         }
         let hay = format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {}",
             self.name.to_ascii_lowercase(),
             self.title.to_ascii_lowercase(),
+            self.category.as_deref().unwrap_or_default(),
             self.description.to_ascii_lowercase(),
             self.url.to_ascii_lowercase(),
             self.keywords.join(" ").to_ascii_lowercase()
@@ -105,11 +108,19 @@ pub fn parse_curated_catalog(body: &Value) -> Result<Vec<CuratedEntry>, String> 
                     headers_ok = false;
                     break;
                 }
+                let console_url_raw = str_of(h, "console_url").trim();
+                let console_url = if console_url_raw.is_empty() {
+                    None
+                } else {
+                    validate_public_https_url(console_url_raw, 1024)
+                        .map(|_| console_url_raw.to_string())
+                };
                 headers.push(HeaderField {
                     name: hname,
                     description: clean_text(str_of(h, "description"), 240),
                     required: h.get("required").and_then(Value::as_bool).unwrap_or(false),
                     bearer: h.get("bearer").and_then(Value::as_bool).unwrap_or(false),
+                    console_url,
                 });
             }
         }
@@ -120,6 +131,9 @@ pub fn parse_curated_catalog(body: &Value) -> Result<Vec<CuratedEntry>, String> 
         if title.is_empty() {
             continue;
         }
+        let category_raw = str_of(raw, "category").trim().to_ascii_lowercase();
+        let category = (!category_raw.is_empty() && valid_curated_category(&category_raw))
+            .then_some(category_raw);
         let description = clean_text(str_of(raw, "description").trim(), 360);
         let keywords = raw
             .get("keywords")
@@ -136,6 +150,7 @@ pub fn parse_curated_catalog(body: &Value) -> Result<Vec<CuratedEntry>, String> 
         out.push(CuratedEntry {
             name,
             title,
+            category,
             description,
             url: url_raw.to_string(),
             host: parsed.host,

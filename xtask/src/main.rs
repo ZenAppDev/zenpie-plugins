@@ -190,6 +190,8 @@ fn run_lint_gate() -> Result<(), String> {
     );
     let catalog_count = lint_gate::check_mcp_curated_catalog(&repo)?;
     println!("ok    mcp-curated.json      校验通过（{catalog_count} 个精选 MCP 服务）");
+    let skills_count = lint_gate::check_skills_curated_catalog(&repo)?;
+    println!("ok    skills-curated.json   校验通过（{skills_count} 个精选 Skills）");
     Ok(())
 }
 

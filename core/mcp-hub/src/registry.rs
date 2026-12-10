@@ -65,6 +65,14 @@ pub const SOURCE_OFFICIAL: &str = "official";
 pub const SOURCE_GLAMA: &str = "glama";
 pub const SOURCE_SMITHERY: &str = "smithery";
 
+/// Supported curated MCP directory categories.
+pub const CURATED_CATEGORIES: [&str; 6] = ["dev", "docs", "data", "design", "search", "ops"];
+
+/// Validate whether `category` is one of [`CURATED_CATEGORIES`].
+pub fn valid_curated_category(category: &str) -> bool {
+    CURATED_CATEGORIES.contains(&category)
+}
+
 /// Optional KeyPool names for authenticated yellow-pages sources.
 pub const GLAMA_KEYPOOL: &str = "registry-glama";
 pub const SMITHERY_KEYPOOL: &str = "registry-smithery";
@@ -133,6 +141,7 @@ pub struct Listing {
     pub streamable_http: bool,
     pub source: Option<String>,
     pub attribution: Option<String>,
+    pub category: Option<String>,
 }
 
 impl Listing {
@@ -150,6 +159,9 @@ impl Listing {
         }
         if let Some(attr) = &self.attribution {
             obj["attribution"] = json!(attr);
+        }
+        if let Some(cat) = &self.category {
+            obj["category"] = json!(cat);
         }
         obj
     }
@@ -185,16 +197,21 @@ pub struct HeaderField {
     pub description: String,
     pub required: bool,
     pub bearer: bool,
+    pub console_url: Option<String>,
 }
 
 impl HeaderField {
     fn to_json(&self) -> Value {
-        json!({
+        let mut obj = json!({
             "name": self.name,
             "description": self.description,
             "required": self.required,
             "bearer": self.bearer,
-        })
+        });
+        if let Some(url) = &self.console_url {
+            obj["console_url"] = json!(url);
+        }
+        obj
     }
 }
 

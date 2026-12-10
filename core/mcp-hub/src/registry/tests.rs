@@ -109,21 +109,23 @@ impl RegistryIo for MockIo {
 #[test]
 fn bundled_curated_catalog_matches_short_queries_and_ranks_github_first() {
     let entries = bundled_curated_entries();
-    assert!(entries.len() >= 12);
+    assert!(entries.len() >= 20);
+    assert!(entries.iter().all(|e| e.category.is_some()));
     assert!(
         curated_matches_in(&entries, "gh")
             .iter()
-            .any(|l| l.name == "io.github.github/github-mcp-server")
+            .any(|l| l.name == "io.github.github/github-mcp-server"
+                && l.category.as_deref() == Some("dev"))
     );
     assert!(
         curated_matches_in(&entries, "db")
             .iter()
-            .any(|l| l.name == "com.supabase/mcp")
+            .any(|l| l.name == "com.supabase/mcp" && l.category.as_deref() == Some("data"))
     );
     assert!(
         curated_matches_in(&entries, "ai")
             .iter()
-            .any(|l| l.name == "ai.exa/exa")
+            .any(|l| l.name == "ai.exa/exa" && l.category.as_deref() == Some("search"))
     );
 
     let noise = vec![
@@ -135,6 +137,7 @@ fn bundled_curated_catalog_matches_short_queries_and_ranks_github_first() {
             streamable_http: true,
             source: Some(SOURCE_OFFICIAL.into()),
             attribution: None,
+            category: None,
         },
         Listing {
             name: "ai.smithery/random-github".into(),
@@ -144,6 +147,7 @@ fn bundled_curated_catalog_matches_short_queries_and_ranks_github_first() {
             streamable_http: false,
             source: Some(SOURCE_OFFICIAL.into()),
             attribution: None,
+            category: None,
         },
     ];
     let merged = merge_multi_source(
@@ -156,12 +160,22 @@ fn bundled_curated_catalog_matches_short_queries_and_ranks_github_first() {
     );
     assert_eq!(merged[0].name, "io.github.github/github-mcp-server");
     assert!(merged[0].streamable_http);
+    assert_eq!(merged[0].category.as_deref(), Some("dev"));
+    assert_eq!(merged[0].to_json()["category"], "dev");
 
     let gh_preview =
         curated_preview_in(&entries, "io.github.github/github-mcp-server").expect("preview");
     assert_eq!(
         gh_preview.endpoints[0].url,
         "https://api.githubcopilot.com/mcp/"
+    );
+    assert_eq!(
+        gh_preview.endpoints[0].headers[0].console_url.as_deref(),
+        Some("https://github.com/settings/personal-access-tokens")
+    );
+    assert_eq!(
+        gh_preview.to_json()["endpoints"][0]["headers"][0]["console_url"],
+        "https://github.com/settings/personal-access-tokens"
     );
     assert!(gh_preview.endpoints[0].headers[0].bearer);
 }

@@ -136,6 +136,7 @@ fn glama_listing_from_item(item: &Value) -> Option<Listing> {
         streamable_http,
         source: Some(SOURCE_GLAMA.to_string()),
         attribution: Some(attr),
+        category: None,
     })
 }
 
@@ -262,6 +263,7 @@ fn extract_smithery_endpoints(item: &Value) -> (Vec<Endpoint>, Vec<String>) {
                                                     .get("bearer")
                                                     .and_then(Value::as_bool)
                                                     .unwrap_or(hname == "authorization"),
+                                                console_url: None,
                                             });
                                         }
                                     }
@@ -346,6 +348,7 @@ fn smithery_listing_from_item(item: &Value) -> Option<Listing> {
         streamable_http,
         source: Some(SOURCE_SMITHERY.to_string()),
         attribution: Some(SMITHERY_ATTRIBUTION.to_string()),
+        category: None,
     })
 }
 

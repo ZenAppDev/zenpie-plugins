@@ -262,7 +262,13 @@ pub fn check_file_line_count(rel: &str, lines: usize, violations: &mut Vec<Strin
     }
 }
 
-/// 校验 `catalogs/mcp-curated.json` 的结构完整性、唯一性与 HTTPS 域名一致性。
+/// 精选 MCP 黄页允许的分类取值。
+pub const MCP_CURATED_CATEGORIES: [&str; 6] = ["dev", "docs", "data", "design", "search", "ops"];
+/// 精选 Skills 黄页允许的分类取值。
+pub const SKILLS_CURATED_CATEGORIES: [&str; 5] =
+    ["rust", "frontend", "review", "testing", "writing"];
+
+/// 校验 `catalogs/mcp-curated.json` 的结构完整性、分类、认证指引链接、唯一性与 HTTPS 域名一致性。
 pub fn check_mcp_curated_catalog(root: &Path) -> Result<usize, String> {
     let path = root.join("catalogs/mcp-curated.json");
     let raw =
@@ -327,6 +333,17 @@ pub fn validate_curated_catalog_value(val: &Value) -> Result<usize, String> {
                 errors.push(format!("{label}: host `{host}` 不是合法主机名"));
             }
         }
+        if let Some(cat_val) = item.get("category") {
+            let valid = cat_val
+                .as_str()
+                .is_some_and(|c| MCP_CURATED_CATEGORIES.contains(&c));
+            if !valid {
+                errors.push(format!(
+                    "{label}: category 必须属于 {:?}",
+                    MCP_CURATED_CATEGORIES
+                ));
+            }
+        }
         if let Some(headers) = item["headers"].as_array() {
             for (hidx, h) in headers.iter().enumerate() {
                 if h["name"].as_str().is_none_or(|s| s.trim().is_empty()) {
@@ -336,6 +353,26 @@ pub fn validate_curated_catalog_value(val: &Value) -> Result<usize, String> {
                     errors.push(format!(
                         "{label}: headers[{hidx}] 的 required / bearer 必须为布尔值"
                     ));
+                }
+                if let Some(console) = h.get("console_url") {
+                    let ok = console.as_str().is_some_and(|u| {
+                        let Some(rest) = u.strip_prefix("https://") else {
+                            return false;
+                        };
+                        let chost = rest
+                            .split(['/', '?', '#'])
+                            .next()
+                            .unwrap_or_default()
+                            .split(':')
+                            .next()
+                            .unwrap_or_default();
+                        zenpie_host::valid_allow_host(chost)
+                    });
+                    if !ok {
+                        errors.push(format!(
+                            "{label}: headers[{hidx}].console_url 必须是合法的 https:// URL"
+                        ));
+                    }
                 }
             }
         } else {
@@ -353,6 +390,112 @@ pub fn validate_curated_catalog_value(val: &Value) -> Result<usize, String> {
 
     if errors.is_empty() {
         Ok(servers.len())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// 校验 `catalogs/skills-curated.json` 的结构完整性、分类枚举、仓库与 `skill_id` 格式及唯一性。
+pub fn check_skills_curated_catalog(root: &Path) -> Result<usize, String> {
+    let path = root.join("catalogs/skills-curated.json");
+    let raw =
+        std::fs::read(&path).map_err(|e| format!("读取 catalogs/skills-curated.json 失败：{e}"))?;
+    let val: Value = serde_json::from_slice(&raw)
+        .map_err(|e| format!("catalogs/skills-curated.json 不是合法 JSON：{e}"))?;
+    validate_skills_curated_catalog_value(&val)
+}
+
+pub fn validate_skills_curated_catalog_value(val: &Value) -> Result<usize, String> {
+    let mut errors = Vec::new();
+    if val["schema_version"].as_u64() != Some(1) {
+        errors.push("catalogs/skills-curated.json: schema_version 必须为 1".to_string());
+    }
+    if val["updated_at"]
+        .as_str()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        errors.push("catalogs/skills-curated.json: 缺少非空 updated_at".to_string());
+    }
+    let Some(skills) = val["skills"].as_array() else {
+        return Err("catalogs/skills-curated.json: 缺少 skills 数组".into());
+    };
+    if skills.is_empty() {
+        errors.push("catalogs/skills-curated.json: skills 不能为空".to_string());
+    }
+
+    let mut seen = BTreeSet::new();
+    for (idx, item) in skills.iter().enumerate() {
+        let label = item["skill_id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(|| format!("skills[{idx}]"), str::to_string);
+        for field in [
+            "repository",
+            "skill_id",
+            "name",
+            "category",
+            "summary_zh",
+            "description",
+        ] {
+            if item[field].as_str().is_none_or(|s| s.trim().is_empty()) {
+                errors.push(format!("{label}: 缺少非空字符串字段 {field}"));
+            }
+        }
+        if let Some(cat) = item["category"].as_str()
+            && !SKILLS_CURATED_CATEGORIES.contains(&cat)
+        {
+            errors.push(format!(
+                "{label}: category `{cat}` 必须属于 {:?}",
+                SKILLS_CURATED_CATEGORIES
+            ));
+        }
+        if let Some(repo) = item["repository"].as_str() {
+            let valid_repo = repo.split_once('/').is_some_and(|(owner, name)| {
+                !owner.is_empty()
+                    && !name.is_empty()
+                    && !name.contains('/')
+                    && owner
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            });
+            if !valid_repo {
+                errors.push(format!(
+                    "{label}: repository `{repo}` 必须为合法 owner/repo"
+                ));
+            }
+        }
+        if let Some(sid) = item["skill_id"].as_str() {
+            let valid_id = !sid.is_empty()
+                && sid != "."
+                && sid != ".."
+                && !sid.contains(['/', '\\'])
+                && sid
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            if !valid_id {
+                errors.push(format!("{label}: skill_id `{sid}` 格式不合法"));
+            }
+        }
+        if let (Some(repo), Some(sid)) = (item["repository"].as_str(), item["skill_id"].as_str())
+            && !seen.insert((repo.to_ascii_lowercase(), sid.to_ascii_lowercase()))
+        {
+            errors.push(format!("{repo}/{sid}: skills 条目重复"));
+        }
+        if !item["keywords"].as_array().is_some_and(|arr| {
+            !arr.is_empty()
+                && arr
+                    .iter()
+                    .all(|k| k.as_str().is_some_and(|s| !s.trim().is_empty()))
+        }) {
+            errors.push(format!("{label}: keywords 必须是非空字符串数组"));
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(skills.len())
     } else {
         Err(errors.join("\n"))
     }
@@ -390,14 +533,31 @@ mod tests {
             "servers": [{
                 "name": "io.example/demo",
                 "title": "Demo",
+                "category": "dev",
                 "description": "Demo remote MCP",
                 "url": "https://mcp.example.com/mcp",
                 "host": "mcp.example.com",
-                "headers": [{"name": "authorization", "description": "Token", "required": false, "bearer": true}],
+                "headers": [{"name": "authorization", "description": "Token", "required": false, "bearer": true, "console_url": "https://example.com/tokens"}],
                 "keywords": ["demo"]
             }]
         });
         assert_eq!(validate_curated_catalog_value(&ok).expect("valid"), 1);
+
+        let bad_cat = json!({
+            "schema_version": 1,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "servers": [{
+                "name": "io.example/bad-cat",
+                "title": "Bad Cat",
+                "category": "unknown",
+                "description": "Invalid category",
+                "url": "https://mcp.example.com/mcp",
+                "host": "mcp.example.com",
+                "headers": [{"name": "authorization", "description": "Token", "required": false, "bearer": true, "console_url": "http://insecure.example.com"}],
+                "keywords": ["bad"]
+            }]
+        });
+        assert!(validate_curated_catalog_value(&bad_cat).is_err());
 
         let bad = json!({
             "schema_version": 1,
@@ -430,5 +590,41 @@ mod tests {
         assert!(violations.is_empty());
         check_file_line_count("too_big.rs", MAX_FILE_LINES + 1, &mut violations);
         assert_eq!(violations.len(), 1);
+    }
+
+    #[test]
+    fn skills_curated_catalog_validation_checks_category_repo_and_uniqueness() {
+        let ok = json!({
+            "schema_version": 1,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "skills": [{
+                "repository": "anthropics/skills",
+                "skill_id": "frontend-design",
+                "name": "Frontend Design",
+                "category": "frontend",
+                "summary_zh": "高完成度前端设计指南",
+                "description": "Frontend design guidelines.",
+                "keywords": ["frontend", "ui"]
+            }]
+        });
+        assert_eq!(
+            validate_skills_curated_catalog_value(&ok).expect("valid"),
+            1
+        );
+
+        let bad = json!({
+            "schema_version": 1,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "skills": [{
+                "repository": "invalid-repo",
+                "skill_id": "../evil",
+                "name": "Bad",
+                "category": "invalid",
+                "summary_zh": "",
+                "description": "Bad",
+                "keywords": []
+            }]
+        });
+        assert!(validate_skills_curated_catalog_value(&bad).is_err());
     }
 }

@@ -99,7 +99,11 @@ pub fn merge_multi_source(
             if let Some(pos) = official.iter().position(|r| {
                 dedup_name_key(&r.name) == dedup_name_key(&c.name) && r.streamable_http
             }) {
-                out.push(official.remove(pos));
+                let mut upgraded = official.remove(pos);
+                if upgraded.category.is_none() {
+                    upgraded.category = c.category;
+                }
+                out.push(upgraded);
             } else {
                 out.push(c);
             }

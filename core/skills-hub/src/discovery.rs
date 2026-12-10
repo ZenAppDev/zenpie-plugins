@@ -5,6 +5,7 @@
 //! 原始文件正文（`raw.githubusercontent.com`）不经过本插件，交由宿主 `zenpie-agent` 直接按固定提交拉取并审阅。
 
 mod cache;
+mod curated;
 mod github;
 #[cfg(test)]
 mod tests;
@@ -14,11 +15,13 @@ use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::percent_encode;
 
 use cache::{CacheSyncParams, cache_sync};
+use curated::{CURATED_CATEGORIES, bundled_curated_skills, search_curated};
 use github::{Repository, resolve_commit};
 
 pub use cache::{
     CacheStore, DETAIL_TTL_SECS, HttpClient, HttpResponse, MAX_CACHE_ENTRIES, SEARCH_TTL_SECS,
 };
+pub use curated::{CuratedSkill, parse_curated_skills, valid_curated_category};
 pub use github::{is_commit_sha, portable_part, portable_path};
 
 fn skills_search_url(query: &str) -> Result<Option<String>, PluginError> {
@@ -81,7 +84,7 @@ fn skills_search(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("skills_sh");
-    if source != "skills_sh" {
+    if !matches!(source, "curated" | "skills_sh") {
         return Err(PluginError::invalid_input(format!(
             "不支持的 Skills 搜索源 `{source}`"
         )));
@@ -90,6 +93,7 @@ fn skills_search(
         .get("query")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let category = args.get("category").and_then(Value::as_str);
     let cache_only = args
         .get("cache_only")
         .and_then(Value::as_bool)
@@ -99,6 +103,20 @@ fn skills_search(
         .get("now_unix_secs")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+
+    // 显式指定 `curated`，或默认搜索词为空时直接返回内置精选推荐，避免空白屏。
+    if source == "curated" || query.trim().is_empty() {
+        let curated = bundled_curated_skills();
+        let items = search_curated(&curated, query, category);
+        return Ok(json!({
+            "items": items,
+            "source": "curated",
+            "categories": CURATED_CATEGORIES,
+            "fetched_at": (now > 0).then_some(now),
+            "stale": false,
+            "offline": false,
+        }));
+    }
 
     let Some(url) = skills_search_url(query)? else {
         return Ok(Value::Null);
@@ -286,7 +304,8 @@ pub fn invoke_action_with(
     match action {
         "skills-capabilities" => Ok(json!({
             "skills_search": true,
-            "sources": ["skills_sh", "github"],
+            "sources": ["curated", "skills_sh", "github"],
+            "categories": CURATED_CATEGORIES,
         })),
         "skills-search" => skills_search(args, http, store),
         "skills-discover" => skills_discover(args, http, store),

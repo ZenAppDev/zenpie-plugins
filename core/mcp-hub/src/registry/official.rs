@@ -72,6 +72,7 @@ fn official_listing(record: &Value) -> Option<Listing> {
         streamable_http,
         source: Some(SOURCE_OFFICIAL.to_string()),
         attribution: None,
+        category: None,
     })
 }
 
@@ -138,6 +139,7 @@ pub fn parse_remote_endpoint(remote: &Value) -> Option<Endpoint> {
                 description: clean_text(desc, 240),
                 required,
                 bearer,
+                console_url: None,
             });
         }
     }

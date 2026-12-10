@@ -1,6 +1,6 @@
 # ZenPie Plugins Agent Guide
 
-本仓库（`ZenAppDev/zenpie-plugins`）是 [ZenPie](https://github.com/ZenAppDev/zenpie) 的官方与社区插件目录。所有插件均在单个 Cargo workspace 中以纯 Rust 编译为 Core Wasm（`wasm32-unknown-unknown` + `wasmi`），并由发布工作流生成 [registry.json](registry.json)；精选 MCP 黄页目录维护在 [catalogs/mcp-curated.json](catalogs/mcp-curated.json)。
+本仓库（`ZenAppDev/zenpie-plugins`）是 [ZenPie](https://github.com/ZenAppDev/zenpie) 的官方与社区插件目录。所有插件均在单个 Cargo workspace 中以纯 Rust 编译为 Core Wasm（`wasm32-unknown-unknown` + `wasmi`），并由发布工作流生成 [registry.json](registry.json)；精选 MCP 与 Skills 黄页目录维护在 [catalogs/mcp-curated.json](catalogs/mcp-curated.json) 与 [catalogs/skills-curated.json](catalogs/skills-curated.json)。
 
 - 新建插件、补齐插件文件或修改 `plugin.toml` 清单前，先读 [.agents/skills/create-zenpie-plugin/SKILL.md](.agents/skills/create-zenpie-plugin/SKILL.md)，也可用 `cargo xtask new <slot> <name>` 快速生成骨架。
 - 目录与对外说明见 [README.md](README.md) 与 [README-ZH.md](README-ZH.md)。

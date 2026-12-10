@@ -329,6 +329,11 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
         return Err("搜索词或游标过长".into());
     }
     let filter = SourceFilter::parse(args.get("source").and_then(Value::as_str))?;
+    let category_filter = args
+        .get("category")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
     let cache_only = args
         .get("cache_only")
         .and_then(Value::as_bool)
@@ -342,8 +347,12 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
     // 1. Curated-only fast path.
     if filter == SourceFilter::Curated {
         let entries = load_curated_entries(io, cache_only, force, now);
+        let mut items = curated_matches_in(&entries, &query);
+        if let Some(cat) = category_filter.as_deref() {
+            items.retain(|item| item.category.as_deref() == Some(cat));
+        }
         return Ok(SearchPage {
-            items: curated_matches_in(&entries, &query),
+            items,
             next_cursor: None,
             fetched_at: (now > 0).then_some(now),
             stale: false,
@@ -564,7 +573,7 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
         }
     }
 
-    let items = merge_multi_source(
+    let mut items = merge_multi_source(
         curated,
         official_items,
         glama_items,
@@ -572,6 +581,9 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
         &query,
         is_first_page,
     );
+    if let Some(cat) = category_filter.as_deref() {
+        items.retain(|item| item.category.as_deref() == Some(cat));
+    }
 
     if !any_remote_ok {
         if !items.is_empty() {

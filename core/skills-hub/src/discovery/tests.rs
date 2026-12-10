@@ -122,7 +122,62 @@ fn skills_capabilities_declares_search_and_sources() {
     let out = invoke_action_with(&json!({"action": "skills-capabilities"}), &http, &store)
         .expect("capabilities");
     assert_eq!(out["skills_search"], true);
-    assert_eq!(out["sources"], json!(["skills_sh", "github"]));
+    assert_eq!(out["sources"], json!(["curated", "skills_sh", "github"]));
+    assert_eq!(
+        out["categories"],
+        json!(["rust", "frontend", "review", "testing", "writing"])
+    );
+    assert_eq!(http.call_count(), 0);
+}
+
+#[test]
+fn skills_search_curated_returns_categorized_picks_on_empty_query_and_curated_source() {
+    let http = MockHttp::new();
+    let store = MemoryStore::new();
+
+    // 1. Empty query returns full curated recommendations immediately with zero HTTP calls.
+    let empty = invoke_action_with(
+        &json!({"action": "skills-search", "query": "", "now_unix_secs": 1000}),
+        &http,
+        &store,
+    )
+    .expect("empty query curated");
+    let all_items = empty["items"].as_array().expect("items");
+    assert!(all_items.len() >= 18);
+    assert_eq!(empty["source"], "curated");
+    assert_eq!(empty["offline"], false);
+    assert_eq!(http.call_count(), 0);
+
+    // 2. Category filter returns only matching category items with repository & summary_zh.
+    let rust_only = invoke_action_with(
+        &json!({"action": "skills-search", "source": "curated", "category": "rust", "now_unix_secs": 1000}),
+        &http,
+        &store,
+    )
+    .expect("rust curated");
+    let rust_items = rust_only["items"].as_array().expect("rust items");
+    assert!(!rust_items.is_empty());
+    assert!(rust_items.iter().all(|i| {
+        i["category"] == "rust"
+            && i["repository"].as_str().is_some_and(|r| r.contains('/'))
+            && i["source"] == i["repository"]
+            && i["summary_zh"].as_str().is_some_and(|s| !s.is_empty())
+    }));
+
+    // 3. Keyword search within curated source works offline.
+    let tdd = invoke_action_with(
+        &json!({"action": "skills-search", "source": "curated", "query": "tdd"}),
+        &http,
+        &store,
+    )
+    .expect("tdd curated");
+    assert!(
+        tdd["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|i| i["skill_id"] == "test-driven-development")
+    );
     assert_eq!(http.call_count(), 0);
 }
 
