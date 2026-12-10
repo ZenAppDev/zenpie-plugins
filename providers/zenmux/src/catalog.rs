@@ -234,16 +234,53 @@ fn normalize_efforts(val: Option<&Value>) -> Vec<String> {
     out
 }
 
-fn family_reasoning_efforts(model_id: &str) -> Vec<String> {
-    let lower = model_id.to_ascii_lowercase();
-    let levels: &[&str] = if lower.starts_with("anthropic/claude-") {
-        &["low", "medium", "high", "max"]
-    } else if is_openai_responses_family(&lower) {
-        &["low", "medium", "high", "xhigh"]
-    } else {
-        &["low", "medium", "high"]
+/// Whether `model_id` is a known reasoning model whose ZenMux frontend entry occasionally reports
+/// `supports_reasoning: null` or `0` (verified live on `deepseek/deepseek-v4-flash` and
+/// `openai/gpt-5.1-codex`). Never overrides explicitly non-reasoning models like `gpt-4o-mini`,
+/// `chat-latest`, or `*-non-reasoning`.
+fn is_known_reasoning_model_override(model_id: &str) -> bool {
+    let lower = model_id.trim().to_ascii_lowercase();
+    if lower.contains("non-reasoning") || lower.ends_with("-chat") || lower.contains("-chat-latest")
+    {
+        return false;
+    }
+    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
+    bare.starts_with("deepseek-v4")
+        || bare.starts_with("deepseek-r1")
+        || bare.starts_with("deepseek-reasoner")
+        || (bare.starts_with("gpt-5") && bare.contains("-codex"))
+}
+
+/// Whether `supported_parameters` (comma-separated string or array) advertises a reasoning control.
+fn supported_parameters_has_reasoning(val: Option<&Value>) -> bool {
+    let check = |tok: &str| {
+        matches!(
+            tok.trim().to_ascii_lowercase().as_str(),
+            "reasoning" | "reasoning_effort" | "thinking" | "enable_thinking" | "thinking_budget"
+        )
     };
-    levels.iter().map(|s| (*s).to_string()).collect()
+    match val {
+        Some(Value::String(s)) => s.split(',').any(check),
+        Some(Value::Array(arr)) => arr.iter().filter_map(Value::as_str).any(check),
+        _ => false,
+    }
+}
+
+/// Whether `frontend_config` (JSON object or JSON-encoded string) declares `anthropicThinkingMode`.
+fn frontend_config_has_thinking(val: Option<&Value>) -> bool {
+    let check_obj = |obj: &Map<String, Value>| {
+        obj.get("anthropicThinkingMode")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    match val {
+        Some(Value::Object(obj)) => check_obj(obj),
+        Some(Value::String(s)) if !s.trim().is_empty() => serde_json::from_str::<Value>(s)
+            .ok()
+            .and_then(|v| v.as_object().map(check_obj))
+            .unwrap_or(false),
+        _ => false,
+    }
 }
 
 struct DetailOverlay {
@@ -287,10 +324,12 @@ fn extract_details(details_body: &Value) -> BTreeMap<String, DetailOverlay> {
         if let Some(v) = obj.get("max_completion_tokens").filter(|v| v.is_u64()) {
             defaults.insert("max_tokens".into(), v.clone());
         }
-        let reasoning = obj
-            .get("supports_reasoning")
-            .and_then(Value::as_i64)
-            .is_some_and(|n| n > 0);
+        let explicit_sr = obj.get("supports_reasoning").and_then(Value::as_i64);
+        let reasoning = explicit_sr.is_some_and(|n| n > 0)
+            || frontend_config_has_thinking(obj.get("frontend_config"))
+            || is_known_reasoning_model_override(slug)
+            || (explicit_sr.is_none()
+                && supported_parameters_has_reasoning(obj.get("supported_parameters")));
         defaults.insert("capabilities".into(), json!({"reasoning": reasoning}));
         let explicit_efforts = normalize_efforts(
             obj.get("reasoning_efforts")
@@ -467,14 +506,13 @@ pub fn catalog_models(
             .get("reasoning")
             .and_then(Value::as_bool)
             .unwrap_or(false)
-            || !explicit_efforts.is_empty();
+            || !explicit_efforts.is_empty()
+            || is_known_reasoning_model_override(&id);
+        // Only emit `reasoning_efforts` when ZenMux API explicitly supplies them (aligned with
+        // `bluenoah1991/magpie-zenmux`). Otherwise omit so the host `models.dev` catalog and
+        // maker-aligned resolver stay the single dynamic source of truth without stale hardcodes.
         if !explicit_efforts.is_empty() {
             merged.insert("reasoning_efforts".into(), json!(explicit_efforts));
-        } else if reasoning {
-            merged.insert(
-                "reasoning_efforts".into(),
-                json!(family_reasoning_efforts(&id)),
-            );
         }
         if let Some(default_effort) = merged
             .get("default_reasoning_effort")
@@ -560,8 +598,10 @@ mod tests {
             "data": [
                 {"id": "anthropic/claude-sonnet-4", "output_modalities": ["text"]},
                 {"id": "openai/gpt-5", "output_modalities": ["text"]},
+                {"id": "openai/gpt-5.1-codex", "output_modalities": ["text"]},
                 {"id": "google/gemini-2.5-pro", "output_modalities": ["text"]},
                 {"id": "openai/gpt-4o-mini", "output_modalities": ["text"]},
+                {"id": "deepseek/deepseek-v4-flash", "output_modalities": ["text"]},
                 {
                     "id": "deepseek/deepseek-r1",
                     "output_modalities": ["text"],
@@ -585,6 +625,12 @@ mod tests {
                     "endpoints": [{"suitable_api": "responses"}]
                 },
                 {
+                    "slug": "openai/gpt-5.1-codex",
+                    "supports_reasoning": 0,
+                    "output_modalities": ["text"],
+                    "endpoints": [{"suitable_api": "responses,chat.completions"}]
+                },
+                {
                     "slug": "google/gemini-2.5-pro",
                     "supports_reasoning": 1,
                     "output_modalities": ["text"],
@@ -595,6 +641,12 @@ mod tests {
                     "supports_reasoning": 0,
                     "output_modalities": ["text"],
                     "endpoints": [{"suitable_api": "chat.completions"}]
+                },
+                {
+                    "slug": "deepseek/deepseek-v4-flash",
+                    "supports_reasoning": null,
+                    "output_modalities": ["text"],
+                    "endpoints": [{"suitable_api": "chat.completions,messages,responses"}]
                 }
             ]
         });
@@ -606,14 +658,22 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {target}"))
         };
 
+        // Models without explicit upstream efforts report accurate `capabilities.reasoning` and
+        // omit hardcoded `reasoning_efforts` so the host `models.dev` catalog resolves them.
         assert_eq!(
-            by_id("anthropic/claude-sonnet-4")["reasoning_efforts"],
-            json!(["low", "medium", "high", "max"])
+            by_id("anthropic/claude-sonnet-4")["capabilities"]["reasoning"],
+            json!(true)
+        );
+        assert!(
+            by_id("anthropic/claude-sonnet-4")
+                .get("reasoning_efforts")
+                .is_none()
         );
         assert_eq!(
-            by_id("openai/gpt-5")["reasoning_efforts"],
-            json!(["low", "medium", "high", "xhigh"])
+            by_id("openai/gpt-5")["capabilities"]["reasoning"],
+            json!(true)
         );
+        assert!(by_id("openai/gpt-5").get("reasoning_efforts").is_none());
         assert_eq!(
             by_id("openai/gpt-5")["protocols"],
             json!(["openai_responses"])
@@ -622,9 +682,24 @@ mod tests {
             by_id("openai/gpt-5")["preferred_protocol"],
             json!("openai_responses")
         );
+        // Live ZenMux anomalies (`supports_reasoning: 0` on gpt-5.1-codex, `null` on deepseek-v4-flash)
+        // must still be flagged as reasoning-capable.
         assert_eq!(
-            by_id("google/gemini-2.5-pro")["reasoning_efforts"],
-            json!(["low", "medium", "high"])
+            by_id("openai/gpt-5.1-codex")["capabilities"]["reasoning"],
+            json!(true)
+        );
+        assert_eq!(
+            by_id("deepseek/deepseek-v4-flash")["capabilities"]["reasoning"],
+            json!(true)
+        );
+        assert_eq!(
+            by_id("google/gemini-2.5-pro")["capabilities"]["reasoning"],
+            json!(true)
+        );
+        assert!(
+            by_id("google/gemini-2.5-pro")
+                .get("reasoning_efforts")
+                .is_none()
         );
         assert_eq!(
             by_id("openai/gpt-4o-mini")["capabilities"]["reasoning"],
@@ -636,6 +711,7 @@ mod tests {
                 .get("reasoning_efforts")
                 .is_none()
         );
+        // Explicit upstream `reasoning_efforts` are still preserved verbatim.
         assert_eq!(
             by_id("deepseek/deepseek-r1")["reasoning_efforts"],
             json!(["low", "high"])

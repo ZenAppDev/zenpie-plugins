@@ -115,11 +115,36 @@ fn is_glm_model(model: &str) -> bool {
         || bare.starts_with("zai-glm-")
 }
 
-/// `glm-5.3*` 始终开启思考，传 `thinking.type = "disabled"` 会触发智谱 HTTP 400（code `1210`）。
+/// `glm-5.3*` / `glm-5.4*` 始终开启思考，传 `thinking.type = "disabled"` 会触发智谱 HTTP 400（code `1210`）。
 fn is_glm_always_thinking_model(model: &str) -> bool {
     let bare = bare_model_lower(model);
     let stripped = bare.strip_prefix("zai-").unwrap_or(&bare);
-    stripped.starts_with("glm-5.3") || stripped.starts_with("glm-5-3")
+    stripped.starts_with("glm-5.3")
+        || stripped.starts_with("glm-5-3")
+        || stripped.starts_with("glm-5.4")
+        || stripped.starts_with("glm-5-4")
+}
+
+/// `glm-5.2+`（含 `glm-5.3*` / `glm-5.4*` / `glm-6*`）支持显式 `reasoning_effort` 档位。
+fn is_glm_effort_model(model: &str) -> bool {
+    let bare = bare_model_lower(model);
+    let stripped = bare.strip_prefix("zai-").unwrap_or(&bare);
+    let Some(rest) = stripped.strip_prefix("glm-") else {
+        return false;
+    };
+    let mut parts = rest.split(['.', '-']);
+    let Some(maj) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return false;
+    };
+    if maj >= 6 {
+        return true;
+    }
+    if maj == 5
+        && let Some(min) = parts.next().and_then(|s| s.parse::<u32>().ok())
+    {
+        return min >= 2;
+    }
+    false
 }
 
 fn is_minimax_model(model: &str) -> bool {
@@ -175,9 +200,22 @@ fn is_kimi_locked_sampling_model(model: &str) -> bool {
     bare.starts_with("kimi-k2-thinking") || is_kimi_modern_k_series(&bare)
 }
 
-/// Kimi K2.5+ / K3+ / For Coding 通过 `"thinking": {"type": "enabled" | "disabled"}` 控制思考开关。
+/// Kimi K2.5 / K2.6 / For Coding 仅支持开关式 `"thinking": {"type": "enabled" | "disabled"}`；
+/// Kimi K3+（`kimi-k3*`）支持显式 `reasoning_effort`（`low`/`high`/`max`，K3.1 还支持 `medium`）。
+fn is_kimi_k3_or_newer(model: &str) -> bool {
+    let bare = bare_model_lower(model);
+    if let Some(rest) = bare.strip_prefix("kimi-k") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(major) = digits.parse::<u32>() {
+            return major >= 3;
+        }
+    }
+    false
+}
+
 fn is_kimi_thinking_switch_model(model: &str) -> bool {
-    is_kimi_modern_k_series(&bare_model_lower(model))
+    let bare = bare_model_lower(model);
+    is_kimi_modern_k_series(&bare) && !is_kimi_k3_or_newer(&bare)
 }
 
 fn is_qwen_model(model: &str) -> bool {
@@ -238,12 +276,18 @@ fn is_gemini_2_5_pro(model: &str) -> bool {
     bare_model_lower(model).contains("gemini-2.5-pro")
 }
 
+fn is_gemini_4_xhigh_model(model: &str) -> bool {
+    let bare = bare_model_lower(model);
+    bare.starts_with("gemini-4-neon") || bare.starts_with("gemini-4-hydrogen")
+}
+
 /// 为 AI Studio `/v1beta/openai` 生成 `extra_body.google.thinking_config`（对齐 V6 规范与 `gemini.rs` 代际预算钳制）。
 fn build_gemini_openai_thinking_config(model: &str, th: &CanonicalThinking) -> Value {
     let (generation, minor) = gemini_generation_and_minor(model);
     let bare = bare_model_lower(model);
     let is_flash = bare.contains("flash");
     let supports_medium = is_flash || generation >= 4 || (generation == 3 && minor >= 1);
+    let supports_xhigh = is_gemini_4_xhigh_model(model);
     if th.enabled {
         if generation >= 3 {
             let eff = th.effective_effort().trim().to_ascii_lowercase();
@@ -257,7 +301,7 @@ fn build_gemini_openai_thinking_config(model: &str, th: &CanonicalThinking) -> V
                 }
                 "low" => "low",
                 "medium" if supports_medium => "medium",
-                // Gemini 3.0 Pro 的 medium 及 Gemini 3/4+ 的 high/xhigh/max 均归入 high（严禁发送 xhigh）
+                "xhigh" | "max" | "ultra" if supports_xhigh => "xhigh",
                 _ => "high",
             };
             json!({
@@ -573,6 +617,7 @@ fn inline_kimi_untyped_refs(
 fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let stripped_glm = bare.strip_prefix("zai-").unwrap_or(bare);
     let norm = effort.trim().to_ascii_lowercase();
     if bare == "gpt-5-pro" || bare.starts_with("gpt-5-pro-") {
         return "high";
@@ -585,19 +630,67 @@ fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
             _ => "medium",
         };
     }
+    if stripped_glm.starts_with("glm-5.2") || stripped_glm.starts_with("glm-5-2") {
+        return match norm.as_str() {
+            "max" | "ultra" => "max",
+            _ => "high",
+        };
+    }
+    if stripped_glm.starts_with("glm-5.3")
+        || stripped_glm.starts_with("glm-5-3")
+        || stripped_glm.starts_with("glm-5.4")
+        || stripped_glm.starts_with("glm-5-4")
+        || stripped_glm.starts_with("glm-6")
+        || bare.starts_with("deepseek-v4")
+        || bare.starts_with("deepseek-flash")
+        || bare == "kimi-k3"
+        || (bare.starts_with("kimi-k3-") && !bare.starts_with("kimi-k3-1"))
+    {
+        return match norm.as_str() {
+            "minimal" | "low" => "low",
+            "max" | "ultra" => "max",
+            _ => "high",
+        };
+    }
+    if bare.starts_with("kimi-k3.1") || bare.starts_with("kimi-k3-1") {
+        return match norm.as_str() {
+            "minimal" | "low" => "low",
+            "medium" => "medium",
+            "max" | "ultra" => "max",
+            _ => "high",
+        };
+    }
     let fixed = is_fixed_reasoning_model(model);
     let adaptive_openai = is_adaptive_openai_reasoning_model(model);
-    // 仅明确支持 `xhigh` 的 OpenAI 5.2+ / 6+ / codex-max 保留 `xhigh`；其他 OpenAI 兼容模型统一钳制到 `high`
-    let supports_xhigh = bare.contains("codex-max")
+    let supports_max = bare.starts_with("gpt-5.6")
+        || bare.starts_with("gpt-6")
+        || bare.starts_with("gpt-daybreak")
+        || bare.starts_with("minimax-m3.1")
+        || bare.starts_with("minimax-m3-1")
+        || bare.starts_with("minimax-m4");
+    let supports_xhigh = supports_max
+        || bare.contains("codex-max")
         || bare.starts_with("gpt-5.2")
         || bare.starts_with("gpt-5.3")
-        || bare.starts_with("gpt-6")
+        || bare.starts_with("gpt-5.4")
+        || bare.starts_with("gpt-5.5")
+        || bare.starts_with("grok-4.3")
+        || bare.starts_with("grok-4.5")
+        || bare.starts_with("grok-4.6")
+        || bare.starts_with("grok-4.7")
+        || bare.starts_with("grok-5")
+        || bare.starts_with("qwen3.8")
+        || bare.starts_with("qwen4")
         || (adaptive_openai && !bare.starts_with("gpt-5.1"));
     let rejects_minimal = fixed
         || !is_openai_family_model(model)
         || bare.starts_with("gpt-5.1")
         || bare.starts_with("gpt-5.2")
-        || bare.starts_with("gpt-5.3");
+        || bare.starts_with("gpt-5.3")
+        || bare.starts_with("gpt-5.4")
+        || bare.starts_with("gpt-5.5")
+        || bare.starts_with("gpt-5.6")
+        || bare.starts_with("gpt-6");
     match norm.as_str() {
         "minimal" => {
             if rejects_minimal {
@@ -609,8 +702,17 @@ fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
         "low" => "low",
         "medium" => "medium",
         "high" => "high",
-        "xhigh" | "max" | "ultra" => {
+        "xhigh" => {
             if supports_xhigh {
+                "xhigh"
+            } else {
+                "high"
+            }
+        }
+        "max" | "ultra" => {
+            if supports_max {
+                "max"
+            } else if supports_xhigh {
                 "xhigh"
             } else {
                 "high"
@@ -904,7 +1006,7 @@ pub fn decode_request(
 fn decode_chat_thinking(obj: &Map<String, Value>) -> Option<CanonicalThinking> {
     if let Some(raw) = obj.get("reasoning_effort").and_then(Value::as_str) {
         let trimmed = raw.trim();
-        if trimmed.eq_ignore_ascii_case("none") {
+        if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("off") {
             return Some(CanonicalThinking {
                 enabled: false,
                 budget_tokens: None,
@@ -925,7 +1027,7 @@ fn decode_chat_thinking(obj: &Map<String, Value>) -> Option<CanonicalThinking> {
             .and_then(|v| v.get("effort"))
             .and_then(Value::as_str)
         {
-            if raw.trim().eq_ignore_ascii_case("none") {
+            if raw.trim().eq_ignore_ascii_case("none") || raw.trim().eq_ignore_ascii_case("off") {
                 return Some(CanonicalThinking {
                     enabled: false,
                     budget_tokens: None,
@@ -1714,7 +1816,16 @@ pub fn encode_request(
     } else if is_glm {
         if let Some(th) = &req.thinking {
             if th.enabled {
-                body.insert("thinking".into(), json!({"type": "enabled"}));
+                if is_glm_effort_model(&req.model) {
+                    body.insert(
+                        "thinking".into(),
+                        json!({"type": "enabled", "clear_thinking": false}),
+                    );
+                    let eff = clamp_chat_effort(&req.model, th.effective_effort());
+                    body.insert("reasoning_effort".into(), json!(eff));
+                } else {
+                    body.insert("thinking".into(), json!({"type": "enabled"}));
+                }
             } else if !is_glm_always_thinking_model(&req.model) {
                 body.insert("thinking".into(), json!({"type": "disabled"}));
             }
@@ -1725,6 +1836,15 @@ pub fn encode_request(
                 "thinking".into(),
                 json!({"type": if th.enabled { "enabled" } else { "disabled" }}),
             );
+        }
+    } else if is_kimi_k3_or_newer(&req.model) {
+        if let Some(th) = &req.thinking {
+            if th.enabled {
+                let eff = clamp_chat_effort(&req.model, th.effective_effort());
+                body.insert("reasoning_effort".into(), json!(eff));
+            } else {
+                body.insert("thinking".into(), json!({"type": "disabled"}));
+            }
         }
     } else if is_deepseek {
         if let Some(th) = &req.thinking {
@@ -3635,8 +3755,8 @@ mod tests {
             parts: vec![CanonicalPart::Text("hi".into())],
         }];
 
-        // Regular GLM / ChatGLM models emit thinking: {type: enabled | disabled}, never reasoning_effort
-        for model in ["glm-4.7", "glm-5", "glm-5.2", "chatglm-4"] {
+        // Toggle-only GLM / ChatGLM models emit thinking: {type: enabled | disabled}, never reasoning_effort
+        for model in ["glm-4.7", "glm-5", "chatglm-4"] {
             let on = encode_strict(&CanonicalRequest {
                 model: model.into(),
                 messages: user_msgs.clone(),
@@ -3668,12 +3788,41 @@ mod tests {
             assert!(off.get("reasoning_effort").is_none(), "model={model}");
         }
 
-        // glm-5.3* always thinks: enabled emits {type: enabled}, disabled omits both thinking and reasoning_effort
+        // glm-5.2 supports toggle + reasoning_effort (high | max)
+        let glm52_max = encode_strict(&CanonicalRequest {
+            model: "glm-5.2".into(),
+            messages: user_msgs.clone(),
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: Some("max".into()),
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            glm52_max["thinking"],
+            json!({"type": "enabled", "clear_thinking": false})
+        );
+        assert_eq!(glm52_max["reasoning_effort"], "max");
+        let glm52_off = encode_strict(&CanonicalRequest {
+            model: "glm-5.2".into(),
+            messages: user_msgs.clone(),
+            thinking: Some(CanonicalThinking {
+                enabled: false,
+                budget_tokens: None,
+                effort: None,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(glm52_off["thinking"], json!({"type": "disabled"}));
+
+        // glm-5.3* / glm-5.4* always think and take reasoning_effort (low | high | max)
         for model in [
             "glm-5.3",
             "glm-5.3-flash",
             "zai-org/glm-5.3",
             "zai-glm-5-3-flash",
+            "z-ai/glm-5.4",
         ] {
             let on = encode_strict(&CanonicalRequest {
                 model: model.into(),
@@ -3681,12 +3830,16 @@ mod tests {
                 thinking: Some(CanonicalThinking {
                     enabled: true,
                     budget_tokens: None,
-                    effort: Some("high".into()),
+                    effort: Some("max".into()),
                 }),
                 ..Default::default()
             });
-            assert_eq!(on["thinking"], json!({"type": "enabled"}), "model={model}");
-            assert!(on.get("reasoning_effort").is_none(), "model={model}");
+            assert_eq!(
+                on["thinking"],
+                json!({"type": "enabled", "clear_thinking": false}),
+                "model={model}"
+            );
+            assert_eq!(on["reasoning_effort"], "max", "model={model}");
 
             let off = encode_strict(&CanonicalRequest {
                 model: model.into(),
@@ -3700,7 +3853,7 @@ mod tests {
             });
             assert!(
                 off.get("thinking").is_none(),
-                "glm-5.3 family must never receive thinking.type=disabled: {off}"
+                "glm-5.3+ family must never receive thinking.type=disabled: {off}"
             );
             assert!(off.get("reasoning_effort").is_none(), "model={model}");
         }
@@ -3808,14 +3961,8 @@ mod tests {
             parts: vec![CanonicalPart::Text("hi".into())],
         }];
 
-        // 1. Locked sampling & thinking switch on Kimi K2.5+/K2-thinking/K3/For-Coding
-        for model in [
-            "kimi-k2.5",
-            "kimi-k2.6",
-            "kimi-k3",
-            "kimi-for-coding",
-            "moonshotai/kimi-k3.1-pro",
-        ] {
+        // 1a. Locked sampling & thinking switch on Kimi K2.5 / K2.6 / For-Coding
+        for model in ["kimi-k2.5", "kimi-k2.6", "kimi-for-coding"] {
             let out_on = encode_strict(&CanonicalRequest {
                 model: model.into(),
                 messages: msgs.clone(),
@@ -3849,6 +3996,48 @@ mod tests {
                 ..Default::default()
             });
             assert!(out_off.get("temperature").is_none(), "model={model}");
+            assert_eq!(
+                out_off["thinking"],
+                json!({"type": "disabled"}),
+                "model={model}"
+            );
+            assert!(out_off.get("reasoning_effort").is_none(), "model={model}");
+        }
+
+        // 1b. Kimi K3 / K3.1-pro emit reasoning_effort (preserving max) and locked sampling
+        for (model, effort, expected) in [
+            ("kimi-k3", "max", "max"),
+            ("kimi-k3", "medium", "high"),
+            ("moonshotai/kimi-k3.1-pro", "medium", "medium"),
+            ("moonshotai/kimi-k3.1-pro", "max", "max"),
+        ] {
+            let out_on = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: msgs.clone(),
+                temperature: Some(0.0),
+                top_p: Some(0.9),
+                thinking: Some(CanonicalThinking {
+                    enabled: true,
+                    budget_tokens: None,
+                    effort: Some(effort.into()),
+                }),
+                ..Default::default()
+            });
+            assert!(out_on.get("temperature").is_none(), "model={model}");
+            assert!(out_on.get("top_p").is_none(), "model={model}");
+            assert_eq!(out_on["reasoning_effort"], expected, "model={model}");
+
+            let out_off = encode_strict(&CanonicalRequest {
+                model: model.into(),
+                messages: msgs.clone(),
+                temperature: Some(0.6),
+                thinking: Some(CanonicalThinking {
+                    enabled: false,
+                    budget_tokens: None,
+                    effort: None,
+                }),
+                ..Default::default()
+            });
             assert_eq!(
                 out_off["thinking"],
                 json!({"type": "disabled"}),

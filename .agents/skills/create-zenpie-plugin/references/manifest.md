@@ -12,12 +12,13 @@
 | `version` | 是 | SemVer；发布新版本必须递增 |
 | `abi_version` | 是 | `"1.0"`（默认，宿主 v0.3.0+，配 `abi_section!` / `export!`）或 `"1.1"`（`protocol` 槽位必须使用，宿主 v0.4.2+，配 `abi_section_1_1!` / `export_1_1!`） |
 | `decl_version` | 否 | 固定 `"1.0"`（宿主 `SUPPORTED_DECL_VERSIONS` 当前仅接受 `"1.0"`；`zenpie-decl 1.1` 的配置/动作/状态 Schema 属于向后兼容的加法扩展）；有声明式 UI 时写上（本仓库插件都写） |
-| `min_host_version` | 否 | `abi 1.0` 至少 `"0.3.0"`；中间件洋葱链 `"0.4.0"`；`protocol` 槽位 / `abi 1.1` `"0.4.2"`；`allow_private_network` `"0.4.3"`；依赖更新宿主行为时调高并加注释说明原因 |
+| `min_host_version` | 否 | `abi 1.0` 至少 `"0.3.0"`；中间件洋葱链 `"0.4.0"`；`protocol` 槽位 / `abi 1.1` `"0.4.2"`；`allow_private_network` `"0.4.3"`；`$ZENPIE_SKILLS/**` 虚拟只读根 `"0.4.6"`；依赖更新宿主行为时调高并加注释说明原因 |
 | `kind` | 是 | `"wasm"`（默认推荐）/ `"rust-dylib"`（无头宿主默认禁用）/ `"declarative"`（无代码） |
 | `activation` | 是 | `"eager"`（随宿主启动，只给总控类如 `router` / `protocol` / `mcp`）/ `"lazy"`（首次命中才实例化，其余一律用它） |
 | `repository` | 是 | 必须 `https://` 开头；本仓库填 `https://github.com/ZenAppDev/zenpie-plugins` |
 | `description` | 是 | 1–200 字符，英文一句话 |
 | `license` | 否 | 如 `"MIT"` |
+| `replaces` | 否 | 可选字符串数组，列出本插件取代/更名自的旧插件 ID（如 `["protocol-hub"]`）；每项须符合 `id` 规则且不能包含自身，非空时写入 `registry.json` 供插件中心提示一键迁移 |
 
 ## `[[modules]]`（至少一个）
 
@@ -58,7 +59,7 @@ probe_binaries = []                     # 仅 agent / skills 槽位可用；只�
 
 - 六个键都要写出（即使为空），与现有插件保持一致，方便审阅。
 - `allow_private_network = true` 会同时放行 IP 字面量和 DNS 解析到的 RFC1918 私网（10/8、172.16/12、192.168/16）与 IPv6 ULA（fc00::/7），并切换独立客户端；回环、链路本地、CGNAT 和云元数据地址继续拒绝。主机白名单与禁止自动重定向仍然生效。需要宿主 v0.4.3+，仅内部模型服务确有需要时声明。
-- `agent_paths` 必须以 `$HOME/`、`~/`、`$CONFIG_DIR/`、`$WORKSPACE/` 开头，禁止 `..`；可用 `/**` 通配子树。
+- `agent_paths` 必须以 `$HOME/`、`~/`、`$CONFIG_DIR/`、`$WORKSPACE/` 或 `$ZENPIE_SKILLS/` 开头，禁止 `..`；可用 `/**` 通配子树。其中 `$ZENPIE_SKILLS/` **仅 `skills` 槽位可用**（`agent` 槽位声明会被 Stage 0 拒绝），且宿主对 `$ZENPIE_SKILLS/` 强制只读（需 `min_host_version = "0.4.6"`）。
   agent 插件的 `Profile` 里每个写入路径都必须被它覆盖（`agent_plugin!` 自带的单测会检查）。
 - 能力扩大或包 SHA-256 变化都会触发用户重新确认。
 

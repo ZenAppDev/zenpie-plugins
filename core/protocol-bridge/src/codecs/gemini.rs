@@ -1650,9 +1650,18 @@ pub fn encode_request(
     if let Some(th) = &req.thinking {
         let generation = gemini_generation(&req.model);
         let lower_model = req.model.to_ascii_lowercase();
+        let bare = lower_model
+            .rsplit('/')
+            .next()
+            .unwrap_or(&lower_model)
+            .strip_prefix("models/")
+            .unwrap_or(lower_model.rsplit('/').next().unwrap_or(&lower_model));
         let is_flash = lower_model.contains("flash");
-        // Gemini 3.0 Pro 仅支持 low / high；Flash、Gemini 3.1+ 及 4+ 支持 medium
+        // Gemini 3.0 Pro 仅支持 low / high；Flash、Gemini 3.1+ 及 4+ 支持 medium；
+        // Gemini 4 Neon / Hydrogen 原生支持 xhigh（models.dev v2 + Magpie chat.go）
         let supports_medium = is_flash || lower_model.contains("gemini-3.1") || generation >= 4;
+        let supports_xhigh =
+            bare.starts_with("gemini-4-neon") || bare.starts_with("gemini-4-hydrogen");
         if th.enabled {
             let mut tc = json!({"includeThoughts": true});
             if generation >= 3 {
@@ -1667,7 +1676,7 @@ pub fn encode_request(
                     }
                     "low" => "low",
                     "medium" if supports_medium => "medium",
-                    // Gemini 3 / 4+ 官方 thinkingLevel 仅支持 minimal | low | medium | high（无 xhigh 枚举）
+                    "xhigh" | "max" | "ultra" if supports_xhigh => "xhigh",
                     _ => "high",
                 };
                 tc["thinkingLevel"] = json!(level);

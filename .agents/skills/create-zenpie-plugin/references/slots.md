@@ -61,11 +61,11 @@ kit 封装（`zenpie_plugins_kit::wasm`，基于 ABI `1.0` `guest::host`）：`h
 
 ## mcp（world `mcp-hub-plugin`，exclusive）
 
-`discover-catalog(ctx)`、`load-tool-schema(ctx, tool-id)`、`call-tool(ctx, tool-id, args)`。按目标 Agent 与 static/dynamic 模式返回目录视图。默认实现已内置于 `zenpied`，外部独占插件可按此接口覆写。
+`discover-catalog(ctx)`、`load-tool-schema(ctx, tool-id)`、`call-tool(ctx, tool-id, args)`。按目标 Agent 与 static/dynamic 模式返回目录视图。参考官方独立插件 `core/mcp-hub`（宿主仅保留原语与旧版兼容回退）。
 
 ## skills（world `skills-hub-plugin`，exclusive，运行在 zenpie-agent）
 
-`list-index(scope)` → L1 轻索引；`load-skill(skill-id)` → L2 正文；`load-asset(skill-id, rel-path)` → L3 资产（`list<u8>`，Base64）。默认实现已内置于 `zenpie-agent`，外部独占插件可按此接口覆写。
+`list-index(scope)` → L1 轻索引；`load-skill(skill-id)` → L2 正文；`load-asset(skill-id, rel-path)` → L3 资产（`list<u8>`，Base64）。参考官方独立插件 `core/skills-hub`，通过只读 `$ZENPIE_SKILLS/**` 按需读取技能正文与资产。
 
 ## agent（world `agent-plugin`，运行在 zenpie-agent，Plan-Only）
 

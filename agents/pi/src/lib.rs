@@ -24,6 +24,52 @@ fn escape_pi_config_value(raw: &str) -> String {
     }
 }
 
+/// 将 ZenPie 规范思考强度归一化为 Pi 1.x `settings.json` 的 `defaultThinkingLevel`。
+///
+/// Pi 仅接受 `off | minimal | low | medium | high | xhigh | max`，不接受 `"none"`，
+/// 因此必须把 `"none"` 映射为 `"off"`。
+fn normalize_pi_thinking_level(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => Some("off"),
+        "minimal" => Some("minimal"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" => Some("xhigh"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+/// 为 Pi 1.x `models.json` 构造单模型的 `thinkingLevelMap`：
+/// - `pi-ai::getSupportedThinkingLevels` 仅在 `model.reasoning == true` 且 `xhigh`/`max`
+///   在 `thinkingLevelMap` 中显式映射时才会开放对应档位；
+/// - 未支持的档位显式写 `null`，避免 Pi 展示或发送模型不支持的思考强度。
+fn build_pi_thinking_level_map(efforts: &[String]) -> Value {
+    let has = |target: &str| {
+        efforts
+            .iter()
+            .any(|e| e.trim().eq_ignore_ascii_case(target))
+    };
+    let mut map = Map::new();
+    let off_val = if has("none") {
+        json!("none")
+    } else if has("off") {
+        json!("off")
+    } else {
+        Value::Null
+    };
+    map.insert("off".to_string(), off_val);
+    for lvl in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+        if has(lvl) {
+            map.insert(lvl.to_string(), json!(lvl));
+        } else {
+            map.insert(lvl.to_string(), Value::Null);
+        }
+    }
+    Value::Object(map)
+}
+
 fn models(gw: &Gateway) -> Vec<Entry> {
     if !gw.sync_models {
         return Vec::new();
@@ -37,6 +83,19 @@ fn models(gw: &Gateway) -> Vec<Entry> {
             if m.label != m.id {
                 obj.insert("name".to_string(), json!(m.label));
             }
+            if !m.reasoning_efforts.is_empty() {
+                obj.insert("reasoning".to_string(), json!(true));
+                obj.insert(
+                    "thinkingLevelMap".to_string(),
+                    build_pi_thinking_level_map(&m.reasoning_efforts),
+                );
+            }
+            let input = if m.supports_images == Some(false) {
+                json!(["text"])
+            } else {
+                json!(["text", "image"])
+            };
+            obj.insert("input".to_string(), input);
             if let Some(ctx) = m.max_tokens {
                 obj.insert("contextWindow".to_string(), json!(ctx));
             }
@@ -61,6 +120,7 @@ fn models(gw: &Gateway) -> Vec<Entry> {
         "compat": {
             "sendSessionAffinityHeaders": true,
             "promptCacheKeyMode": "enabled",
+            "supportsReasoningEffort": true,
         },
         "models": list,
     });
@@ -79,7 +139,11 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     if let Some(m) = gw.resolved_models().first() {
         v.push(entry(&["defaultModel"], json!(m.id)));
     }
-    if let Some(effort) = &gw.reasoning_effort {
+    if let Some(effort) = gw
+        .reasoning_effort
+        .as_deref()
+        .and_then(normalize_pi_thinking_level)
+    {
         v.push(entry(&["defaultThinkingLevel"], json!(effort)));
     }
     v
@@ -197,8 +261,12 @@ mod tests {
                 "compat": {
                     "sendSessionAffinityHeaders": true,
                     "promptCacheKeyMode": "enabled",
+                    "supportsReasoningEffort": true,
                 },
-                "models": [{"id": "claude-sonnet"}, {"id": "gpt-5"}],
+                "models": [
+                    {"id": "claude-sonnet", "input": ["text", "image"]},
+                    {"id": "gpt-5", "input": ["text", "image"]},
+                ],
             })
         );
 
@@ -411,9 +479,9 @@ mod tests {
         assert_eq!(
             ops[0]["edits"][0]["value"]["models"],
             json!([
-                {"id": "anthropic/claude-sonnet-4", "name": "claude-sonnet-4 (Anthropic)"},
-                {"id": "zenmux-builder/claude-sonnet-4", "name": "zenmux-builder/claude-sonnet-4 (ZenMux Builder)"},
-                {"id": "bare-model"}
+                {"id": "anthropic/claude-sonnet-4", "name": "claude-sonnet-4 (Anthropic)", "input": ["text", "image"]},
+                {"id": "zenmux-builder/claude-sonnet-4", "name": "zenmux-builder/claude-sonnet-4 (ZenMux Builder)", "input": ["text", "image"]},
+                {"id": "bare-model", "input": ["text", "image"]}
             ])
         );
         assert_eq!(
@@ -477,16 +545,108 @@ mod tests {
                 {
                     "id": "anthropic/claude-sonnet-4",
                     "name": "claude-sonnet-4 (Anthropic)",
+                    "input": ["text", "image"],
                     "contextWindow": 512000,
                     "maxTokens": 64000
                 },
                 {
                     "id": "openai/gpt-5",
+                    "input": ["text", "image"],
                     "contextWindow": 256000
                 },
                 {
-                    "id": "bare-model"
+                    "id": "bare-model",
+                    "input": ["text", "image"]
                 }
+            ])
+        );
+    }
+
+    #[test]
+    fn emits_reasoning_thinking_level_map_vision_and_normalizes_none_to_off() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "api_key": "zpk_pi",
+                "reasoning_effort": "none",
+                "models": [
+                    "anthropic/claude-opus-4.7",
+                    "openai/gpt-5.4",
+                    "deepseek/deepseek-r1"
+                ],
+                "model_details": [
+                    {
+                        "id": "anthropic/claude-opus-4.7",
+                        "display_name": "claude-opus-4.7 (ZenMux)",
+                        "max_tokens": 200000,
+                        "max_output_tokens": 64000,
+                        "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
+                        "supports_images": true
+                    },
+                    {
+                        "id": "openai/gpt-5.4",
+                        "display_name": "gpt-5.4 (ZenMux)",
+                        "max_tokens": 400000,
+                        "reasoning_efforts": ["none", "low", "medium", "high", "xhigh"]
+                    },
+                    {
+                        "id": "deepseek/deepseek-r1",
+                        "supports_images": false
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("pi reasoning plan");
+        let ops = p["operations"].as_array().expect("ops");
+        let provider = &ops[0]["edits"][0]["value"];
+        assert_eq!(provider["compat"]["supportsReasoningEffort"], json!(true));
+        let models = provider["models"].as_array().expect("models");
+
+        // Claude Opus 4.7: reasoning=true, low..max enabled, off/minimal explicitly null, images enabled
+        assert_eq!(models[0]["reasoning"], json!(true));
+        assert_eq!(
+            models[0]["thinkingLevelMap"],
+            json!({
+                "off": null,
+                "minimal": null,
+                "low": "low",
+                "medium": "medium",
+                "high": "high",
+                "xhigh": "xhigh",
+                "max": "max"
+            })
+        );
+        assert_eq!(models[0]["input"], json!(["text", "image"]));
+
+        // GPT-5.4: reasoning=true, off mapped to "none", low..xhigh enabled, minimal/max null
+        assert_eq!(models[1]["reasoning"], json!(true));
+        assert_eq!(
+            models[1]["thinkingLevelMap"],
+            json!({
+                "off": "none",
+                "minimal": null,
+                "low": "low",
+                "medium": "medium",
+                "high": "high",
+                "xhigh": "xhigh",
+                "max": null
+            })
+        );
+        assert_eq!(models[1]["input"], json!(["text", "image"]));
+
+        // Text-only / levelless model: omits reasoning/thinkingLevelMap and emits input=["text"]
+        assert!(models[2].get("reasoning").is_none());
+        assert!(models[2].get("thinkingLevelMap").is_none());
+        assert_eq!(models[2]["input"], json!(["text"]));
+
+        // settings.json normalizes "none" -> "off" (Pi 1.x schema rejects "none")
+        assert_eq!(
+            ops[1]["edits"],
+            json!([
+                {"keys": ["defaultProvider"], "value": "zenpie"},
+                {"keys": ["defaultModel"], "value": "anthropic/claude-opus-4.7"},
+                {"keys": ["defaultThinkingLevel"], "value": "off"}
             ])
         );
     }

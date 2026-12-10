@@ -53,6 +53,8 @@ pub struct ModelDetail {
     pub max_output_tokens: Option<u64>,
     /// 该模型真实支持的思考强度档位（来自供应商插件 `reasoning_efforts`）。
     pub reasoning_efforts: Vec<String>,
+    /// 该模型是否支持图像输入（可选，缺省 `None`）。
+    pub supports_images: Option<bool>,
 }
 
 impl ModelDetail {
@@ -95,6 +97,8 @@ pub struct ResolvedModel {
     pub max_output_tokens: Option<u64>,
     /// 该模型支持的思考强度档位。
     pub reasoning_efforts: Vec<String>,
+    /// 该模型是否支持图像输入（可选，缺省 `None`）。
+    pub supports_images: Option<bool>,
 }
 
 impl ResolvedModel {
@@ -107,6 +111,7 @@ impl ResolvedModel {
             max_tokens: detail.max_tokens,
             max_output_tokens: detail.max_output_tokens,
             reasoning_efforts: detail.reasoning_efforts.clone(),
+            supports_images: detail.supports_images,
         }
     }
 
@@ -119,6 +124,7 @@ impl ResolvedModel {
             max_tokens: None,
             max_output_tokens: None,
             reasoning_efforts: Vec::new(),
+            supports_images: None,
         }
     }
 }
@@ -282,6 +288,7 @@ fn parse_model_details(gw: &Value) -> Vec<ModelDetail> {
                         max_tokens: positive_u64(obj, "max_tokens"),
                         max_output_tokens: positive_u64(obj, "max_output_tokens"),
                         reasoning_efforts: efforts_of(obj),
+                        supports_images: obj.get("supports_images").and_then(Value::as_bool),
                     })
                 })
                 .collect()
@@ -528,6 +535,9 @@ pub fn describe(p: &Profile) -> Value {
 }
 
 /// `detect`：只读探测二进制与全局配置文件是否存在。
+///
+/// 仅当本机真正探测到可执行文件（`binary.is_some()`）时才报告 `installed: true`；
+/// 孤立残留或由第三方工具写入的配置文件仅通过 `configs` 回传作诊断信息，绝不误判为已安装。
 #[cfg(target_arch = "wasm32")]
 pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
     use zenpie_plugin::guest::host;
@@ -546,7 +556,7 @@ pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
     }
     Ok(json!({
         "agent": p.agent_id,
-        "installed": binary.is_some() || !configs.is_empty(),
+        "installed": binary.is_some(),
         "binary": binary,
         "configs": configs,
     }))
@@ -915,7 +925,13 @@ mod tests {
                     {
                         "id": "anthropic/claude-sonnet-4",
                         "provider_label": "Anthropic",
-                        "reasoning_efforts": ["Low", "medium", "high", "high", "max"]
+                        "reasoning_efforts": ["Low", "medium", "high", "high", "max"],
+                        "supports_images": true
+                    },
+                    {
+                        "id": "deepseek/deepseek-r1",
+                        "provider_label": "DeepSeek",
+                        "supports_images": false
                     }
                 ]
             }
@@ -927,5 +943,7 @@ mod tests {
             resolved[0].reasoning_efforts,
             vec!["low", "medium", "high", "max"]
         );
+        assert_eq!(resolved[0].supports_images, Some(true));
+        assert_eq!(resolved[1].supports_images, Some(false));
     }
 }

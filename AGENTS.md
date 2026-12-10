@@ -1,6 +1,6 @@
 # ZenPie Plugins Agent Guide
 
-本仓库（`ZenAppDev/zenpie-plugins`）是 [ZenPie](https://github.com/ZenAppDev/zenpie) 的官方与社区插件目录。所有插件均在单个 Cargo workspace 中以纯 Rust 编译为 Core Wasm（`wasm32-unknown-unknown` + `wasmi`），并由发布工作流生成 [registry.json](registry.json)。
+本仓库（`ZenAppDev/zenpie-plugins`）是 [ZenPie](https://github.com/ZenAppDev/zenpie) 的官方与社区插件目录。所有插件均在单个 Cargo workspace 中以纯 Rust 编译为 Core Wasm（`wasm32-unknown-unknown` + `wasmi`），并由发布工作流生成 [registry.json](registry.json)；精选 MCP 黄页目录维护在 [catalogs/mcp-curated.json](catalogs/mcp-curated.json)。
 
 - 新建插件、补齐插件文件或修改 `plugin.toml` 清单前，先读 [.agents/skills/create-zenpie-plugin/SKILL.md](.agents/skills/create-zenpie-plugin/SKILL.md)。
 - 目录与对外说明见 [README.md](README.md) 与 [README-ZH.md](README-ZH.md)。
@@ -26,7 +26,7 @@
 2. **Wasm 运行期能力陷阱**：`std::fs`、`std::net`、`std::thread` 在 `wasm32-unknown-unknown` 上能通过编译但运行期必然报错，`std::time::SystemTime::now()` 会直接 panic；`plugin.toml` 中漏声明的 `[capabilities]`（`http_allow_hosts`、`storage`、`use_slots`、`agent_paths`、`probe_binaries`）也只会在运行期被宿主拒绝。文件、网络、休眠与持久化必须全部走宿主能力。
 3. **零 C 依赖与无 WASI / `wasm-bindgen`**：不得引入依赖 `cc` / `cmake` / 原生 C 库的 crate（如 `ring`、`openssl-sys`、`aws-lc-sys`、`*-sys`），也不得启用 `getrandom` / `chrono` 等的 `js` / `wasmbind` 特性。
 4. **ABI `1.0` 与 `1.1` 显式隔离**：同一 workspace 同时编译两代插件，必须用 `zenpie-plugin` 的显式宏与模块区分（`1.0` 用 `abi_section!` / `export!` / `guest::host`；`1.1` 如 `protocol` 槽位用 `abi_section_1_1!` / `export_1_1!` / `guest::v1_1::host`），禁止用 Cargo feature 切换版本。
-5. **最小权限与变更披露**：`[capabilities]` 按最小权限声明。修改已有插件时若扩大了权限，会触发用户重新确认，必须在插件 `README.md` 与提交/PR 说明中明确写出原因；发版时同步递增 `plugin.toml` 的 `version`（依赖新宿主能力时同时调整 `min_host_version`）。
+5. **最小权限、改名迁移与变更披露**：`[capabilities]` 按最小权限声明。修改已有插件时若扩大了权限，会触发用户重新确认，必须在插件 `README.md` 与提交/PR 说明中明确写出原因；发版时同步递增 `plugin.toml` 的 `version`（依赖新宿主能力时同时调整 `min_host_version`）；插件改名时可在 `plugin.toml` 顶层声明可选 `replaces = ["old-id"]`，`cargo xtask registry` 会同步写入 `registry.json` 供宿主提示迁移。
 6. **本地联调主仓 SDK 不污染仓库**：需要联调未推送的 `../zenpie` 改动时，将 `[patch."https://github.com/ZenAppDev/zenpie"]` 写在仓库外的临时 TOML 并通过 `cargo --config <file>` 传入（覆盖全部 6 个 crate，见 `create-zenpie-plugin` Skill），不要修改被跟踪的 [.cargo/config.toml](.cargo/config.toml)，也不要把本地路径 patch 产生的 `Cargo.lock` 改动提交进仓库。
 7. **复用、双语文档与仓库风格**：
    - 多插件共用的纯函数或 Wasm 封装放进 [kit](kit) 并补单测；`agent` 插件统一用 `zenpie_plugins_kit::agent_plugin!` 生成导出与自检测试。

@@ -62,6 +62,7 @@ jobs:
           zenpie-core = { path = ".zenpie-src/crates/zenpie-core" }
           zenpie-x = { path = ".zenpie-src/crates/zenpie-x" }
           EOF
+          cargo update -p zenpie-plugin -p zenpie-decl -p zenpie-host -p zenpie-abi -p zenpie-core -p zenpie-x
           echo "ZENPIE_SDK_DIR=$PWD/.zenpie-src" >> "$GITHUB_ENV"
 
       - name: Build, check and pack

@@ -162,12 +162,41 @@ fn claude_thinking_off_rule(lower_model: &str) -> ClaudeThinkingOffRule {
 }
 
 /// 识别在 Anthropic 兼容端点上始终开启思考、传 `thinking.type = "disabled"` 会触发 HTTP 400（`1210` / `2013`）的非 Claude 模型。
+/// 注意：基础版 `MiniMax-M3` 支持 `["none", "high"]` 开关，不能列入此表；`M2*`、`M3.1*`、`M4*` 与 `GLM 5.3+/6*` 不可传 `disabled`。
 fn is_always_thinking_non_claude(lower_model: &str) -> bool {
-    lower_model.contains("glm-5.3")
-        || lower_model.contains("glm-5-3")
-        || lower_model.contains("minimax-m2.7")
-        || lower_model.contains("minimax-m2-7")
-        || lower_model.contains("minimax-m3")
+    let bare = lower_model.rsplit('/').next().unwrap_or(lower_model);
+    let stripped = bare.strip_prefix("zai-").unwrap_or(bare);
+    stripped.starts_with("glm-5.3")
+        || stripped.starts_with("glm-5-3")
+        || stripped.starts_with("glm-5.4")
+        || stripped.starts_with("glm-5-4")
+        || stripped.starts_with("glm-6")
+        || bare.starts_with("minimax-m2")
+        || bare.starts_with("minimax-m3.1")
+        || bare.starts_with("minimax-m3-1")
+        || bare.starts_with("minimax-m4")
+}
+
+/// 识别在 Anthropic Messages 端点上使用 `thinking: {type: "enabled"}` + `output_config.effort` 的 GLM 5.2+ 模型。
+fn is_glm_effort_messages_model(lower_model: &str) -> bool {
+    let bare = lower_model.rsplit('/').next().unwrap_or(lower_model);
+    let stripped = bare.strip_prefix("zai-").unwrap_or(bare);
+    stripped.starts_with("glm-5.2")
+        || stripped.starts_with("glm-5-2")
+        || stripped.starts_with("glm-5.3")
+        || stripped.starts_with("glm-5-3")
+        || stripped.starts_with("glm-5.4")
+        || stripped.starts_with("glm-5-4")
+        || stripped.starts_with("glm-6")
+}
+
+/// 识别在 Anthropic Messages 端点上支持自适应思考 + `output_config.effort` 的 MiniMax M3.1+ / M4+ 模型。
+fn is_adaptive_minimax_model(lower_model: &str) -> bool {
+    let bare = lower_model.rsplit('/').next().unwrap_or(lower_model);
+    bare.starts_with("minimax-m3.1")
+        || bare.starts_with("minimax-m3-1")
+        || bare.starts_with("minimax-m4")
+        || bare.starts_with("minimax-m5")
 }
 
 /// 识别 Moonshot / Kimi 锁死采样参数的模型家族（传非官方固定 `temperature` / `top_p` 会直接返回 HTTP 400）。
@@ -1227,10 +1256,13 @@ pub fn encode_request(
             Some(CanonicalToolChoice::Required | CanonicalToolChoice::Named(_))
         );
     let adaptive_claude = is_adaptive_claude_model(&req.model);
+    let glm_effort_messages = is_glm_effort_messages_model(&lower_model);
+    let adaptive_minimax = is_adaptive_minimax_model(&lower_model);
+    let uses_effort_mode = adaptive_claude || glm_effort_messages || adaptive_minimax;
     let history_missing_thinking_sig = history_has_unsigned_tool_turn(&out_msgs);
     let want_thinking = req.thinking.as_ref().is_some_and(|th| th.enabled);
     let explicit_cap_too_small_for_budget =
-        !adaptive_claude && req.max_tokens.is_some_and(|m| m <= 1024);
+        !uses_effort_mode && req.max_tokens.is_some_and(|m| m <= 1024);
     let thinking_enabled = if want_thinking && forces_tool_use {
         warnings.note("disabled:thinking_with_forced_tool_choice");
         false
@@ -1251,7 +1283,7 @@ pub fn encode_request(
             if req.temperature.is_some() || req.top_p.is_some() || req.top_k.is_some() {
                 warnings.note("omitted:sampling_with_thinking");
             }
-            if adaptive_claude {
+            if adaptive_claude || adaptive_minimax {
                 if req.max_tokens.is_none() {
                     let min_adaptive_cap = th.effective_budget().saturating_add(8192).max(16_384);
                     if max_tokens < min_adaptive_cap {
@@ -1264,8 +1296,23 @@ pub fn encode_request(
                 );
                 let effort = match th.effective_effort() {
                     "minimal" => "low",
-                    "xhigh" if is_claude_4_6(&req.model) => "max",
+                    "xhigh" if is_claude_4_6(&req.model) => "high",
                     other => other,
+                };
+                output_config.insert("effort".into(), json!(effort));
+            } else if glm_effort_messages {
+                body.insert("thinking".into(), json!({"type": "enabled"}));
+                let is_glm_5_2 = lower_model.contains("glm-5.2") || lower_model.contains("glm-5-2");
+                let effort = match th.effective_effort() {
+                    "minimal" | "low" => {
+                        if is_glm_5_2 {
+                            "high"
+                        } else {
+                            "low"
+                        }
+                    }
+                    "max" | "ultra" => "max",
+                    _ => "high",
                 };
                 output_config.insert("effort".into(), json!(effort));
             } else {
@@ -2975,7 +3022,8 @@ mod tests {
             ("low", 16_384u64),
             ("medium", 18_192),
             ("high", 32_192),
-            ("xhigh", 40_192),
+            ("xhigh", 36_192),
+            ("max", 40_192),
         ] {
             let ir = CanonicalRequest {
                 model: "claude-opus-4-7".into(),
@@ -3067,12 +3115,18 @@ mod tests {
         for m in [
             "glm-5.3",
             "z-ai/glm-5.3-flash",
+            "z-ai/glm-6",
+            "MiniMax-M2.5",
             "MiniMax-M2.7",
             "minimax/MiniMax-M3.1-Flash",
+            "MiniMax-M4",
         ] {
             let out = encode_request(&make_off_ir(m), &mut w).unwrap();
             assert!(out.get("thinking").is_none(), "{m}: {out}");
         }
+        // Base MiniMax-M3 supports toggle ["none", "high"] -> emits `thinking: {"type": "disabled"}`
+        let out_m3 = encode_request(&make_off_ir("MiniMax-M3"), &mut w).unwrap();
+        assert_eq!(out_m3["thinking"], json!({"type": "disabled"}));
 
         // 5. Standard Claude models -> thinking: {"type": "disabled"}
         let out_46 = encode_request(&make_off_ir("claude-sonnet-4-6"), &mut w).unwrap();
