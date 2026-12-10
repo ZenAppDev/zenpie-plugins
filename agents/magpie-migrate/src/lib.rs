@@ -222,6 +222,14 @@ pub fn std_endpoint(field: Endpoint, raw: &str) -> Option<(&'static str, String)
     if base.is_empty() {
         return None;
     }
+    // provider-std 固定追加 /v1/...；magpie 则直接追加 /chat/completions、/responses。
+    // 因此只有已经以 /v1 结尾（或 Gemini 的 OpenAI 兼容形式）的地址才能无损映射。
+    if matches!(field, Endpoint::Chat | Endpoint::Responses)
+        && strip_suffix_ci(base, "/v1").is_none()
+        && strip_suffix_ci(base, "/v1beta/openai").is_none()
+    {
+        return None;
+    }
     Some(match field {
         Endpoint::Chat | Endpoint::Responses => {
             if base.ends_with("/v1beta/openai") {
@@ -267,7 +275,7 @@ pub struct Instance {
 /// 一个待导入的远程 MCP 服务。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpImport {
-    /// 条目 id（小写 slug）。
+    /// 宿主 `generate_server_id` 的基 ID（`mcp-<slug>`）；冲突后缀在合并时处理。
     pub id: String,
     /// 展示名，沿用 magpie 里的服务名。
     pub label: String,
@@ -422,6 +430,16 @@ pub fn provider_instances(provider: &Value) -> Vec<Instance> {
     out
 }
 
+/// Chat/Responses 地址若去掉结尾 `/` 后不以 `/v1` 结尾，provider-std 无法保持 magpie 的请求路径。
+fn has_unsupported_openai_path(provider: &Value) -> bool {
+    [(Endpoint::Chat, "chat"), (Endpoint::Responses, "responses")]
+        .into_iter()
+        .any(|(endpoint, key)| {
+            let raw = field(provider, key).trim();
+            !raw.is_empty() && std_endpoint(endpoint, raw).is_none()
+        })
+}
+
 fn provider_label(provider: &Value) -> String {
     let name = field(provider, "name").trim();
     if name.is_empty() {
@@ -475,6 +493,7 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
     let mut disabled = Vec::new();
     let mut removed = Vec::new();
     let mut unsupported_auth = Vec::new();
+    let mut unsupported_paths = Vec::new();
     let mut bearer_anthropic = Vec::new();
     let mut unusable = Vec::new();
     let mut keyed = Vec::new();
@@ -485,8 +504,9 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
         .into_iter()
         .flatten()
     {
+        let unsupported_path = has_unsupported_openai_path(provider);
         let instances = provider_instances(provider);
-        if instances.is_empty() {
+        if instances.is_empty() && !unsupported_path {
             no_address += 1;
             continue;
         }
@@ -503,6 +523,9 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
         if azure_provider(provider) {
             unsupported_auth.push(provider_label(provider));
             continue;
+        }
+        if unsupported_path {
+            unsupported_paths.push(provider_label(provider));
         }
         let mut importable = Vec::new();
         for instance in instances {
@@ -543,6 +566,11 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
         &unsupported_auth,
     );
     report.skipped(
+        "供应商",
+        "OpenAI 兼容地址不以 /v1 结尾，provider-std 会多拼一个 /v1",
+        &unsupported_paths,
+    );
+    report.skipped(
         "供应商端点",
         "该 Anthropic 服务仅接受 Bearer，provider-std 只支持 x-api-key",
         &bearer_anthropic,
@@ -573,17 +601,101 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
     out
 }
 
-/// 服务名转成内置 MCP 中枢的条目 id：小写字母、数字与 `-` `_` `.`，最长 64。
-fn mcp_id(name: &str) -> String {
-    name.trim()
+/// 与宿主 `slug_core` 一致，用于识别 `context7` 与 `mcp-context7` 这类等价 ID。
+fn mcp_slug_core(raw: &str) -> String {
+    let mut out = String::new();
+    let mut previous_dash = false;
+    for ch in raw.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            previous_dash = false;
+        } else if !out.is_empty() && !previous_dash {
+            out.push('-');
+            previous_dash = true;
+        }
+    }
+    let mut slug = out.trim_matches('-').to_string();
+    loop {
+        let next = if let Some(rest) = slug.strip_prefix("mcp-") {
+            rest.to_string()
+        } else if let Some(rest) = slug.strip_suffix("-mcp-server") {
+            rest.to_string()
+        } else if let Some(rest) = slug.strip_suffix("-mcp") {
+            rest.to_string()
+        } else if let Some(rest) = slug.strip_suffix("-server") {
+            rest.to_string()
+        } else {
+            break;
+        };
+        let trimmed = next.trim_matches('-').to_string();
+        if trimmed.is_empty() || trimmed == slug {
+            break;
+        }
+        slug = trimmed;
+    }
+    slug
+}
+
+fn is_generic_mcp_slug(slug: &str) -> bool {
+    matches!(
+        slug,
+        "" | "mcp"
+            | "server"
+            | "remote"
+            | "api"
+            | "http"
+            | "sse"
+            | "docs"
+            | "client"
+            | "official"
+            | "app"
+    )
+}
+
+fn canonical_mcp_slug(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((namespace, tail)) = trimmed.rsplit_once('/') {
+        let tail_core = mcp_slug_core(tail);
+        if !is_generic_mcp_slug(&tail_core) {
+            return tail_core;
+        }
+        let namespace_tail = namespace.rsplit('.').next().unwrap_or(namespace);
+        let namespace_core = mcp_slug_core(namespace_tail);
+        if !is_generic_mcp_slug(&namespace_core) {
+            return namespace_core;
+        }
+        return tail_core;
+    }
+    mcp_slug_core(trimmed)
+}
+
+/// 与宿主 `generate_server_id` 的基 ID 一致；冲突后缀由 `plan_import` 处理。
+fn mcp_id(name: &str, host: &str) -> String {
+    let seed = if name.chars().any(|ch| ch.is_ascii_alphanumeric()) {
+        name
+    } else {
+        host
+    };
+    let slug: String = seed
         .chars()
-        .filter_map(|c| match c.to_ascii_lowercase() {
-            'a'..='z' | '0'..='9' | '-' | '_' | '.' => Some(c.to_ascii_lowercase()),
-            ' ' => Some('-'),
-            _ => None,
+        .take(32)
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
         })
-        .take(64)
-        .collect()
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "mcp-server".to_string()
+    } else if trimmed.starts_with("mcp-") {
+        trimmed.to_string()
+    } else {
+        format!("mcp-{trimmed}")
+    }
 }
 
 /// 内置 MCP 中枢只连公网 HTTPS；带占位符、`#` 片段或用户名密码的地址宿主也不收。
@@ -639,7 +751,7 @@ pub fn mcp_import(server: &Value) -> Result<McpImport, McpSkip> {
     if agents.is_empty() || server.get("hidden").and_then(Value::as_bool) == Some(true) {
         return Err(McpSkip::Unassigned);
     }
-    let id = mcp_id(field(server, "name"));
+    let id = mcp_id(field(server, "name"), &url_host(&url).unwrap_or_default());
     if id.is_empty() || id == "." || id == ".." {
         return Err(McpSkip::Unnamed);
     }
@@ -748,6 +860,24 @@ fn legacy_instances(map: &Map<String, Value>) -> Vec<Value> {
         .collect()
 }
 
+/// 旧版 provider-std（1.0.1）只读对象；对象配置必须按原形状写回，不能借导入改成数组。
+fn legacy_instance_value(records: &[Value]) -> Value {
+    let mut out = Map::new();
+    for record in records {
+        let id = field(record, "id").to_string();
+        let mut fields = record.as_object().cloned().unwrap_or_default();
+        let protocol = field(record, "protocol");
+        if field(record, "kind").is_empty() && !protocol.is_empty() {
+            fields.insert("kind".into(), json!(protocol));
+        }
+        fields.remove("id");
+        fields.remove("label");
+        fields.remove("protocol");
+        out.insert(id, Value::Object(fields));
+    }
+    Value::Object(out)
+}
+
 /// 与 `provider-std` 读取实例的规则一致：缺 `kind` / `protocol` 当 `openai`，缺地址用内置地址。
 fn instance_endpoint(instance: &Value) -> Option<(&'static str, String)> {
     let configured_kind = field(instance, "kind");
@@ -835,7 +965,7 @@ fn touched_keys(edit: &Value) -> String {
 /// - 已有实例指向同一端点时不再导入（`instances` 还没配置时，内置的三个供应商也算在内；
 ///   否则 `provider-std` 一旦看到非空的 `instances` 就不再提供它们，所以追加时先把它们写明）；
 /// - id 被别的端点占着就改用 `-2`、`-3`；
-/// - MCP 服务按地址去重（与宿主新增服务的规则一致），已有的服务与分配记录原样保留。
+/// - MCP 服务按规范化 URL 或规范 ID 去重（与宿主新增服务的规则一致），已有的服务与分配记录原样保留。
 pub fn plan_import(
     gateway: &Value,
     instances: &[Instance],
@@ -853,6 +983,7 @@ pub fn plan_import(
     let current = gateway.pointer(&format!(
         "/plugin_settings/{PROVIDER_STD}/default/instances"
     ));
+    let legacy = matches!(current, Some(Value::Object(_)));
     let mut merged = match current {
         Some(Value::Object(map)) if !map.is_empty() => legacy_instances(map),
         Some(Value::Array(items)) if !items.is_empty() => items.clone(),
@@ -895,9 +1026,14 @@ pub fn plan_import(
         }
     }
     if added_instances > 0 {
+        let value = if legacy {
+            legacy_instance_value(&merged)
+        } else {
+            Value::Array(merged)
+        };
         edits.push(set(
             &["plugin_settings", PROVIDER_STD, "default", "instances"],
-            Value::Array(merged),
+            value,
         ));
     }
     if let Some(hosts) = merge_hosts(
@@ -955,10 +1091,17 @@ pub fn plan_import(
     let mut same_server = Vec::new();
     let mut imported = 0usize;
     for server in mcps {
-        if servers
-            .iter()
-            .any(|s| same_url(field(s, "url"), &server.url))
-        {
+        let candidate_slug = canonical_mcp_slug(&server.id);
+        let candidate_slug = (candidate_slug.len() >= 3 && !is_generic_mcp_slug(&candidate_slug))
+            .then_some(candidate_slug);
+        let duplicate = servers.iter().find(|existing| {
+            field(existing, "id").eq_ignore_ascii_case(&server.id)
+                || same_url(field(existing, "url"), &server.url)
+                || candidate_slug
+                    .as_deref()
+                    .is_some_and(|slug| canonical_mcp_slug(field(existing, "id")) == slug)
+        });
+        if duplicate.is_some() {
             same_server.push(server.label.clone());
             continue;
         }
@@ -969,7 +1112,6 @@ pub fn plan_import(
             "label": server.label,
             "url": server.url,
             "source": {"kind": "manual"},
-            "auth_headers": [],
         }));
         assignments.push(json!({
             "id": id,
@@ -1006,7 +1148,11 @@ pub fn plan_import(
             edits.push(set(&["granted_hosts", MCP_HUB], hosts));
         }
     }
-    report.skipped("MCP 服务", "ZenPie 里已有同一地址的服务", &same_server);
+    report.skipped(
+        "MCP 服务",
+        "ZenPie 里已有同一地址或规范 ID 的服务",
+        &same_server,
+    );
 
     if edits.is_empty() {
         report.note(2, "magpie 里没有需要导入的新内容");
@@ -1444,6 +1590,44 @@ mod tests {
     }
 
     #[test]
+    fn map_providers_skips_openai_paths_provider_std_cannot_represent() {
+        let providers = json!({"providers": [
+            {"id": "glm", "name": "GLM", "chat": "https://open.bigmodel.cn/api/paas/v4"},
+            {"id": "ark", "name": "Ark", "chat": "https://ark.cn-beijing.volces.com/api/v3"},
+            {"id": "valid", "chat": "https://api.deepseek.com/v1"}
+        ]});
+        let mut report = Report::default();
+        let mapped = map_providers(&providers, &mut report);
+
+        assert_eq!(
+            std_endpoint(Endpoint::Chat, "https://open.bigmodel.cn/api/paas/v4"),
+            None
+        );
+        assert_eq!(
+            std_endpoint(Endpoint::Chat, "https://ark.cn-beijing.volces.com/api/v3"),
+            None
+        );
+        assert_eq!(
+            mapped
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["valid"]
+        );
+        let notes = notes(&report);
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("GLM") && note.contains("/v1"))
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("Ark") && note.contains("/v1"))
+        );
+    }
+
+    #[test]
     fn provider_instances_slugifies_ids_for_model_routing() {
         for (raw, name, expected) in [
             ("Team/Relay", "", "team-relay"),
@@ -1473,14 +1657,14 @@ mod tests {
             map_mcp(&library(), &mut report),
             [
                 McpImport {
-                    id: "context7".into(),
+                    id: "mcp-context7".into(),
                     label: "Context7".into(),
                     url: "https://mcp.context7.com/mcp".into(),
                     agents: vec!["claude".into(), "codex".into()],
                     needs_auth: false,
                 },
                 McpImport {
-                    id: "design-docs".into(),
+                    id: "mcp-design-docs".into(),
                     label: "Design Docs".into(),
                     url: "https://mcp.example.com/docs".into(),
                     agents: vec!["claude".into()],
@@ -1503,16 +1687,22 @@ mod tests {
 
     #[test]
     fn mcp_entries_follow_the_host_rules_for_ids_and_urls() {
-        assert_eq!(mcp_id("  My Server.js "), "my-server.js");
-        assert_eq!(mcp_id("图床"), "");
-        assert_eq!(mcp_id(&"x".repeat(80)).len(), 64);
+        assert_eq!(mcp_id("  My Server.js ", ""), "mcp-my-server-js");
+        assert_eq!(mcp_id("图床", "a.example"), "mcp-a-example");
+        assert_eq!(mcp_id(&"x".repeat(80), "").len(), 36);
         // 展示名与宿主 `clean_label` 一样去掉零宽与双向控制字符
         assert_eq!(clean_label("  Docs\u{200b}\u{202e}7  "), "Docs7");
         let server = |name: &str, url: &str| json!({"name": name, "transport": "http", "url": url, "agents": ["claude"]});
+        let chinese =
+            mcp_import(&server("飞书文档", "https://feishu.cn/mcp")).expect("中文名使用主机 ID");
+        assert_eq!(chinese.id, "mcp-feishu-cn");
+        assert_eq!(chinese.label, "飞书文档");
         for name in ["", ".", "..", "///"] {
             assert_eq!(
-                mcp_import(&server(name, "https://a.example/mcp")),
-                Err(McpSkip::Unnamed),
+                mcp_import(&server(name, "https://a.example/mcp"))
+                    .expect("回退到主机 ID")
+                    .id,
+                "mcp-a-example",
                 "{name:?}"
             );
         }
@@ -1667,12 +1857,12 @@ mod tests {
         assert_eq!(mcp["servers"][0], before["mcp"]["servers"][0]);
         assert_eq!(
             mcp["servers"][1],
-            json!({"id": "context7", "label": "Context7", "url": "https://mcp.context7.com/mcp", "source": {"kind": "manual"}, "auth_headers": []})
+            json!({"id": "mcp-context7", "label": "Context7", "url": "https://mcp.context7.com/mcp", "source": {"kind": "manual"}})
         );
         assert_eq!(mcp["assignments"][0], before["mcp"]["assignments"][0]);
         assert_eq!(
             mcp["assignments"][1],
-            json!({"id": "context7", "label": "Context7", "enabled": true, "targets": {"mode": "specific", "agents": ["claude", "codex"]}, "load_mode": "dynamic"})
+            json!({"id": "mcp-context7", "label": "Context7", "enabled": true, "targets": {"mode": "specific", "agents": ["claude", "codex"]}, "load_mode": "dynamic"})
         );
         assert_eq!(mcp["servers"].as_array().expect("servers").len(), 3);
         assert_eq!(mcp["assignments"].as_array().expect("assignments").len(), 3);
@@ -1739,7 +1929,7 @@ mod tests {
             notes(&report),
             [
                 "5 个供应商端点未导入（ZenPie 里已有指向同一端点的实例）：openai、anthropic、google、deepseek、deepseek-anthropic",
-                "2 个 MCP 服务未导入（ZenPie 里已有同一地址的服务）：Context7、Design Docs",
+                "2 个 MCP 服务未导入（ZenPie 里已有同一地址或规范 ID 的服务）：Context7、Design Docs",
                 "magpie 里没有需要导入的新内容",
             ]
         );
@@ -1767,35 +1957,45 @@ mod tests {
         let after = applied(&before, &edits);
 
         let merged = &after["plugin_settings"]["provider-std"]["default"]["instances"];
-        // 用户自己的 openai / deepseek 不动，额外字段也保留；同 id、不同端点的改用 -2
-        assert_eq!(
-            instance(merged, "openai")["base_url"],
-            "https://my-relay.example/v1"
+        assert!(
+            merged.is_object(),
+            "provider-std 1.0.1 只认对象，不能改写成数组"
         );
-        assert_eq!(instance(merged, "openai")["notes"], "keep");
+        // 用户自己的 openai / deepseek 原样保留，同 id、不同端点的改用 -2
         assert_eq!(
-            instance(merged, "deepseek")["base_url"],
-            "https://other-relay.example"
-        );
-        assert_eq!(
-            instance(merged, "openai-2"),
-            &json!({"id": "openai-2", "label": "openai-2", "protocol": "openai", "base_url": "https://api.openai.com"})
+            merged["openai"],
+            json!({"kind": "openai", "base_url": "https://my-relay.example/v1", "notes": "keep"})
         );
         assert_eq!(
-            instance(merged, "deepseek-2"),
-            &json!({"id": "deepseek-2", "label": "deepseek-2", "protocol": "openai", "base_url": "https://api.deepseek.com"})
+            merged["deepseek"],
+            json!({"kind": "openai", "base_url": "https://other-relay.example"})
+        );
+        assert_eq!(
+            merged["openai-2"],
+            json!({"kind": "openai", "base_url": "https://api.openai.com"})
+        );
+        assert_eq!(
+            merged["deepseek-2"],
+            json!({"kind": "openai", "base_url": "https://api.deepseek.com"})
         );
         // 用户没有的 anthropic 照常导入；缺地址的内置 gemini 与 magpie 的 google 同端点，不重复
         assert_eq!(
-            instance(merged, "anthropic"),
-            &json!({"id": "anthropic", "label": "anthropic", "protocol": "anthropic", "base_url": "https://api.anthropic.com"})
+            merged["anthropic"],
+            json!({"kind": "anthropic", "base_url": "https://api.anthropic.com"})
         );
         assert_eq!(
-            instance(merged, "deepseek-anthropic"),
-            &json!({"id": "deepseek-anthropic", "label": "deepseek-anthropic", "protocol": "anthropic", "base_url": "https://api.deepseek.com/anthropic"})
+            merged["deepseek-anthropic"],
+            json!({"kind": "anthropic", "base_url": "https://api.deepseek.com/anthropic"})
         );
+        let mut keys: Vec<&str> = merged
+            .as_object()
+            .expect("对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
         assert_eq!(
-            instance_ids(merged),
+            keys,
             [
                 "anthropic",
                 "deepseek",
@@ -1806,6 +2006,9 @@ mod tests {
                 "openai-2"
             ]
         );
+        let parsed = provider_std::instances(&after["plugin_settings"]["provider-std"]["default"]);
+        assert!(parsed.iter().any(|item| item.id == "openai-2"));
+        assert!(parsed.iter().any(|item| item.id == "deepseek-anthropic"));
         // 主机授权不分大小写，已有的不重复加
         assert_eq!(
             edits.iter().map(touched_keys).collect::<Vec<_>>(),
@@ -1819,14 +2022,14 @@ mod tests {
                 "granted_hosts.mcp-hub"
             ]
         );
-        // MCP 的 id 被别的地址占用时同样改用 -2
+        // 已有 context7 与导入的 mcp-context7 是宿主的同一规范 ID，只导入另一个服务
         let ids: Vec<&str> = after["mcp"]["servers"]
             .as_array()
             .expect("servers")
             .iter()
             .map(|s| s["id"].as_str().expect("id"))
             .collect();
-        assert_eq!(ids, ["existing", "context7", "context7-2", "design-docs"]);
+        assert_eq!(ids, ["existing", "context7", "mcp-design-docs"]);
         let targets: Vec<&Value> = after["mcp"]["assignments"]
             .as_array()
             .expect("assignments")
@@ -1834,7 +2037,25 @@ mod tests {
             .skip(1)
             .map(|a| &a["id"])
             .collect();
-        assert_eq!(targets, [&json!("context7-2"), &json!("design-docs")]);
+        assert_eq!(targets, [&json!("mcp-design-docs")]);
+    }
+
+    #[test]
+    fn plan_import_keeps_empty_objects_for_older_provider_std() {
+        let mut before = gateway();
+        before["plugin_settings"]["provider-std"]["default"]["instances"] = json!({});
+        let edits = plan_import(&before, &instances(), &[], &mut Report::default())
+            .expect("空对象仍按对象追加");
+        let after = applied(&before, &edits);
+        let merged = &after["plugin_settings"]["provider-std"]["default"]["instances"];
+
+        assert!(merged.is_object());
+        assert_eq!(merged["openai"]["kind"], "openai");
+        assert_eq!(
+            merged["deepseek"],
+            json!({"kind": "openai", "base_url": "https://api.deepseek.com"})
+        );
+        assert_eq!(merged["deepseek-anthropic"]["kind"], "anthropic");
     }
 
     #[test]
@@ -1946,7 +2167,7 @@ mod tests {
         assert!(
             notes(&report)
                 .iter()
-                .any(|note| note.contains("已有同一地址的服务")),
+                .any(|note| note.contains("已有同一地址或规范 ID 的服务")),
             "{:?}",
             notes(&report)
         );
@@ -1966,28 +2187,24 @@ mod tests {
     }
 
     #[test]
-    fn plan_import_keeps_generated_ids_inside_the_host_limit() {
-        let mut before = gateway();
+    fn plan_import_skips_duplicate_ids_and_free_id_limits_suffixes() {
         let long = "x".repeat(64);
+        assert_eq!(
+            free_id(|id| id == long.as_str(), &long, 64),
+            format!("{}-2", "x".repeat(62))
+        );
+
+        let mut before = gateway();
         before["mcp"]["servers"][0]["id"] = json!(long);
         let one = [McpImport {
-            id: long.clone(),
+            id: long,
             label: "Long".into(),
             url: "https://long.example/mcp".into(),
             agents: vec!["claude".into()],
             needs_auth: false,
         }];
         let edits = plan_import(&before, &[], &one, &mut Report::default()).expect("plan");
-        let after = applied(&before, &edits);
-        let ids: Vec<&str> = after["mcp"]["servers"]
-            .as_array()
-            .expect("servers")
-            .iter()
-            .map(|s| s["id"].as_str().expect("id"))
-            .collect();
-        assert_eq!(ids.len(), 2);
-        assert!(ids[1].len() <= 64, "{ids:?}");
-        assert_eq!(ids[1], format!("{}-2", "x".repeat(62)));
+        assert!(edits.is_empty(), "相同 ID 按宿主规则判为重复");
     }
 
     #[test]

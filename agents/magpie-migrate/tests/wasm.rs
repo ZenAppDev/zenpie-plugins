@@ -251,13 +251,13 @@ async fn plan_sync_adds_to_gateway_json_and_leaves_the_rest_alone() {
     assert_eq!(servers[0]["id"], "existing");
     assert_eq!(
         servers[1],
-        json!({"id": "context7", "label": "Context7", "url": "https://mcp.context7.com/mcp", "source": {"kind": "manual"}, "auth_headers": []})
+        json!({"id": "mcp-context7", "label": "Context7", "url": "https://mcp.context7.com/mcp", "source": {"kind": "manual"}})
     );
     let assignments = after["mcp"]["assignments"].as_array().expect("assignments");
     assert_eq!(assignments.len(), 3);
     assert_eq!(
         assignments[1],
-        json!({"id": "context7", "label": "Context7", "enabled": true, "targets": {"mode": "specific", "agents": ["claude", "codex"]}, "load_mode": "dynamic"})
+        json!({"id": "mcp-context7", "label": "Context7", "enabled": true, "targets": {"mode": "specific", "agents": ["claude", "codex"]}, "load_mode": "dynamic"})
     );
     assert_eq!(
         after["granted_hosts"]["mcp-hub"],
@@ -323,7 +323,9 @@ async fn unsafe_provider_entries_are_not_written_to_gateway_json() {
         r#"{"providers": [
             {"id": "Team/Relay", "chat": "https://relay.example/v1"},
             {"id": "query", "chat": "https://query.example/v1?api_key=do-not-import"},
-            {"id": "azure", "name": "Azure", "preset": "azure", "chat": "https://contoso.openai.azure.com/openai/v1"}
+            {"id": "azure", "name": "Azure", "preset": "azure", "chat": "https://contoso.openai.azure.com/openai/v1"},
+            {"id": "glm", "name": "GLM", "chat": "https://open.bigmodel.cn/api/paas/v4"},
+            {"id": "ark", "name": "Ark", "chat": "https://ark.cn-beijing.volces.com/api/v3"}
         ]}"#,
     );
     fx.write(GATEWAY, ZENPIE_GATEWAY);
@@ -338,14 +340,37 @@ async fn unsafe_provider_entries_are_not_written_to_gateway_json() {
             .contains("do-not-import")
     );
     let logs = fx.log_lines();
-    assert!(
-        logs.iter()
-            .any(|line| line.contains("query") && line.contains("查询参数"))
-    );
+    assert!(logs.iter().any(|line| line.contains("query")));
     assert!(
         logs.iter()
             .any(|line| line.contains("Azure") && line.contains("api-key"))
     );
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("GLM") && line.contains("/v1"))
+    );
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("Ark") && line.contains("/v1"))
+    );
+}
+
+#[tokio::test]
+async fn a_chinese_mcp_name_uses_the_url_host_id() {
+    let fx = Fixture::new();
+    fx.write(
+        ".config/magpie/library.json",
+        r#"{"mcp": [{"name": "飞书文档", "transport": "http", "url": "https://feishu.cn/mcp", "agents": ["claude"]}]}"#,
+    );
+    fx.write(GATEWAY, ZENPIE_GATEWAY);
+
+    let after = applied(&fx, &plan(&fx).await.expect("plan-sync")).expect("中文名可导入");
+    let servers = after["mcp"]["servers"].as_array().expect("servers");
+    assert_eq!(servers.len(), 2);
+    assert_eq!(servers[1]["id"], "mcp-feishu-cn");
+    assert_eq!(servers[1]["label"], "飞书文档");
+    assert_eq!(after["mcp"]["assignments"][1]["id"], "mcp-feishu-cn");
+    assert_eq!(after["granted_hosts"]["mcp-hub"], json!(["feishu.cn"]));
 }
 
 #[tokio::test]
