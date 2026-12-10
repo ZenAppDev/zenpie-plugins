@@ -55,7 +55,7 @@ curl -fsSL https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/scrip
 | `MAGPIE_CONFIG_DIR` | 可选的 magpie 配置目录。 |
 | `XDG_CONFIG_HOME` | 查找 magpie 配置时优先于 `~/.config`。 |
 
-dry-run 会列出每个新建实例的 `id`、`protocol` 和路径脱敏后的主机地址，每个 KeyPool 要添加的 Key 数量，以及每个 MCP 服务的路径/查询参数脱敏 URL 和 Agent 分配；被跳过的 MCP 服务会按原因分组显示，同一服务有多个问题时会出现在每个对应分组中。
+dry-run 会列出每个新建实例的 `id`、`protocol` 和完整 `base_url`，每个 KeyPool 要添加的 Key 数量，以及每个 MCP 服务的首段路径、其余路径/查询参数脱敏结果和 Agent 分配；被跳过的 MCP 服务会按原因分组显示，同一服务有多个问题时会出现在每个对应分组中。
 
 ## 迁移范围
 
@@ -73,7 +73,7 @@ dry-run 会列出每个新建实例的 `id`、`protocol` 和路径脱敏后的�
 - 管理 Key 和业务密钥不会打印、不会进入进程参数，也不会经过环境变量配置的 HTTP 代理。错误输出会先脱敏。
 - 非回环管理地址必须显式传 `--allow-remote-admin`；远程管理请使用 SSH 隧道或 HTTPS。
 - `curl | sh` 会执行远程代码。生产环境请固定到具体 commit 的脚本 URL，并在执行前校验 SHA-256。
-- MCP URL 会原样迁移，包括路径和查询字符串。dry-run 会隐藏路径和查询参数值，并对查询字符串给出警告，但其中藏有的 Token 仍会进入 ZenPie；导入后请把这类 Token 改为鉴权头。
+- 供应商 base URL 会完整显示，因为供应商导入已拒绝查询参数、片段和用户名密码。MCP URL 会原样迁移；dry-run 只显示首段路径，其余路径和查询参数值会隐藏。被隐藏部分若含 Token 仍会进入 ZenPie，导入后请改为鉴权头。
 
 脚本不自动创建回滚快照。如需完整回滚，请先导出 ZenPie 配置快照。执行中途失败时，已导入的内容会保留；修正问题后重新执行同一命令即可续传。Key 写入按指纹幂等，实例已写入但 KeyPool 尚未写入的中断会在下次运行时补齐。
 

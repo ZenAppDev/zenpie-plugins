@@ -343,10 +343,14 @@ def key_fingerprints(keypools):
             }
     return fingerprints
 
-def redacted_url(url):
+def redacted_url(url, redact_path=True):
     parts = urllib.parse.urlsplit(url)
     query = "&".join(f"{key}=***" for key, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/***", query, ""))
+    path = parts.path
+    if redact_path:
+        first = next((segment for segment in path.split("/") if segment), None)
+        path = f"/{first}/***" if first else ""
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, query, ""))
 
 
 def map_mcp(library, mcp_servers, notes):
@@ -370,7 +374,7 @@ def map_mcp(library, mcp_servers, notes):
         if server.get("hidden"):
             reasons.append("已停用")
         url = str(server.get("url") or "").strip()
-        if not mcp_url_importable(url):
+        if server.get("transport") == "http" and not mcp_url_importable(url):
             reasons.append("不是公网 HTTPS 或地址非法")
         agents = [agent for agent in sorted(KNOWN_AGENTS) if agent in (server.get("agents") or [])]
         if not agents:
@@ -457,7 +461,7 @@ def plan_summary(plan, notes):
     return {
         "provider_instances_to_add": len(plan["instance_additions"]),
         "provider_instances": [
-            {"id": item["id"], "protocol": item["protocol"], "base_url": redacted_url(item["base_url"])}
+            {"id": item["id"], "protocol": item["protocol"], "base_url": item["base_url"]}
             for item in plan["instance_additions"]
         ],
         "provider_keys_to_add": sum(len(pool["keys"]) for pool in plan["key_pools"]),

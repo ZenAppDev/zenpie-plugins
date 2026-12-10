@@ -23,7 +23,7 @@ PROVIDERS = {
             "name": "Relay",
             "key": "sk-relay-secret",
             "keyWeight": 3,
-            "chat": "https://relay.example/v1",
+            "chat": "https://relay.example/openai/v1",
             "anthropic": "https://relay.example",
             "keys": [
                 {"name": "backup", "key": "sk-relay-backup", "weight": 2, "protocol": "chat"},
@@ -257,14 +257,15 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.state.writes, [])
         self.assert_no_secrets(dry)
         self.assertIn('"id": "team-relay"', dry.stdout)
-        self.assertIn('"base_url": "https://relay.example/***"', dry.stdout)
+        self.assertIn('"base_url": "https://relay.example/openai"', dry.stdout)
         self.assertIn('"pool": "team-relay"', dry.stdout)
-        self.assertIn('"url": "https://query.example/***?token=***"', dry.stdout)
+        self.assertIn('"url": "https://query.example/mcp/***?token=***"', dry.stdout)
         self.assertIn('"agents": [', dry.stdout)
         self.assertIn('"codex"', dry.stdout)
         self.assertIn("URL 带查询参数并原样迁移", dry.stdout)
         for reason in ["仅支持 Streamable HTTP", "已停用", "没有分配给 ZenPie 支持的 Agent", "不是公网 HTTPS 或地址非法", "magpie 自带或 bridge 服务", "ZenPie 已有同一地址"]:
             self.assertIn(reason, dry.stdout)
+        self.assertEqual(dry.stdout.count("SSE"), 1)
         self.assertEqual(dry.stdout.count("PlainNoAgents"), 2)
 
         applied = self.run_script("--apply", "--yes")
@@ -358,7 +359,7 @@ class MigrationTest(unittest.TestCase):
             {"id": "openai", "label": "openai", "protocol": "openai", "base_url": "https://api.openai.com"},
             {"id": "anthropic", "label": "anthropic", "protocol": "anthropic", "base_url": "https://api.anthropic.com"},
             {"id": "gemini", "label": "gemini", "protocol": "gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"},
-            {"id": "team-relay", "label": "team-relay", "protocol": "openai", "base_url": "https://relay.example"},
+            {"id": "team-relay", "label": "team-relay", "protocol": "openai", "base_url": "https://relay.example/openai"},
             {"id": "team-relay-anthropic", "label": "team-relay-anthropic", "protocol": "anthropic", "base_url": "https://relay.example"},
         ]}
         dry = self.run_script("--dry-run")
@@ -375,7 +376,7 @@ class MigrationTest(unittest.TestCase):
 
     def test_user_owned_endpoint_with_different_id_does_not_get_keys(self):
         self.state.settings = {"instances": [
-            {"id": "user-relay", "label": "Mine", "protocol": "openai", "base_url": "https://relay.example"},
+            {"id": "user-relay", "label": "Mine", "protocol": "openai", "base_url": "https://relay.example/openai"},
         ]}
         dry = self.run_script("--dry-run")
         self.assertEqual(dry.returncode, 0, dry.stderr)

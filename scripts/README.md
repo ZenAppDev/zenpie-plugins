@@ -55,7 +55,7 @@ Environment:
 | `MAGPIE_CONFIG_DIR` | Optional magpie config directory. |
 | `XDG_CONFIG_HOME` | Used before `~/.config` for magpie files. |
 
-Dry-run lists each new instance (`id`, `protocol`, host with a redacted path), each KeyPool and key count, and each MCP server with a path-and-query-redacted URL and assigned agents. Skipped MCP servers are grouped by reason; a server with several problems appears under each matching reason.
+Dry-run lists each new instance (`id`, `protocol`, full `base_url`), each KeyPool and key count, and each MCP server with its first path segment, redacted remaining path/query values and assigned agents. Skipped MCP servers are grouped by reason; a server with several problems appears under each matching reason.
 
 ## What is migrated
 
@@ -73,7 +73,7 @@ Not migrated: OAuth apps, subscription sign-ins, `mcp-signins.json`, extra MCP `
 - Admin keys and secrets are never printed, included in process arguments, or sent through environment HTTP proxies. Errors are redacted before display.
 - Remote admin URLs require `--allow-remote-admin`; use an SSH tunnel or HTTPS when administering another machine.
 - `curl | sh` executes remote code. For production use a commit-pinned script URL and verify its SHA-256 before execution.
-- MCP URLs are migrated verbatim, including the path and query string. Dry-run hides paths and query values and warns about query strings, but tokens embedded in either are still carried into ZenPie. Move such tokens into an auth header after importing.
+- Provider base URLs are shown in full because provider import rejects query strings, fragments and userinfo. MCP URLs are migrated verbatim; dry-run shows only the first path segment and hides the remaining path and query values. Tokens in hidden URL portions are still carried into ZenPie, so move them into an auth header after importing.
 
 The script does not create a rollback snapshot. Export a ZenPie configuration snapshot before applying if you need a full rollback. A failed run may leave already imported entries in place; fix the reported cause and rerun the same command to resume. Key writes are idempotent by fingerprint, and an interrupted run before the KeyPool step will add the missing keys on the next run.
 
