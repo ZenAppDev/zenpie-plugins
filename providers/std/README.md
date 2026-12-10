@@ -29,6 +29,7 @@ Multi-instance standard LLM provider bundle for ZenPie (`slot = "provider"`, `ca
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `lazy` |
 | UI Layout | `master_detail` (aggregated in **Models & Routing**) |
 | Capabilities | `http_allow_hosts = ["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com"]`, `allow_private_network = true`, `storage = false` |
+| Limits | `call_timeout_ms = 600000` (matches the gateway's 600 s per-request budget; the host clamps it to its own maximum) |
 
 ## Build & Install
 

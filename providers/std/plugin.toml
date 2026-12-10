@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-std"
 name = "Standard Model Providers"
-version = "1.0.1"
+version = "1.0.2"
 abi_version = "1.0"
 decl_version = "1.0"
 # HTTP 与显式内网访问需要 ZenPie v0.4.3 的宿主权限策略和独立内网客户端。
@@ -33,3 +33,7 @@ use_slots = []
 storage = false
 agent_paths = []
 probe_binaries = []
+
+[limits]
+# 非流式推理要等上游生成完整个回复才返回，默认 15 s 的插件调用超时不够；与网关给单次请求的预算（600 s）对齐，宿主按自己的硬上限钳制
+call_timeout_ms = 600000
