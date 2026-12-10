@@ -13,8 +13,8 @@ Detection uses only the host's read-only `host-local-probe` interface within dec
 
 ZenPie Desktop evaluates the active Global or Workspace Profile across four orthogonal dimensions via `agent::plan-sync` (and `agent::plan-unsync` for clean removal):
 
-1. **Models & Routing**: Updates model provider tables and default model/profile entries in `~/.codex/config.toml` (or `$WORKSPACE/.codex/config.toml`) to point to `zenpied` (default `http://127.0.0.1:3625/v1`) with a scoped ZenPie API key.
-2. **MCP (Static / Dynamic)**: Registers ZenPie's `[mcp_servers.zenpie]` entry in `config.toml` pointing at `/mcp` or the `zenpied mcp --profile codex` stdio bridge, honoring the per-agent static (full schemas) vs dynamic (lightweight catalog + lazy spawn) toggle.
+1. **Models & Routing**: Updates model provider tables and default model/profile entries in `~/.codex/config.toml` (or `$WORKSPACE/.codex/config.toml`) to point to `zenpie` (default `http://127.0.0.1:3625/v1`) with a scoped ZenPie API key.
+2. **MCP (Static / Dynamic)**: Registers ZenPie's `[mcp_servers.zenpie]` entry in `config.toml` pointing at `/mcp` or the `zenpie mcp --profile codex` stdio bridge, honoring the per-agent static (full schemas) vs dynamic (lightweight catalog + lazy spawn) toggle.
 3. **Skills (Static / Dynamic)**:
    - **Static (`static`)**: Maps enabled skills into `~/.codex/skills/` or `$WORKSPACE/.codex/skills/` via symlinks on macOS/Linux, unprivileged NTFS Junctions on Windows, or SHA-256 tracked managed copies when cross-volume or dialect conversion is required.
    - **Dynamic (`dynamic`)**: Exposes only the compact L1 skill index (name + one-line summary) and loads L2 `SKILL.md` content and L3 assets on demand.

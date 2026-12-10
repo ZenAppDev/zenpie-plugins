@@ -30,6 +30,6 @@ Configured in ZenPie Desktop via `MasterDetail` layout with native `zenpie-decl`
 
 ```bash
 cargo xtask build
-zenpied plugins pack core/skills-hub
-zenpied plugins install --dev core/skills-hub
+zenpie plugins pack core/skills-hub
+zenpie plugins install --dev core/skills-hub
 ```

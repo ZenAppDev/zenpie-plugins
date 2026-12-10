@@ -1,6 +1,6 @@
 # ZenMux (`provider-zenmux`)
 
-ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpied` 里运行，界面聚合在「模型与路由」工作区。需要宿主 `zenpie` v0.3.0 及以上（插件 ABI 1.0）。
+ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpie` 里运行，界面聚合在「模型与路由」工作区（插件 ABI 1.0）。
 
 一个插件导出两个 provider，对应 ZenMux 的两种计费方式。两者各用同名的 KeyPool，Key 不混用，插件从不替用户切换计费方式：放错池或后缀字符非法的 Key（仅允许 `[A-Za-z0-9_-]`）在发出任何请求之前就被拒绝并标记失效。
 
@@ -20,7 +20,7 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 | `models` | 合并 `GET https://zenmux.ai/api/v1/models`（带推理 Key）与 `GET https://zenmux.ai/api/frontend/model/available/list`（公开接口，**不发 Key**），保留对话模型与同协议透传模型（`embeddings`、`rerank`、`systemone`），附带 `supported_apis`、`protocols`、`preferred_api`、`preferred_protocol`、`limit`、归一化 `capabilities`，PAYG 额外附带统一 USD/M token `cost`；前端详情不可用时自动降级到 `/api/v1/models` |
 | `quota` | 用独立管理 Key（`sk-mg-v1-` 或 `sk-mgmt-`，存放在 KeyPool `zenmux-management`）查 Builder 订阅额度（`GET /api/v1/management/subscription/detail`）或 PAYG 余额（`GET /api/v1/management/payg/balance`），输出 ZenPie 归一化视图；未配置管理 Key 时返回可操作提示（宿主归类为 `unconfigured`），不影响推理 |
 | `authorize` / `finish` / `refresh` | 不支持（`unsupported`）：纯 API Key，凭据由宿主 KeyPool 管理 |
-| `ui-decl` | `form_settings` 说明页 + `zenpie-decl 1.1` 增量 `config_schema`（通过 `FieldKind::Secret` 声明 `zenmux-builder`、`zenmux-payg`、`zenmux-management` 三个加密 KeyPool） |
+| `ui-decl` | `form_settings` 说明页 + `zenpie-decl 1.1` `config_schema`（通过 `FieldKind::Secret` 声明 `zenmux-builder`、`zenmux-payg`、`zenmux-management` 三个加密 KeyPool）、`StatusView` 与 `test_connection` 动作 |
 
 ### 网关入口与上游
 
@@ -73,7 +73,7 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 1. 在 ZenMux 控制台创建 API Key。Builder Plan 的 Key 以 `sk-subs-` 或 `sk-ss-v1-` 开头，PAYG 的 Key 以 `sk-payg-` 或 `sk-ai-v1-` 开头。
 2. 在「模型与路由」打开对应的 provider，把 Key 加进它的 KeyPool（`provider-zenmux/zenmux-builder` 或 `provider-zenmux/zenmux-payg`）。一个池可以放多把 Key，调度策略（`random` / `round_robin` / `failover`）在 KeyPool 设置里选。
 3. 在 `router-core` 里把路由指向这个 provider（示例见下）。
-4. （可选，只为了查用量/额度）在 [ZenMux Management API Key 控制台](https://zenmux.ai/platform/management) 创建个人管理 Key（`sk-mg-v1-` 或 `sk-mgmt-` 开头），通过桌面端供应商卡片的「配额 Key」或插件检查器加入独立 KeyPool `provider-zenmux/zenmux-management`（也在 `plugin.toml` 的 `[[key_pools]]`、`list-providers` 的 `quota_pool`/`extra_pools` 与 `ui-decl` 的 `config_schema` 中通用声明）。不配管理 Key 完全不影响推理。
+4. （可选，只为了查用量/额度）在 [ZenMux Management API Key 控制台](https://zenmux.ai/platform/management) 创建个人管理 Key（`sk-mg-v1-` 或 `sk-mgmt-` 开头），通过桌面端供应商卡片的「配额 Key」或插件检查器加入独立 KeyPool `provider-zenmux/zenmux-management`（在 `list-providers` 的 `quota_pool`/`extra_pools` 与 `ui-decl` 的 `config_schema` 中通用声明）。不配管理 Key 完全不影响推理。
 5. （可选）在插件 `default` 模块设置里配置按计费方式的模型白名单（不配置时 `models` 返回全部可用对话模型）：
 
 ```json

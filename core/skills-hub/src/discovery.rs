@@ -5,8 +5,8 @@
 //! 原始文件正文（`raw.githubusercontent.com`）不经过本插件，交由宿主 `zenpie-agent` 直接按固定提交拉取并审阅。
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::{percent_encode, sha256_hex_prefix};
 
 /// `skills.sh` 搜索结果的 Fresh TTL（15 分钟）。
 pub const SEARCH_TTL_SECS: u64 = 15 * 60;
@@ -106,16 +106,6 @@ struct SwrResult {
     fetched_at: u64,
     stale: bool,
     offline: bool,
-}
-
-fn sha256_hex_prefix(input: &str) -> String {
-    let digest = Sha256::digest(input.as_bytes());
-    let mut out = String::with_capacity(32);
-    for b in &digest[..16] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
 }
 
 fn cache_key(url: &str) -> String {
@@ -268,18 +258,29 @@ fn rate_limit_reset(resp: &HttpResponse, now: u64) -> u64 {
         .unwrap_or_else(|| now.saturating_add(60))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cache_sync(
-    store: &impl CacheStore,
-    http: &impl HttpClient,
-    url: &str,
-    allowed_hosts: &[&str],
+struct CacheSyncParams<'a> {
+    url: &'a str,
+    allowed_hosts: &'a [&'a str],
     ttl: u64,
     cache_only: bool,
     force: bool,
     now: u64,
+}
+
+fn cache_sync(
+    store: &impl CacheStore,
+    http: &impl HttpClient,
+    params: &CacheSyncParams<'_>,
     validate: impl Fn(&Value) -> Result<(), PluginError>,
 ) -> Result<Option<SwrResult>, PluginError> {
+    let CacheSyncParams {
+        url,
+        allowed_hosts,
+        ttl,
+        cache_only,
+        force,
+        now,
+    } = *params;
     let key = cache_key(url);
     let mut entry = load_entry(store, &key);
     if entry
@@ -401,20 +402,6 @@ fn cache_sync(
             }
         }
     }
-}
-
-/// 百分号编码（RFC 3986 非保留字符直接保留）。
-fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(&mut out, "%{b:02X}");
-        }
-    }
-    out
 }
 
 fn hidden(c: char) -> bool {
@@ -652,12 +639,14 @@ fn resolve_commit(
         let res = cache_sync(
             store,
             http,
-            &url,
-            ALLOWED,
-            DETAIL_TTL_SECS,
-            false,
-            false,
-            now,
+            &CacheSyncParams {
+                url: &url,
+                allowed_hosts: ALLOWED,
+                ttl: DETAIL_TTL_SECS,
+                cache_only: false,
+                force: false,
+                now,
+            },
             |body| {
                 let first = body
                     .as_array()
@@ -682,12 +671,14 @@ fn resolve_commit(
         let res = cache_sync(
             store,
             http,
-            &url,
-            ALLOWED,
-            DETAIL_TTL_SECS,
-            false,
-            false,
-            now,
+            &CacheSyncParams {
+                url: &url,
+                allowed_hosts: ALLOWED,
+                ttl: DETAIL_TTL_SECS,
+                cache_only: false,
+                force: false,
+                now,
+            },
             |body| {
                 let (sha, _) = extract_commit_and_tree(body)?;
                 if !sha.eq_ignore_ascii_case(ref_sha) {
@@ -765,12 +756,14 @@ fn skills_search(
     let Some(res) = cache_sync(
         store,
         http,
-        &url,
-        &["skills.sh"],
-        SEARCH_TTL_SECS,
-        cache_only,
-        force,
-        now,
+        &CacheSyncParams {
+            url: &url,
+            allowed_hosts: &["skills.sh"],
+            ttl: SEARCH_TTL_SECS,
+            cache_only,
+            force,
+            now,
+        },
         |body| parse_skills_sh_items(body).map(|_| ()),
     )?
     else {
@@ -810,12 +803,14 @@ fn skills_discover(
     let tree_res = cache_sync(
         store,
         http,
-        &tree_url,
-        &["api.github.com"],
-        DETAIL_TTL_SECS,
-        false,
-        false,
-        now,
+        &CacheSyncParams {
+            url: &tree_url,
+            allowed_hosts: &["api.github.com"],
+            ttl: DETAIL_TTL_SECS,
+            cache_only: false,
+            force: false,
+            now,
+        },
         |body| {
             if body
                 .get("truncated")

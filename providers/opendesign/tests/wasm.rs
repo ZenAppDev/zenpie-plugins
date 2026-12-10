@@ -5,14 +5,14 @@
 //! 透传、零拷贝句柄直通、Anthropic Messages `redacted_thinking` 流式 SSE 修复、KeyPool 健康状态机、
 //! 实时模型目录合并与 Design Plan 额度查询。
 
-mod support;
-
 use std::time::Duration;
 
 use serde_json::json;
-use support::{Fixture, Reply, Sent};
 use zenpie_core::Health;
 use zenpie_host::bus::{ErrorCode, PluginError};
+use zenpie_plugins_test_support::{Reply, Sent};
+
+zenpie_plugins_test_support::define_fixture!();
 
 const PROVIDER: &str = "opendesign";
 const CHAT_PATH: &str = "/v1/chat/completions";

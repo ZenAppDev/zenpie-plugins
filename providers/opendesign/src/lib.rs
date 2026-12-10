@@ -101,7 +101,7 @@ pub fn validate_provider_id(id: &str) -> Result<(), PluginError> {
     }
 }
 
-/// 声明式设置页（`form_settings` 模板）：只读说明 OAuth 设备码与 API Key 用法及端点映射。
+/// 声明式设置页（`form_settings` 1.0 视图 + `zenpie-decl 1.1` `config_schema`/`actions`/`status`）。
 pub fn describe() -> Value {
     json!({
         "layout": "form_settings",
@@ -128,7 +128,72 @@ pub fn describe() -> Value {
                 {"type": "key_value", "label": "控制面地址", "value": DEFAULT_CONTROL_BASE},
                 {"type": "key_value", "label": "设备名设置", "value": "模块 default 可配置 device_host（默认 zenpie）与可选模型白名单 models"}
             ]}
-        ]
+        ],
+        "config_schema": {
+            "title": "Open Design Cloud Settings",
+            "description": "Manage API Key / OAuth credentials and optional device host or model allowlist.",
+            "module": "default",
+            "fields": [
+                {
+                    "key": "api_key",
+                    "label": "Open Design Credential / API Key",
+                    "description": "Paste an `sk-amr-...` API Key or sign in via OAuth device flow.",
+                    "group": "Credentials",
+                    "kind": { "type": "secret", "pool": PROVIDER_ID },
+                    "placeholder": "sk-amr-..."
+                },
+                {
+                    "key": "device_host",
+                    "label": "OAuth Device Label",
+                    "description": "Device hostname reported during OAuth device-code authorization.",
+                    "group": "Options",
+                    "kind": { "type": "text" },
+                    "default": "zenpie",
+                    "placeholder": "zenpie"
+                },
+                {
+                    "key": "models",
+                    "label": "Model Allowlist",
+                    "description": "Optional list of model IDs to expose (empty exposes all available models).",
+                    "group": "Options",
+                    "kind": { "type": "string_list" },
+                    "advanced": true
+                }
+            ]
+        },
+        "actions": [
+            {
+                "id": "test_connection",
+                "label": "Test Connection",
+                "description": "Fetch available Open Design models using the configured KeyPool credential.",
+                "style": "default"
+            }
+        ],
+        "status": {
+            "summary": "Open Design Cloud ready · OpenAI / Responses / Anthropic",
+            "tone": "ok",
+            "items": [
+                {
+                    "label": "Inference Base",
+                    "value": DEFAULT_API_BASE,
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "Control Plane",
+                    "value": DEFAULT_CONTROL_BASE,
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "Auth Modes",
+                    "value": "device_code · api_key",
+                    "tone": "ok",
+                    "mono": true
+                }
+            ],
+            "notices": []
+        }
     })
 }
 
@@ -142,13 +207,7 @@ zenpie_plugin::export!("provider", "call", call);
 zenpie_plugin::export!("provider", "quota", quota);
 zenpie_plugin::export!("ui-decl", "describe", ui_describe);
 zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", unsupported_action);
-
-fn unsupported_action(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "provider-opendesign 设置页为只读说明，OAuth 登录请调用 provider.authorize / finish",
-    )))
-}
+zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 
 fn list_providers(_: Value) -> Option<Value> {
     result(Ok(json!([{
@@ -171,7 +230,9 @@ mod wasm {
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
         header, retry_after_ms, str_of,
-        wasm::{http_json, load_json, save_json, settings},
+        wasm::{
+            acquire_key as acquire, http_json, load_json, report_send_failure, save_json, settings,
+        },
     };
 
     /// 控制面与元数据请求超时。
@@ -190,23 +251,8 @@ mod wasm {
         }
     }
 
-    fn acquire(pool: &str) -> Result<(String, String), PluginError> {
-        host::keypool_acquire(pool)
-            .map_err(|e| PluginError::new(&e.code, format!("KeyPool `{pool}`：{}", e.message)))
-    }
-
     fn bearer_headers(token: &str) -> Vec<Value> {
         vec![header("authorization", &format!("Bearer {token}"))]
-    }
-
-    /// 传输层超时或不可达时才让 Key 冷却；权限或入参错误与 Key 无关。
-    fn report_send_failure(pool: &str, key_id: &str, e: &PluginError) {
-        if matches!(
-            e.code.as_str(),
-            "timeout" | "device-unavailable" | "internal"
-        ) {
-            host::keypool_report(pool, key_id, "transient-error", None);
-        }
     }
 
     fn acquire_credential(pool: &str) -> Result<(String, Credential), PluginError> {
@@ -649,10 +695,39 @@ mod wasm {
             ))
         })())
     }
+
+    pub fn ui_invoke_action(args: Value) -> Option<Value> {
+        let call = args.get("call").unwrap_or(&args);
+        if str_of(call, "action") != "test_connection" {
+            return result(Err(PluginError::unsupported(
+                "provider-opendesign 设置页仅支持 test_connection，OAuth 登录请调用 provider.authorize / finish",
+            )));
+        }
+        let Some(reply) = models(json!({ "provider-id": PROVIDER_ID, "cred": {} })) else {
+            return result(Err(PluginError::internal("测试连接未返回结果")));
+        };
+        match zenpie_plugin::unwrap_result(reply) {
+            Ok(list) => {
+                let count = list.as_array().map_or(0, Vec::len);
+                result(Ok(json!({
+                    "ok": true,
+                    "provider_id": PROVIDER_ID,
+                    "models_count": count,
+                    "message": format!("Connected to Open Design ({count} models available)."),
+                })))
+            }
+            Err(e) => result(Err(e)),
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{authorize, call, finish, models, quota, refresh};
+use wasm::{authorize, call, finish, models, quota, refresh, ui_invoke_action};
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ui_invoke_action(_: Value) -> Option<Value> {
+    None
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn authorize(_: Value) -> Option<Value> {

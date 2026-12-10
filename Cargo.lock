@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "agent-claude"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "agent-codex"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "agent-dsh"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "agent-opencode"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "agent-pi"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "agent-zed"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
@@ -919,7 +919,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-hub"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zenpie-decl",
@@ -935,13 +935,14 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "middleware-redact"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "aes-gcm-siv",
  "hmac",
  "regex",
  "serde_json",
  "sha2",
+ "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
 ]
@@ -1005,6 +1006,34 @@ name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
+
+[[package]]
+name = "observer-budget"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "observer-otel"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
 
 [[package]]
 name = "once_cell"
@@ -1074,25 +1103,41 @@ dependencies = [
 
 [[package]]
 name = "protocol-bridge"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
+ "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
 ]
 
 [[package]]
 name = "provider-copilot"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
+ "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+]
+
+[[package]]
+name = "provider-deepseek"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
 name = "provider-glm"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1101,11 +1146,12 @@ dependencies = [
  "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
 name = "provider-minimax"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1114,11 +1160,26 @@ dependencies = [
  "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-ollama"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
 name = "provider-opendesign"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1127,20 +1188,36 @@ dependencies = [
  "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-openrouter"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
 name = "provider-std"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
+ "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
 ]
 
 [[package]]
 name = "provider-zenmux"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1149,6 +1226,7 @@ dependencies = [
  "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
@@ -1260,9 +1338,10 @@ dependencies = [
 
 [[package]]
 name = "router-core"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
+ "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
 ]
@@ -1543,10 +1622,9 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "skills-hub"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
- "sha2",
  "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
@@ -2315,10 +2393,11 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zenpie-host",
+ "zenpie-plugins-kit",
 ]
 
 [[package]]
@@ -2347,12 +2426,12 @@ dependencies = [
 [[package]]
 name = "zenpie-abi"
 version = "1.1.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#5a894789262c4b92d555171bdf382bf4ad4d8fef"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#378f5210db9d35fb2d843f358eba01cb9fc2a9d2"
 
 [[package]]
 name = "zenpie-core"
-version = "0.4.6"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#5a894789262c4b92d555171bdf382bf4ad4d8fef"
+version = "0.4.8"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#378f5210db9d35fb2d843f358eba01cb9fc2a9d2"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -2375,7 +2454,7 @@ dependencies = [
 [[package]]
 name = "zenpie-decl"
 version = "1.0.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#5a894789262c4b92d555171bdf382bf4ad4d8fef"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#378f5210db9d35fb2d843f358eba01cb9fc2a9d2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2384,8 +2463,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.4.6"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#5a894789262c4b92d555171bdf382bf4ad4d8fef"
+version = "0.4.8"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#378f5210db9d35fb2d843f358eba01cb9fc2a9d2"
 dependencies = [
  "arc-swap",
  "base64",
@@ -2411,7 +2490,7 @@ dependencies = [
 [[package]]
 name = "zenpie-plugin"
 version = "1.1.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#5a894789262c4b92d555171bdf382bf4ad4d8fef"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#378f5210db9d35fb2d843f358eba01cb9fc2a9d2"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -2419,16 +2498,26 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugins-kit"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zenpie-plugin",
 ]
 
 [[package]]
+name = "zenpie-plugins-test-support"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "zenpie-core",
+ "zenpie-host",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
 name = "zenpie-x"
-version = "0.4.6"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#5a894789262c4b92d555171bdf382bf4ad4d8fef"
+version = "0.4.8"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#378f5210db9d35fb2d843f358eba01cb9fc2a9d2"
 dependencies = [
  "aes-gcm",
  "base64",

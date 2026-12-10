@@ -2,7 +2,7 @@
 
 本仓库（`ZenAppDev/zenpie-plugins`）是 [ZenPie](https://github.com/ZenAppDev/zenpie) 的官方与社区插件目录。所有插件均在单个 Cargo workspace 中以纯 Rust 编译为 Core Wasm（`wasm32-unknown-unknown` + `wasmi`），并由发布工作流生成 [registry.json](registry.json)；精选 MCP 黄页目录维护在 [catalogs/mcp-curated.json](catalogs/mcp-curated.json)。
 
-- 新建插件、补齐插件文件或修改 `plugin.toml` 清单前，先读 [.agents/skills/create-zenpie-plugin/SKILL.md](.agents/skills/create-zenpie-plugin/SKILL.md)。
+- 新建插件、补齐插件文件或修改 `plugin.toml` 清单前，先读 [.agents/skills/create-zenpie-plugin/SKILL.md](.agents/skills/create-zenpie-plugin/SKILL.md)，也可用 `cargo xtask new <slot> <name>` 快速生成骨架。
 - 目录与对外说明见 [README.md](README.md) 与 [README-ZH.md](README-ZH.md)。
 - WIT 接口、清单 Schema 与宿主校验的权威来源在主仓 `ZenAppDev/zenpie`（本地同级目录 `../zenpie`，若存在）：`wit/zenpie-plugin.wit`、`crates/zenpie-host/src/manifest.rs`、`crates/zenpie-plugin/`、`docs/specs/core-wasm-abi.md`。
 
@@ -12,12 +12,13 @@
 
 | 规则 | 执行位置 |
 | --- | --- |
-| 代码格式与 Clippy 零告警 | `.github/workflows/validate.yml`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`） |
-| 禁止 `unsafe` 代码 | 根 [Cargo.toml](Cargo.toml)（`[workspace.lints.rust] unsafe_code = "forbid"`，各插件须写 `[lints] workspace = true`） |
-| 原生层单元测试 | `cargo test --workspace`（含 `agent_plugin!` 生成的 `agent_paths` 覆盖自检） |
-| Stage 0 清单、Stage 4 `wasmi` ABI、导入白名单、`id` 去重、目录/槽位匹配、SVG 图标安全 | `cargo xtask check`（直接复用主仓 `zenpie-host`） |
+| 代码格式与 Clippy 零告警 | `.github/workflows/validate.yml`（`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`） |
+| 禁止 `unsafe`、禁止死代码、禁止 `mod.rs` | 根 [Cargo.toml](Cargo.toml)（`unsafe_code = "forbid"`、`dead_code = "deny"`、`clippy::mod_module_files = "deny"`，各插件须写 `[lints] workspace = true`） |
+| 源码零 `mod.rs` / 零 `#[allow(...)]` / 零 `dead_code` 压制、精选 MCP 目录校验 | `cargo xtask lint-gate`（并内置于 `cargo xtask check` 与 `validate.yml`） |
+| 原生层与真实 `wasmi` 端到端测试 | `cargo test --workspace`（含 `agent_plugin!` 生成的 `agent_paths` 覆盖自检，以及共享 [test-support](test-support) 夹具） |
+| Stage 0 清单（含 `license`）、Stage 4 `wasmi` ABI、导入白名单、`id` 去重、目录/槽位匹配、Wasm 体积预算、SVG 图标安全 | `cargo xtask check`（直接复用主仓 `zenpie-host`） |
 | 确定性打包与 SHA-256 一致性 | `.github/workflows/validate.yml`（双次 `cargo xtask pack` 比对 `.sha256`） |
-| `registry.json` Schema 与清单一致性 | `cargo xtask verify-registry` |
+| `registry.json` Schema 与清单全字段一致性 | `cargo xtask verify-registry` |
 | 固定 Rust 工具链与 Wasm 目标 | [rust-toolchain.toml](rust-toolchain.toml)（`1.100.1` + `wasm32-unknown-unknown`） |
 
 ## 检查覆盖不到的约定
@@ -29,7 +30,7 @@
 5. **最小权限、改名迁移与变更披露**：`[capabilities]` 按最小权限声明。修改已有插件时若扩大了权限，会触发用户重新确认，必须在插件 `README.md` 与提交/PR 说明中明确写出原因；发版时同步递增 `plugin.toml` 的 `version`（依赖新宿主能力时同时调整 `min_host_version`）；插件改名时可在 `plugin.toml` 顶层声明可选 `replaces = ["old-id"]`，`cargo xtask registry` 会同步写入 `registry.json` 供宿主提示迁移。
 6. **本地联调主仓 SDK 不污染仓库**：需要联调未推送的 `../zenpie` 改动时，将 `[patch."https://github.com/ZenAppDev/zenpie"]` 写在仓库外的临时 TOML 并通过 `cargo --config <file>` 传入（覆盖全部 6 个 crate，见 `create-zenpie-plugin` Skill），不要修改被跟踪的 [.cargo/config.toml](.cargo/config.toml)，也不要把本地路径 patch 产生的 `Cargo.lock` 改动提交进仓库。
 7. **复用、双语文档与仓库风格**：
-   - 多插件共用的纯函数或 Wasm 封装放进 [kit](kit) 并补单测；`agent` 插件统一用 `zenpie_plugins_kit::agent_plugin!` 生成导出与自检测试。
+   - 多插件共用的纯函数或 Wasm 封装放进 [kit](kit) 并补单测；真实 `wasmi` 集成测试复用 [test-support](test-support)；`agent` 插件统一用 `zenpie_plugins_kit::agent_plugin!` 生成导出与自检测试。
    - 新增或移除插件时，同步更新根 [README.md](README.md) 与 [README-ZH.md](README-ZH.md) 的插件目录表和代码入口表，保持中英结构一致。
    - 代码注释与面向用户的错误提示沿用中文；提交信息遵循 Conventional Commits（如 `feat(<id>): ...`、`fix(<id>): ...`）。
 
@@ -38,8 +39,9 @@
 提交改动前按与 CI 相同的顺序运行（先确认 `rustc --version` 与 [rust-toolchain.toml](rust-toolchain.toml) 一致）：
 
 ```bash
-cargo fmt --all --check
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo xtask lint-gate
 cargo test --workspace
 cargo xtask build
 cargo xtask check

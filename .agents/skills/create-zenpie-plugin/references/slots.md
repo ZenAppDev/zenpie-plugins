@@ -23,13 +23,13 @@ zenpie_plugin::export!("ui-decl", "invoke-action", unsupported); // 无界面动
 | `storage_read` / `storage_write` / `storage_delete` | 插件隔离 KV | `storage = true` |
 | `path_exists` / `read_text_file` / `list_dir` / `probe_binary` | 只读本地探测（无写能力） | 仅 agent / skills；受 `agent_paths` / `probe_binaries` 约束 |
 
-kit 封装（`zenpie_plugins_kit::wasm`，基于 ABI `1.0` `guest::host`）：`http`、`http_json`、`settings(module)`、`load_json(key)`、`save_json(key, &v)`。ABI `1.1` 插件直接调用 `zenpie_plugin::guest::v1_1::host`。
+kit 封装（`zenpie_plugins_kit::wasm`，基于 ABI `1.0` `guest::host`）：`http`、`http_json`、`settings(module)`、`load_json(key)`、`save_json(key, &v)`、`acquire_key`、`bearer_json_headers`、`report_send_failure`。ABI `1.1` 插件直接调用 `zenpie_plugin::guest::v1_1::host`。
 
 ## provider（world `provider-plugin`）
 
 | 导出 | args 键 | 返回 |
 | --- | --- | --- |
-| `list-providers` | — | `[{"id","kind","protocols":["openai"|"anthropic"|"gemini", ...],"auth":["api_key"] 或 ["device_code"]}]` |
+| `list-providers` | — | `[{"id","kind","protocols":["openai"|"anthropic"|"gemini", ...],"auth":["api_key"] 或 ["device_code"] 或 ["none","api_key"]}]` |
 | `authorize` | `provider-id`, `method` | 开始授权（如设备码流程返回 `{auth_id, user_code, verification_uri, interval}`）；纯 API Key 插件返回 unsupported |
 | `finish` | `provider-id`, `auth-id`, `input` | 完成授权；用户尚未确认时返回 `refused` 让宿主继续轮询 |
 | `refresh` | `provider-id`, `cred` | 刷新凭据 |
@@ -37,19 +37,18 @@ kit 封装（`zenpie_plugins_kit::wasm`，基于 ABI `1.0` `guest::host`）：`h
 | `call` | `provider-id`, `cred`, `req`（http-request） | http-response；**请求/响应 body 句柄原样直通**（支持 SSE 流） |
 | `quota` | `provider-id`, `cred` | 额度信息 |
 
-要点：`cred.pool` 为空时用 provider-id 作为 KeyPool 名；先用 `kit::without_headers` 清掉客户端的 `authorization` / `x-api-key` / `host`
-再加上游鉴权头（网关 Key 绝不能透传上游）；每次请求后都要 `keypool_report`。参考 `providers/std`（API Key）与 `providers/copilot`（OAuth 设备码 + 存储 token）。
+要点：`cred.pool` 为空时用 provider-id 作为 KeyPool 名；先用 `kit::without_headers(client_headers, kit::STRIPPED_HEADERS)` 清掉客户端凭据与逐跳头，再加对应上游鉴权头（网关 Key 绝不能透传上游）；每次请求后都要 `keypool_report`。参考 `providers/deepseek`（极简 API Key）、`providers/ollama`（私网免密）与 `providers/copilot`（OAuth 设备码 + 存储 token）。
 
 ## router（world `router-plugin`，exclusive）
 
 | 导出 | args 键 | 返回 |
 | --- | --- | --- |
-| `select-candidates` | `route-ctx`（`{"op":"route","model","protocol"}` 或 `{"op":"list-models"}`） | 有序候选数组 / 模型列表 |
+| `select-candidates` | `route-ctx`（`{"op":"route","model","protocol"}` 或 `{"op":"list-models"}`） | `op="route"` 统一返回 `{"candidates": [...], "decision": ...}`；`op="list-models"` 返回模型列表数组 |
 | `on-outcome` | `outcome`（`{plugin, provider, model, ok}`） | 无返回值 → handler 返回 `None` |
 
 ## protocol（world `protocol-plugin`，exclusive，ABI `1.1`）
 
-使用 `abi_section_1_1!("protocol-plugin")`、`export_1_1!` 与 `zenpie_plugin::guest::v1_1::host`，清单声明 `abi_version = "1.1"`、`min_host_version = "0.4.2"`。
+使用 `abi_section_1_1!("protocol-plugin")`、`export_1_1!` 与 `zenpie_plugin::guest::v1_1::host`，清单声明 `abi_version = "1.1"`、`min_host_version = "0.0.1"`。
 
 | 导出 | args 键 | 返回 |
 | --- | --- | --- |
@@ -57,7 +56,7 @@ kit 封装（`zenpie_plugins_kit::wasm`，基于 ABI `1.0` `guest::host`）：`h
 | `translate-request` | `ctx`, `req`（http-request） | `{"req": <转换后的请求>, "meta": <透传给响应转换的 JSON 或 null>, "warnings": [<string>]}` |
 | `translate-response` | `ctx`, `resp`（http-response） | `{"resp": <转换后的响应>, "warnings": [<string>]}`；流式 SSE 经 `body_new_pipe` + `early_return` 增量改写后返回 `None` |
 
-默认四协议兜底转换已内置于 `zenpied`，外部独占插件按此接口覆写。参考 `core/protocol-bridge`。
+默认四协议兜底转换已内置于 `zenpie`，外部独占插件按此接口覆写。参考 `core/protocol-bridge`。
 
 ## mcp（world `mcp-hub-plugin`，exclusive）
 
@@ -85,8 +84,6 @@ zenpie_plugins_kit::agent_plugin!(PROFILE);
 
 ## middleware（world `middleware-plugin`）
 
-需要宿主 `min_host_version = "0.4.0"` 起。
-
 | 导出 | args 键 | 返回 |
 | --- | --- | --- |
 | `on-request` | `ctx`, `req` | `{"req": <改写后的请求或 null>, "short-circuit": <直接响应或 null>, "meta": <JSON 或 null>}` |
@@ -96,4 +93,8 @@ zenpie_plugins_kit::agent_plugin!(PROFILE);
 
 ## observer（world `observer-plugin`）
 
-`on-event(event-type, payload)` → `{"ok": null}`（即 `result(Ok(Value::Null))`）；`flush()` 同上。只读账本/指标，不应改变请求。
+`on-event(event-type, payload)` → `{"ok": null}`（即 `result(Ok(Value::Null))`）；`flush()` 同上。只读账本/指标/链路导出，不应改变请求。参考 `observers/budget` 与 `observers/otel`。
+
+## tools（预留独立工具槽位）
+
+多例工具插件槽位（`tools/<name>/`），面向清理、迁移、诊断、维护等独立工具能力，与 MCP 工具生态完全无关。待主仓 `Slot::Tools` 落地后补齐对应 WIT 导出表。

@@ -31,21 +31,8 @@ pub const SYSTEMONE_PATH: &str = zenpie_plugins_kit::SYSTEMONE_PATH;
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// 不透传给上游的请求头：客户端自带凭据与宿主保留/逐跳头（其余包括 `User-Agent` 一律原样透传）。
-pub const STRIPPED_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "x-goog-api-key",
-    "proxy-authorization",
-    "cookie",
-    "host",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "upgrade",
-    "te",
-    "trailer",
-    "keep-alive",
-];
+/// 不转发给上游的客户端凭据头与宿主保留 / 逐跳头（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// 单条 SSE 事件的缓冲上限（2 MiB）：异常流长期不给空行时直接刷出，防止内存无限增长。
 const MAX_SSE_EVENT_BYTES: usize = 2 * 1024 * 1024;

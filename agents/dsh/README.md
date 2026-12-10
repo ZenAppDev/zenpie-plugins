@@ -13,8 +13,8 @@ Detection runs strictly through the host's read-only `host-local-probe` interfac
 
 ZenPie Desktop evaluates the user's Global or Workspace Profile across four dimensions via `agent::plan-sync` (and `agent::plan-unsync` for clean removal):
 
-1. **Models & Routing**: Updates provider endpoint, scoped ZenPie API key, and route-group model entries in `$CONFIG_DIR/dsh/config.toml` (or legacy `~/.dsh/config.toml`) to point at `zenpied` (default `http://127.0.0.1:3625/v1`).
-2. **MCP (Static / Dynamic)**: Registers ZenPie's `/mcp` gateway or `zenpied mcp --profile dsh` stdio bridge inside `config.toml`, honoring per-agent static (full schemas) or dynamic (catalog discovery + lazy start) exposure.
+1. **Models & Routing**: Updates provider endpoint, scoped ZenPie API key, and route-group model entries in `$CONFIG_DIR/dsh/config.toml` (or legacy `~/.dsh/config.toml`) to point at `zenpie` (default `http://127.0.0.1:3625/v1`).
+2. **MCP (Static / Dynamic)**: Registers ZenPie's `/mcp` gateway or `zenpie mcp --profile dsh` stdio bridge inside `config.toml`, honoring per-agent static (full schemas) or dynamic (catalog discovery + lazy start) exposure.
 3. **Skills (Static / Dynamic)**:
    - **Static (`static`)**: Maps enabled skills into `$CONFIG_DIR/dsh/skills/` (or `~/.dsh/skills/`) using symlinks on macOS/Linux, unprivileged NTFS Junctions on Windows, or SHA-256 tracked managed copies when cross-volume or dialect conversion is required.
    - **Dynamic (`dynamic`)**: Exposes only the compact L1 skill index (name + trigger summary) and loads L2 `SKILL.md` bodies and L3 assets on demand.

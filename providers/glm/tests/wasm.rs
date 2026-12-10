@@ -4,16 +4,15 @@
 //! 驱动完整导入表（`http-send`、`body-*`、`keypool-*`、`settings`、`storage-*`），验证所有协议、
 //! 区域选择、原生 `User-Agent` 透传、ZCode OAuth / 403 PAT 自动刷新重试与统一 Schema `quota`。
 
-mod support;
-
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use zenpie_core::Health;
 use zenpie_decl::{DeclNode, MAX_NODES, PageLayout, validate_layout, validate_tree};
 use zenpie_host::bus::{ErrorCode, PluginError};
+use zenpie_plugins_test_support::Reply;
 
-use support::{Fixture, Reply};
+zenpie_plugins_test_support::define_fixture!();
 
 const BM_CODING: &str = "glm-bigmodel-coding";
 const BM_PAYG: &str = "glm-bigmodel";

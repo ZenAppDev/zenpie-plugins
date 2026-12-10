@@ -1418,18 +1418,31 @@ pub fn cache_read(
     })
 }
 
+/// Parameters for [`cached_get_json`].
+pub struct CachedGetParams<'a> {
+    pub cache_key: &'a str,
+    pub url: &'a str,
+    pub ttl_secs: u64,
+    pub cache_only: bool,
+    pub force: bool,
+    pub now_unix_secs: u64,
+    pub auth_pool: Option<&'a str>,
+}
+
 /// Perform SWR + `If-None-Match` ETag + cooldown-aware JSON fetch backed by `DirStorage`.
-#[allow(clippy::too_many_arguments)]
 pub fn cached_get_json(
     io: &dyn RegistryIo,
-    cache_key: &str,
-    url: &str,
-    ttl_secs: u64,
-    cache_only: bool,
-    force: bool,
-    now_unix_secs: u64,
-    auth_pool: Option<&str>,
+    params: &CachedGetParams<'_>,
 ) -> Result<Option<CachedSnap>, (Option<u16>, String)> {
+    let CachedGetParams {
+        cache_key,
+        url,
+        ttl_secs,
+        cache_only,
+        force,
+        now_unix_secs,
+        auth_pool,
+    } = *params;
     let store = io.store();
     let existing = REGISTRY_CACHE.get(store, cache_key, now_unix_secs);
     let cached_body = existing
@@ -1621,13 +1634,15 @@ fn load_curated_entries(
     let key = format!("curated:{CURATED_CATALOG_URL}");
     match cached_get_json(
         io,
-        &key,
-        CURATED_CATALOG_URL,
-        DETAIL_TTL_SECS,
-        cache_only,
-        force,
-        now_unix_secs,
-        None,
+        &CachedGetParams {
+            cache_key: &key,
+            url: CURATED_CATALOG_URL,
+            ttl_secs: DETAIL_TTL_SECS,
+            cache_only,
+            force,
+            now_unix_secs,
+            auth_pool: None,
+        },
     ) {
         Ok(Some(snap)) => {
             parse_curated_catalog(&snap.body).unwrap_or_else(|_| bundled_curated_entries())
@@ -1741,7 +1756,18 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
             });
             Ok(fallback)
         } else {
-            cached_get_json(io, &key, &url, SEARCH_TTL_SECS, false, force, now, None)
+            cached_get_json(
+                io,
+                &CachedGetParams {
+                    cache_key: &key,
+                    url: &url,
+                    ttl_secs: SEARCH_TTL_SECS,
+                    cache_only: false,
+                    force,
+                    now_unix_secs: now,
+                    auth_pool: None,
+                },
+            )
         };
         match snap_res {
             Ok(Some(snap)) => match parse_official_search(&snap.body) {
@@ -1775,13 +1801,15 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
         let key = format!("glama:{url}");
         match cached_get_json(
             io,
-            &key,
-            &url,
-            SEARCH_TTL_SECS,
-            cache_only,
-            force,
-            now,
-            Some(GLAMA_KEYPOOL),
+            &CachedGetParams {
+                cache_key: &key,
+                url: &url,
+                ttl_secs: SEARCH_TTL_SECS,
+                cache_only,
+                force,
+                now_unix_secs: now,
+                auth_pool: Some(GLAMA_KEYPOOL),
+            },
         ) {
             Ok(Some(snap)) => match parse_glama_search(&snap.body) {
                 Ok((items, next)) => {
@@ -1827,13 +1855,15 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
         let key = format!("smithery:{url}");
         match cached_get_json(
             io,
-            &key,
-            &url,
-            SEARCH_TTL_SECS,
-            cache_only,
-            force,
-            now,
-            Some(SMITHERY_KEYPOOL),
+            &CachedGetParams {
+                cache_key: &key,
+                url: &url,
+                ttl_secs: SEARCH_TTL_SECS,
+                cache_only,
+                force,
+                now_unix_secs: now,
+                auth_pool: Some(SMITHERY_KEYPOOL),
+            },
         ) {
             Ok(Some(snap)) => match parse_smithery_search(&snap.body) {
                 Ok((items, next)) => {
@@ -1966,13 +1996,15 @@ pub fn execute_preview(io: &dyn RegistryIo, args: &Value) -> Result<Preview, Str
             let key = format!("glama-detail:{url}");
             let snap = cached_get_json(
                 io,
-                &key,
-                &url,
-                DETAIL_TTL_SECS,
-                cache_only,
-                force,
-                now,
-                Some(GLAMA_KEYPOOL),
+                &CachedGetParams {
+                    cache_key: &key,
+                    url: &url,
+                    ttl_secs: DETAIL_TTL_SECS,
+                    cache_only,
+                    force,
+                    now_unix_secs: now,
+                    auth_pool: Some(GLAMA_KEYPOOL),
+                },
             )
             .map_err(|(status, e)| {
                 if matches!(status, Some(401 | 403)) {
@@ -1989,13 +2021,15 @@ pub fn execute_preview(io: &dyn RegistryIo, args: &Value) -> Result<Preview, Str
             let key = format!("smithery-detail:{url}");
             let snap = cached_get_json(
                 io,
-                &key,
-                &url,
-                DETAIL_TTL_SECS,
-                cache_only,
-                force,
-                now,
-                Some(SMITHERY_KEYPOOL),
+                &CachedGetParams {
+                    cache_key: &key,
+                    url: &url,
+                    ttl_secs: DETAIL_TTL_SECS,
+                    cache_only,
+                    force,
+                    now_unix_secs: now,
+                    auth_pool: Some(SMITHERY_KEYPOOL),
+                },
             )
             .map_err(|(status, e)| match status {
                 Some(401 | 403) => {
@@ -2011,13 +2045,15 @@ pub fn execute_preview(io: &dyn RegistryIo, args: &Value) -> Result<Preview, Str
             let key = format!("official-detail:{url}");
             let snap = cached_get_json(
                 io,
-                &key,
-                &url,
-                DETAIL_TTL_SECS,
-                cache_only,
-                force,
-                now,
-                None,
+                &CachedGetParams {
+                    cache_key: &key,
+                    url: &url,
+                    ttl_secs: DETAIL_TTL_SECS,
+                    cache_only,
+                    force,
+                    now_unix_secs: now,
+                    auth_pool: None,
+                },
             )
             .map_err(|(_, e)| format!("读取 Official Registry 服务详情失败：{e}"))?
             .ok_or_else(|| "未找到 Official Registry 服务详情缓存".to_string())?;

@@ -9,14 +9,14 @@
 //! 内层的 wasm 构建要用同一份覆盖，否则会改用 git 上的 SDK 并改写 `Cargo.lock`。CI 把覆盖写进了
 //! `.cargo/config.toml`，内外层自动一致，不需要这个变量。
 
-mod support;
-
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::{Fixture, Reply, Response, Sent};
 use zenpie_core::Health;
 use zenpie_host::bus::{ErrorCode, PluginError};
+use zenpie_plugins_test_support::{Reply, Response, Sent};
+
+zenpie_plugins_test_support::define_fixture!();
 
 /// 与 `plugin.toml` 导出的两个 provider id（也是缺省 KeyPool 名）一致。
 const BUILDER: &str = "zenmux-builder";

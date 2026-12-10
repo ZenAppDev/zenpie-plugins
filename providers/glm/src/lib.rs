@@ -33,15 +33,14 @@ pub mod catalog;
 pub mod oauth;
 pub mod quota;
 pub mod routing;
-pub mod sha256;
 
 use serde_json::{Value, json};
-use zenpie_plugin::{PluginError, result};
+use zenpie_plugin::PluginError;
 
 pub use catalog::{curated_models, merge_upstream_models};
 pub use oauth::{
-    CODING_PLAN_SCENE, OAuthLogin, PollOutcome, ProjectRef, StoredCredential, ZCODE_APP_VERSION,
-    ZCODE_ORIGIN, build_authorize_url, find_project_key_id, make_oauth_key_cred,
+    CODING_PLAN_SCENE, OAuthLogin, OAuthPatCredParams, PollOutcome, ProjectRef, StoredCredential,
+    ZCODE_APP_VERSION, ZCODE_ORIGIN, build_authorize_url, find_project_key_id, make_oauth_key_cred,
     make_oauth_pat_cred, parse_poll_data, parse_project_token, parse_stored_credential,
     percent_encode, project_keys_url, resolve_oauth_method, select_personal_project,
     select_team_projects, strip_bearer, team_biz_headers, unwrap_biz_envelope, validate_api_key,
@@ -77,21 +76,8 @@ pub const ENVELOPE_INSPECT_CAP: usize = 64 * 1024;
 pub const RATE_LIMIT_RETRY_MS: u64 = 5_000;
 
 /// 不转发给上游的请求头：仅客户端凭据头与宿主保留/逐跳头（保留 `user-agent` 等原生 Agent 头）。
-pub const STRIPPED_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "x-goog-api-key",
-    "cookie",
-    "host",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "upgrade",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "keep-alive",
-];
+/// 不转发给上游的客户端凭据头与宿主保留 / 逐跳头（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// GLM 站点区域（国内 BigModel vs 国际 Z.ai）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -499,6 +485,79 @@ pub fn describe(settings: &Value) -> Value {
         oauth_rows.push(json!([ZAI_CODING.id, "zai / team", "chat.z.ai（国际）"]));
     }
 
+    let hosts: Vec<&str> = active
+        .iter()
+        .map(|p| match p.site {
+            Site::BigModel => "open.bigmodel.cn",
+            Site::Zai => "api.z.ai",
+        })
+        .collect();
+    let mut uniq_hosts = Vec::new();
+    for h in hosts {
+        if !uniq_hosts.contains(&h) {
+            uniq_hosts.push(h);
+        }
+    }
+
+    let mut schema_fields = vec![
+        json!({
+            "key": "region",
+            "label": "Region",
+            "description": "Expose China (BigModel), Global (Z.ai), or both regional providers.",
+            "group": "Region & Defaults",
+            "kind": {
+                "type": "select",
+                "options": [
+                    { "value": "both", "label": "Both (CN + Global)" },
+                    { "value": "cn", "label": "China (open.bigmodel.cn)" },
+                    { "value": "global", "label": "Global (api.z.ai)" }
+                ]
+            },
+            "default": "both"
+        }),
+        json!({
+            "key": "default_plan",
+            "label": "Default Plan (for `glm` alias)",
+            "group": "Region & Defaults",
+            "kind": {
+                "type": "select",
+                "options": [
+                    { "value": "coding", "label": "Coding Plan" },
+                    { "value": "payg", "label": "Pay As You Go" }
+                ]
+            },
+            "default": "coding"
+        }),
+    ];
+    if cfg.region.includes(Site::BigModel) {
+        schema_fields.push(json!({
+            "key": "bigmodel_coding_key",
+            "label": "BigModel Coding Plan Key (CN)",
+            "group": "Credentials",
+            "kind": { "type": "secret", "pool": BIGMODEL_CODING.id }
+        }));
+        schema_fields.push(json!({
+            "key": "bigmodel_payg_key",
+            "label": "BigModel PAYG Key (CN)",
+            "group": "Credentials",
+            "kind": { "type": "secret", "pool": BIGMODEL_PAYG.id }
+        }));
+    }
+    if cfg.region.includes(Site::Zai) {
+        schema_fields.push(json!({
+            "key": "zai_coding_key",
+            "label": "Z.ai Coding Plan Key (Global)",
+            "group": "Credentials",
+            "kind": { "type": "secret", "pool": ZAI_CODING.id }
+        }));
+        schema_fields.push(json!({
+            "key": "zai_payg_key",
+            "label": "Z.ai PAYG Key (Global)",
+            "group": "Credentials",
+            "kind": { "type": "secret", "pool": ZAI_PAYG.id }
+        }));
+    }
+
     json!({
         "layout": "form_settings",
         "nodes": [
@@ -526,7 +585,46 @@ pub fn describe(settings: &Value) -> Value {
                  "columns": ["Provider", "authorize method", "登录站点"],
                  "rows": oauth_rows}
             ]}
-        ]
+        ],
+        "config_schema": {
+            "title": "GLM / Z.ai Settings & Credentials",
+            "description": "Select regional endpoints (BigModel CN / Z.ai Global) and configure isolated API Key / OAuth pools.",
+            "module": "default",
+            "fields": schema_fields
+        },
+        "actions": [
+            {
+                "id": "test_connection",
+                "label": "Test Connection",
+                "description": "Verify credentials by querying the active GLM/Z.ai models endpoint.",
+                "style": "default"
+            }
+        ],
+        "status": {
+            "summary": format!("{} active providers ({}) · default plan {}", active.len(), cfg.region.as_str(), cfg.default_plan.as_str()),
+            "tone": "ok",
+            "items": [
+                {
+                    "label": "Region / Default Plan",
+                    "value": format!("{} / {}", cfg.region.as_str(), cfg.default_plan.as_str()),
+                    "tone": "ok",
+                    "mono": true
+                },
+                {
+                    "label": "Upstream Hosts",
+                    "value": uniq_hosts.join(", "),
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "Active Providers",
+                    "value": active.iter().map(|p| p.id).collect::<Vec<_>>().join(", "),
+                    "tone": "neutral",
+                    "mono": true
+                }
+            ],
+            "notices": []
+        }
     })
 }
 
@@ -540,19 +638,16 @@ zenpie_plugin::export!("provider", "call", call);
 zenpie_plugin::export!("provider", "quota", quota);
 zenpie_plugin::export!("ui-decl", "describe", ui_describe);
 zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", unsupported_action);
-
-fn unsupported_action(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "provider-glm 通过模块设置（region / default_plan）、KeyPool 与 OAuth 接口管理",
-    )))
-}
+zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
-    use zenpie_plugins_kit::wasm::{http, load_json, save_json, settings};
+    use zenpie_plugin::result;
+    use zenpie_plugins_kit::wasm::{
+        acquire_key as acquire, http, load_json, report_send_failure, save_json, settings,
+    };
     use zenpie_plugins_kit::{header, header_value, retry_after_ms, str_of};
 
     const METADATA_TIMEOUT_MS: u32 = 15_000;
@@ -613,20 +708,6 @@ mod wasm {
         }
     }
 
-    fn acquire(pool: &str) -> Result<(String, String), PluginError> {
-        host::keypool_acquire(pool)
-            .map_err(|e| PluginError::new(&e.code, format!("KeyPool `{pool}`：{}", e.message)))
-    }
-
-    fn report_send_failure(pool: &str, key_id: &str, e: &PluginError) {
-        if matches!(
-            e.code.as_str(),
-            "timeout" | "device-unavailable" | "internal"
-        ) {
-            host::keypool_report(pool, key_id, "transient-error", None);
-        }
-    }
-
     /// 推进插件持久熵状态并返回新的 32 字节种子（Core Wasm 无 `getrandom`）。
     fn next_entropy(label: &str, extra: &str) -> [u8; 32] {
         let mut st = load_json(ENTROPY_KEY);
@@ -636,8 +717,8 @@ mod wasm {
             .unwrap_or("zenpie-provider-glm-initial-seed");
         let counter = st.get("counter").and_then(Value::as_u64).unwrap_or(0) + 1;
         let material = format!("{prev}\0{counter}\0{label}\0{extra}");
-        let digest = sha256::digest(material.as_bytes());
-        let next_hex = sha256::hex(&digest);
+        let digest = zenpie_plugins_kit::sha256_digest(material.as_bytes());
+        let next_hex = zenpie_plugins_kit::hex_lower(&digest);
         st = json!({ "seed": next_hex, "counter": counter });
         let _ = save_json(ENTROPY_KEY, &st);
         digest
@@ -936,18 +1017,18 @@ mod wasm {
                         biz_auth,
                         &hdrs,
                     )?;
-                    return Ok(Some(make_oauth_pat_cred(
+                    return Ok(Some(make_oauth_pat_cred(&OAuthPatCredParams {
                         site,
                         biz_root,
-                        &proj.org_id,
-                        &proj.project_id,
-                        &api_key_id,
-                        biz_auth,
+                        org: &proj.org_id,
+                        project: &proj.project_id,
+                        api_key_id: &api_key_id,
+                        biz_token: biz_auth,
                         account,
-                        Some(plan_name),
+                        plan: Some(plan_name),
                         device,
-                        true,
-                    )));
+                        team: true,
+                    })));
                 }
             }
         }
@@ -966,9 +1047,13 @@ mod wasm {
             let spec = spec_of(&args)?;
             let method = str_of(&args, "method");
             let (login, on_team) = resolve_oauth_method(spec, method)?;
-            let poll_hex = sha256::hex(&next_entropy("poll", &format!("{}:{}", spec.id, method)));
+            let poll_hex = zenpie_plugins_kit::hex_lower(&next_entropy(
+                "poll",
+                &format!("{}:{}", spec.id, method),
+            ));
             let poll_auth = format!("Bearer {poll_hex}");
-            let device = sha256::uuid_v4_from_seed(&next_entropy("device", login.as_str()));
+            let device =
+                zenpie_plugins_kit::uuid_v4_from_seed(&next_entropy("device", login.as_str()));
             let (_, resp_headers, data) = biz_call(
                 "POST",
                 &format!("{ZCODE_ORIGIN}/api/v1/oauth/cli/init"),
@@ -1190,18 +1275,18 @@ mod wasm {
                         )?;
                         let plan_name = query_active_plan_name(site, &pat);
                         personal_has_plan = plan_name.is_some();
-                        personal_cred = Some(make_oauth_pat_cred(
+                        personal_cred = Some(make_oauth_pat_cred(&OAuthPatCredParams {
                             site,
                             biz_root,
-                            &proj.org_id,
-                            &proj.project_id,
-                            &api_key_id,
-                            &biz_auth,
-                            &account,
-                            plan_name.as_deref(),
+                            org: &proj.org_id,
+                            project: &proj.project_id,
+                            api_key_id: &api_key_id,
+                            biz_token: &biz_auth,
+                            account: &account,
+                            plan: plan_name.as_deref(),
                             device,
-                            false,
-                        ));
+                            team: false,
+                        }));
                     }
                 }
             }
@@ -1585,10 +1670,47 @@ mod wasm {
     pub fn ui_describe(_: Value) -> Option<Value> {
         result(Ok(describe(&settings("default"))))
     }
+
+    pub fn ui_invoke_action(args: Value) -> Option<Value> {
+        let call = args.get("call").unwrap_or(&args);
+        if str_of(call, "action") != "test_connection" {
+            return result(Err(PluginError::unsupported(
+                "provider-glm 通过模块设置（region / default_plan）、KeyPool 与 OAuth 接口管理",
+            )));
+        }
+        let cfg = match current_settings() {
+            Ok(c) => c,
+            Err(e) => return result(Err(e)),
+        };
+        let active = visible_providers(cfg);
+        let target_id = call
+            .get("provider_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| active.first().map(|p| p.id))
+            .unwrap_or(BIGMODEL_CODING.id);
+        let Some(reply) = models(json!({ "provider-id": target_id, "cred": {} })) else {
+            return result(Err(PluginError::internal("测试连接未返回结果")));
+        };
+        match zenpie_plugin::unwrap_result(reply) {
+            Ok(list) => {
+                let count = list.as_array().map_or(0, Vec::len);
+                result(Ok(json!({
+                    "ok": true,
+                    "provider_id": target_id,
+                    "models_count": count,
+                    "message": format!("Connected to {target_id} ({count} models available)."),
+                })))
+            }
+            Err(e) => result(Err(e)),
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{authorize, call, finish, list_providers, models, quota, refresh, ui_describe};
+use wasm::{
+    authorize, call, finish, list_providers, models, quota, refresh, ui_describe, ui_invoke_action,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn list_providers(_: Value) -> Option<Value> {
@@ -1622,6 +1744,10 @@ fn quota(_: Value) -> Option<Value> {
 fn ui_describe(_: Value) -> Option<Value> {
     None
 }
+#[cfg(not(target_arch = "wasm32"))]
+fn ui_invoke_action(_: Value) -> Option<Value> {
+    None
+}
 
 #[cfg(test)]
 mod tests {
@@ -1632,14 +1758,14 @@ mod tests {
     #[test]
     fn sha256_matches_nist_vectors_and_uuid_shape() {
         assert_eq!(
-            sha256::hex(&sha256::digest(b"")),
+            zenpie_plugins_kit::sha256_hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
         assert_eq!(
-            sha256::hex(&sha256::digest(b"abc")),
+            zenpie_plugins_kit::sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        let id = sha256::uuid_v4_from_seed(b"glm-device-1");
+        let id = zenpie_plugins_kit::uuid_v4_from_seed(b"glm-device-1");
         assert_eq!(id.len(), 36);
         assert_eq!(&id[14..15], "4");
         assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
@@ -2000,18 +2126,18 @@ mod tests {
         // 跨站点串用 OAuth 凭据必须被拒绝
         assert!(parse_stored_credential(&ZAI_CODING, &oauth_json).is_err());
 
-        let pat_json = make_oauth_pat_cred(
-            Site::BigModel,
-            "https://bigmodel.cn",
-            "org1",
-            "proj1",
-            "key1",
-            "Bearer biz-jwt",
-            "user@cn",
-            Some("GLM Coding Pro"),
-            "dev-1",
-            false,
-        )
+        let pat_json = make_oauth_pat_cred(&OAuthPatCredParams {
+            site: Site::BigModel,
+            biz_root: "https://bigmodel.cn",
+            org: "org1",
+            project: "proj1",
+            api_key_id: "key1",
+            biz_token: "Bearer biz-jwt",
+            account: "user@cn",
+            plan: Some("GLM Coding Pro"),
+            device: "dev-1",
+            team: false,
+        })
         .to_string();
         assert_eq!(
             parse_stored_credential(&BIGMODEL_CODING, &pat_json).expect("pat"),

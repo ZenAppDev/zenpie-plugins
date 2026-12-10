@@ -1,6 +1,6 @@
 # Standard Model Providers (`provider-std`)
 
-Multi-instance standard LLM provider bundle for ZenPie (`slot = "provider"`, `cardinality = "multi"`). Runs inside `zenpied` with lazy activation (`activation = "lazy"`) and aggregates into the fixed **Models & Routing** workspace alongside any community or subscription provider plugins.
+Multi-instance standard LLM provider bundle for ZenPie (`slot = "provider"`, `cardinality = "multi"`). Runs inside `zenpie` with lazy activation (`activation = "lazy"`) and aggregates into the fixed **Models & Routing** workspace alongside any community or subscription provider plugins.
 
 ## Overview
 
@@ -16,8 +16,9 @@ Multi-instance standard LLM provider bundle for ZenPie (`slot = "provider"`, `ca
 
 - **Multi-key `KeyPool` scheduling (`SettingType::KeyPool`) & custom instances**: Configure multiple encrypted API keys per built-in (`openai`, `anthropic`, `gemini`) or custom OpenAI/Anthropic/Gemini-compatible instance with `random`, `round_robin`, or `failover` selection, per-key health probes, and automatic cooldown on `429`/`5xx` responses.
 - **Live upstream model discovery (`provider.models`)**: Fetches live model catalogs across OpenAI/Anthropic (`/models` `data[]`), Gemini OpenAI-compat, and Gemini native (`/v1beta/models` `models[]` with `x-goog-api-key`), normalizing model IDs, capabilities, and protocol tags.
-- **Zero-copy streaming pass-through & native header preservation**: Returns the host `BodyHandle` from `http-send` directly to `zenpied`'s `axum` inference plane with minimal latency overhead, stripping only gateway credentials and hop-by-hop headers while preserving the native agent's `User-Agent` and protocol headers verbatim.
-- **Host-enforced allowlist with explicitly confirmed intranet access**: Outbound traffic uses the host's pure-Rust `reqwest` client and requires a manifest or runtime-granted host allowlist. `allow_private_network = true` supports custom Ada/vLLM/corporate endpoints whose DNS resolves to RFC1918 or IPv6 ULA addresses. Loopback, link-local, CGNAT, and cloud metadata addresses remain blocked; this expanded capability requires ZenPie v0.4.3+ and user confirmation during install/update. Redirects remain disabled.
+- **Zero-copy streaming pass-through & native header preservation**: Returns the host `BodyHandle` from `http-send` directly to `zenpie`'s `axum` inference plane with minimal latency overhead, stripping only gateway credentials and hop-by-hop headers while preserving the native agent's `User-Agent` and protocol headers verbatim.
+- **Host-enforced allowlist with explicitly confirmed intranet access**: Outbound traffic uses the host's pure-Rust `reqwest` client and requires a manifest or runtime-granted host allowlist. `allow_private_network = true` supports custom Ada/vLLM/corporate endpoints whose DNS resolves to RFC1918 or IPv6 ULA addresses. Loopback, link-local, CGNAT, and cloud metadata addresses remain blocked; this capability requires explicit user confirmation during install/update. Redirects remain disabled.
+- **Declarative UI (`zenpie-decl 1.1`)**: Exposes `config_schema`, live `StatusView`, and `test_connection` action.
 
 ## Manifest Summary
 
@@ -25,7 +26,7 @@ Multi-instance standard LLM provider bundle for ZenPie (`slot = "provider"`, `ca
 | --- | --- |
 | Slot / Cardinality | `provider` / `multi` |
 | Exported Modules | `openai`, `anthropic`, `gemini` |
-| Runtime Host | `zenpied` |
+| Runtime Host | `zenpie` |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `lazy` |
 | UI Layout | `master_detail` (aggregated in **Models & Routing**) |
 | Capabilities | `http_allow_hosts = ["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com"]`, `allow_private_network = true`, `storage = false` |
@@ -36,6 +37,6 @@ Multi-instance standard LLM provider bundle for ZenPie (`slot = "provider"`, `ca
 ```bash
 cargo xtask build
 cargo xtask check
-zenpied plugins pack providers/std
-zenpied plugins install --dev providers/std
+zenpie plugins pack providers/std
+zenpie plugins install --dev providers/std
 ```

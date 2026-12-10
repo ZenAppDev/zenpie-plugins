@@ -1,11 +1,10 @@
 schema_version = 1
 id = "provider-zenmux"
 name = "ZenMux"
-version = "1.0.5"
+version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
-min_host_version = "0.3.0"
+min_host_version = "0.0.1"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -32,32 +31,3 @@ probe_binaries = []
 [limits]
 # 推理请求的流式响应可能持续很久，与网关给单次请求的预算（600 s）对齐；宿主按自己的硬上限钳制
 call_timeout_ms = 600000
-
-[[key_pools]]
-pool = "zenmux-builder"
-label = "Builder Plan API Key"
-description = "ZenMux Builder Plan 订阅推理密钥（sk-subs- 或 sk-ss-v1- 开头），按 Flows 计费。"
-purpose = "inference"
-provider = "zenmux-builder"
-optional = true
-prefixes = ["sk-subs-", "sk-ss-v1-"]
-console_url = "https://zenmux.ai/platform/subscription"
-
-[[key_pools]]
-pool = "zenmux-payg"
-label = "Pay As You Go API Key"
-description = "ZenMux Pay As You Go 按量推理密钥（sk-payg- 或 sk-ai-v1- 开头），按 token 计费。"
-purpose = "inference"
-provider = "zenmux-payg"
-optional = true
-prefixes = ["sk-payg-", "sk-ai-v1-"]
-console_url = "https://zenmux.ai/platform/pay-as-you-go"
-
-[[key_pools]]
-pool = "zenmux-management"
-label = "Management Key（用量/配额查询）"
-description = "ZenMux 独立管理密钥（sk-mg-v1- 或 sk-mgmt- 开头），仅用于查询订阅额度与 PAYG 余额，不参与推理调用。"
-purpose = "quota"
-optional = true
-prefixes = ["sk-mg-v1-", "sk-mgmt-"]
-console_url = "https://zenmux.ai/platform/management"

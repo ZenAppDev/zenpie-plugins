@@ -115,21 +115,8 @@ pub fn resolve_oauth_method(
     }
 }
 
-/// RFC 3986 URI 组件百分号编码（纯 Rust，零外部依赖）。
-pub fn percent_encode(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for &b in input.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0f) as usize] as char);
-        }
-    }
-    out
-}
+/// RFC 3986 URI 组件百分号编码（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::percent_encode;
 
 /// 构造 ZCode 浏览器登录页地址：校验 `https://`，并把 `redirect`（BigModel）或 `redirect_uri`（Z.ai / Z.ai China）
 /// 重写为 ZCode 回调地址（与 `zcode/index.mjs:1803-1807` 一致）。
@@ -644,31 +631,33 @@ pub fn make_oauth_key_cred(
     })
 }
 
+/// 组装短期 PAT 模式 OAuth 凭据的参数。
+pub struct OAuthPatCredParams<'a> {
+    pub site: Site,
+    pub biz_root: &'a str,
+    pub org: &'a str,
+    pub project: &'a str,
+    pub api_key_id: &'a str,
+    pub biz_token: &'a str,
+    pub account: &'a str,
+    pub plan: Option<&'a str>,
+    pub device: &'a str,
+    pub team: bool,
+}
+
 /// 组装短期 PAT 模式 OAuth 凭据 JSON（不保存明文短 Token，运行时按需签发与刷新）。
-#[allow(clippy::too_many_arguments)]
-pub fn make_oauth_pat_cred(
-    site: Site,
-    biz_root: &str,
-    org: &str,
-    project: &str,
-    api_key_id: &str,
-    biz_token: &str,
-    account: &str,
-    plan: Option<&str>,
-    device: &str,
-    team: bool,
-) -> Value {
+pub fn make_oauth_pat_cred(p: &OAuthPatCredParams<'_>) -> Value {
     json!({
         "auth_type": "oauth_pat",
-        "site": site.as_str(),
-        "biz_root": biz_root,
-        "org": org,
-        "project": project,
-        "api_key_id": api_key_id,
-        "biz_token": strip_bearer(biz_token),
-        "account": account,
-        "plan": plan,
-        "device": device,
-        "team": team,
+        "site": p.site.as_str(),
+        "biz_root": p.biz_root,
+        "org": p.org,
+        "project": p.project,
+        "api_key_id": p.api_key_id,
+        "biz_token": strip_bearer(p.biz_token),
+        "account": p.account,
+        "plan": p.plan,
+        "device": p.device,
+        "team": p.team,
     })
 }

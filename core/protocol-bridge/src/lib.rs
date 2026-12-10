@@ -644,7 +644,7 @@ pub fn translate_response_stream_pure(
     Ok(emitted)
 }
 
-/// 声明式设置页。
+/// 声明式设置页（兼容 1.0 `layout`/`nodes` + `zenpie-decl 1.1` `status`）。
 pub fn describe() -> Value {
     json!({
         "layout": "form_settings",
@@ -654,7 +654,38 @@ pub fn describe() -> Value {
                 {"type": "key_value", "label": "双向路径数", "value": "12（4 × 4 全量互转，含流式 SSE）"},
                 {"type": "key_value", "label": "网络权限", "value": "无（纯本地内存转换）"}
             ]}
-        ]
+        ],
+        "status": {
+            "summary": "4x4 protocol matrix active · 12 streaming translation paths",
+            "tone": "ok",
+            "items": [
+                {
+                    "label": "Protocols",
+                    "value": "openai_chat · openai_responses · anthropic · gemini",
+                    "tone": "ok",
+                    "mono": true
+                },
+                {
+                    "label": "Translation Matrix",
+                    "value": "12 bidirectional paths (SSE + JSON)",
+                    "tone": "ok",
+                    "mono": true
+                },
+                {
+                    "label": "ABI / Strict Mode",
+                    "value": "ABI 1.1 · supports_strict = true",
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "Network Sandbox",
+                    "value": "Zero outbound access (pure in-memory)",
+                    "tone": "ok",
+                    "mono": false
+                }
+            ],
+            "notices": []
+        }
     })
 }
 
@@ -1485,5 +1516,14 @@ mod tests {
         )
         .expect_err("strict rejects external image URL for gemini");
         assert_eq!(strict_err.code, "invalid-input");
+    }
+
+    #[test]
+    fn describe_includes_valid_status_view() {
+        let ui: zenpie_decl::PluginUiDescribe =
+            serde_json::from_value(describe()).expect("zenpie-decl 1.1 envelope");
+        let status = ui.status.as_ref().expect("status");
+        zenpie_decl::validate_status_view(status).expect("valid status");
+        assert_eq!(status.tone, zenpie_decl::StatusTone::Ok);
     }
 }

@@ -1,16 +1,21 @@
-//! 插件仓工具链（05-plugin-discovery-update.md §2.2）：
+//! 插件仓工具链：
 //!
 //! ```text
-//! cargo xtask build                 # 全部插件编译为 Core Wasm，复制到各插件目录的 plugin.wasm
-//! cargo xtask check                 # Stage 0 清单校验 + Stage 4 wasmi 静态校验（复用 zenpie-host）
-//! cargo xtask pack [--out dist]     # 确定性 .zenpie-plugin + .sha256
-//! cargo xtask registry [--dist dist] [--only <id>...]   # 重建 registry.json（只有变化才递增 revision）
-//! cargo xtask verify-registry [--dist dist]             # 断言 registry.json 与 dist 一致
+//! cargo xtask build                              # 全部插件编译为 Core Wasm，复制到各插件目录的 plugin.wasm
+//! cargo xtask lint-gate                          # Rust 静态门禁（零 mod.rs / 零 #[allow] / 零 dead_code）与黄页清单校验
+//! cargo xtask check                              # 静态门禁 + Stage 0 清单校验 + Stage 4 wasmi 校验 + Wasm 体积预算
+//! cargo xtask pack [--out dist]                  # 确定性 .zenpie-plugin + .sha256
+//! cargo xtask registry [--dist dist] [--reset-revision] # 重建 registry.json（只有变化才递增 revision）
+//! cargo xtask verify-registry [--dist dist]      # 断言 registry.json 与仓库清单及 dist 一致
+//! cargo xtask new <slot> <id>                    # 创建新插件脚手架（provider / agent / middleware / observer / tools）
 //! ```
 //!
 //! 规则全部复用主仓 `zenpie-host`（Manifest 校验、Core Wasm ABI 校验、打包），插件仓不另写一套。
 
-use std::collections::BTreeMap;
+mod lint_gate;
+mod scaffold;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -19,7 +24,32 @@ use zenpie_host::wasm::WasmRuntime;
 use zenpie_host::{HostPolicy, Manifest, PluginKind};
 
 const REPOSITORY: &str = "https://github.com/ZenAppDev/zenpie-plugins";
-const CATEGORIES: [&str; 5] = ["core", "providers", "agents", "middleware", "observers"];
+const CATEGORIES: [&str; 6] = [
+    "core",
+    "providers",
+    "agents",
+    "middleware",
+    "observers",
+    "tools",
+];
+
+/// 按插件 ID / 槽位设定的未压缩 `plugin.wasm` 体积预算上限（字节）。
+fn wasm_size_budget_bytes(manifest: &Manifest) -> u64 {
+    match manifest.id.as_str() {
+        // regex + AES-GCM-SIV + HMAC
+        "middleware-redact" => 1_280_000,
+        // 四协议全量流式编解码（保留 opt-level = 3 吞吐）
+        "protocol-bridge" => 1_450_000,
+        // 多源 MCP 黄页 + 混合 WebSearch + 远程 MCP 代理
+        "mcp-hub" => 580_000,
+        _ => match manifest.primary_slot().map(|s| s.as_str()) {
+            Some("agent") => 220_000,
+            Some("observer") => 300_000,
+            Some("router" | "skills") => 360_000,
+            _ => 420_000,
+        },
+    }
+}
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -30,100 +60,7 @@ struct PluginDir {
     rel: String,
     dir: PathBuf,
     manifest: Manifest,
-    /// 可选的改名替换声明（来自 `plugin.toml` 顶层 `replaces = [...]`），空时不写入 `registry.json`。
-    replaces: Vec<String>,
     crate_name: Option<String>,
-}
-
-/// 解析 `plugin.toml` 顶层可选 `replaces = ["old-id", ...]` 声明（兼容未升级旧版 `zenpie-host`）。
-fn parse_replaces(toml_text: &str) -> Result<Vec<String>, String> {
-    let mut in_array = false;
-    let mut buf = String::new();
-    for raw_line in toml_text.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if !in_array {
-            if line.starts_with('[') {
-                // 已离开顶层表
-                break;
-            }
-            if let Some(rest) = line.strip_prefix("replaces") {
-                let rest = rest.trim_start();
-                if let Some(after_eq) = rest.strip_prefix('=') {
-                    let val = after_eq.trim();
-                    if !val.starts_with('[') {
-                        return Err("replaces 必须是字符串数组".into());
-                    }
-                    buf.push_str(val);
-                    if val.contains(']') {
-                        break;
-                    }
-                    in_array = true;
-                }
-            }
-        } else {
-            buf.push(' ');
-            buf.push_str(line);
-            if line.contains(']') {
-                break;
-            }
-        }
-    }
-    if buf.is_empty() {
-        return Ok(Vec::new());
-    }
-    let trimmed = buf.trim();
-    let inner = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .ok_or_else(|| "replaces 数组语法不完整".to_string())?;
-    let mut out = Vec::new();
-    for item in inner.split(',') {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        let s = item
-            .strip_prefix('"')
-            .and_then(|v| v.strip_suffix('"'))
-            .or_else(|| item.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-            .ok_or_else(|| format!("replaces 条目 `{item}` 必须是字符串"))?;
-        if !s.is_empty() && !out.iter().any(|x| x == s) {
-            out.push(s.to_string());
-        }
-    }
-    Ok(out)
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => in_double = true,
-                '\'' => in_single = true,
-                '#' => return &line[..idx],
-                _ => {}
-            }
-        }
-    }
-    line
 }
 
 fn plugins() -> Result<Vec<PluginDir>, String> {
@@ -142,7 +79,6 @@ fn plugins() -> Result<Vec<PluginDir>, String> {
             let text =
                 std::fs::read_to_string(dir.join("plugin.toml")).map_err(|e| e.to_string())?;
             let manifest = Manifest::parse(&text).map_err(|e| format!("{}: {e}", dir.display()))?;
-            let replaces = parse_replaces(&text).map_err(|e| format!("{}: {e}", dir.display()))?;
             let crate_name = std::fs::read_to_string(dir.join("Cargo.toml"))
                 .ok()
                 .and_then(|t| {
@@ -159,7 +95,6 @@ fn plugins() -> Result<Vec<PluginDir>, String> {
                 rel,
                 dir,
                 manifest,
-                replaces,
                 crate_name,
             });
         }
@@ -171,6 +106,10 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter()
         .position(|a| a == name)
         .and_then(|i| args.get(i + 1).cloned())
+}
+
+fn has_flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
 }
 
 /// 可复现构建：把本机路径（仓库、cargo 缓存、主仓 SDK）从产物里的 panic 位置信息中抹掉。
@@ -230,7 +169,7 @@ fn build(args: &[String]) -> Result<(), String> {
         std::fs::copy(&wasm, p.dir.join("plugin.wasm"))
             .map_err(|e| format!("复制 {}：{e}", wasm.display()))?;
         println!(
-            "built {:<20} {} bytes",
+            "built {:<22} {} bytes",
             p.manifest.id,
             std::fs::metadata(p.dir.join("plugin.wasm")).map_or(0, |m| m.len())
         );
@@ -238,7 +177,20 @@ fn build(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn run_lint_gate() -> Result<(), String> {
+    let repo = root();
+    let rs_count = lint_gate::check_rust_gate(&repo)?;
+    println!(
+        "ok    lint-gate             Rust 静态门禁通过（检查 {rs_count} 个 .rs 文件，0 mod.rs，0 allow/dead_code）"
+    );
+    let catalog_count = lint_gate::check_mcp_curated_catalog(&repo)?;
+    println!("ok    mcp-curated.json      校验通过（{catalog_count} 个精选 MCP 服务）");
+    Ok(())
+}
+
 fn check() -> Result<(), String> {
+    run_lint_gate()?;
+
     let list = plugins()?;
     let mut ids = BTreeMap::new();
     let rt = WasmRuntime::default();
@@ -251,12 +203,20 @@ fn check() -> Result<(), String> {
             errors.push(format!("{}: {e}", p.rel));
             continue;
         }
+        if p.manifest
+            .license
+            .as_deref()
+            .is_none_or(|l| l.trim().is_empty())
+        {
+            errors.push(format!("{}: plugin.toml 缺少 license 字段", p.rel));
+        }
         let expected_cat = match p.manifest.primary_slot().map(|s| s.as_str()) {
             Some("router" | "mcp" | "skills" | "protocol") => "core",
             Some("provider") => "providers",
             Some("agent") => "agents",
             Some("middleware") => "middleware",
-            _ => "observers",
+            Some("observer") => "observers",
+            _ => "tools",
         };
         if !p.rel.starts_with(expected_cat) {
             errors.push(format!("{}: 槽位应放在 {expected_cat}/ 下", p.rel));
@@ -266,22 +226,33 @@ fn check() -> Result<(), String> {
         }
         if p.manifest.kind == PluginKind::Wasm && p.crate_name.is_none() {
             println!(
-                "skip  {:<20} 尚无实现代码（无 Cargo.toml），只校验清单",
+                "skip  {:<22} 尚无实现代码（无 Cargo.toml），只校验清单",
                 p.manifest.id
             );
             continue;
         }
         if p.manifest.kind == PluginKind::Wasm {
             match std::fs::read(p.dir.join("plugin.wasm")) {
-                Ok(bytes) => match rt.compile(&bytes, &p.manifest) {
-                    Ok(m) => println!(
-                        "ok    {:<20} Stage 4 通过（{} 字节，编译 {:?}）",
-                        p.manifest.id,
-                        m.size(),
-                        m.compile_time()
-                    ),
-                    Err(e) => errors.push(format!("{}: Stage 4 [{}] {e}", p.rel, e.code())),
-                },
+                Ok(bytes) => {
+                    let budget = wasm_size_budget_bytes(&p.manifest);
+                    if bytes.len() as u64 > budget {
+                        errors.push(format!(
+                            "{}: plugin.wasm {} 字节超过体积预算 {budget} 字节",
+                            p.rel,
+                            bytes.len()
+                        ));
+                    }
+                    match rt.compile(&bytes, &p.manifest) {
+                        Ok(m) => println!(
+                            "ok    {:<22} Stage 4 通过（{} / {} 字节，编译 {:?}）",
+                            p.manifest.id,
+                            m.size(),
+                            budget,
+                            m.compile_time()
+                        ),
+                        Err(e) => errors.push(format!("{}: Stage 4 [{}] {e}", p.rel, e.code())),
+                    }
+                }
                 Err(_) => errors.push(format!(
                     "{}: 缺少 plugin.wasm（先运行 cargo xtask build）",
                     p.rel
@@ -333,7 +304,7 @@ fn pack(args: &[String]) -> Result<(), String> {
         if p.manifest.kind == PluginKind::Wasm
             && (p.crate_name.is_none() || !p.dir.join("plugin.wasm").is_file())
         {
-            println!("skip  {:<20} 尚无 plugin.wasm", p.manifest.id);
+            println!("skip  {:<22} 尚无 plugin.wasm", p.manifest.id);
             continue;
         }
         let (bytes, sha) =
@@ -345,38 +316,38 @@ fn pack(args: &[String]) -> Result<(), String> {
             format!("{sha}  {name}\n"),
         )
         .map_err(|e| e.to_string())?;
-        println!("pack  {:<20} {sha}  {name}", p.manifest.id);
+        println!(
+            "pack  {:<22} {sha}  {name} ({} bytes)",
+            p.manifest.id,
+            bytes.len()
+        );
     }
     Ok(())
 }
 
-/// RFC 3339 UTC 当前时间（不引入时间库）。
+/// RFC 3339 UTC 当前时间（复用 `zenpie-plugins-kit`）。
 fn now_rfc3339() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs()) as i64;
-    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Howard Hinnant 的 civil_from_days
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        rem / 60 % 60,
-        rem % 60
-    )
+    zenpie_plugins_kit::format_unix_secs_rfc3339(secs)
 }
 
 fn read_sha(dist: &Path, name: &str) -> Option<String> {
     let text = std::fs::read_to_string(dist.join(format!("{name}.sha256"))).ok()?;
     text.split_whitespace().next().map(str::to_string)
+}
+
+fn manifest_slots_json(m: &Manifest) -> Vec<Value> {
+    m.modules
+        .iter()
+        .map(|md| {
+            json!({
+                "slot": md.slot.as_str(),
+                "cardinality": format!("{:?}", md.cardinality).to_lowercase()
+            })
+        })
+        .collect()
 }
 
 fn registry_entry(p: &PluginDir, sha: &str, previous: Option<&Value>, now: &str) -> Value {
@@ -403,7 +374,7 @@ fn registry_entry(p: &PluginDir, sha: &str, previous: Option<&Value>, now: &str)
         "abi_version": m.abi_version,
         "kind": match m.kind { PluginKind::Declarative => "declarative", PluginKind::Wasm => "wasm", PluginKind::RustDylib => "rust-dylib" },
         "targets": ["*"],
-        "slots": m.modules.iter().map(|md| json!({"slot": md.slot.as_str(), "cardinality": format!("{:?}", md.cardinality).to_lowercase()})).collect::<Vec<_>>(),
+        "slots": manifest_slots_json(m),
         "download_url": format!("{REPOSITORY}/releases/download/{tag}/{file}"),
         "sha256": sha,
         "published_at": published_at,
@@ -418,19 +389,24 @@ fn registry_entry(p: &PluginDir, sha: &str, previous: Option<&Value>, now: &str)
     if let Some(h) = &m.min_host_version {
         entry["min_host_version"] = json!(h);
     }
-    if !p.replaces.is_empty() {
-        entry["replaces"] = json!(p.replaces);
+    if !m.replaces.is_empty() {
+        entry["replaces"] = json!(m.replaces);
     }
     entry
 }
 
 fn registry(args: &[String]) -> Result<(), String> {
     let dist = root().join(arg_value(args, "--dist").unwrap_or_else(|| "dist".into()));
+    let reset_revision = has_flag(args, "--reset-revision");
     let path = root().join("registry.json");
-    let old: Value = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
+    let old: Value = if reset_revision {
+        Value::Null
+    } else {
+        std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(Value::Null)
+    };
     let old_plugins: BTreeMap<String, Value> = old["plugins"]
         .as_array()
         .map(|a| {
@@ -460,8 +436,13 @@ fn registry(args: &[String]) -> Result<(), String> {
             &now,
         ));
     }
-    let changed = old["plugins"] != json!(entries) || old["schema_version"] != json!(1);
-    let revision = old["revision"].as_u64().unwrap_or(0) + u64::from(changed);
+    let changed =
+        reset_revision || old["plugins"] != json!(entries) || old["schema_version"] != json!(1);
+    let revision = if reset_revision {
+        1
+    } else {
+        old["revision"].as_u64().unwrap_or(0) + u64::from(changed)
+    };
     let index = json!({
         "schema_version": 1,
         "repository": REPOSITORY,
@@ -488,13 +469,28 @@ fn registry(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// 校验 `registry.json`：Schema 完整、每个条目与仓库内 `plugin.toml` 的 id / version / path / kind / 槽位一致，
+/// 校验 `registry.json`：Schema 完整、每个条目与仓库内 `plugin.toml` 的元数据一致，
 /// `download_url` 严格属于本仓 Release 且与 tag 对应；给了 `--dist` 时再核对归档 SHA-256。
 fn verify_registry(args: &[String]) -> Result<(), String> {
     let index: Value = serde_json::from_slice(
         &std::fs::read(root().join("registry.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| format!("registry.json 不是合法 JSON：{e}"))?;
+    let dirs: BTreeMap<String, PluginDir> = plugins()?
+        .into_iter()
+        .map(|p| (p.manifest.id.clone(), p))
+        .collect();
+    let dist = arg_value(args, "--dist").map(|d| root().join(d));
+    let count = verify_registry_value(&index, &dirs, dist.as_deref())?;
+    println!("registry.json 校验通过（{count} 个条目）");
+    Ok(())
+}
+
+fn verify_registry_value(
+    index: &Value,
+    dirs: &BTreeMap<String, PluginDir>,
+    dist: Option<&Path>,
+) -> Result<usize, String> {
     let mut errors = Vec::new();
     if index["schema_version"] != json!(1) {
         errors.push("schema_version 必须为 1".to_string());
@@ -505,12 +501,7 @@ fn verify_registry(args: &[String]) -> Result<(), String> {
     if !index["revision"].is_u64() || !index["updated_at"].is_string() {
         errors.push("缺少 revision / updated_at".into());
     }
-    let dirs: BTreeMap<String, PluginDir> = plugins()?
-        .into_iter()
-        .map(|p| (p.manifest.id.clone(), p))
-        .collect();
-    let dist = arg_value(args, "--dist").map(|d| root().join(d));
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for e in index["plugins"].as_array().cloned().unwrap_or_default() {
         let id = e["id"].as_str().unwrap_or_default().to_string();
         if !seen.insert(id.clone()) {
@@ -546,14 +537,28 @@ fn verify_registry(args: &[String]) -> Result<(), String> {
         if e["path"] != json!(p.rel) {
             errors.push(format!("{id}: path 与仓库目录不一致"));
         }
-        // 版本可以落后于仓库（尚未发版），但不能超前；同版本时 tag / 下载地址 / abi_version 必须与清单一致。
-        // 落后时 abi_version 描述的是已发布的旧产物（如升级 SDK 后、发版前），不与当前清单比较。
+        // 版本可以落后于仓库（尚未发版），同版本时全量关键元数据必须与 plugin.toml 一致。
         if e["version"] == json!(m.version) {
             if e["tag"] != json!(tag) || e["download_url"] != json!(expect_url) {
                 errors.push(format!("{id}: tag / download_url 必须是 {expect_url}"));
             }
             if e["abi_version"] != json!(m.abi_version) {
                 errors.push(format!("{id}: abi_version 与 plugin.toml 不一致"));
+            }
+            if e["description"] != json!(m.description) {
+                errors.push(format!("{id}: description 与 plugin.toml 不一致"));
+            }
+            if e.get("min_host_version").and_then(Value::as_str) != m.min_host_version.as_deref() {
+                errors.push(format!("{id}: min_host_version 与 plugin.toml 不一致"));
+            }
+            if e.get("decl_version").and_then(Value::as_str) != m.decl_version.as_deref() {
+                errors.push(format!("{id}: decl_version 与 plugin.toml 不一致"));
+            }
+            if e.get("license").and_then(Value::as_str) != m.license.as_deref() {
+                errors.push(format!("{id}: license 与 plugin.toml 不一致"));
+            }
+            if e["slots"] != json!(manifest_slots_json(m)) {
+                errors.push(format!("{id}: slots 与 plugin.toml 不一致"));
             }
             let entry_replaces: Vec<String> = e
                 .get("replaces")
@@ -565,7 +570,7 @@ fn verify_registry(args: &[String]) -> Result<(), String> {
                         .collect()
                 })
                 .unwrap_or_default();
-            if entry_replaces != p.replaces {
+            if entry_replaces != m.replaces {
                 errors.push(format!("{id}: replaces 与 plugin.toml 不一致"));
             }
         }
@@ -584,7 +589,7 @@ fn verify_registry(args: &[String]) -> Result<(), String> {
         {
             errors.push(format!("{id}: sha256 必须是 64 位小写十六进制"));
         }
-        if let Some(d) = &dist
+        if let Some(d) = dist
             && e["version"] == json!(m.version)
         {
             let name = format!("{}-{}.zenpie-plugin", m.id, m.version);
@@ -598,8 +603,7 @@ fn verify_registry(args: &[String]) -> Result<(), String> {
         }
     }
     if errors.is_empty() {
-        println!("registry.json 校验通过（{} 个条目）", seen.len());
-        Ok(())
+        Ok(seen.len())
     } else {
         Err(errors.join("\n"))
     }
@@ -610,12 +614,14 @@ fn main() -> ExitCode {
     let rest = args.get(1..).map(<[String]>::to_vec).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
         Some("build") => build(&rest),
+        Some("lint-gate") => run_lint_gate(),
         Some("check") => check(),
         Some("pack") => pack(&rest),
         Some("registry") => registry(&rest),
         Some("verify-registry") => verify_registry(&rest),
+        Some("new") => scaffold::create_plugin(&root(), &rest),
         _ => Err(
-            "用法：cargo xtask <build|check|pack|registry|verify-registry [--dist dist]>".into(),
+            "用法：cargo xtask <build|lint-gate|check|pack|registry|verify-registry|new>".into(),
         ),
     };
     match result {
@@ -632,21 +638,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_replaces_handles_single_multiline_and_absent() {
-        let none = "schema_version = 1\nid = \"a\"\n[capabilities]\nreplaces = [\"ignored\"]\n";
-        assert!(parse_replaces(none).expect("none").is_empty());
+    fn verify_registry_checks_all_same_version_manifest_metadata() {
+        let toml = r#"
+schema_version = 1
+id = "demo-plugin"
+name = "Demo"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "Demo description"
 
-        let single = "schema_version = 1\nid = \"protocol-bridge\"\nreplaces = [\"protocol-hub\"] # renamed\n";
-        assert_eq!(
-            parse_replaces(single).expect("single"),
-            vec!["protocol-hub".to_string()]
-        );
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+"#;
+        let manifest = Manifest::parse(toml).expect("parse");
+        let dir = PluginDir {
+            rel: "providers/demo".into(),
+            dir: PathBuf::from("providers/demo"),
+            manifest,
+            crate_name: Some("demo-plugin".into()),
+        };
+        let sha = "a".repeat(64);
+        let entry = registry_entry(&dir, &sha, None, "2026-12-10T00:00:00Z");
+        let mut dirs = BTreeMap::new();
+        dirs.insert("demo-plugin".to_string(), dir);
 
-        let multi =
-            "schema_version = 1\nreplaces = [\n  \"old-a\",\n  \"old-b\", # comment\n]\n[ui]\n";
-        assert_eq!(
-            parse_replaces(multi).expect("multi"),
-            vec!["old-a".to_string(), "old-b".to_string()]
-        );
+        let valid = json!({
+            "schema_version": 1,
+            "repository": REPOSITORY,
+            "revision": 1,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "plugins": [entry.clone()],
+        });
+        assert_eq!(verify_registry_value(&valid, &dirs, None).expect("ok"), 1);
+
+        let mut bad_host = entry.clone();
+        bad_host["min_host_version"] = json!("0.3.0");
+        let bad = json!({
+            "schema_version": 1,
+            "repository": REPOSITORY,
+            "revision": 1,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "plugins": [bad_host],
+        });
+        assert!(verify_registry_value(&bad, &dirs, None).is_err());
+
+        let mut bad_license = entry;
+        bad_license["license"] = json!("Apache-2.0");
+        let bad2 = json!({
+            "schema_version": 1,
+            "repository": REPOSITORY,
+            "revision": 1,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "plugins": [bad_license],
+        });
+        assert!(verify_registry_value(&bad2, &dirs, None).is_err());
     }
 }

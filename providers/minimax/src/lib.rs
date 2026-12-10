@@ -79,22 +79,8 @@ pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// 不转发给上游的请求头：客户端自带凭据与宿主保留 / 逐跳头（其余如 `User-Agent` 一律原样保留）。
-pub const STRIPPED_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "x-goog-api-key",
-    "api-key",
-    "proxy-authorization",
-    "cookie",
-    "host",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "upgrade",
-    "te",
-    "trailer",
-    "keep-alive",
-];
+/// 不转发给上游的客户端凭据头与宿主保留 / 逐跳头（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// 需要读响应体以区分鉴权 / 限流 / 安全审核的状态码。
 pub const BODY_INSPECTED_STATUS: u16 = 403;
@@ -357,6 +343,14 @@ pub fn describe(settings_value: &Value) -> Value {
         RegionMode::Both => format!("{GLOBAL_HOST} / {}", effective.cn_host),
     };
 
+    let mut notices = Vec::new();
+    let status_tone = if let Err(err) = &parsed {
+        notices.push(err.message.clone());
+        "warn"
+    } else {
+        "ok"
+    };
+
     json!({
         "layout": "form_settings",
         "nodes": [
@@ -385,7 +379,86 @@ pub fn describe(settings_value: &Value) -> Value {
                 {"type": "link", "label": "MiniMax 国际站 API Key 控制台（platform.minimax.io）", "url": GLOBAL_KEYS_URL},
                 {"type": "link", "label": "MiniMax 国内站 API Key 控制台（platform.minimaxi.com）", "url": CN_KEYS_URL}
             ]}
-        ]
+        ],
+        "config_schema": {
+            "title": "MiniMax Region & Credentials",
+            "description": "Configure MiniMax Global / China regional endpoints and isolated KeyPools.",
+            "module": "default",
+            "fields": [
+                {
+                    "key": "region",
+                    "label": "Region",
+                    "group": "Region & Host",
+                    "kind": {
+                        "type": "select",
+                        "options": [
+                            { "value": "both", "label": "Both (Global + China)" },
+                            { "value": "global", "label": "Global (api.minimax.io)" },
+                            { "value": "cn", "label": "China (api.minimaxi.com / api.minimax.cn)" }
+                        ]
+                    },
+                    "default": "both"
+                },
+                {
+                    "key": "cn_host",
+                    "label": "China Site Host",
+                    "group": "Region & Host",
+                    "kind": {
+                        "type": "select",
+                        "options": [
+                            { "value": CN_DEFAULT_HOST, "label": CN_DEFAULT_HOST },
+                            { "value": CN_ALT_HOST, "label": CN_ALT_HOST }
+                        ]
+                    },
+                    "default": CN_DEFAULT_HOST
+                },
+                {
+                    "key": "global_api_key",
+                    "label": "Global API Key (`minimax`)",
+                    "group": "Credentials",
+                    "kind": { "type": "secret", "pool": "minimax" }
+                },
+                {
+                    "key": "cn_api_key",
+                    "label": "China API Key (`minimax-cn`)",
+                    "group": "Credentials",
+                    "kind": { "type": "secret", "pool": "minimax-cn" }
+                }
+            ]
+        },
+        "actions": [
+            {
+                "id": "test_connection",
+                "label": "Test Connection",
+                "description": "Verify MiniMax API credentials against the active regional endpoint.",
+                "style": "default"
+            }
+        ],
+        "status": {
+            "summary": format!("Region {} · upstream {}", effective.region.as_str(), endpoint_host),
+            "tone": status_tone,
+            "items": [
+                {
+                    "label": "Region",
+                    "value": effective.region.as_str(),
+                    "tone": status_tone,
+                    "mono": true
+                },
+                {
+                    "label": "Upstream Host(s)",
+                    "value": endpoint_host,
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "Protocols",
+                    "value": "openai · openai_responses · anthropic",
+                    "tone": "neutral",
+                    "mono": true
+                }
+            ],
+            "notices": notices
+        }
     })
 }
 
@@ -399,7 +472,7 @@ zenpie_plugin::export!("provider", "call", call);
 zenpie_plugin::export!("provider", "quota", quota);
 zenpie_plugin::export!("ui-decl", "describe", ui_describe);
 zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", api_key_only);
+zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 
 fn api_key_only(_: Value) -> Option<Value> {
     result(Err(PluginError::unsupported(
@@ -412,8 +485,11 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        header, retry_after_ms, str_of,
-        wasm::{http, settings},
+        retry_after_ms, str_of,
+        wasm::{
+            acquire_key as acquire, bearer_json_headers as bearer, http, report_send_failure,
+            settings,
+        },
     };
 
     /// 元数据请求（模型列表、额度）的超时。
@@ -436,12 +512,6 @@ mod wasm {
         }
     }
 
-    /// 从池里领一把 Key，保留宿主的错误码并注明池名。
-    fn acquire(pool: &str) -> Result<(String, String), PluginError> {
-        host::keypool_acquire(pool)
-            .map_err(|e| PluginError::new(&e.code, format!("KeyPool `{pool}`：{}", e.message)))
-    }
-
     /// 领一把格式合法的 MiniMax API Key；格式非法时标记失效，不发任何网络请求。
     fn acquire_valid_key(pool: &str) -> Result<(String, String), PluginError> {
         let (key_id, secret) = acquire(pool)?;
@@ -451,25 +521,6 @@ mod wasm {
                 host::keypool_report(pool, &key_id, "unauthorized", None);
                 Err(e)
             }
-        }
-    }
-
-    /// 带 Bearer Key 的元数据请求头。
-    fn bearer(key: &str) -> Vec<Value> {
-        vec![
-            header("accept", "application/json"),
-            header("authorization", &format!("Bearer {key}")),
-        ]
-    }
-
-    /// `http-send` 失败时回报 Key：只有传输层失败（超时、连不上）才让 Key 冷却，
-    /// 权限或入参错误与 Key 无关。
-    fn report_send_failure(pool: &str, key_id: &str, e: &PluginError) {
-        if matches!(
-            e.code.as_str(),
-            "timeout" | "device-unavailable" | "internal"
-        ) {
-            host::keypool_report(pool, key_id, "transient-error", None);
         }
     }
 
@@ -729,10 +780,41 @@ mod wasm {
     pub fn ui_describe(_: Value) -> Option<Value> {
         result(Ok(describe(&settings("default"))))
     }
+
+    pub fn ui_invoke_action(args: Value) -> Option<Value> {
+        let call = args.get("call").unwrap_or(&args);
+        if str_of(call, "action") != "test_connection" {
+            return api_key_only(args);
+        }
+        let cfg = Settings::parse(&settings("default")).unwrap_or_default();
+        let target_id = call
+            .get("provider_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(match cfg.region {
+                RegionMode::China => "minimax-cn",
+                RegionMode::Global | RegionMode::Both => "minimax",
+            });
+        let Some(reply) = models(json!({ "provider-id": target_id, "cred": {} })) else {
+            return result(Err(PluginError::internal("测试连接未返回结果")));
+        };
+        match zenpie_plugin::unwrap_result(reply) {
+            Ok(list) => {
+                let count = list.as_array().map_or(0, Vec::len);
+                result(Ok(json!({
+                    "ok": true,
+                    "provider_id": target_id,
+                    "models_count": count,
+                    "message": format!("Connected to {target_id} ({count} models available)."),
+                })))
+            }
+            Err(e) => result(Err(e)),
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{call, list_providers, models, quota, ui_describe};
+use wasm::{call, list_providers, models, quota, ui_describe, ui_invoke_action};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn list_providers(_: Value) -> Option<Value> {
@@ -752,6 +834,10 @@ fn quota(_: Value) -> Option<Value> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn ui_describe(_: Value) -> Option<Value> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn ui_invoke_action(_: Value) -> Option<Value> {
     None
 }
 

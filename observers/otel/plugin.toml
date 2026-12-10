@@ -1,0 +1,34 @@
+schema_version = 1
+id = "observer-otel"
+name = "OpenTelemetry Exporter"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "Batched OTLP/HTTP JSON trace and metric exporter for Grafana, Jaeger, Tempo, and Langfuse via host http_send."
+
+[[modules]]
+slot = "observer"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "OpenTelemetry"
+icon = "icon.svg"
+
+[capabilities]
+# Collector endpoint host is granted at runtime via FieldKind::AllowHosts
+http_allow_hosts = []
+use_slots = []
+storage = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 15000

@@ -31,21 +31,8 @@ use zenpie_plugins_kit::{
 };
 
 /// 不透传给上游的请求头：客户端自带凭据与宿主保留头（其余如 `User-Agent` 一律原样保留）。
-pub const STRIPPED_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "x-goog-api-key",
-    "proxy-authorization",
-    "cookie",
-    "host",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "upgrade",
-    "te",
-    "trailer",
-    "keep-alive",
-];
+/// 不转发给上游的客户端凭据头与宿主保留 / 逐跳头（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// 判断路径是否为 Gemini 原生协议入口。
 pub fn is_gemini_native_path(path: &str) -> bool {
@@ -704,15 +691,108 @@ pub fn instance(settings: &Value, id: &str) -> Result<Instance, PluginError> {
         .ok_or_else(|| PluginError::invalid_input(format!("未知 provider `{id}`")))
 }
 
-/// 设置页声明（MasterDetail 模板）。
+/// 设置页声明（MasterDetail 1.0 视图 + `zenpie-decl 1.1` `config_schema`/`actions`/`status`）。
 pub fn describe(settings: &Value) -> Value {
-    let rows: Vec<Value> = instances(settings)
+    let list = instances(settings);
+    let rows: Vec<Value> = list
         .iter()
         .map(|i| json!([i.id, i.kind, i.base_url]))
         .collect();
-    json!({"layout": "master_detail", "nodes": [
-        {"type": "table", "columns": ["Provider", "协议", "地址"], "rows": rows}
-    ]})
+    let custom_count = list
+        .iter()
+        .filter(|i| !matches!(i.id.as_str(), "openai" | "anthropic" | "gemini"))
+        .count();
+    json!({
+        "layout": "master_detail",
+        "nodes": [
+            {"type": "table", "columns": ["Provider", "协议", "地址"], "rows": rows}
+        ],
+        "config_schema": {
+            "title": "Standard Model Providers",
+            "description": "Configure built-in OpenAI / Anthropic / Gemini API Keys or add custom OpenAI/Anthropic/Gemini-compatible endpoints (including local LAN/vLLM).",
+            "module": "default",
+            "fields": [
+                {
+                    "key": "openai_api_key",
+                    "label": "OpenAI API Key",
+                    "group": "Built-in Credentials",
+                    "kind": { "type": "secret", "pool": "openai" },
+                    "placeholder": "sk-..."
+                },
+                {
+                    "key": "anthropic_api_key",
+                    "label": "Anthropic API Key",
+                    "group": "Built-in Credentials",
+                    "kind": { "type": "secret", "pool": "anthropic" },
+                    "placeholder": "sk-ant-..."
+                },
+                {
+                    "key": "gemini_api_key",
+                    "label": "Google Gemini API Key",
+                    "group": "Built-in Credentials",
+                    "kind": { "type": "secret", "pool": "gemini" },
+                    "placeholder": "AIza..."
+                },
+                {
+                    "key": "instances",
+                    "label": "Custom Provider Instances",
+                    "description": "JSON object mapping custom provider IDs to {\"kind\": \"openai\"|\"anthropic\"|\"gemini\", \"base_url\": \"...\"}.",
+                    "group": "Custom Endpoints",
+                    "kind": { "type": "json_object" },
+                    "advanced": true
+                },
+                {
+                    "key": "granted_hosts",
+                    "label": "Allowed Custom Hosts",
+                    "description": "Grant outbound HTTP/HTTPS access for custom endpoints.",
+                    "group": "Custom Endpoints",
+                    "kind": { "type": "allow_hosts" }
+                }
+            ]
+        },
+        "actions": [
+            {
+                "id": "test_connection",
+                "label": "Test Provider Connection",
+                "description": "Query `/models` on a configured provider instance (defaults to `openai`).",
+                "style": "default",
+                "inputs": [
+                    {
+                        "key": "provider_id",
+                        "label": "Provider ID",
+                        "kind": { "type": "text" },
+                        "default": "openai",
+                        "placeholder": "openai"
+                    }
+                ]
+            }
+        ],
+        "status": {
+            "summary": format!("{} provider instances ({} custom)", list.len(), custom_count),
+            "tone": "ok",
+            "items": [
+                {
+                    "label": "Active Instances",
+                    "value": list.iter().map(|i| i.id.as_str()).collect::<Vec<_>>().join(", "),
+                    "tone": "ok",
+                    "mono": true
+                },
+                {
+                    "label": "Custom Instances",
+                    "value": custom_count.to_string(),
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "Private Network",
+                    "value": "Allowed (RFC1918 / localhost)",
+                    "tone": "neutral",
+                    "mono": true
+                }
+            ],
+            "notices": []
+        }
+    })
 }
 
 zenpie_plugin::abi_section!("provider-plugin");
@@ -725,7 +805,7 @@ zenpie_plugin::export!("provider", "call", call);
 zenpie_plugin::export!("provider", "quota", api_key_only);
 zenpie_plugin::export!("ui-decl", "describe", ui_describe);
 zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", api_key_only);
+zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 
 fn api_key_only(_: Value) -> Option<Value> {
     result(Err(PluginError::unsupported(
@@ -830,10 +910,45 @@ mod wasm {
     pub fn ui_describe(_: Value) -> Option<Value> {
         result(Ok(describe(&settings("default"))))
     }
+
+    pub fn ui_invoke_action(args: Value) -> Option<Value> {
+        let call = args.get("call").unwrap_or(&args);
+        if str_of(call, "action") != "test_connection" {
+            return api_key_only(args);
+        }
+        let target_id = call
+            .get("inputs")
+            .and_then(|v| v.get("provider_id"))
+            .or_else(|| call.get("provider_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("openai");
+        let Some(reply) = models(json!({ "provider-id": target_id, "cred": {} })) else {
+            return result(Err(PluginError::internal("测试连接未返回结果")));
+        };
+        match zenpie_plugin::unwrap_result(reply) {
+            Ok(list) => {
+                let count = list.as_array().map_or(0, Vec::len);
+                result(Ok(json!({
+                    "ok": true,
+                    "provider_id": target_id,
+                    "models_count": count,
+                    "message": format!("Connected to {target_id} ({count} models available)."),
+                })))
+            }
+            Err(e) => result(Err(e)),
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{call, list_providers, models, ui_describe};
+use wasm::{call, list_providers, models, ui_describe, ui_invoke_action};
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ui_invoke_action(_: Value) -> Option<Value> {
+    None
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn list_providers(_: Value) -> Option<Value> {
@@ -866,6 +981,13 @@ mod tests {
         );
         let s = json!({"instances": {"deepseek": {"kind": "openai", "base_url": "https://api.deepseek.com/"}, "claude": {"kind": "anthropic"}}});
         let ds = instance(&s, "deepseek").expect("deepseek");
+        let ui: zenpie_decl::PluginUiDescribe =
+            serde_json::from_value(describe(&s)).expect("zenpie-decl 1.1 envelope");
+        zenpie_decl::validate_config_schema(ui.config_schema.as_ref().expect("schema"))
+            .expect("valid schema");
+        zenpie_decl::validate_actions(&ui.actions).expect("valid actions");
+        zenpie_decl::validate_status_view(ui.status.as_ref().expect("status"))
+            .expect("valid status");
         assert_eq!(
             ds.upstream_url("/v1/chat/completions"),
             "https://api.deepseek.com/v1/chat/completions"

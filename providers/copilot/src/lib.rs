@@ -16,21 +16,8 @@ use zenpie_plugins_kit::{
 };
 
 /// 不透传给上游的请求头：客户端自带凭据与宿主保留/逐跳头（保留 `User-Agent` 等原生头）。
-pub const STRIPPED_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "x-goog-api-key",
-    "proxy-authorization",
-    "cookie",
-    "host",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "upgrade",
-    "te",
-    "trailer",
-    "keep-alive",
-];
+/// 不转发给上游的客户端凭据头与宿主保留 / 逐跳头（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// 网关路径 → Copilot API 上游地址（剥离前导 `/v1`，如 `/v1/embeddings` → `{copilot_base}/embeddings`）。
 pub fn upstream_url(copilot_base: &str, gateway_path: &str) -> String {
@@ -311,9 +298,9 @@ zenpie_plugin::export!("provider", "refresh", unsupported);
 zenpie_plugin::export!("provider", "models", models);
 zenpie_plugin::export!("provider", "call", call);
 zenpie_plugin::export!("provider", "quota", unsupported);
-zenpie_plugin::export!("ui-decl", "describe", describe);
-zenpie_plugin::export!("ui-decl", "render-view", describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", unsupported);
+zenpie_plugin::export!("ui-decl", "describe", ui_describe);
+zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
+zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 
 fn unsupported(_: Value) -> Option<Value> {
     result(Err(PluginError::unsupported(
@@ -327,11 +314,103 @@ fn list_providers(_: Value) -> Option<Value> {
     ))
 }
 
-fn describe(_: Value) -> Option<Value> {
-    result(Ok(json!({"layout": "form_settings", "nodes": [
-        {"type": "key_value", "label": "登录方式", "value": "GitHub 设备码（OAuth）"},
-        {"type": "key_value", "label": "凭据", "value": "加密存于 KeyPool「copilot」"}
-    ]})))
+/// 声明式设置页（兼容 1.0 `layout`/`nodes` + `zenpie-decl 1.1` `config_schema`/`actions`/`status`）。
+pub fn describe_ui(settings: &Value) -> Value {
+    let s = Settings::from(settings);
+    let configured = !s.client_id.is_empty();
+    let mut notices: Vec<String> = Vec::new();
+    if !configured {
+        notices.push(
+            "Configure a GitHub OAuth App `client_id` before running device-code sign-in.".into(),
+        );
+    }
+    json!({
+        "layout": "form_settings",
+        "nodes": [
+            {"type": "key_value", "label": "登录方式", "value": "GitHub 设备码（OAuth）"},
+            {"type": "key_value", "label": "凭据", "value": "加密存于 KeyPool「copilot」"}
+        ],
+        "config_schema": {
+            "title": "GitHub Copilot Settings",
+            "description": "Configure OAuth App client_id and optional endpoint overrides for GitHub Copilot.",
+            "module": "default",
+            "fields": [
+                {
+                    "key": "client_id",
+                    "label": "GitHub OAuth App Client ID",
+                    "description": "Required to start GitHub OAuth device-code sign-in.",
+                    "group": "Authentication",
+                    "kind": { "type": "text" },
+                    "required": true,
+                    "placeholder": "Iv1...."
+                },
+                {
+                    "key": "copilot_token",
+                    "label": "Copilot OAuth Credential",
+                    "description": "Stored encrypted in KeyPool `copilot` after device-code authorization.",
+                    "group": "Authentication",
+                    "kind": { "type": "secret", "pool": "copilot" }
+                },
+                {
+                    "key": "github_base",
+                    "label": "GitHub Base URL",
+                    "group": "Endpoints",
+                    "kind": { "type": "text" },
+                    "default": "https://github.com",
+                    "advanced": true
+                },
+                {
+                    "key": "api_base",
+                    "label": "GitHub API Base URL",
+                    "group": "Endpoints",
+                    "kind": { "type": "text" },
+                    "default": "https://api.github.com",
+                    "advanced": true
+                },
+                {
+                    "key": "copilot_base",
+                    "label": "Copilot API Base URL",
+                    "group": "Endpoints",
+                    "kind": { "type": "text" },
+                    "default": "https://api.githubcopilot.com",
+                    "advanced": true
+                }
+            ]
+        },
+        "actions": [
+            {
+                "id": "test_connection",
+                "label": "Test Connection",
+                "description": "Exchange token and query Copilot `/models` endpoint.",
+                "style": "default"
+            }
+        ],
+        "status": {
+            "summary": if configured { "OAuth client configured · ready for Copilot" } else { "GitHub OAuth client_id not configured" },
+            "tone": if configured { "ok" } else { "warn" },
+            "items": [
+                {
+                    "label": "OAuth Client ID",
+                    "value": if configured { "Configured" } else { "Missing" },
+                    "tone": if configured { "ok" } else { "warn" },
+                    "mono": false
+                },
+                {
+                    "label": "Copilot API Base",
+                    "value": s.copilot_base,
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "KeyPool",
+                    "value": "provider-copilot/copilot",
+                    "tone": "neutral",
+                    "mono": true
+                }
+            ],
+            "notices": notices
+        }
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -531,10 +610,45 @@ mod wasm {
             }
         })())
     }
+
+    pub fn ui_describe(_: Value) -> Option<Value> {
+        result(Ok(describe_ui(&settings("default"))))
+    }
+
+    pub fn ui_invoke_action(args: Value) -> Option<Value> {
+        let call = args.get("call").unwrap_or(&args);
+        if str_of(call, "action") != "test_connection" {
+            return unsupported(args);
+        }
+        let Some(reply) = models(json!({ "provider-id": "copilot", "cred": {} })) else {
+            return result(Err(PluginError::internal("测试连接未返回结果")));
+        };
+        match zenpie_plugin::unwrap_result(reply) {
+            Ok(list) => {
+                let count = list.as_array().map_or(0, Vec::len);
+                result(Ok(json!({
+                    "ok": true,
+                    "provider_id": "copilot",
+                    "models_count": count,
+                    "message": format!("Connected to GitHub Copilot ({count} models available)."),
+                })))
+            }
+            Err(e) => result(Err(e)),
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{authorize, call, finish, models};
+use wasm::{authorize, call, finish, models, ui_describe, ui_invoke_action};
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ui_describe(_: Value) -> Option<Value> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn ui_invoke_action(_: Value) -> Option<Value> {
+    None
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn authorize(_: Value) -> Option<Value> {
@@ -565,6 +679,15 @@ mod tests {
         assert!(d.client_id.is_empty());
         let o = Settings::from(&json!({"client_id": "abc", "github_base": "http://127.0.0.1:9/"}));
         assert_eq!(o.github_base, "http://127.0.0.1:9");
+
+        let ui: zenpie_decl::PluginUiDescribe =
+            serde_json::from_value(describe_ui(&json!({}))).expect("zenpie-decl 1.1 envelope");
+        zenpie_decl::validate_config_schema(ui.config_schema.as_ref().expect("schema"))
+            .expect("valid schema");
+        zenpie_decl::validate_actions(&ui.actions).expect("valid actions");
+        let st = ui.status.as_ref().expect("status");
+        zenpie_decl::validate_status_view(st).expect("valid status");
+        assert_eq!(st.tone, zenpie_decl::StatusTone::Warn);
     }
 
     #[test]

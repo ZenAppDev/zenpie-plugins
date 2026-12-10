@@ -1,14 +1,14 @@
 schema_version = 1
 id = "router-core"
 name = "Router Core"
-version = "1.2.1"
+version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-# 暂保持 0.3.0 以便在宿主 0.3.x 开发分支联编 E2E；待包含切片 1 的宿主发版后由发版 PR 同步提高
-min_host_version = "0.3.0"
+min_host_version = "0.0.1"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
 description = "Exclusive router for OpenAI/Anthropic/Gemini with two-tier cross-protocol fallback, failover/round-robin/random scheduling, peers, aliases, dynamic decision routing, and session affinity."
 
 [[modules]]

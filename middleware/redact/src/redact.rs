@@ -161,7 +161,12 @@ impl Settings {
         Settings {
             off: Kind::ALL
                 .into_iter()
-                .filter(|k| v["types"][k.key()].as_bool() == Some(false))
+                .filter(|k| {
+                    let nested = v["types"][k.key()].as_bool();
+                    let flat_key = format!("type_{}", k.key());
+                    let flat = v.get(&flat_key).and_then(Value::as_bool);
+                    flat.or(nested) == Some(false)
+                })
                 .collect(),
             hostnames: list("hostnames"),
             custom_words: list("custom_words"),

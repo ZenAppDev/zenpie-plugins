@@ -1,11 +1,10 @@
 schema_version = 1
 id = "middleware-redact"
 name = "Request Redaction"
-version = "1.0.0"
+version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-# 中间件洋葱链（on-request / on-response、middleware_meta、body-new-pipe 提前返回）随宿主 v0.4.0 提供
-min_host_version = "0.4.0"
+min_host_version = "0.0.1"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"

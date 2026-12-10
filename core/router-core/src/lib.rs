@@ -1,7 +1,7 @@
-//! `router-core`：ZenPie 默认独占路由插件（`router` 槽位，1.2.0）。
+//! `router-core`：ZenPie 默认独占路由插件（`router` 槽位）。
 //!
-//! 在 1.1.0 两档跨协议回退、静态策略（`failover` / `round_robin` / `random`）、单跳 Peer 候选、安全域防外泄与逻辑别名的基础上，
-//! 1.2.0 按 `ZenAppDev/zenpie` `docs/specs/decision-routing-scope.md` 扩展：
+//! 在两档跨协议回退、静态策略（`failover` / `round_robin` / `random`）、单跳 Peer 候选、安全域防外泄与逻辑别名的基础上，
+//! 支持决策路由、会话亲和与动态熔断：
 //!
 //! - **协议匹配**：支持 `openai` / `anthropic` / `gemini` 与多协议 `"protocols": [...]` 数组；
 //! - **按路由组开启轻量决策模型**：支持 Jev 原生协议（`kind = "systemone"`）与 OpenAI 兼容聊天协议（`kind = "openai_chat"`）；
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{header, retry_after_ms};
 
-use crate::affinity::{BindOutcome, BindParams, StorageBackend};
+use crate::affinity::{BindOutcome, BindParams, RebindParams, StorageBackend};
 use crate::breaker::{BreakerFeedback, CallPermit};
 use crate::config::{
     DecisionConfig, ResolvedCandidate, effective_global_capacity, resolve_candidates,
@@ -41,7 +41,7 @@ pub const PASSTHROUGH_PROTOCOLS: &[&str] = &["embeddings", "rerank", "systemone"
 /// 网关原生支持的推理协议集合（未显式限制协议的 Peer 候选在 `list-models` 中保持向后兼容默认协议集）。
 pub const STANDARD_PROTOCOLS: &[&str] = &["openai", "anthropic", "gemini"];
 
-/// 将协议别名归一化为规范协议 ID（大小写不敏感、去除首尾空白，与 `passthrough-protocols-scope.md` §2.1 对齐）。
+/// 将协议别名归一化为规范协议 ID（大小写不敏感、去除首尾空白）。
 pub fn normalize_protocol(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "openai" | "openai_chat" | "openai-chat" | "chat" | "chat_completions" => {
@@ -404,35 +404,38 @@ fn order_tier(cands: &mut [ResolvedCandidate], strategy: &str, tick: u64, state:
     cands.sort_by_key(|c| !is_candidate_healthy(state, &c.key));
 }
 
+struct PartitionParams<'a> {
+    all_resolved: &'a [ResolvedCandidate],
+    inbound_protocol: &'a str,
+    translatable: &'a [String],
+    route_allows_translation: bool,
+    require_images: bool,
+    strategy: &'a str,
+    route_name: &'a str,
+}
+
 /// 两档选路（14-protocol-translation.md §5.1）：
 /// Tier 1：同协议直通候选永远排在最前；
 /// Tier 2：允许跨协议转换且命中 `translatable_protocols` 的异协议候选排在 Tier 1 之后。
-#[allow(clippy::too_many_arguments)]
 fn partition_and_order_candidates(
-    all_resolved: &[ResolvedCandidate],
-    inbound_protocol: &str,
-    translatable: &[String],
-    route_allows_translation: bool,
-    require_images: bool,
-    strategy: &str,
-    route_name: &str,
+    p: &PartitionParams<'_>,
     state: &mut State,
 ) -> Vec<ResolvedCandidate> {
     let mut tier1 = Vec::new();
     let mut tier2 = Vec::new();
-    for c in all_resolved {
+    for c in p.all_resolved {
         if is_peer(&c.raw) && peer_id_of(&c.raw).is_none() {
             continue;
         }
-        if require_images && !c.supports_images {
+        if p.require_images && !c.supports_images {
             continue;
         }
-        if protocol_matches(&c.raw, inbound_protocol) {
+        if protocol_matches(&c.raw, p.inbound_protocol) {
             let mut item = c.clone();
             item.selected_protocol = if is_peer(&c.raw) {
                 None
             } else {
-                Some(inbound_protocol.to_string())
+                Some(p.inbound_protocol.to_string())
             };
             item.cross_protocol = false;
             tier1.push(item);
@@ -442,10 +445,10 @@ fn partition_and_order_candidates(
             .raw
             .get("allow_protocol_translation")
             .and_then(Value::as_bool)
-            .unwrap_or(route_allows_translation);
+            .unwrap_or(p.route_allows_translation);
         if cand_allows_tx
             && let Some(target_proto) =
-                pick_translatable_protocol(&c.raw, inbound_protocol, translatable)
+                pick_translatable_protocol(&c.raw, p.inbound_protocol, p.translatable)
         {
             let mut item = c.clone();
             item.selected_protocol = Some(target_proto);
@@ -458,13 +461,15 @@ fn partition_and_order_candidates(
     }
     let tick = state
         .cursor
-        .get(route_name)
+        .get(p.route_name)
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    order_tier(&mut tier1, strategy, tick, state);
-    order_tier(&mut tier2, strategy, tick, state);
-    if matches!(strategy, "round_robin" | "random") {
-        state.cursor.insert(route_name.to_string(), json!(tick + 1));
+    order_tier(&mut tier1, p.strategy, tick, state);
+    order_tier(&mut tier2, p.strategy, tick, state);
+    if matches!(p.strategy, "round_robin" | "random") {
+        state
+            .cursor
+            .insert(p.route_name.to_string(), json!(tick + 1));
     }
     tier1.extend(tier2);
     tier1
@@ -485,39 +490,48 @@ fn promote_to_front(ordered: &[ResolvedCandidate], target_key: &str) -> Vec<Reso
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_decision_trace(
-    status: &str,
-    affinity: Option<&str>,
-    affinity_break_reason: Option<&str>,
-    chosen_candidate: Option<&str>,
+#[derive(Default)]
+struct DecisionTrace<'a> {
+    status: &'a str,
+    affinity: Option<&'a str>,
+    affinity_break_reason: Option<&'a str>,
+    chosen_candidate: Option<&'a str>,
     confidence: Option<f64>,
     effective_timeout_ms: Option<u64>,
     latency_ms: u64,
-    fallback_reason: Option<&str>,
-) -> Value {
+    fallback_reason: Option<&'a str>,
+}
+
+fn build_decision_trace(t: &DecisionTrace<'_>) -> Value {
     let mut obj = serde_json::Map::new();
-    obj.insert("status".into(), Value::String(status.to_string()));
-    if let Some(a) = affinity {
+    obj.insert("status".into(), Value::String(t.status.to_string()));
+    if let Some(a) = t.affinity {
         obj.insert("affinity".into(), Value::String(a.to_string()));
     }
-    if let Some(r) = affinity_break_reason {
+    if let Some(r) = t.affinity_break_reason {
         obj.insert("affinity_break_reason".into(), Value::String(r.to_string()));
     }
-    if let Some(c) = chosen_candidate {
+    if let Some(c) = t.chosen_candidate {
         obj.insert("chosen_candidate".into(), Value::String(c.to_string()));
     }
-    if let Some(conf) = confidence {
+    if let Some(conf) = t.confidence {
         obj.insert("confidence".into(), Value::from(conf));
     }
-    if let Some(eff) = effective_timeout_ms {
+    if let Some(eff) = t.effective_timeout_ms {
         obj.insert("effective_timeout_ms".into(), Value::from(eff));
     }
-    obj.insert("latency_ms".into(), Value::from(latency_ms));
-    if let Some(fb) = fallback_reason {
+    obj.insert("latency_ms".into(), Value::from(t.latency_ms));
+    if let Some(fb) = t.fallback_reason {
         obj.insert("fallback_reason".into(), Value::String(fb.to_string()));
     }
     Value::Object(obj)
+}
+
+fn empty_route_response() -> Value {
+    json!({
+        "candidates": [],
+        "decision": Value::Null,
+    })
 }
 
 fn emit_resolved_response(
@@ -536,7 +550,7 @@ fn emit_resolved_response(
     })
 }
 
-/// 纯函数路由决策兼容入口（保持 0.3.0 签名，供无外部环境的单测与旧调用方复用）。
+/// 纯函数路由决策快捷入口（无外部环境依赖，供单测复用）。
 pub fn select(settings: &Value, state: &mut State, ctx: &Value) -> Value {
     select_with_env(settings, state, ctx, &NoopEnv)
 }
@@ -659,7 +673,7 @@ pub fn select_with_env<E: DecisionEnv>(
             .unwrap_or_default()
     };
     let Some(route) = resolve_route(settings, &all, model) else {
-        return json!([]);
+        return empty_route_response();
     };
     let route_name = route
         .get("name")
@@ -688,7 +702,7 @@ pub fn select_with_env<E: DecisionEnv>(
 
     // 1. 未开启决策的静态路由组，或入站为非对话透传协议（`embeddings` / `rerank` / `systemone`）：
     //    强制跳过外部决策与 `need_prompt_digest`（防止 `/v1/systemone` 递归外呼或把重排文档当聊天历史），
-    //    零 mem.* 读写、仅做 Tier-1 同协议选路（对话协议保持两档跨协议与数组返回形态）。
+    //    零 mem.* 读写、仅做 Tier-1 同协议选路（对话协议保持两档跨协议），统一返回结构化 `{candidates, decision: null}`。
     let dec_cfg = if passthrough_inbound {
         None
     } else {
@@ -696,24 +710,27 @@ pub fn select_with_env<E: DecisionEnv>(
     };
     let Some(dec_cfg) = dec_cfg else {
         let cands = partition_and_order_candidates(
-            &all_resolved,
-            &inbound_protocol,
-            &translatable,
-            route_allows_translation,
-            false,
-            strategy,
-            &route_name,
+            &PartitionParams {
+                all_resolved: &all_resolved,
+                inbound_protocol: &inbound_protocol,
+                translatable: &translatable,
+                route_allows_translation,
+                require_images: false,
+                strategy,
+                route_name: &route_name,
+            },
             state,
         );
         if cands.is_empty() {
-            return json!([]);
+            return empty_route_response();
         }
-        return Value::Array(
-            cands
+        return json!({
+            "candidates": cands
                 .iter()
                 .map(|c| c.emit(route_allows_cross_zone, route_allows_translation, false))
-                .collect(),
-        );
+                .collect::<Vec<_>>(),
+            "decision": Value::Null,
+        });
     };
 
     // 2. 开启决策的路由组
@@ -737,17 +754,19 @@ pub fn select_with_env<E: DecisionEnv>(
     let has_prompt_digest = ctx.get("prompt_digest").is_some_and(|v| v.is_object());
 
     let compat_cands = partition_and_order_candidates(
-        &all_resolved,
-        &inbound_protocol,
-        &translatable,
-        route_allows_translation,
-        has_images,
-        strategy,
-        &route_name,
+        &PartitionParams {
+            all_resolved: &all_resolved,
+            inbound_protocol: &inbound_protocol,
+            translatable: &translatable,
+            route_allows_translation,
+            require_images: has_images,
+            strategy,
+            route_name: &route_name,
+        },
         state,
     );
     if compat_cands.is_empty() {
-        return json!([]);
+        return empty_route_response();
     }
 
     let healthy_compat: Vec<ResolvedCandidate> = compat_cands
@@ -787,16 +806,12 @@ pub fn select_with_env<E: DecisionEnv>(
                     dec_cfg.affinity_ttl_ms(),
                 );
                 let ordered = promote_to_front(&compat_cands, &matched.key);
-                let trace = build_decision_trace(
-                    "affinity_hit",
-                    Some("hit"),
-                    None,
-                    Some(&matched.id),
-                    None,
-                    None,
-                    0,
-                    None,
-                );
+                let trace = build_decision_trace(&DecisionTrace {
+                    status: "affinity_hit",
+                    affinity: Some("hit"),
+                    chosen_candidate: Some(&matched.id),
+                    ..DecisionTrace::default()
+                });
                 return emit_resolved_response(
                     &ordered,
                     route_allows_cross_zone,
@@ -811,6 +826,20 @@ pub fn select_with_env<E: DecisionEnv>(
 
     let was_broken = break_reason.is_some();
     let affinity_state_str = if was_broken { "broken" } else { "created" };
+    let run_ctx = DecisionRunCtx {
+        compat_cands: &compat_cands,
+        route_name: &route_name,
+        dec_cfg: &dec_cfg,
+        route_allows_cross_zone,
+        route_allows_translation,
+        session_key,
+        first_user_hash,
+        now_ms,
+        was_broken,
+        affinity_state_str,
+        break_reason,
+        eligible_keys: &eligible_keys,
+    };
 
     // Step B: 过滤后仅剩 1 个可用候选 → 直接选用并写入亲和，0 摘要、0 外呼
     if eligible.len() == 1 {
@@ -831,16 +860,13 @@ pub fn select_with_env<E: DecisionEnv>(
             },
         );
         let ordered = promote_to_front(&compat_cands, &only.key);
-        let trace = build_decision_trace(
-            "single_candidate",
-            Some(affinity_state_str),
-            break_reason,
-            Some(&only.id),
-            None,
-            None,
-            0,
-            None,
-        );
+        let trace = build_decision_trace(&DecisionTrace {
+            status: "single_candidate",
+            affinity: Some(affinity_state_str),
+            affinity_break_reason: break_reason,
+            chosen_candidate: Some(&only.id),
+            ..DecisionTrace::default()
+        });
         return emit_resolved_response(
             &ordered,
             route_allows_cross_zone,
@@ -853,35 +879,16 @@ pub fn select_with_env<E: DecisionEnv>(
     if !has_prompt_digest {
         if breaker::is_open_readonly(env, &route_name, now_ms) {
             // 熔断冷却中：0ms 短路回落，不请求摘要、不外呼，默认首位健康候选记入亲和
-            let default_first = &eligible[0];
-            let final_cand = bind_and_resolve_winner(
+            return finalize_fallback(
                 env,
-                session_key,
-                &route_name,
-                default_first,
-                first_user_hash,
-                &dec_cfg,
-                now_ms,
-                was_broken,
-                &eligible_keys,
-                &compat_cands,
-            );
-            let ordered = promote_to_front(&compat_cands, &final_cand.key);
-            let trace = build_decision_trace(
-                "fallback",
-                Some(affinity_state_str),
-                break_reason,
-                Some(&final_cand.id),
-                None,
-                None,
-                0,
-                Some("breaker_open"),
-            );
-            return emit_resolved_response(
-                &ordered,
-                route_allows_cross_zone,
-                route_allows_translation,
-                trace,
+                &run_ctx,
+                &eligible[0],
+                &FallbackInfo {
+                    confidence: None,
+                    effective_timeout_ms: None,
+                    latency_ms: 0,
+                    reason: "breaker_open",
+                },
             );
         }
         return json!({"need_prompt_digest": true});
@@ -891,35 +898,16 @@ pub fn select_with_env<E: DecisionEnv>(
     let permit = breaker::acquire_call_slot(env, &route_name, &dec_cfg, now_ms);
     let (eff_timeout_ms, is_probe) = match permit {
         CallPermit::SkipBreakerOpen => {
-            let default_first = &eligible[0];
-            let final_cand = bind_and_resolve_winner(
+            return finalize_fallback(
                 env,
-                session_key,
-                &route_name,
-                default_first,
-                first_user_hash,
-                &dec_cfg,
-                now_ms,
-                was_broken,
-                &eligible_keys,
-                &compat_cands,
-            );
-            let ordered = promote_to_front(&compat_cands, &final_cand.key);
-            let trace = build_decision_trace(
-                "fallback",
-                Some(affinity_state_str),
-                break_reason,
-                Some(&final_cand.id),
-                None,
-                None,
-                0,
-                Some("breaker_open"),
-            );
-            return emit_resolved_response(
-                &ordered,
-                route_allows_cross_zone,
-                route_allows_translation,
-                trace,
+                &run_ctx,
+                &eligible[0],
+                &FallbackInfo {
+                    confidence: None,
+                    effective_timeout_ms: None,
+                    latency_ms: 0,
+                    reason: "breaker_open",
+                },
             );
         }
         CallPermit::Normal {
@@ -943,23 +931,14 @@ pub fn select_with_env<E: DecisionEnv>(
         );
         return finalize_fallback(
             env,
-            &compat_cands,
+            &run_ctx,
             default_first,
-            &route_name,
-            &dec_cfg,
-            route_allows_cross_zone,
-            route_allows_translation,
-            session_key,
-            first_user_hash,
-            now_ms,
-            was_broken,
-            affinity_state_str,
-            break_reason,
-            &eligible_keys,
-            None,
-            Some(eff_timeout_ms),
-            0,
-            "invalid_output",
+            &FallbackInfo {
+                confidence: None,
+                effective_timeout_ms: Some(eff_timeout_ms),
+                latency_ms: 0,
+                reason: "invalid_output",
+            },
         );
     };
 
@@ -974,23 +953,14 @@ pub fn select_with_env<E: DecisionEnv>(
         );
         return finalize_fallback(
             env,
-            &compat_cands,
+            &run_ctx,
             default_first,
-            &route_name,
-            &dec_cfg,
-            route_allows_cross_zone,
-            route_allows_translation,
-            session_key,
-            first_user_hash,
-            now_ms,
-            was_broken,
-            affinity_state_str,
-            break_reason,
-            &eligible_keys,
-            None,
-            Some(eff_timeout_ms),
-            0,
-            "invalid_output",
+            &FallbackInfo {
+                confidence: None,
+                effective_timeout_ms: Some(eff_timeout_ms),
+                latency_ms: 0,
+                reason: "invalid_output",
+            },
         );
     }
 
@@ -1005,23 +975,14 @@ pub fn select_with_env<E: DecisionEnv>(
         );
         return finalize_fallback(
             env,
-            &compat_cands,
+            &run_ctx,
             default_first,
-            &route_name,
-            &dec_cfg,
-            route_allows_cross_zone,
-            route_allows_translation,
-            session_key,
-            first_user_hash,
-            now_ms,
-            was_broken,
-            affinity_state_str,
-            break_reason,
-            &eligible_keys,
-            None,
-            Some(eff_timeout_ms),
-            0,
-            "key_unavailable",
+            &FallbackInfo {
+                confidence: None,
+                effective_timeout_ms: Some(eff_timeout_ms),
+                latency_ms: 0,
+                reason: "key_unavailable",
+            },
         );
     } else {
         match env.keypool_acquire(&dec_cfg.pool) {
@@ -1037,23 +998,14 @@ pub fn select_with_env<E: DecisionEnv>(
                 );
                 return finalize_fallback(
                     env,
-                    &compat_cands,
+                    &run_ctx,
                     default_first,
-                    &route_name,
-                    &dec_cfg,
-                    route_allows_cross_zone,
-                    route_allows_translation,
-                    session_key,
-                    first_user_hash,
-                    now_ms,
-                    was_broken,
-                    affinity_state_str,
-                    break_reason,
-                    &eligible_keys,
-                    None,
-                    Some(eff_timeout_ms),
-                    0,
-                    "key_unavailable",
+                    &FallbackInfo {
+                        confidence: None,
+                        effective_timeout_ms: Some(eff_timeout_ms),
+                        latency_ms: 0,
+                        reason: "key_unavailable",
+                    },
                 );
             }
         }
@@ -1080,23 +1032,14 @@ pub fn select_with_env<E: DecisionEnv>(
             );
             finalize_fallback(
                 env,
-                &compat_cands,
+                &run_ctx,
                 default_first,
-                &route_name,
-                &dec_cfg,
-                route_allows_cross_zone,
-                route_allows_translation,
-                session_key,
-                first_user_hash,
-                now_ms,
-                was_broken,
-                affinity_state_str,
-                break_reason,
-                &eligible_keys,
-                None,
-                Some(eff_timeout_ms),
-                eff_timeout_ms,
-                "timeout",
+                &FallbackInfo {
+                    confidence: None,
+                    effective_timeout_ms: Some(eff_timeout_ms),
+                    latency_ms: eff_timeout_ms,
+                    reason: "timeout",
+                },
             )
         }
         Err(e) if e.code == "capability-denied" => {
@@ -1111,23 +1054,14 @@ pub fn select_with_env<E: DecisionEnv>(
             );
             finalize_fallback(
                 env,
-                &compat_cands,
+                &run_ctx,
                 default_first,
-                &route_name,
-                &dec_cfg,
-                route_allows_cross_zone,
-                route_allows_translation,
-                session_key,
-                first_user_hash,
-                now_ms,
-                was_broken,
-                affinity_state_str,
-                break_reason,
-                &eligible_keys,
-                None,
-                Some(eff_timeout_ms),
-                0,
-                "host_not_granted",
+                &FallbackInfo {
+                    confidence: None,
+                    effective_timeout_ms: Some(eff_timeout_ms),
+                    latency_ms: 0,
+                    reason: "host_not_granted",
+                },
             )
         }
         Err(_) => {
@@ -1142,23 +1076,14 @@ pub fn select_with_env<E: DecisionEnv>(
             env.keypool_report(&dec_cfg.pool, &key_id, "transient-error", None);
             finalize_fallback(
                 env,
-                &compat_cands,
+                &run_ctx,
                 default_first,
-                &route_name,
-                &dec_cfg,
-                route_allows_cross_zone,
-                route_allows_translation,
-                session_key,
-                first_user_hash,
-                now_ms,
-                was_broken,
-                affinity_state_str,
-                break_reason,
-                &eligible_keys,
-                None,
-                Some(eff_timeout_ms),
-                0,
-                "http_error",
+                &FallbackInfo {
+                    confidence: None,
+                    effective_timeout_ms: Some(eff_timeout_ms),
+                    latency_ms: 0,
+                    reason: "http_error",
+                },
             )
         }
         Ok(res) if res.status == 401 || res.status == 403 => {
@@ -1173,23 +1098,14 @@ pub fn select_with_env<E: DecisionEnv>(
             env.keypool_report(&dec_cfg.pool, &key_id, "unauthorized", None);
             finalize_fallback(
                 env,
-                &compat_cands,
+                &run_ctx,
                 default_first,
-                &route_name,
-                &dec_cfg,
-                route_allows_cross_zone,
-                route_allows_translation,
-                session_key,
-                first_user_hash,
-                now_ms,
-                was_broken,
-                affinity_state_str,
-                break_reason,
-                &eligible_keys,
-                None,
-                Some(eff_timeout_ms),
-                res.elapsed_ms,
-                "key_unavailable",
+                &FallbackInfo {
+                    confidence: None,
+                    effective_timeout_ms: Some(eff_timeout_ms),
+                    latency_ms: res.elapsed_ms,
+                    reason: "key_unavailable",
+                },
             )
         }
         Ok(res) if res.status == 429 => {
@@ -1209,23 +1125,14 @@ pub fn select_with_env<E: DecisionEnv>(
             );
             finalize_fallback(
                 env,
-                &compat_cands,
+                &run_ctx,
                 default_first,
-                &route_name,
-                &dec_cfg,
-                route_allows_cross_zone,
-                route_allows_translation,
-                session_key,
-                first_user_hash,
-                now_ms,
-                was_broken,
-                affinity_state_str,
-                break_reason,
-                &eligible_keys,
-                None,
-                Some(eff_timeout_ms),
-                res.elapsed_ms,
-                "key_unavailable",
+                &FallbackInfo {
+                    confidence: None,
+                    effective_timeout_ms: Some(eff_timeout_ms),
+                    latency_ms: res.elapsed_ms,
+                    reason: "key_unavailable",
+                },
             )
         }
         Ok(res) if res.status >= 500 => {
@@ -1240,23 +1147,14 @@ pub fn select_with_env<E: DecisionEnv>(
             env.keypool_report(&dec_cfg.pool, &key_id, "transient-error", None);
             finalize_fallback(
                 env,
-                &compat_cands,
+                &run_ctx,
                 default_first,
-                &route_name,
-                &dec_cfg,
-                route_allows_cross_zone,
-                route_allows_translation,
-                session_key,
-                first_user_hash,
-                now_ms,
-                was_broken,
-                affinity_state_str,
-                break_reason,
-                &eligible_keys,
-                None,
-                Some(eff_timeout_ms),
-                res.elapsed_ms,
-                "http_error",
+                &FallbackInfo {
+                    confidence: None,
+                    effective_timeout_ms: Some(eff_timeout_ms),
+                    latency_ms: res.elapsed_ms,
+                    reason: "http_error",
+                },
             )
         }
         Ok(res) if !(200..300).contains(&res.status) => {
@@ -1271,23 +1169,14 @@ pub fn select_with_env<E: DecisionEnv>(
             env.keypool_report(&dec_cfg.pool, &key_id, "ok", None);
             finalize_fallback(
                 env,
-                &compat_cands,
+                &run_ctx,
                 default_first,
-                &route_name,
-                &dec_cfg,
-                route_allows_cross_zone,
-                route_allows_translation,
-                session_key,
-                first_user_hash,
-                now_ms,
-                was_broken,
-                affinity_state_str,
-                break_reason,
-                &eligible_keys,
-                None,
-                Some(eff_timeout_ms),
-                res.elapsed_ms,
-                "http_error",
+                &FallbackInfo {
+                    confidence: None,
+                    effective_timeout_ms: Some(eff_timeout_ms),
+                    latency_ms: res.elapsed_ms,
+                    reason: "http_error",
+                },
             )
         }
         Ok(res) => {
@@ -1310,29 +1199,18 @@ pub fn select_with_env<E: DecisionEnv>(
                         .iter()
                         .find(|c| c.id == candidate_id)
                         .unwrap_or(default_first);
-                    let final_cand = bind_and_resolve_winner(
-                        env,
-                        session_key,
-                        &route_name,
-                        picked,
-                        first_user_hash,
-                        &dec_cfg,
-                        now_ms,
-                        was_broken,
-                        &eligible_keys,
-                        &compat_cands,
-                    );
+                    let final_cand = bind_and_resolve_winner(env, &run_ctx, picked);
                     let ordered = promote_to_front(&compat_cands, &final_cand.key);
-                    let trace = build_decision_trace(
-                        "selected",
-                        Some(affinity_state_str),
-                        break_reason,
-                        Some(&final_cand.id),
-                        Some(confidence),
-                        Some(eff_timeout_ms),
-                        res.elapsed_ms,
-                        None,
-                    );
+                    let trace = build_decision_trace(&DecisionTrace {
+                        status: "selected",
+                        affinity: Some(affinity_state_str),
+                        affinity_break_reason: break_reason,
+                        chosen_candidate: Some(&final_cand.id),
+                        confidence: Some(confidence),
+                        effective_timeout_ms: Some(eff_timeout_ms),
+                        latency_ms: res.elapsed_ms,
+                        fallback_reason: None,
+                    });
                     emit_resolved_response(
                         &ordered,
                         route_allows_cross_zone,
@@ -1351,23 +1229,14 @@ pub fn select_with_env<E: DecisionEnv>(
                     );
                     finalize_fallback(
                         env,
-                        &compat_cands,
+                        &run_ctx,
                         default_first,
-                        &route_name,
-                        &dec_cfg,
-                        route_allows_cross_zone,
-                        route_allows_translation,
-                        session_key,
-                        first_user_hash,
-                        now_ms,
-                        was_broken,
-                        affinity_state_str,
-                        break_reason,
-                        &eligible_keys,
-                        Some(confidence),
-                        Some(eff_timeout_ms),
-                        res.elapsed_ms,
-                        "low_confidence",
+                        &FallbackInfo {
+                            confidence: Some(confidence),
+                            effective_timeout_ms: Some(eff_timeout_ms),
+                            latency_ms: res.elapsed_ms,
+                            reason: "low_confidence",
+                        },
                     )
                 }
                 ParsedDecision::NoneMatched { confidence } => {
@@ -1381,23 +1250,14 @@ pub fn select_with_env<E: DecisionEnv>(
                     );
                     finalize_fallback(
                         env,
-                        &compat_cands,
+                        &run_ctx,
                         default_first,
-                        &route_name,
-                        &dec_cfg,
-                        route_allows_cross_zone,
-                        route_allows_translation,
-                        session_key,
-                        first_user_hash,
-                        now_ms,
-                        was_broken,
-                        affinity_state_str,
-                        break_reason,
-                        &eligible_keys,
-                        Some(confidence),
-                        Some(eff_timeout_ms),
-                        res.elapsed_ms,
-                        "none_matched",
+                        &FallbackInfo {
+                            confidence: Some(confidence),
+                            effective_timeout_ms: Some(eff_timeout_ms),
+                            latency_ms: res.elapsed_ms,
+                            reason: "none_matched",
+                        },
                     )
                 }
                 ParsedDecision::InvalidOutput(reason_code) => {
@@ -1417,23 +1277,14 @@ pub fn select_with_env<E: DecisionEnv>(
                     );
                     finalize_fallback(
                         env,
-                        &compat_cands,
+                        &run_ctx,
                         default_first,
-                        &route_name,
-                        &dec_cfg,
-                        route_allows_cross_zone,
-                        route_allows_translation,
-                        session_key,
-                        first_user_hash,
-                        now_ms,
-                        was_broken,
-                        affinity_state_str,
-                        break_reason,
-                        &eligible_keys,
-                        None,
-                        Some(eff_timeout_ms),
-                        res.elapsed_ms,
-                        "invalid_output",
+                        &FallbackInfo {
+                            confidence: None,
+                            effective_timeout_ms: Some(eff_timeout_ms),
+                            latency_ms: res.elapsed_ms,
+                            reason: "invalid_output",
+                        },
                     )
                 }
             }
@@ -1441,95 +1292,84 @@ pub fn select_with_env<E: DecisionEnv>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn bind_and_resolve_winner<'a>(
-    env: &impl StorageBackend,
-    session_key: &str,
-    route_name: &str,
-    picked: &'a ResolvedCandidate,
-    first_user_hash: &str,
-    dec_cfg: &DecisionConfig,
+struct DecisionRunCtx<'a> {
+    compat_cands: &'a [ResolvedCandidate],
+    route_name: &'a str,
+    dec_cfg: &'a DecisionConfig,
+    route_allows_cross_zone: bool,
+    route_allows_translation: bool,
+    session_key: &'a str,
+    first_user_hash: &'a str,
     now_ms: u64,
     was_broken: bool,
-    eligible_keys: &BTreeSet<String>,
-    compat_cands: &'a [ResolvedCandidate],
+    affinity_state_str: &'a str,
+    break_reason: Option<&'a str>,
+    eligible_keys: &'a BTreeSet<String>,
+}
+
+struct FallbackInfo<'a> {
+    confidence: Option<f64>,
+    effective_timeout_ms: Option<u64>,
+    latency_ms: u64,
+    reason: &'a str,
+}
+
+fn bind_and_resolve_winner<'a>(
+    env: &impl StorageBackend,
+    ctx: &DecisionRunCtx<'a>,
+    picked: &'a ResolvedCandidate,
 ) -> &'a ResolvedCandidate {
     match affinity::bind_after_decision(
         env,
         &BindParams {
-            session_key,
-            route_group: route_name,
+            session_key: ctx.session_key,
+            route_group: ctx.route_name,
             candidate_id: &picked.id,
             candidate_key: &picked.key,
-            first_user_hash,
-            total_capacity: dec_cfg.affinity_capacity,
-            now_ms,
-            ttl_ms: dec_cfg.affinity_ttl_ms(),
-            was_broken,
-            eligible_healthy_keys: eligible_keys,
+            first_user_hash: ctx.first_user_hash,
+            total_capacity: ctx.dec_cfg.affinity_capacity,
+            now_ms: ctx.now_ms,
+            ttl_ms: ctx.dec_cfg.affinity_ttl_ms(),
+            was_broken: ctx.was_broken,
+            eligible_healthy_keys: ctx.eligible_keys,
         },
     ) {
         BindOutcome::BoundNew => picked,
-        BindOutcome::AdoptedExisting { candidate_key, .. } => compat_cands
+        BindOutcome::AdoptedExisting { candidate_key, .. } => ctx
+            .compat_cands
             .iter()
             .find(|c| c.key == candidate_key)
             .unwrap_or(picked),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn finalize_fallback(
     env: &impl StorageBackend,
-    compat_cands: &[ResolvedCandidate],
+    ctx: &DecisionRunCtx<'_>,
     default_first: &ResolvedCandidate,
-    route_name: &str,
-    dec_cfg: &DecisionConfig,
-    route_allows_cross_zone: bool,
-    route_allows_translation: bool,
-    session_key: &str,
-    first_user_hash: &str,
-    now_ms: u64,
-    was_broken: bool,
-    affinity_state_str: &str,
-    break_reason: Option<&str>,
-    eligible_keys: &BTreeSet<String>,
-    confidence: Option<f64>,
-    effective_timeout_ms: Option<u64>,
-    latency_ms: u64,
-    fallback_reason: &str,
+    info: &FallbackInfo<'_>,
 ) -> Value {
-    let final_cand = bind_and_resolve_winner(
-        env,
-        session_key,
-        route_name,
-        default_first,
-        first_user_hash,
-        dec_cfg,
-        now_ms,
-        was_broken,
-        eligible_keys,
-        compat_cands,
-    );
-    let ordered = promote_to_front(compat_cands, &final_cand.key);
-    let trace = build_decision_trace(
-        "fallback",
-        Some(affinity_state_str),
-        break_reason,
-        Some(&final_cand.id),
-        confidence,
-        effective_timeout_ms,
-        latency_ms,
-        Some(fallback_reason),
-    );
+    let final_cand = bind_and_resolve_winner(env, ctx, default_first);
+    let ordered = promote_to_front(ctx.compat_cands, &final_cand.key);
+    let trace = build_decision_trace(&DecisionTrace {
+        status: "fallback",
+        affinity: Some(ctx.affinity_state_str),
+        affinity_break_reason: ctx.break_reason,
+        chosen_candidate: Some(&final_cand.id),
+        confidence: info.confidence,
+        effective_timeout_ms: info.effective_timeout_ms,
+        latency_ms: info.latency_ms,
+        fallback_reason: Some(info.reason),
+    });
     emit_resolved_response(
         &ordered,
-        route_allows_cross_zone,
-        route_allows_translation,
+        ctx.route_allows_cross_zone,
+        ctx.route_allows_translation,
         trace,
     )
 }
 
-/// 记录一次结果（纯函数兼容入口，保持 0.3.0 签名）。
+/// 记录一次结果（纯函数快捷入口）。
 pub fn record(state: &mut State, outcome: &Value) {
     record_with_env(&json!({}), state, outcome, &NoopEnv);
 }
@@ -1543,7 +1383,7 @@ pub fn record_with_env<E: StorageBackend>(
 ) {
     let target = str_field(outcome, "target").unwrap_or("provider");
     let ok = outcome.get("ok").and_then(Value::as_bool).unwrap_or(false);
-    // 缺省视为 true 以兼容 0.3.0 旧调用；宿主对常规 400/422 显式传 false
+    // 缺省视为 true；宿主对常规 400/422 显式传 false
     let affinity_break = outcome
         .get("affinity_break")
         .and_then(Value::as_bool)
@@ -1610,14 +1450,16 @@ pub fn record_with_env<E: StorageBackend>(
         let first_user_hash = str_field(outcome, "first_user_hash").unwrap_or_default();
         affinity::rebind_on_failover(
             env,
-            session_key,
-            route_name,
-            &cand_id,
-            &cand_key,
-            first_user_hash,
-            dec_cfg.affinity_capacity,
-            now_ms,
-            dec_cfg.affinity_ttl_ms(),
+            &RebindParams {
+                session_key,
+                route_group: route_name,
+                candidate_id: &cand_id,
+                candidate_key: &cand_key,
+                first_user_hash,
+                total_capacity: dec_cfg.affinity_capacity,
+                now_ms,
+                ttl_ms: dec_cfg.affinity_ttl_ms(),
+            },
         );
     } else if clear_affinity {
         let failed_key = (target != "route").then_some(cand_key.as_str());
@@ -1649,9 +1491,20 @@ pub(crate) fn describe_candidate(c: &Value) -> String {
     )
 }
 
-/// 设置页声明（FormSettings 模板，路由组表格追加「动态决策」与「会话亲和」两列，共 5 节点深度 2）。
+/// 设置页声明（FormSettings 模板 + `zenpie-decl 1.1` `status` 视图）。
 pub fn describe(settings: &Value) -> Value {
-    let rows: Vec<Value> = routes(settings)
+    describe_with_status(settings, None, 0)
+}
+
+/// 带实时熔断与会话亲和指标的声明式界面描述。
+pub fn describe_with_status(
+    settings: &Value,
+    runtime_status: Option<&Value>,
+    demoted_candidates: usize,
+) -> Value {
+    let all_routes = routes(settings);
+    let mut decision_groups = 0usize;
+    let rows: Vec<Value> = all_routes
         .iter()
         .map(|r| {
             let cands = r
@@ -1675,6 +1528,7 @@ pub fn describe(settings: &Value) -> Value {
                 });
             let (dec_col, aff_col) = match DecisionConfig::from_route(r, settings) {
                 Some(cfg) => {
+                    decision_groups += 1;
                     let kind_label = cfg.kind.map_or("未配置", |k| k.label());
                     let model_label = if cfg.model.is_empty() {
                         "—"
@@ -1712,6 +1566,55 @@ pub fn describe(settings: &Value) -> Value {
         .iter()
         .map(|(k, v)| json!([k, v.as_str().unwrap_or("—")]))
         .collect();
+
+    let mut open_breakers = Vec::new();
+    if let Some(groups) = runtime_status
+        .and_then(|s| s.get("groups"))
+        .and_then(Value::as_array)
+    {
+        for g in groups {
+            if g.get("breaker_state").and_then(Value::as_str) == Some("open")
+                && let Some(name) = g.get("route").and_then(Value::as_str)
+            {
+                open_breakers.push(name.to_string());
+            }
+        }
+    }
+    let affinity_summary = runtime_status
+        .and_then(|s| s.get("affinity"))
+        .map(|a| {
+            let entries = a.get("entries").and_then(Value::as_u64).unwrap_or(0);
+            let cap = a.get("capacity").and_then(Value::as_u64).unwrap_or(0);
+            let hits = a.get("hits").and_then(Value::as_u64).unwrap_or(0);
+            format!("{entries} / {cap} entries ({hits} hits)")
+        })
+        .unwrap_or_else(|| format!("{} max capacity", effective_global_capacity(settings)));
+
+    let mut notices = Vec::new();
+    if !open_breakers.is_empty() {
+        notices.push(format!(
+            "Decision circuit breaker open for route(s): {}",
+            open_breakers.join(", ")
+        ));
+    }
+    if demoted_candidates > 0 {
+        notices.push(format!(
+            "{demoted_candidates} candidate(s) currently demoted by consecutive failures."
+        ));
+    }
+    let tone = if !open_breakers.is_empty() || demoted_candidates > 0 {
+        "warn"
+    } else if all_routes.is_empty() {
+        "neutral"
+    } else {
+        "ok"
+    };
+    let default_route = settings
+        .get("default_route")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("—");
+
     json!({
         "layout": "form_settings",
         "nodes": [
@@ -1721,8 +1624,43 @@ pub fn describe(settings: &Value) -> Value {
             {"type": "section", "title": "逻辑别名", "children": [
                 {"type": "table", "columns": ["逻辑名", "指向"], "rows": alias_rows}
             ]},
-            {"type": "key_value", "label": "默认路由", "value": settings.get("default_route").and_then(Value::as_str).unwrap_or("—")}
-        ]
+            {"type": "key_value", "label": "默认路由", "value": default_route}
+        ],
+        "status": {
+            "summary": format!(
+                "{} routes · {} aliases · {decision_groups} decision-enabled",
+                all_routes.len(),
+                alias_rows.len()
+            ),
+            "tone": tone,
+            "items": [
+                {
+                    "label": "Route Groups / Aliases",
+                    "value": format!("{} / {}", all_routes.len(), alias_rows.len()),
+                    "tone": if all_routes.is_empty() { "neutral" } else { "ok" },
+                    "mono": true
+                },
+                {
+                    "label": "Default Route",
+                    "value": default_route,
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "Decision Breakers Open",
+                    "value": format!("{} / {decision_groups}", open_breakers.len()),
+                    "tone": if open_breakers.is_empty() { "ok" } else { "warn" },
+                    "mono": true
+                },
+                {
+                    "label": "Session Affinity",
+                    "value": affinity_summary,
+                    "tone": "neutral",
+                    "mono": true
+                }
+            ],
+            "notices": notices
+        }
     })
 }
 
@@ -1821,7 +1759,21 @@ fn wasm_on_outcome(args: Value) -> Option<Value> {
 
 #[cfg(target_arch = "wasm32")]
 fn wasm_describe(_: Value) -> Option<Value> {
-    result(Ok(describe(&zenpie_plugins_kit::wasm::settings("default"))))
+    use zenpie_plugins_kit::wasm::{load_json, settings};
+    let cfg = settings("default");
+    let mut state = State::from_json(&load_json("state.json"));
+    let demoted = state
+        .failures
+        .values()
+        .filter(|v| v.as_u64().unwrap_or(0) >= BREAKER_THRESHOLD)
+        .count();
+    let rt_status = select_with_env(
+        &cfg,
+        &mut state,
+        &json!({"op": "status", "now_ms": 0}),
+        &WasmEnv,
+    );
+    result(Ok(describe_with_status(&cfg, Some(&rt_status), demoted)))
 }
 
 fn wasm_unsupported(_: Value) -> Option<Value> {
@@ -1887,7 +1839,7 @@ mod tests {
             .collect()
     }
 
-    // -------------------------------------------------------- 0.3.0 既有回归单测（原样保留）
+    // -------------------------------------------------------- 静态路由回归单测
 
     #[test]
     fn failover_protocol_filter_and_default_route() {
@@ -1898,8 +1850,9 @@ mod tests {
             &json!({"op": "route", "model": "smart", "protocol": "openai"}),
         );
         assert_eq!(providers(&out), ["a", "b"]);
-        assert_eq!(out[0]["pool"], "a", "缺省池名等于 provider");
-        assert_eq!(out[0]["target"], "provider");
+        assert_eq!(out["candidates"][0]["pool"], "a", "缺省池名等于 provider");
+        assert_eq!(out["candidates"][0]["target"], "provider");
+        assert_eq!(out["decision"], Value::Null);
         let out = select(
             &settings(),
             &mut st,
@@ -1914,7 +1867,7 @@ mod tests {
         assert_eq!(providers(&out), ["a", "b"], "未知别名走默认路由");
         assert_eq!(
             select(&json!({}), &mut st, &json!({"model": "x"})),
-            json!([])
+            json!({"candidates": [], "decision": null})
         );
     }
 
@@ -2005,26 +1958,26 @@ mod tests {
             &json!({"op": "route", "model": "code-model", "protocol": "anthropic"}),
         );
         assert_eq!(providers(&out), ["corp-gpu", "cloud-hk"]);
-        assert_eq!(out[0]["target"], "peer");
-        assert_eq!(out[0]["model"], "corp-code");
-        assert_eq!(out[1]["allow_cross_zone_fallback"], false);
-        assert!(out[0].get("plugin").is_none());
+        assert_eq!(out["candidates"][0]["target"], "peer");
+        assert_eq!(out["candidates"][0]["model"], "corp-code");
+        assert_eq!(out["candidates"][1]["allow_cross_zone_fallback"], false);
+        assert!(out["candidates"][0].get("plugin").is_none());
 
         let out = select(
             &federated(),
             &mut st,
             &json!({"op": "route", "model": "fast-chat"}),
         );
-        assert_eq!(out[0]["allow_cross_zone_fallback"], true);
-        assert_eq!(out[1]["allow_cross_zone_fallback"], false);
+        assert_eq!(out["candidates"][0]["allow_cross_zone_fallback"], true);
+        assert_eq!(out["candidates"][1]["allow_cross_zone_fallback"], false);
 
         let out = select(
             &federated(),
             &mut st,
             &json!({"op": "route", "model": "legacy"}),
         );
-        assert_eq!(out[0]["target"], "peer");
-        assert_eq!(out[0]["peer_id"], "corp-gpu");
+        assert_eq!(out["candidates"][0]["target"], "peer");
+        assert_eq!(out["candidates"][0]["peer_id"], "corp-gpu");
     }
 
     #[test]
@@ -2037,7 +1990,10 @@ mod tests {
         );
         assert_eq!(
             out,
-            json!([{"target": "peer", "peer_id": "cloud-hk", "model": "claude-sonnet-4-5", "allow_cross_zone_fallback": false}])
+            json!({
+                "candidates": [{"target": "peer", "peer_id": "cloud-hk", "model": "claude-sonnet-4-5", "allow_cross_zone_fallback": false}],
+                "decision": null
+            })
         );
         let out = select(
             &federated(),
@@ -2114,8 +2070,8 @@ mod tests {
             &json!({"op": "route", "model": "gemini-pro", "protocol": "gemini"}),
         );
         assert_eq!(providers(&out), ["zenmux-builder", "gemini"]);
-        assert_eq!(out[0]["model"], "google/gemini-2.5-pro");
-        assert_eq!(out[1]["model"], "gemini-2.5-pro");
+        assert_eq!(out["candidates"][0]["model"], "google/gemini-2.5-pro");
+        assert_eq!(out["candidates"][1]["model"], "gemini-2.5-pro");
 
         let oa = select(
             &cfg,
@@ -2129,7 +2085,11 @@ mod tests {
             &mut st,
             &json!({"op": "route", "model": "gemini-image", "protocol": "openai"}),
         );
-        assert_eq!(an, json!([]), "仅支持 gemini 的路由不匹配 openai 请求");
+        assert_eq!(
+            an,
+            json!({"candidates": [], "decision": null}),
+            "仅支持 gemini 的路由不匹配 openai 请求"
+        );
 
         // 熔断降级与恢复（带斜杠的 ZenMux 模型名）
         for _ in 0..BREAKER_THRESHOLD {
@@ -2204,9 +2164,9 @@ mod tests {
             }),
         );
         assert_eq!(providers(&out), ["openai", "anthropic", "gemini"]);
-        assert_eq!(out[0]["protocol"], "openai_chat");
-        assert_eq!(out[1]["protocol"], "anthropic");
-        assert_eq!(out[2]["protocol"], "gemini");
+        assert_eq!(out["candidates"][0]["protocol"], "openai_chat");
+        assert_eq!(out["candidates"][1]["protocol"], "anthropic");
+        assert_eq!(out["candidates"][2]["protocol"], "gemini");
 
         // 无 translatable_protocols 时严格退化为同协议过滤（兼容无 protocol 插件的旧网关）
         let no_tx = select(
@@ -2227,7 +2187,7 @@ mod tests {
                 "translatable_protocols": ["anthropic"]
             }),
         );
-        assert_eq!(blocked, json!([]));
+        assert_eq!(blocked, json!({"candidates": [], "decision": null}));
 
         // 候选级 allow_protocol_translation = false 跳过该候选但允许其余可转换候选
         let partial = select(
@@ -2241,7 +2201,7 @@ mod tests {
             }),
         );
         assert_eq!(providers(&partial), ["gemini"]);
-        assert_eq!(partial[0]["protocol"], "gemini");
+        assert_eq!(partial["candidates"][0]["protocol"], "gemini");
 
         // 多协议候选按 translatable_protocols 偏好顺序选取目标协议
         let pref = select(
@@ -2255,7 +2215,7 @@ mod tests {
             }),
         );
         assert_eq!(providers(&pref), ["zm"]);
-        assert_eq!(pref[0]["protocol"], "anthropic");
+        assert_eq!(pref["candidates"][0]["protocol"], "anthropic");
 
         // list-models 透传 allow_protocol_translation = false
         let models = select(&cfg, &mut st, &json!({"op": "list-models"}));
@@ -2557,28 +2517,38 @@ mod tests {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn route_step(
-        cfg: &Value,
-        st: &mut State,
-        env: &MockEnv,
-        session_key: &str,
+    struct StepInput<'a> {
+        session_key: &'a str,
         now_ms: u64,
-        first_user_hash: &str,
+        first_user_hash: &'a str,
         has_images: bool,
         is_compact: bool,
-    ) -> Value {
+    }
+
+    impl<'a> StepInput<'a> {
+        fn new(session_key: &'a str, now_ms: u64, first_user_hash: &'a str) -> Self {
+            Self {
+                session_key,
+                now_ms,
+                first_user_hash,
+                has_images: false,
+                is_compact: false,
+            }
+        }
+    }
+
+    fn route_step(cfg: &Value, st: &mut State, env: &MockEnv, input: StepInput<'_>) -> Value {
         let step1 = json!({
             "op": "route",
             "model": "smart-coding",
             "protocol": "anthropic",
             "agent": "claude",
             "stream": true,
-            "now_ms": now_ms,
-            "session_key": session_key,
-            "first_user_hash": first_user_hash,
-            "has_images": has_images,
-            "is_compact": is_compact,
+            "now_ms": input.now_ms,
+            "session_key": input.session_key,
+            "first_user_hash": input.first_user_hash,
+            "has_images": input.has_images,
+            "is_compact": input.is_compact,
             "prompt_digest": null
         });
         let r1 = select_with_env(cfg, st, &step1, env);
@@ -2595,7 +2565,7 @@ mod tests {
     }
 
     #[test]
-    fn static_routes_do_zero_mem_storage_io_and_return_legacy_array() {
+    fn static_routes_do_zero_mem_storage_io_and_return_structured_envelope() {
         let cfg = decision_settings("systemone", 10_000);
         let env = MockEnv::new();
         let mut st = State::default();
@@ -2606,7 +2576,15 @@ mod tests {
             &json!({"op": "route", "model": "static-plain", "protocol": "openai", "now_ms": 1000, "session_key": "sk_1"}),
             &env,
         );
-        assert!(out.is_array(), "未开启决策组保持数组返回");
+        assert!(
+            out["candidates"].is_array(),
+            "未开启决策组返回结构化 candidates 数组"
+        );
+        assert_eq!(
+            out["decision"],
+            Value::Null,
+            "未开启决策组 decision 为 null"
+        );
         assert_eq!(st, before, "静态 failover 不改写 State");
         assert_eq!(env.mem_io_counts(), (0, 0), "未开启决策组 0 mem.* 读写");
         assert_eq!(env.http_count(), 0);
@@ -2619,7 +2597,7 @@ mod tests {
         let mut st = State::default();
 
         env.push_jev_choice("opus-deep", 0.92, 80);
-        let r1 = route_step(&cfg, &mut st, &env, "sk_a", 1_000, "h1", false, false);
+        let r1 = route_step(&cfg, &mut st, &env, StepInput::new("sk_a", 1_000, "h1"));
         assert_eq!(r1["decision"]["status"], "selected");
         assert_eq!(r1["decision"]["affinity"], "created");
         assert_eq!(r1["decision"]["chosen_candidate"], "opus-deep");
@@ -2643,7 +2621,7 @@ mod tests {
         assert_eq!(env.http_count(), 1);
 
         // t = 5599s：仍在顺延后的 60 分钟内
-        let r3 = route_step(&cfg, &mut st, &env, "sk_a", 5_599_000, "h1", false, false);
+        let r3 = route_step(&cfg, &mut st, &env, StepInput::new("sk_a", 5_599_000, "h1"));
         assert_eq!(r3["decision"]["status"], "affinity_hit");
         assert_eq!(env.http_count(), 1);
 
@@ -2669,12 +2647,20 @@ mod tests {
 
         // 首轮锁定到纯文本候选 text-fast（supports_images = false）
         env.push_jev_choice("text-fast", 0.88, 60);
-        let r1 = route_step(&cfg, &mut st, &env, "sk_cap", 1_000, "h1", false, false);
+        let r1 = route_step(&cfg, &mut st, &env, StepInput::new("sk_cap", 1_000, "h1"));
         assert_eq!(r1["decision"]["chosen_candidate"], "text-fast");
 
         // 打破条件 2：带图片请求打破亲和 -> capability_mismatch
         env.push_jev_choice("opus-deep", 0.9, 60);
-        let r2 = route_step(&cfg, &mut st, &env, "sk_cap", 2_000, "h1", true, false);
+        let r2 = route_step(
+            &cfg,
+            &mut st,
+            &env,
+            StepInput {
+                has_images: true,
+                ..StepInput::new("sk_cap", 2_000, "h1")
+            },
+        );
         assert_eq!(r2["decision"]["affinity"], "broken");
         assert_eq!(
             r2["decision"]["affinity_break_reason"],
@@ -2684,7 +2670,15 @@ mod tests {
 
         // 打破条件 3a：is_compact = true -> context_compacted
         env.push_jev_choice("sonnet-default", 0.85, 60);
-        let r3 = route_step(&cfg, &mut st, &env, "sk_cap", 3_000, "h1", false, true);
+        let r3 = route_step(
+            &cfg,
+            &mut st,
+            &env,
+            StepInput {
+                is_compact: true,
+                ..StepInput::new("sk_cap", 3_000, "h1")
+            },
+        );
         assert_eq!(r3["decision"]["affinity"], "broken");
         assert_eq!(r3["decision"]["affinity_break_reason"], "context_compacted");
         assert_eq!(r3["decision"]["chosen_candidate"], "sonnet-default");
@@ -2695,11 +2689,7 @@ mod tests {
             &cfg,
             &mut st,
             &env,
-            "sk_cap",
-            4_000,
-            "h2_compacted",
-            false,
-            false,
+            StepInput::new("sk_cap", 4_000, "h2_compacted"),
         );
         assert_eq!(r4["decision"]["affinity"], "broken");
         assert_eq!(r4["decision"]["affinity_break_reason"], "context_compacted");
@@ -2722,11 +2712,7 @@ mod tests {
             &cfg,
             &mut st,
             &env,
-            "sk_cap",
-            5_000,
-            "h2_compacted",
-            false,
-            false,
+            StepInput::new("sk_cap", 5_000, "h2_compacted"),
         );
         assert_eq!(r5["decision"]["affinity"], "broken");
         assert_eq!(r5["decision"]["affinity_break_reason"], "target_unhealthy");
@@ -2767,7 +2753,7 @@ mod tests {
         let mut st = State::default();
 
         env.push_jev_choice("sonnet-default", 0.9, 60);
-        let r1 = route_step(&cfg, &mut st, &env, "sk_fb", 1_000, "h1", false, false);
+        let r1 = route_step(&cfg, &mut st, &env, StepInput::new("sk_fb", 1_000, "h1"));
         assert_eq!(r1["decision"]["chosen_candidate"], "sonnet-default");
 
         // 常规 400（affinity_break = false）：既不增失败计数也不破亲和
@@ -2784,7 +2770,7 @@ mod tests {
             &env,
         );
         assert!(st.failures.is_empty());
-        let r_still = route_step(&cfg, &mut st, &env, "sk_fb", 1_600, "h1", false, false);
+        let r_still = route_step(&cfg, &mut st, &env, StepInput::new("sk_fb", 1_600, "h1"));
         assert_eq!(r_still["decision"]["status"], "affinity_hit");
         assert_eq!(r_still["decision"]["chosen_candidate"], "sonnet-default");
 
@@ -2824,7 +2810,7 @@ mod tests {
             }),
             &env,
         );
-        let r3 = route_step(&cfg, &mut st, &env, "sk_fb", 3_000, "h1", false, false);
+        let r3 = route_step(&cfg, &mut st, &env, StepInput::new("sk_fb", 3_000, "h1"));
         assert_eq!(r3["decision"]["status"], "affinity_hit");
         assert_eq!(r3["decision"]["chosen_candidate"], "opus-deep");
         assert_eq!(r3["candidates"][0]["id"], "opus-deep");
@@ -2877,11 +2863,7 @@ mod tests {
                 &cfg,
                 &mut st,
                 &env,
-                &format!("sk_{i:02}"),
-                5_000,
-                "h",
-                false,
-                false,
+                StepInput::new(&format!("sk_{i:02}"), 5_000, "h"),
             );
             assert_eq!(out["decision"]["status"], "selected");
         }
@@ -2893,11 +2875,7 @@ mod tests {
                 &cfg,
                 &mut st,
                 &env,
-                &format!("sk_{i:02}"),
-                5_001,
-                "h",
-                false,
-                false,
+                StepInput::new(&format!("sk_{i:02}"), 5_001, "h"),
             );
             assert_eq!(
                 out["decision"]["status"], "affinity_hit",
@@ -3016,11 +2994,7 @@ mod tests {
                 &cfg,
                 &mut st,
                 &env,
-                &format!("sk_ok_{i}"),
-                1_000 + i as u64,
-                "h",
-                false,
-                false,
+                StepInput::new(&format!("sk_ok_{i}"), 1_000 + i as u64, "h"),
             );
         }
         for i in 0..2usize {
@@ -3029,28 +3003,20 @@ mod tests {
                 &cfg,
                 &mut st,
                 &env,
-                &format!("sk_to1_{i}"),
-                2_000 + i as u64,
-                "h",
-                false,
-                false,
+                StepInput::new(&format!("sk_to1_{i}"), 2_000 + i as u64, "h"),
             );
             assert_eq!(r["decision"]["fallback_reason"], "timeout");
         }
         // 1 次成功清零连续失败，再 2 次超时使总失败达到 4/12 > 30% 触发窗口比例熔断
         env.push_jev_choice("opus-deep", 0.9, 80);
-        let _ = route_step(&cfg, &mut st, &env, "sk_reset", 2_500, "h", false, false);
+        let _ = route_step(&cfg, &mut st, &env, StepInput::new("sk_reset", 2_500, "h"));
         for i in 0..2usize {
             env.push_http(Err(PluginError::new("timeout", "t")));
             let _ = route_step(
                 &cfg,
                 &mut st,
                 &env,
-                &format!("sk_to2_{i}"),
-                3_000 + i as u64,
-                "h",
-                false,
-                false,
+                StepInput::new(&format!("sk_to2_{i}"), 3_000 + i as u64, "h"),
             );
         }
 
@@ -3067,11 +3033,7 @@ mod tests {
             &cfg,
             &mut st,
             &env,
-            "sk_during_open",
-            10_000,
-            "h",
-            false,
-            false,
+            StepInput::new("sk_during_open", 10_000, "h"),
         );
         assert_eq!(skipped["decision"]["fallback_reason"], "breaker_open");
         assert_eq!(env.http_count(), calls_before, "冷却期 0 外呼");
@@ -3082,11 +3044,7 @@ mod tests {
             &cfg,
             &mut st,
             &env,
-            "sk_probe_slow",
-            33_500,
-            "h",
-            false,
-            false,
+            StepInput::new("sk_probe_slow", 33_500, "h"),
         );
         assert_eq!(
             env.http_seen().last().expect("probe").2,
@@ -3107,11 +3065,7 @@ mod tests {
             &cfg,
             &mut st,
             &env,
-            "sk_probe_ok",
-            64_000,
-            "h",
-            false,
-            false,
+            StepInput::new("sk_probe_ok", 64_000, "h"),
         );
         assert_eq!(recovered["decision"]["status"], "selected");
         let st_closed = select_with_env(
@@ -3132,11 +3086,7 @@ mod tests {
             &cfg,
             &mut st,
             &env,
-            "sk_after_recover",
-            64_200,
-            "h",
-            false,
-            false,
+            StepInput::new("sk_after_recover", 64_200, "h"),
         );
         assert_eq!(next["decision"]["status"], "selected");
         assert_eq!(next["decision"]["chosen_candidate"], "sonnet-default");
@@ -3150,7 +3100,7 @@ mod tests {
         // 1. OpenAI 兼容协议成功，且单轮省略 first_user
         let oa_cfg = decision_settings("openai_chat", 10_000);
         env.push_openai_choice("opus-deep", 0.85, 70);
-        let out = route_step(&oa_cfg, &mut st, &env, "sk_oa1", 1_000, "h", false, false);
+        let out = route_step(&oa_cfg, &mut st, &env, StepInput::new("sk_oa1", 1_000, "h"));
         assert_eq!(out["decision"]["status"], "selected");
         assert_eq!(out["decision"]["chosen_candidate"], "opus-deep");
         let (url, body, _) = env.http_seen().pop().expect("seen");
@@ -3171,7 +3121,12 @@ mod tests {
             body: raw_echo,
             elapsed_ms: 40,
         }));
-        let out_bad = route_step(&oa_cfg, &mut st, &env, "sk_bad1", 2_000, "h", false, false);
+        let out_bad = route_step(
+            &oa_cfg,
+            &mut st,
+            &env,
+            StepInput::new("sk_bad1", 2_000, "h"),
+        );
         assert_eq!(out_bad["decision"]["fallback_reason"], "invalid_output");
         assert!(
             env.logs()
@@ -3185,22 +3140,42 @@ mod tests {
         let jev_cfg = decision_settings("systemone", 10_000);
         env.push_jev_choice("unknown-model", 0.9, 40);
         assert_eq!(
-            route_step(&jev_cfg, &mut st, &env, "sk_unk", 3_000, "h", false, false)["decision"]["fallback_reason"],
+            route_step(
+                &jev_cfg,
+                &mut st,
+                &env,
+                StepInput::new("sk_unk", 3_000, "h")
+            )["decision"]["fallback_reason"],
             "invalid_output"
         );
         env.push_jev_choice("opus-deep", 1.5, 40);
         assert_eq!(
-            route_step(&jev_cfg, &mut st, &env, "sk_oob", 3_100, "h", false, false)["decision"]["fallback_reason"],
+            route_step(
+                &jev_cfg,
+                &mut st,
+                &env,
+                StepInput::new("sk_oob", 3_100, "h")
+            )["decision"]["fallback_reason"],
             "invalid_output"
         );
         env.push_jev_choice("__none__", 0.9, 40);
         assert_eq!(
-            route_step(&jev_cfg, &mut st, &env, "sk_none", 3_200, "h", false, false)["decision"]["fallback_reason"],
+            route_step(
+                &jev_cfg,
+                &mut st,
+                &env,
+                StepInput::new("sk_none", 3_200, "h")
+            )["decision"]["fallback_reason"],
             "none_matched"
         );
         env.push_jev_choice("opus-deep", 0.3, 40);
         assert_eq!(
-            route_step(&jev_cfg, &mut st, &env, "sk_low", 3_300, "h", false, false)["decision"]["fallback_reason"],
+            route_step(
+                &jev_cfg,
+                &mut st,
+                &env,
+                StepInput::new("sk_low", 3_300, "h")
+            )["decision"]["fallback_reason"],
             "low_confidence"
         );
     }
@@ -3212,7 +3187,7 @@ mod tests {
         let mut st = State::default();
 
         env.push_http(Err(PluginError::new("timeout", "deadline")));
-        let r1 = route_step(&cfg, &mut st, &env, "sk_t1", 1_000, "h", false, false);
+        let r1 = route_step(&cfg, &mut st, &env, StepInput::new("sk_t1", 1_000, "h"));
         assert_eq!(r1["decision"]["fallback_reason"], "timeout");
         assert!(
             env.key_reports().is_empty(),
@@ -3222,7 +3197,7 @@ mod tests {
 
         // capability-denied 归为 host_not_granted，不刷熔断、不回报 KeyPool
         env.push_http(Err(PluginError::new("capability-denied", "host blocked")));
-        let r2 = route_step(&cfg, &mut st, &env, "sk_t2", 1_100, "h", false, false);
+        let r2 = route_step(&cfg, &mut st, &env, StepInput::new("sk_t2", 1_100, "h"));
         assert_eq!(r2["decision"]["fallback_reason"], "host_not_granted");
         assert!(env.key_reports().is_empty());
 
@@ -3233,7 +3208,7 @@ mod tests {
             body: Vec::new(),
             elapsed_ms: 20,
         }));
-        let r3 = route_step(&cfg, &mut st, &env, "sk_t3", 1_200, "h", false, false);
+        let r3 = route_step(&cfg, &mut st, &env, StepInput::new("sk_t3", 1_200, "h"));
         assert_eq!(r3["decision"]["fallback_reason"], "key_unavailable");
         assert_eq!(env.key_reports().last().expect("rep").2, "unauthorized");
 
@@ -3243,7 +3218,7 @@ mod tests {
             body: Vec::new(),
             elapsed_ms: 20,
         }));
-        let r4 = route_step(&cfg, &mut st, &env, "sk_t4", 1_300, "h", false, false);
+        let r4 = route_step(&cfg, &mut st, &env, StepInput::new("sk_t4", 1_300, "h"));
         assert_eq!(r4["decision"]["fallback_reason"], "key_unavailable");
         assert_eq!(env.key_reports().last().expect("rep").2, "rate-limited");
         assert_eq!(env.key_reports().last().expect("rep").3, Some(12_000));
@@ -3264,11 +3239,7 @@ mod tests {
                 &cfg,
                 &mut st,
                 &env,
-                &format!("s_{i:02}"),
-                1_000 + i as u64,
-                "h",
-                false,
-                false,
+                StepInput::new(&format!("s_{i:02}"), 1_000 + i as u64, "h"),
             );
         }
 
@@ -3289,11 +3260,7 @@ mod tests {
                         &cfg_c,
                         &mut local_st,
                         &env_c,
-                        &format!("s_{idx:02}"),
-                        2_000,
-                        "h",
-                        false,
-                        false,
+                        StepInput::new(&format!("s_{idx:02}"), 2_000, "h"),
                     );
                     assert_eq!(out["decision"]["status"], "selected");
                 });
@@ -3307,11 +3274,7 @@ mod tests {
                 &cfg,
                 &mut st,
                 &env,
-                &format!("s_{idx:02}"),
-                2_010,
-                "h",
-                false,
-                false,
+                StepInput::new(&format!("s_{idx:02}"), 2_010, "h"),
             );
             assert_eq!(
                 out["decision"]["status"], "affinity_hit",
@@ -3466,7 +3429,7 @@ mod tests {
 
         // t = 1000 时会话已绑定新目标 opus-deep
         env.push_jev_choice("opus-deep", 0.9, 50);
-        let _ = route_step(&cfg, &mut st, &env, "sk_race", 1_000, "h1", false, false);
+        let _ = route_step(&cfg, &mut st, &env, StepInput::new("sk_race", 1_000, "h1"));
 
         // 第 1 轮迟到的旧目标 sonnet-default 失败清理在 now_ms = 999 与 now_ms = 1050（流式中途断流晚到）分别到达
         for stale_ts in [999u64, 1_050u64] {
@@ -3484,7 +3447,7 @@ mod tests {
             );
         }
 
-        let r = route_step(&cfg, &mut st, &env, "sk_race", 1_100, "h1", false, false);
+        let r = route_step(&cfg, &mut st, &env, StepInput::new("sk_race", 1_100, "h1"));
         assert_eq!(r["decision"]["status"], "affinity_hit");
         assert_eq!(r["decision"]["chosen_candidate"], "opus-deep");
     }
@@ -3493,6 +3456,10 @@ mod tests {
     fn describe_includes_decision_and_affinity_columns() {
         let cfg = decision_settings("systemone", 10_000);
         let d = describe(&cfg);
+        let ui: zenpie_decl::PluginUiDescribe =
+            serde_json::from_value(d.clone()).expect("zenpie-decl 1.1 envelope");
+        zenpie_decl::validate_status_view(ui.status.as_ref().expect("status"))
+            .expect("valid status");
         assert_eq!(d["layout"], "form_settings");
         let table = &d["nodes"][0]["children"][0];
         assert_eq!(
@@ -3616,7 +3583,11 @@ mod tests {
                     "translatable_protocols": ["openai_chat", "anthropic", "gemini", "openai_responses"]
                 }),
             );
-            assert_eq!(missed, json!([]), "default_route 绝不可串台接管 {proto}");
+            assert_eq!(
+                missed,
+                json!({"candidates": [], "decision": null}),
+                "default_route 绝不可串台接管 {proto}"
+            );
         }
 
         // 2. 混合路由组对 embeddings 请求仅返回同协议 Tier-1 候选与未限协议 Peer，忽略 openai_chat 候选与 translatable_protocols
@@ -3631,10 +3602,16 @@ mod tests {
             }),
         );
         assert_eq!(providers(&embed_out), ["zenmux-payg", "lan-gpu"]);
-        assert_eq!(embed_out[0]["protocol"], "embeddings");
-        assert_eq!(embed_out[0]["allow_protocol_translation"], false);
-        assert_eq!(embed_out[1]["target"], "peer");
-        assert_eq!(embed_out[1]["allow_protocol_translation"], false);
+        assert_eq!(embed_out["candidates"][0]["protocol"], "embeddings");
+        assert_eq!(
+            embed_out["candidates"][0]["allow_protocol_translation"],
+            false
+        );
+        assert_eq!(embed_out["candidates"][1]["target"], "peer");
+        assert_eq!(
+            embed_out["candidates"][1]["allow_protocol_translation"],
+            false
+        );
 
         // 3. 兼容别名匹配 rerank / systemone 纯透传路由
         let rerank_out = select(
@@ -3643,8 +3620,11 @@ mod tests {
             &json!({"op": "route", "model": "pure-rerank", "protocol": "reranking"}),
         );
         assert_eq!(providers(&rerank_out), ["zenmux-payg"]);
-        assert_eq!(rerank_out[0]["protocol"], "rerank");
-        assert_eq!(rerank_out[0]["allow_protocol_translation"], false);
+        assert_eq!(rerank_out["candidates"][0]["protocol"], "rerank");
+        assert_eq!(
+            rerank_out["candidates"][0]["allow_protocol_translation"],
+            false
+        );
 
         let sys1_out = select(
             &cfg,
@@ -3652,8 +3632,11 @@ mod tests {
             &json!({"op": "route", "model": "pure-systemone", "protocol": "jev"}),
         );
         assert_eq!(providers(&sys1_out), ["zenmux-payg"]);
-        assert_eq!(sys1_out[0]["protocol"], "systemone");
-        assert_eq!(sys1_out[0]["allow_protocol_translation"], false);
+        assert_eq!(sys1_out["candidates"][0]["protocol"], "systemone");
+        assert_eq!(
+            sys1_out["candidates"][0]["allow_protocol_translation"],
+            false
+        );
 
         // 4. 反向隔离：向纯透传路由发送对话请求（即使 translatable_protocols 误传了透传协议名）也绝不命中 Tier-2
         for pure_route in ["pure-rerank", "pure-systemone"] {
@@ -3669,7 +3652,7 @@ mod tests {
             );
             assert_eq!(
                 chat_to_pass,
-                json!([]),
+                json!({"candidates": [], "decision": null}),
                 "对话请求绝不可跨协议命中 {pure_route}"
             );
         }

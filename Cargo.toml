@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "kit",
+  "test-support",
   "core/router-core",
   "core/protocol-bridge",
   "core/mcp-hub",
@@ -18,16 +19,22 @@ members = [
   "providers/minimax",
   "providers/opendesign",
   "providers/glm",
+  "providers/deepseek",
+  "providers/openrouter",
+  "providers/ollama",
   "middleware/redact",
+  "observers/budget",
+  "observers/otel",
   "xtask",
 ]
 # CI 把主仓检出到这里作为 SDK 来源（validate.yml）
 exclude = [".zenpie-src"]
 
 [workspace.package]
-version = "1.0.0"
+version = "0.0.1"
 edition = "2024"
 license = "MIT"
+homepage = "https://zenappdev.com/"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 publish = false
 
@@ -39,6 +46,7 @@ zenpie-decl = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
 zenpie-host = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
 zenpie-core = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
 zenpie-plugins-kit = { path = "kit" }
+zenpie-plugins-test-support = { path = "test-support" }
 serde_json = "1"
 # middleware-redact：HMAC 占位符、meta 内映射密封与自定义正则（纯 Rust，关掉 getrandom 以免引入 wasm-bindgen）
 sha2 = { version = "0.10", default-features = false }
@@ -56,10 +64,17 @@ unused_workspace_package_fields = "allow"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+dead_code = "deny"
+
+[workspace.lints.clippy]
+mod_module_files = "deny"
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.release.package.protocol-bridge]
+opt-level = 3

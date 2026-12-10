@@ -127,22 +127,8 @@ pub const PAYG_CONSOLE_URL: &str = "https://zenmux.ai/platform/pay-as-you-go";
 /// ZenMux Management API Key 控制台地址。
 pub const MANAGEMENT_CONSOLE_URL: &str = "https://zenmux.ai/platform/management";
 
-/// 不转发给上游的请求头：客户端自带的凭据，以及宿主保留头（`http-send` 遇到会直接拒绝）。
-pub const STRIPPED_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "x-goog-api-key",
-    "cookie",
-    "host",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "upgrade",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "keep-alive",
-];
+/// 不转发给上游的请求头：客户端自带的凭据，以及宿主保留头（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// 客户端没带 `anthropic-version` 时使用的版本。
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -333,6 +319,39 @@ pub fn describe() -> Value {
                     "placeholder": "sk-mg-v1-..."
                 }
             ]
+        },
+        "actions": [
+            {
+                "id": "test_connection",
+                "label": "Test Connection",
+                "description": "Verify ZenMux API credentials by querying `/api/v1/models`.",
+                "style": "default"
+            }
+        ],
+        "status": {
+            "summary": "ZenMux Builder & PAYG ready · 4 chat + 3 passthrough protocols",
+            "tone": "ok",
+            "items": [
+                {
+                    "label": "Plans / KeyPools",
+                    "value": format!("{}, {}", BUILDER.id, PAYG.id),
+                    "tone": "ok",
+                    "mono": true
+                },
+                {
+                    "label": "Quota Pool (Optional)",
+                    "value": MANAGEMENT_POOL,
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "Protocols",
+                    "value": "openai · responses · anthropic · gemini · embeddings · rerank · systemone",
+                    "tone": "neutral",
+                    "mono": true
+                }
+            ],
+            "notices": []
         }
     })
 }
@@ -347,7 +366,7 @@ zenpie_plugin::export!("provider", "call", call);
 zenpie_plugin::export!("provider", "quota", quota);
 zenpie_plugin::export!("ui-decl", "describe", ui_describe);
 zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", api_key_only);
+zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 
 fn api_key_only(_: Value) -> Option<Value> {
     result(Err(PluginError::unsupported(
@@ -361,7 +380,10 @@ mod wasm {
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
         header, retry_after_ms, str_of,
-        wasm::{http, settings},
+        wasm::{
+            acquire_key as acquire, bearer_json_headers as bearer, http, report_send_failure,
+            settings,
+        },
     };
 
     /// 元数据请求（模型列表、详情、额度）的超时。
@@ -392,12 +414,6 @@ mod wasm {
         })
     }
 
-    /// 从池里领一把 Key，保留宿主的错误码并注明池名。
-    fn acquire(pool: &str) -> Result<(String, String), PluginError> {
-        host::keypool_acquire(pool)
-            .map_err(|e| PluginError::new(&e.code, format!("KeyPool `{pool}`：{}", e.message)))
-    }
-
     /// 领一把该计费方式的推理 Key；前缀或格式不符就标记失效，不发任何请求。
     fn acquire_plan_key(plan: &Plan, pool: &str) -> Result<(String, String), PluginError> {
         let (key_id, secret) = acquire(pool)?;
@@ -407,25 +423,6 @@ mod wasm {
                 host::keypool_report(pool, &key_id, "unauthorized", None);
                 Err(e)
             }
-        }
-    }
-
-    /// 带 Bearer Key 的元数据请求头。
-    fn bearer(key: &str) -> Vec<Value> {
-        vec![
-            header("accept", "application/json"),
-            header("authorization", &format!("Bearer {key}")),
-        ]
-    }
-
-    /// `http-send` 失败时回报 Key：只有传输层失败（超时、连不上）才让 Key 冷却，
-    /// 权限或入参错误与 Key 无关。
-    fn report_send_failure(pool: &str, key_id: &str, e: &PluginError) {
-        if matches!(
-            e.code.as_str(),
-            "timeout" | "device-unavailable" | "internal"
-        ) {
-            host::keypool_report(pool, key_id, "transient-error", None);
         }
     }
 
@@ -656,10 +653,42 @@ mod wasm {
     pub fn ui_describe(_: Value) -> Option<Value> {
         result(Ok(describe()))
     }
+
+    pub fn ui_invoke_action(args: Value) -> Option<Value> {
+        let call = args.get("call").unwrap_or(&args);
+        if str_of(call, "action") != "test_connection" {
+            return api_key_only(args);
+        }
+        let target_id = call
+            .get("provider_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(PAYG.id);
+        let Some(reply) = models(json!({ "provider-id": target_id, "cred": {} })) else {
+            return result(Err(PluginError::internal("测试连接未返回结果")));
+        };
+        match zenpie_plugin::unwrap_result(reply) {
+            Ok(list) => {
+                let count = list.as_array().map_or(0, Vec::len);
+                result(Ok(json!({
+                    "ok": true,
+                    "provider_id": target_id,
+                    "models_count": count,
+                    "message": format!("Connected to {target_id} ({count} models available)."),
+                })))
+            }
+            Err(e) => result(Err(e)),
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{call, list_providers, models, quota, ui_describe};
+use wasm::{call, list_providers, models, quota, ui_describe, ui_invoke_action};
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ui_invoke_action(_: Value) -> Option<Value> {
+    None
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn list_providers(_: Value) -> Option<Value> {
@@ -1639,7 +1668,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_self_check_declares_management_key_pool_and_passes_stage0() {
+    fn manifest_self_check_passes_stage0_and_decl_exposes_management_pool() {
         let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin.toml");
         let raw = std::fs::read_to_string(&manifest_path).expect("读取 plugin.toml");
         let manifest = zenpie_host::Manifest::parse(&raw).expect("解析 plugin.toml");
@@ -1647,12 +1676,14 @@ mod tests {
             .validate(&zenpie_host::HostPolicy::default())
             .expect("plugin.toml 通过 Stage 0 校验");
         assert_eq!(manifest.id, "provider-zenmux");
+        assert_eq!(manifest.license.as_deref(), Some("MIT"));
         assert_eq!(manifest.capabilities.http_allow_hosts, vec!["zenmux.ai"]);
-        assert!(raw.contains("[[key_pools]]"));
-        assert!(raw.contains("pool = \"zenmux-management\""));
-        assert!(raw.contains("purpose = \"quota\""));
-        assert!(raw.contains("optional = true"));
-        assert!(raw.contains("sk-mg-v1-"));
+        assert!(!raw.contains("[[key_pools]]"));
+
+        let ui = describe();
+        let ui_text = serde_json::to_string(&ui).expect("json");
+        assert!(ui_text.contains("zenmux-management"));
+        assert!(ui_text.contains("sk-mg-v1-"));
     }
 
     #[test]

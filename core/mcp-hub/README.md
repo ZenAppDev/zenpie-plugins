@@ -1,10 +1,10 @@
 # MCP Hub (`mcp-hub`)
 
-Default **exclusive** Model Context Protocol control hub for ZenPie (`slot = "mcp"`, `cardinality = "exclusive"`). Runs inside `zenpied` with eager activation (`activation = "eager"`) and mounts directly into the left **Capability Center** sidebar (`ui.nav_slot = "capability"`).
+Default **exclusive** Model Context Protocol control hub for ZenPie (`slot = "mcp"`, `cardinality = "exclusive"`). Runs inside `zenpie` with eager activation (`activation = "eager"`) and mounts directly into the left **Capability Center** sidebar (`ui.nav_slot = "capability"`).
 
 ## Overview
 
-`mcp-hub` implements ZenPie's `mcp-hub` WIT interface (`discover-catalog`, `load-tool-schema`, `call-tool`) to unify upstream MCP servers behind `zenpied`'s `/mcp` endpoint (and the `zenpied mcp` stdio bridge).
+`mcp-hub` implements ZenPie's `mcp-hub` WIT interface (`discover-catalog`, `load-tool-schema`, `call-tool`) to unify upstream MCP servers behind `zenpie`'s `/mcp` endpoint (and the `zenpie mcp` stdio bridge).
 
 Web search is **not** a separate slot or plugin: it is reflected as two standard MCP tools served by `mcp-hub` itself ([07-websearch.md](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/07-websearch.md)):
 
@@ -43,12 +43,12 @@ Configured in ZenPie Desktop (MCP page) via `MasterDetail` layout. Upstream serv
 
 ### Federated Peer Tools
 
-Since `0.3.0` the hub also owns the 3D matrix for **tools exported by federated peers** ([08-multi-instance-federation.md §5.1](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/08-multi-instance-federation.md), [09-mcp-hub.md](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/09-mcp-hub.md)):
+The hub also owns the 3D matrix for **tools exported by federated peers** ([08-multi-instance-federation.md §5.1](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/08-multi-instance-federation.md), [09-mcp-hub.md](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/09-mcp-hub.md)):
 
-- `zenpied` passes the own tools of every online, zone-allowed peer in `discover-catalog`'s `ctx.peers` (`[{id, name, tools: [{name, description, suggested_load_mode, input_schema}]}]`). The plugin never contacts peers; `tools/call` is forwarded one hop by the host.
+- `zenpie` passes the own tools of every online, zone-allowed peer in `discover-catalog`'s `ctx.peers` (`[{id, name, tools: [{name, description, suggested_load_mode, input_schema}]}]`). The plugin never contacts peers; `tools/call` is forwarded one hop by the host.
 - One assignment row per peer: `{"id": "peer:<peer_id>", ...}`. **Peers without an assignment are hidden** — adding a peer never widens what any agent can see.
 - Entries use id `peer:<peer_id>::<tool>` and carry `peer: {id, tool}`. The native tool name is kept unless it clashes with `web_search` / `fetch`, a local upstream prefix `<server>__`, or the same name on another visible peer; then it becomes `<peer_id>__<tool>`.
-- Requires a host that sends `ctx.peers` (`zenpie` v0.2.0+).
+- Requires a host that passes `ctx.peers`.
 
 ```json
 {"assignments": [
@@ -62,8 +62,8 @@ Since `0.3.0` the hub also owns the 3D matrix for **tools exported by federated 
 | Field | Value |
 | --- | --- |
 | Slot / Cardinality | `mcp` / `exclusive` |
-| Runtime Host | `zenpied` |
-| Minimum Host | `zenpie` v0.3.0 (`min_host_version`): built with the 1.0 plugin SDK (`abi_version = "1.0"`, v1.1.0 trims blank server/search fields and syncs built-in parity). Hosts v0.2.x stay on `mcp-hub` 0.3.0 |
+| Runtime Host | `zenpie` |
+| Minimum Host | `0.0.1` (`abi_version = "1.0"`) |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
 | UI Navigation / Layout | `capability` / `master_detail` |
 | Capabilities | `http_allow_hosts = ["api.anysearch.com", "api.tavily.com", "api.exa.ai", "api.search.brave.com"]`, `storage = true` |
@@ -72,6 +72,6 @@ Since `0.3.0` the hub also owns the 3D matrix for **tools exported by federated 
 
 ```bash
 cargo xtask build
-zenpied plugins pack core/mcp-hub
-zenpied plugins install --dev core/mcp-hub
+zenpie plugins pack core/mcp-hub
+zenpie plugins install --dev core/mcp-hub
 ```

@@ -1,6 +1,5 @@
 name: Release Plugins
 
-# 05-plugin-discovery-update.md §2.2 / 04-cicd-ota.md §6：
 # main 上提交主题含 [release]（或手动触发）时，为每个「<id>-v<version> 标签尚不存在」的插件
 # 打确定性 .zenpie-plugin + .sha256 并发布 GitHub Release；随后用已发布产物重建 registry.json，
 # 断言每个 download_url 可达且内容哈希一致，再以普通 push（绝不 --force）写回 main。

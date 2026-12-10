@@ -1,6 +1,6 @@
 # Open Design (`provider-opendesign`)
 
-Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpied` 中运行，需要宿主 `zenpie` v0.3.0 及以上（插件 ABI 1.0）。
+Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpie` 中运行（插件 ABI 1.0）。
 
 插件导出 `opendesign` 供应商，同时支持 **OAuth 设备码登录** 与 **API Key** 两种鉴权方式，两者共用同名 KeyPool（缺省 `provider-opendesign/opendesign`），可在同一池内混用或按需分池：
 
@@ -24,7 +24,7 @@ Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`sl
 | `call` | 网关同协议转发到 `https://amr-link.open-design.ai/v1`（仅 `POST`）。请求体零拷贝直通；响应体除 2xx `/v1/messages` SSE 流外亦零拷贝直通，`/v1/messages` SSE 经增量管道修复 `amr-link` 伪 `redacted_thinking` 开块问题（真正的 Anthropic 加密 `redacted_thinking` 逐字节原样透传） |
 | `models` | 拉取 `GET https://amr-link.open-design.ai/v1/models`（带 `runtime_key`），合并内置种子元数据（展示名、思考档位、模态并集）、Design Plan 扣除倍率与实测输出上限（`glm-5.3-flash` 钳制 `131072`、`gemini-3.8-flash` 钳制 `65536`），过滤纯视频/纯图像模型；支持可选白名单 `{"models": [...]}` |
 | `quota` | 使用 OAuth 凭据的 `control_key` 依次读取 `workspaces/current`、`billing/preflight`、`billing/summary`（可选降级）与 `reset-cards?limit=100&tab=available`（可选降级），按 ZenPie 统一配额 Schema 输出 `{plan, label, tier, unit, account_status, healthy, warning?, expires_at?, currency, balance, display, windows: [{name, used, limit, usage_percent, resets_at, remaining_resets?}]}`；API Key 或未配置时返回清晰提示且不惩罚推理 Key |
-| `ui-decl` | 只读 `form_settings` 设置页，说明两种登录方式、KeyPool 与上下游端点 |
+| `ui-decl` | `form_settings` 声明式设置页（含 `zenpie-decl 1.1` `config_schema`、`StatusView` 与 `test_connection` 动作），说明两种登录方式、KeyPool 与上下游端点 |
 
 ### 网关入口与上游
 
