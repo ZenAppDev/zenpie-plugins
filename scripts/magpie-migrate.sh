@@ -260,6 +260,7 @@ def key_entry(secret, label_base, weight):
     except (TypeError, ValueError):
         weight = 1
     return {
+        "fingerprint": fingerprint,
         "label": f"magpie:{label}:{fingerprint}",
         "secret": register_secret(secret),
         "weight": weight,
@@ -331,12 +332,76 @@ def free_id(base, taken, max_len=None):
     fail("无法分配唯一 ID")
 
 
-def key_labels(keypools):
-    labels = {}
+def key_fingerprints(keypools):
+    fingerprints = {}
     for pool in keypools:
         if pool.get("plugin") == PROVIDER_STD:
-            labels[pool.get("pool")] = {key.get("label") for key in pool.get("keys", [])}
-    return labels
+            fingerprints[pool.get("pool")] = {
+                str(key.get("label", "")).rsplit(":", 1)[-1]
+                for key in pool.get("keys", [])
+                if ":" in str(key.get("label", ""))
+            }
+    return fingerprints
+
+def redacted_url(url):
+    parts = urllib.parse.urlsplit(url)
+    query = "&".join(f"{key}=***" for key, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
+
+
+def map_mcp(library, mcp_servers, notes):
+    existing_urls = {canonical_url(item.get("url", "")) for item in mcp_servers}
+    adds = []
+    skipped = {}
+    for server in library.get("mcp", []):
+        name = clean_label(server.get("name") if isinstance(server, dict) else "", "未命名")
+
+        def skip(reason):
+            skipped.setdefault(reason, []).append(name)
+
+        if not isinstance(server, dict):
+            skip("配置不是对象")
+            continue
+        if server.get("plugin") or server.get("bridge"):
+            skip("magpie 自带或 bridge 服务")
+            continue
+        if server.get("transport") != "http":
+            skip("仅支持 Streamable HTTP")
+            continue
+        if server.get("hidden"):
+            skip("已停用")
+            continue
+        url = str(server.get("url") or "").strip()
+        if not mcp_url_importable(url):
+            skip("不是公网 HTTPS 或地址非法")
+            continue
+        agents = [agent for agent in sorted(KNOWN_AGENTS) if agent in (server.get("agents") or [])]
+        if not agents:
+            skip("没有分配给 ZenPie 支持的 Agent")
+            continue
+        if canonical_url(url) in existing_urls:
+            skip("ZenPie 已有同一地址")
+            continue
+        existing_urls.add(canonical_url(url))
+        headers = []
+        for header, value in (server.get("headers") or {}).items():
+            value = str(value)
+            if value:
+                headers.append({"name": str(header), "bearer": False, "secret": register_secret(value), "label": f"magpie {header}"})
+        adds.append({
+            "plugin_id": "mcp-hub",
+            "label": clean_label(server.get("name"), url_host(url) or "MCP server"),
+            "url": url,
+            "agents": agents,
+            "auth_headers": headers,
+        })
+        if server.get("accounts"):
+            notes.append(f"跳过 {name} 的额外 MCP 账号：仅迁移当前 headers")
+        if "?" in url:
+            notes.append(f"MCP 服务 {name} 的 URL 带查询参数并原样迁移；若含 Token，请导入后改用鉴权头")
+    for reason, names in skipped.items():
+        notes.append(f"跳过 {len(names)} 个 MCP 服务（{reason}）：{'、'.join(names)}")
+    return adds
 
 
 def build_plan(api, settings, hosts, keypools, mcp_servers, providers, library, notes):
@@ -345,7 +410,7 @@ def build_plan(api, settings, hosts, keypools, mcp_servers, providers, library, 
     claimed = set()
     additions = []
     key_pools = []
-    labels = key_labels(keypools)
+    fingerprints = key_fingerprints(keypools)
     for target in map_providers(providers, notes):
         endpoint = (target["kind"], canonical_url(target["base_url"]))
         if endpoint in claimed:
@@ -353,17 +418,18 @@ def build_plan(api, settings, hosts, keypools, mcp_servers, providers, library, 
         claimed.add(endpoint)
         existing = next((item for item in merged if item.get("protocol") == endpoint[0] and canonical_url(item.get("base_url", "")) == endpoint[1]), None)
         if existing:
-            if existing["id"] not in BUILTIN_IDS:
-                notes.append(f"跳过 {target['id']}：自定义端点已存在，不合并其密钥")
+            resumable = existing["id"] in BUILTIN_IDS or existing["id"] == target["id"] or existing.get("source", {}).get("kind") == "magpie-migration"
+            if not resumable:
+                notes.append(f"跳过 {target['id']}：自定义端点已存在且 ID 不同，不合并其密钥")
                 continue
             pool_id = existing["id"]
         else:
             pool_id = free_id(target["id"], taken)
             taken.add(pool_id.lower())
-            entry = {"id": pool_id, "label": pool_id, "protocol": target["kind"], "base_url": target["base_url"]}
+            entry = {"id": pool_id, "label": pool_id, "protocol": target["kind"], "base_url": target["base_url"], "source": {"kind": "magpie-migration"}}
             merged.append(entry)
             additions.append(entry)
-        keys = [key for key in provider_keys(target["source"], target["kind"]) if key["label"] not in labels.get(pool_id, set())]
+        keys = [key for key in provider_keys(target["source"], target["kind"]) if key["fingerprint"] not in fingerprints.get(pool_id, set())]
         if keys:
             key_pools.append({"pool": pool_id, "keys": keys})
 
@@ -377,36 +443,7 @@ def build_plan(api, settings, hosts, keypools, mcp_servers, providers, library, 
     else:
         settings = None
 
-    existing_urls = {canonical_url(item.get("url", "")) for item in mcp_servers}
-    mcp_adds = []
-    for server in library.get("mcp", []):
-        if not isinstance(server, dict) or server.get("plugin") or server.get("bridge"):
-            continue
-        if server.get("transport") != "http" or server.get("hidden"):
-            continue
-        url = str(server.get("url") or "").strip()
-        if not mcp_url_importable(url):
-            continue
-        agents = [agent for agent in sorted(KNOWN_AGENTS) if agent in (server.get("agents") or [])]
-        if not agents:
-            continue
-        if canonical_url(url) in existing_urls:
-            continue
-        existing_urls.add(canonical_url(url))
-        headers = []
-        for name, value in (server.get("headers") or {}).items():
-            value = str(value)
-            if value:
-                headers.append({"name": str(name), "bearer": False, "secret": register_secret(value), "label": f"magpie {name}"})
-        mcp_adds.append({
-            "plugin_id": "mcp-hub",
-            "label": clean_label(server.get("name"), url_host(url) or "MCP server"),
-            "url": url,
-            "agents": agents,
-            "auth_headers": headers,
-        })
-        if server.get("accounts"):
-            notes.append(f"跳过 {clean_label(server.get('name'), url_host(url) or 'MCP')} 的额外 MCP 账号：仅迁移当前 headers")
+    mcp_adds = map_mcp(library, mcp_servers, notes)
 
     return {
         "settings": settings,
@@ -420,8 +457,25 @@ def build_plan(api, settings, hosts, keypools, mcp_servers, providers, library, 
 def plan_summary(plan, notes):
     return {
         "provider_instances_to_add": len(plan["instance_additions"]),
+        "provider_instances": [
+            {"id": item["id"], "protocol": item["protocol"], "base_url": item["base_url"]}
+            for item in plan["instance_additions"]
+        ],
         "provider_keys_to_add": sum(len(pool["keys"]) for pool in plan["key_pools"]),
+        "key_pools": [
+            {"pool": pool["pool"], "keys_to_add": len(pool["keys"])}
+            for pool in plan["key_pools"]
+        ],
         "mcp_servers_to_add": len(plan["mcp_adds"]),
+        "mcp_servers": [
+            {
+                "label": item["label"],
+                "url": redacted_url(item["url"]),
+                "agents": item["agents"],
+                "auth_headers_to_add": len(item["auth_headers"]),
+            }
+            for item in plan["mcp_adds"]
+        ],
         "hosts_to_add": plan["new_hosts"],
         "notes": notes,
     }
@@ -504,17 +558,34 @@ def apply_plan(api, plan, refresh=True):
     keys_added = 0
     for pool in plan["key_pools"]:
         for key in pool["keys"]:
-            api.call("POST", f"/api/v1/keypools/{PROVIDER_STD}/{pool['pool']}/keys", key)
+            api.call("POST", f"/api/v1/keypools/{PROVIDER_STD}/{pool['pool']}/keys", {name: value for name, value in key.items() if name != "fingerprint"})
             keys_added += 1
     for server in plan["mcp_adds"]:
         api.call("POST", "/api/v1/mcp/servers", server)
+    model_refresh = []
     if refresh and (plan["instance_additions"] or keys_added):
-        api.call("POST", "/api/v1/providers/models/refresh", {"plugin_id": PROVIDER_STD, "sync_routes": False})
+        response = api.call("POST", "/api/v1/providers/models/refresh", {"plugin_id": PROVIDER_STD, "sync_routes": False}) or {}
+        for entry in response.get("providers", []):
+            if entry.get("plugin_id") != PROVIDER_STD:
+                continue
+            item = {
+                "provider_id": entry.get("provider_id"),
+                "status": entry.get("status"),
+                "model_count": len(entry.get("models", [])),
+            }
+            if entry.get("error"):
+                item["error"] = redact(str(entry["error"]))
+            model_refresh.append(item)
     return {
         "provider_instances_added": len(plan["instance_additions"]),
         "provider_keys_added": keys_added,
         "mcp_servers_added": len(plan["mcp_adds"]),
-        "models_refreshed": bool(refresh and (plan["instance_additions"] or keys_added)),
+        "model_refresh": model_refresh,
+        "warnings": [
+            f"{item['provider_id']} 刷新出 0 个模型，请检查地址和密钥"
+            for item in model_refresh
+            if item["model_count"] == 0
+        ],
     }
 
 
@@ -529,6 +600,7 @@ def main():
     mode.add_argument("--apply", action="store_true", help="执行迁移")
     parser.add_argument("--yes", action="store_true", help="跳过执行确认")
     parser.add_argument("--no-refresh", action="store_true", help="不刷新供应商模型列表")
+    parser.add_argument("--skip-mcp", action="store_true", help="跳过全部 MCP 服务，仅迁移供应商")
     parser.add_argument("--allow-remote-admin", action="store_true", help="允许连接非回环管理地址（谨慎使用）")
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     args = parser.parse_args()
@@ -556,21 +628,27 @@ def main():
         api.call("GET", f"/api/v1/plugins/{PROVIDER_STD}/settings/default") or {},
         api.call("GET", f"/api/v1/plugins/{PROVIDER_STD}/granted-hosts") or [],
         api.call("GET", "/api/v1/keypools") or [],
-        api.call("GET", "/api/v1/mcp/servers") or [],
+        [] if args.skip_mcp else (api.call("GET", "/api/v1/mcp/servers") or []),
         providers,
         library,
         notes,
     )
-    if plan["mcp_adds"]:
+    if args.skip_mcp:
+        if plan["mcp_adds"]:
+            notes.append(f"已按 --skip-mcp 跳过 {len(plan['mcp_adds'])} 个 MCP 服务")
+        plan["mcp_adds"] = []
+    elif plan["mcp_adds"]:
         mcp_config = api.call("GET", "/api/v1/mcp/config") or {}
         external_mcp = any(
             item.get("state") == "active" and any(slot.get("slot") == "mcp" for slot in item.get("slots", []))
             for item in plugins
         )
         if external_mcp:
-            fail("外部 MCP 总控正在接管，本脚本只迁移到内置 MCP 中枢")
-        if not mcp_config.get("enabled", True):
-            fail("内置 MCP 中枢未启用，请先在 ZenPie 中启用后再迁移")
+            notes.append(f"外部 MCP 总控正在接管，已跳过 {len(plan['mcp_adds'])} 个 MCP 服务；供应商继续迁移")
+            plan["mcp_adds"] = []
+        elif not mcp_config.get("enabled", True):
+            notes.append(f"内置 MCP 中枢未启用，已跳过 {len(plan['mcp_adds'])} 个 MCP 服务；供应商继续迁移。可启用后重跑，或用 --skip-mcp 明确跳过")
+            plan["mcp_adds"] = []
     summary = plan_summary(plan, notes)
     if not args.apply:
         print("Dry-run（未写入）。将执行：")
@@ -578,9 +656,18 @@ def main():
         print("确认无误后，加 --apply 执行；非交互场景还需 --yes。")
         return 0
     if not args.yes:
-        if not sys.stdin.isatty():
+        prompt = (
+            f"将新建 {summary['provider_instances_to_add']} 个实例、迁移 "
+            f"{summary['provider_keys_to_add']} 个 API Key 和 {summary['mcp_servers_to_add']} 个 MCP 服务，确认？[y/N] "
+        )
+        try:
+            with open("/dev/tty", "w") as tty:
+                tty.write(prompt)
+                tty.flush()
+            with open("/dev/tty", "r") as tty:
+                answer = tty.readline()
+        except OSError:
             fail("非交互执行必须显式传 --yes")
-        answer = input(f"将迁移 {summary['provider_keys_to_add']} 个 API Key 和 {summary['mcp_servers_to_add']} 个 MCP 服务，确认？[y/N] ")
         if answer.strip().lower() not in {"y", "yes"}:
             print("已取消")
             return 0

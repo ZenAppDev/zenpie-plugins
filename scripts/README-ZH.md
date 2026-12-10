@@ -9,6 +9,8 @@
 - macOS 或 Linux，装有 `python3`（只使用标准库，无需 pip）。
 - 本机正在运行 ZenPie Desktop 或 `zenpied`。
 - 已启用 `provider-std` 1.0.2 或更新版本。旧版无法读取 Desktop 的实例数组，脚本会拒绝继续。
+
+> provider-std 1.0.2 尚未进入公开 registry。当前脚本适用于已安装该版本的用户（例如开发模式安装）；正式可用时间应与其发布对齐。
 - magpie 配置位于 `$XDG_CONFIG_HOME/magpie` 或 `~/.config/magpie`。
 - 本机管理 Key：优先读取 `ZENPIE_ADMIN_KEY`，否则读取 ZenPie Desktop 创建的 `~/.zenpie/data/desktop-admin.key`。
 
@@ -20,7 +22,7 @@
 curl -fsSL https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/scripts/magpie-migrate.sh | sh -s -- --dry-run
 ```
 
-如需导入 MCP 服务，内置 MCP 中枢必须已启用且没有外部 `mcp` 插件接管；不满足时 dry-run 会直接拒绝，不会先写入供应商配置。
+如果内置 MCP 中枢未启用或外部 `mcp` 插件正在接管，脚本会跳过 MCP 并提示，供应商迁移继续进行。也可用 `--skip-mcp` 明确跳过 MCP。
 
 核对摘要后执行：
 
@@ -28,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/scrip
 curl -fsSL https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/scripts/magpie-migrate.sh | sh -s -- --apply --yes
 ```
 
-非交互管道必须传 `--yes`。交互终端会要求输入确认。省略 `--dry-run`/`--apply` 时默认只预览。
+只有无法访问 `/dev/tty` 时才必须传 `--yes`。真实终端和 `curl | sh` 都可以交互确认，提示中会显示将新建的实例数量。
 
 选项：
 
@@ -38,6 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/scrip
 | `--apply` | 执行迁移。 |
 | `--yes` | 跳过交互确认。 |
 | `--no-refresh` | 导入 Key 后不刷新供应商模型列表。 |
+| `--skip-mcp` | 跳过全部 MCP 服务，仅迁移供应商。 |
 | `--allow-remote-admin` | 允许非回环管理地址；远程管理优先使用 SSH 隧道。 |
 | `--version` | 输出脚本版本。 |
 
@@ -51,12 +54,14 @@ curl -fsSL https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/scrip
 | `MAGPIE_CONFIG_DIR` | 可选的 magpie 配置目录。 |
 | `XDG_CONFIG_HOME` | 查找 magpie 配置时优先于 `~/.config`。 |
 
+dry-run 会列出每个新建实例的 `id`、`protocol`、`base_url`，每个 KeyPool 要添加的 Key 数量，以及每个 MCP 服务的脱敏 URL 和 Agent 分配；被跳过的 MCP 服务会按原因分组显示。
+
 ## 迁移范围
 
 - 能由 `provider-std` 表示的供应商端点：以 `/v1` 或 `/v1beta/openai` 结尾的 OpenAI Chat/Responses 地址、Anthropic 地址和 Gemini 原生地址。Azure `api-key` 鉴权、仅接受 Bearer 的 Anthropic 端点，以及会被多拼一个 `/v1` 的地址会跳过并提示。
 - 供应商主 API Key 与 `keys[]` 中启用的条目，保留支持的标签、权重和优先级。绑定其它协议的 Key、停用 Key、临时停用 Key和套餐专用 Key 会跳过。
 - 远程 Streamable HTTP MCP 服务及其当前静态 `headers`。宿主会在一次请求中创建服务、分配、主机授权和加密鉴权头池。
-- 保留已有实例、自定义 label/protocol 字段、主机授权和 MCP 分配。重复执行不会重复创建端点、Key 或 MCP 服务。
+- 保留已有实例、自定义 label/protocol 字段、主机授权和 MCP 分配。重复执行不会重复创建端点、Key 或 MCP 服务。中断后重跑会为相同生成 ID 或带迁移标记的实例补齐 Key；Key 去重只比较密钥指纹，不依赖完整标签。
 
 不迁移：OAuth App、订阅登录、`mcp-signins.json`、MCP 额外 `accounts[]`、AWS SigV4 等云凭据、模型勾选、路由组、搜索 API 和应用偏好。模型刷新使用 `sync_routes=false`，不会修改现有路由。
 
@@ -67,8 +72,9 @@ curl -fsSL https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/scrip
 - 管理 Key 和业务密钥不会打印、不会进入进程参数，也不会经过环境变量配置的 HTTP 代理。错误输出会先脱敏。
 - 非回环管理地址必须显式传 `--allow-remote-admin`；远程管理请使用 SSH 隧道或 HTTPS。
 - `curl | sh` 会执行远程代码。生产环境请固定到具体 commit 的脚本 URL，并在执行前校验 SHA-256。
+- MCP URL 会原样迁移，包括路径和查询字符串。dry-run 会隐藏查询参数值并给出警告，但无法识别路径中的 Token；导入后请把这类 Token 改为鉴权头。
 
-脚本不自动创建回滚快照。如需完整回滚，请先导出 ZenPie 配置快照。执行中途失败时，已导入的内容会保留；修正问题后重新执行同一命令即可幂等续传。
+脚本不自动创建回滚快照。如需完整回滚，请先导出 ZenPie 配置快照。执行中途失败时，已导入的内容会保留；修正问题后重新执行同一命令即可续传。Key 写入按指纹幂等，实例已写入但 KeyPool 尚未写入的中断会在下次运行时补齐。
 
 ## 测试
 
@@ -76,4 +82,4 @@ curl -fsSL https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/scrip
 python3 scripts/test-magpie-migrate.py
 ```
 
-集成测试会启动模拟的本机管理 API，验证 dry-run 零写入、供应商与多 Key 迁移、MCP 鉴权头、旧对象字段保留、脱敏和重复执行幂等。
+集成测试会启动模拟的本机管理 API，验证 dry-run 零写入、供应商与多 Key 迁移、MCP 鉴权头、旧对象字段保留、脱敏、重复执行幂等、中断续传、PTY 交互确认以及详细的跳过和刷新报告。
