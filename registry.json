@@ -1,29 +1,57 @@
 {
   "plugins": [
     {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v1.1.0",
+      "decl_version": "1.0",
+      "description": "Exclusive MCP hub aggregating upstream MCP servers, built-in web_search / fetch (AnySearch, Tavily, Exa, Brave, SearXNG), and federated peer tools with KeyPool and per-agent targeting.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v1.1.0/mcp-hub-1.1.0.zenpie-plugin",
+      "id": "mcp-hub",
+      "kind": "wasm",
+      "min_host_version": "0.3.0",
+      "name": "MCP Hub",
+      "path": "core/mcp-hub",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "a5b99a2d0828191bc1b65095902240d23e448850f09ccaccc83e3adcb1ceebcb",
+      "slots": [
+        {
+          "cardinality": "exclusive",
+          "slot": "mcp"
+        }
+      ],
+      "tag": "mcp-hub-v1.1.0",
+      "targets": [
+        "*"
+      ],
+      "version": "1.1.0"
+    },
+    {
       "abi_version": "1.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v1.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v1.0.2",
       "decl_version": "1.0",
       "description": "Official exclusive MxN protocol translator for OpenAI Chat, OpenAI Responses, Anthropic, and Gemini (non-streaming and streaming SSE).",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v1.0.1/protocol-bridge-1.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v1.0.2/protocol-bridge-1.0.2.zenpie-plugin",
       "id": "protocol-bridge",
       "kind": "wasm",
       "min_host_version": "0.4.2",
       "name": "Protocol Bridge",
       "path": "core/protocol-bridge",
-      "published_at": "2026-12-09T17:22:26Z",
-      "sha256": "26a1c5d55cc23a60e45a1bb1d6617a6374bb4d723d338033bd324d9db3368998",
+      "published_at": "2026-12-10T10:06:48Z",
+      "replaces": [
+        "protocol-hub"
+      ],
+      "sha256": "e9df0e5d746ccca7a5a08529dfda4f97349bf83308a33da991aef3e7ec9fbcbe",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "protocol"
         }
       ],
-      "tag": "protocol-bridge-v1.0.1",
+      "tag": "protocol-bridge-v1.0.2",
       "targets": [
         "*"
       ],
-      "version": "1.0.1"
+      "version": "1.0.2"
     },
     {
       "abi_version": "1.0",
@@ -49,6 +77,31 @@
         "*"
       ],
       "version": "1.2.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/skills-hub-v1.1.0",
+      "decl_version": "1.0",
+      "description": "Exclusive skills hub for discovering local, Git, and bundled skills with per-agent assignment and static sync or dynamic 3-stage progressive disclosure.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/skills-hub-v1.1.0/skills-hub-1.1.0.zenpie-plugin",
+      "id": "skills-hub",
+      "kind": "wasm",
+      "min_host_version": "0.4.6",
+      "name": "Skills Hub",
+      "path": "core/skills-hub",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "d7feb5a74cba640bb4e0b9caf308497f6c9912fa709d5fcb4e4eb29d443183ef",
+      "slots": [
+        {
+          "cardinality": "exclusive",
+          "slot": "skills"
+        }
+      ],
+      "tag": "skills-hub-v1.1.0",
+      "targets": [
+        "*"
+      ],
+      "version": "1.1.0"
     },
     {
       "abi_version": "1.0",
@@ -104,29 +157,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-minimax-v1.0.3",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-minimax-v1.0.4",
       "decl_version": "1.0",
       "description": "MiniMax Global and China API Key provider supporting OpenAI Chat/Responses, Anthropic Messages, model catalog, and Coding/Token Plan quota windows.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-minimax-v1.0.3/provider-minimax-1.0.3.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-minimax-v1.0.4/provider-minimax-1.0.4.zenpie-plugin",
       "id": "provider-minimax",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.3.0",
       "name": "MiniMax",
       "path": "providers/minimax",
-      "published_at": "2026-12-10T09:37:34Z",
-      "sha256": "9e391e9a669f1ffc6d4f448c7010124cc3080c167a5f54e827e60dffad7d0ea1",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "db89229dd55d068fba83fdaeaffa888136a61e7f68f6b7ed8d9420b53859f940",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-minimax-v1.0.3",
+      "tag": "provider-minimax-v1.0.4",
       "targets": [
         "*"
       ],
-      "version": "1.0.3"
+      "version": "1.0.4"
     },
     {
       "abi_version": "1.0",
@@ -156,50 +209,24 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-std-v1.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-std-v1.0.3",
       "decl_version": "1.0",
       "description": "Multi-instance standard LLM provider bundle exporting OpenAI, Anthropic, and Gemini protocol adapters with multi-key KeyPool scheduling.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-std-v1.0.2/provider-std-1.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-std-v1.0.3/provider-std-1.0.3.zenpie-plugin",
       "id": "provider-std",
       "kind": "wasm",
       "min_host_version": "0.4.3",
       "name": "Standard Model Providers",
       "path": "providers/std",
-      "published_at": "2026-12-10T09:37:34Z",
-      "sha256": "19df9a534719633348414b3c24e54526a29a23ef22434ba27ed75dd730d09ca6",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "a25c153c620e86030840b27fb84c7e5b6f9725466b51046fff0f1b5bd752d07f",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-std-v1.0.2",
-      "targets": [
-        "*"
-      ],
-      "version": "1.0.2"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v1.0.3",
-      "decl_version": "1.0",
-      "description": "ZenMux Builder Plan and Pay As You Go provider with per-plan KeyPool isolation, OpenAI, Anthropic, and Gemini protocol routing, catalog metadata, and management API quota.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v1.0.3/provider-zenmux-1.0.3.zenpie-plugin",
-      "id": "provider-zenmux",
-      "kind": "wasm",
-      "license": "MIT",
-      "min_host_version": "0.3.0",
-      "name": "ZenMux",
-      "path": "providers/zenmux",
-      "published_at": "2026-12-10T09:37:34Z",
-      "sha256": "528ca94ef10654d510f194f1a0107baffe43fea6c29c142c546735a4da8243e1",
-      "slots": [
-        {
-          "cardinality": "multi",
-          "slot": "provider"
-        }
-      ],
-      "tag": "provider-zenmux-v1.0.3",
+      "tag": "provider-std-v1.0.3",
       "targets": [
         "*"
       ],
@@ -207,153 +234,179 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v1.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v1.0.4",
+      "decl_version": "1.0",
+      "description": "ZenMux Builder Plan and Pay As You Go provider with per-plan KeyPool isolation, OpenAI, Anthropic, and Gemini protocol routing, catalog metadata, and management API quota.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v1.0.4/provider-zenmux-1.0.4.zenpie-plugin",
+      "id": "provider-zenmux",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.3.0",
+      "name": "ZenMux",
+      "path": "providers/zenmux",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "a37c4dc6412f432e44f7ee44ba35e23d8072db2d3208e4c42275a015f9229b83",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-zenmux-v1.0.4",
+      "targets": [
+        "*"
+      ],
+      "version": "1.0.4"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v1.0.2",
       "decl_version": "1.0",
       "description": "Plan-Only agent adapter for Claude Code supporting model routing, MCP, static/dynamic skills, and CLAUDE.md managed blocks",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v1.0.1/agent-claude-1.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v1.0.2/agent-claude-1.0.2.zenpie-plugin",
       "id": "agent-claude",
       "kind": "wasm",
       "min_host_version": "0.3.0",
       "name": "Claude Code Adapter",
       "path": "agents/claude",
-      "published_at": "2026-12-09T10:51:23Z",
-      "sha256": "a1f8e1b5144c05dc19ba14c3d9b3166e5aff57c1b1cc33fec14c656058b338d4",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "4b4f11db3cd7bb53e6532ab993dbb785d9869b5845fe5b04299428c8e6b04cbd",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-claude-v1.0.1",
+      "tag": "agent-claude-v1.0.2",
       "targets": [
         "*"
       ],
-      "version": "1.0.1"
+      "version": "1.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-codex-v1.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-codex-v1.0.2",
       "decl_version": "1.0",
       "description": "Plan-Only agent adapter for Codex CLI supporting model routing, MCP, static/dynamic skills, and AGENTS.md managed blocks",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-codex-v1.0.1/agent-codex-1.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-codex-v1.0.2/agent-codex-1.0.2.zenpie-plugin",
       "id": "agent-codex",
       "kind": "wasm",
       "min_host_version": "0.3.0",
       "name": "Codex CLI Adapter",
       "path": "agents/codex",
-      "published_at": "2026-12-09T10:51:23Z",
-      "sha256": "b5ae197f8109dca5ff933bc1c43d75a62e88d32f676797945dc01de8671d619a",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "607216cd30cbcbba2bf17be4e3ff433a82e896022f95d06ba09a5f6d705c6f2c",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-codex-v1.0.1",
+      "tag": "agent-codex-v1.0.2",
       "targets": [
         "*"
       ],
-      "version": "1.0.1"
+      "version": "1.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-dsh-v1.0.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-dsh-v1.0.1",
       "decl_version": "1.0",
       "description": "Plan-Only agent adapter for Dsh supporting model routing, MCP, static/dynamic skills, and AGENTS.md managed blocks",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-dsh-v1.0.0/agent-dsh-1.0.0.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-dsh-v1.0.1/agent-dsh-1.0.1.zenpie-plugin",
       "id": "agent-dsh",
       "kind": "wasm",
       "min_host_version": "0.3.0",
       "name": "Dsh Agent Adapter",
       "path": "agents/dsh",
-      "published_at": "2026-12-09T05:56:46Z",
-      "sha256": "00793ad979e09f8b6fbeb816ed0d208c7cfbabcd54dbd97338b93305cb0a7e76",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "f955f1b297cb9255ab9cac75c4a61a3598aae0dd4073b2c381e9172e354433b7",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-dsh-v1.0.0",
+      "tag": "agent-dsh-v1.0.1",
       "targets": [
         "*"
       ],
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-opencode-v1.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-opencode-v1.0.2",
       "decl_version": "1.0",
       "description": "Plan-Only agent adapter for OpenCode V2 supporting model routing, MCP, static/dynamic skills, and AGENTS.md managed blocks",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-opencode-v1.0.1/agent-opencode-1.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-opencode-v1.0.2/agent-opencode-1.0.2.zenpie-plugin",
       "id": "agent-opencode",
       "kind": "wasm",
       "min_host_version": "0.3.0",
       "name": "OpenCode Adapter",
       "path": "agents/opencode",
-      "published_at": "2026-12-09T10:51:23Z",
-      "sha256": "4aa1028bbdaefa5de9468c8a3db8a179d27b48fa61229fdd97df5738f843a6b6",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "e911f6b3f7383df457ba9e06bf26b9483590d623e3c3f89ef8d4e561d4ff9b5c",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-opencode-v1.0.1",
+      "tag": "agent-opencode-v1.0.2",
       "targets": [
         "*"
       ],
-      "version": "1.0.1"
+      "version": "1.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-pi-v1.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-pi-v1.0.2",
       "decl_version": "1.0",
       "description": "Plan-Only agent adapter for Pi Agent supporting model routing, native mcp.json, static/dynamic skills, and AGENTS.md managed blocks",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-pi-v1.0.1/agent-pi-1.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-pi-v1.0.2/agent-pi-1.0.2.zenpie-plugin",
       "id": "agent-pi",
       "kind": "wasm",
       "min_host_version": "0.3.0",
       "name": "Pi Agent Adapter",
       "path": "agents/pi",
-      "published_at": "2026-12-09T10:51:23Z",
-      "sha256": "9d176494ef5011a72215e6cfd0ab83f33fd76a7c7a26a4ed5920bf042e5f3d82",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "75b8eccae1a2f8e50f8d013a26feb49c3bccc4834fd28b192632838a9fcc23a4",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-pi-v1.0.1",
+      "tag": "agent-pi-v1.0.2",
       "targets": [
         "*"
       ],
-      "version": "1.0.1"
+      "version": "1.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-zed-v1.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-zed-v1.0.2",
       "decl_version": "1.0",
       "description": "Plan-Only agent adapter for Zed Editor supporting model routing, MCP, static/dynamic skills/prompts, and .rules/AGENTS.md managed blocks",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-zed-v1.0.1/agent-zed-1.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-zed-v1.0.2/agent-zed-1.0.2.zenpie-plugin",
       "id": "agent-zed",
       "kind": "wasm",
       "min_host_version": "0.3.0",
       "name": "Zed Editor Adapter",
       "path": "agents/zed",
-      "published_at": "2026-12-09T10:51:23Z",
-      "sha256": "2794cfb8a22be069cf19aba7a5bfb5bd5a4c9277222492ee738a2d9e57378350",
+      "published_at": "2026-12-10T10:06:48Z",
+      "sha256": "e9b3a8afb756ff788a867a3e1aecc12a58dacffed91b185f31d7d3b4a574aa61",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-zed-v1.0.1",
+      "tag": "agent-zed-v1.0.2",
       "targets": [
         "*"
       ],
-      "version": "1.0.1"
+      "version": "1.0.2"
     },
     {
       "abi_version": "1.0",
@@ -383,7 +436,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 15,
+  "revision": 16,
   "schema_version": 1,
-  "updated_at": "2026-12-10T09:37:34Z"
+  "updated_at": "2026-12-10T10:06:48Z"
 }
