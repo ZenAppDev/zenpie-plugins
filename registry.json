@@ -1,7 +1,580 @@
 {
-  "plugins": [],
+  "plugins": [
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v0.0.1",
+      "decl_version": "1.0",
+      "description": "连接远程 MCP 工具服务，提供内置网页搜索与正文抓取，并按 AI 工具分配可用权限。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v0.0.1/mcp-hub-0.0.1.zenpie-plugin",
+      "id": "mcp-hub",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "MCP 工具与联网搜索",
+      "path": "core/mcp-hub",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "872a3387f2f169dcb14ecfc414943c6a57ed660efea0a776698567b1180bbf29",
+      "slots": [
+        {
+          "cardinality": "exclusive",
+          "slot": "mcp"
+        }
+      ],
+      "tag": "mcp-hub-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.1",
+      "decl_version": "1.0",
+      "description": "在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.1/protocol-bridge-0.0.1.zenpie-plugin",
+      "id": "protocol-bridge",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "接口格式转换",
+      "path": "core/protocol-bridge",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "944ce7a44e41b46aa2bd0de2abc92408de6917d64c3262fb122a8366b5992f6e",
+      "slots": [
+        {
+          "cardinality": "exclusive",
+          "slot": "protocol"
+        }
+      ],
+      "tag": "protocol-bridge-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.0.1",
+      "decl_version": "1.0",
+      "description": "管理多供应商模型路线、故障自动切换、模型别名、智能选路与远程服务器备用模型。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.0.1/router-core-0.0.1.zenpie-plugin",
+      "id": "router-core",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "模型路由",
+      "path": "core/router-core",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "94f0fe314510573fe827591c294ca32b03c2db6aea9c7a214b2e982219f03a04",
+      "slots": [
+        {
+          "cardinality": "exclusive",
+          "slot": "router"
+        }
+      ],
+      "tag": "router-core-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/skills-hub-v0.0.1",
+      "decl_version": "1.0",
+      "description": "浏览、安全审阅并管理可复用的 AI 技能指令（SKILL.md），按需同步给各款 AI 编程工具。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/skills-hub-v0.0.1/skills-hub-0.0.1.zenpie-plugin",
+      "id": "skills-hub",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "技能库",
+      "path": "core/skills-hub",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "df3b62b2f0f6c31bfb85db609ca0122d7f16e2968c60913edede40da98435526",
+      "slots": [
+        {
+          "cardinality": "exclusive",
+          "slot": "skills"
+        }
+      ],
+      "tag": "skills-hub-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-copilot-v0.0.1",
+      "decl_version": "1.0",
+      "description": "通过 GitHub 设备码登录复用你的 GitHub Copilot 订阅模型，自动刷新登录令牌并同步可用模型列表。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-copilot-v0.0.1/provider-copilot-0.0.1.zenpie-plugin",
+      "id": "provider-copilot",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "GitHub Copilot",
+      "path": "providers/copilot",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "6401c03d9b6e27bb1774490280b69d5a455de43ef93d18692610a80db6163188",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-copilot-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-deepseek-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入 DeepSeek 官方模型（deepseek-chat / deepseek-reasoner），支持实时模型列表与账户余额查询。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-deepseek-v0.0.1/provider-deepseek-0.0.1.zenpie-plugin",
+      "id": "provider-deepseek",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "DeepSeek",
+      "path": "providers/deepseek",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "0d4a0ea4df60f8a52e75f5982f683dbc3b96ccc2fda4f603dc49994847851263",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-deepseek-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-glm-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入智谱 BigModel（国内）与 Z.ai（国际）的 Coding Plan 套餐及按量付费模型，支持 API Key 与网页登录。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-glm-v0.0.1/provider-glm-0.0.1.zenpie-plugin",
+      "id": "provider-glm",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "智谱 GLM / Z.ai",
+      "path": "providers/glm",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "4969cf3757f85812e650a93d6deab4dab8e8ee969975d22f545721efa204836d",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-glm-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-minimax-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入 MiniMax 国内站与国际站模型（支持按量 API Key 与 Coding / Token Plan 套餐额度查询）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-minimax-v0.0.1/provider-minimax-0.0.1.zenpie-plugin",
+      "id": "provider-minimax",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "MiniMax",
+      "path": "providers/minimax",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "039b57fdfd7ffc590ef5d45781b86ff9cfa3c6d74c2f7b443921f4125f64a696",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-minimax-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-ollama-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入局域网自建 Ollama 服务或 Ollama Cloud 云端模型，自动发现已拉取模型并支持免密调用。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-ollama-v0.0.1/provider-ollama-0.0.1.zenpie-plugin",
+      "id": "provider-ollama",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "Ollama",
+      "path": "providers/ollama",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "548ddc3fd213b0b074a31ed1c4cb3156957471081b7c77312bd264f228a77197",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-ollama-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-opendesign-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入 Open Design Cloud（Design Plan），支持网页设备码登录或 API Key，并显示套餐余额与窗口额度。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-opendesign-v0.0.1/provider-opendesign-0.0.1.zenpie-plugin",
+      "id": "provider-opendesign",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "Open Design",
+      "path": "providers/opendesign",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "40431be3a01f45f12b302406629968b132f7f31a26c77d288911e775a6419c98",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-opendesign-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-openrouter-v0.0.1",
+      "decl_version": "1.0",
+      "description": "通过一个 OpenRouter 密钥调用数百家模型，自动同步实时价格、免费模型筛选与账户余额。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-openrouter-v0.0.1/provider-openrouter-0.0.1.zenpie-plugin",
+      "id": "provider-openrouter",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "OpenRouter",
+      "path": "providers/openrouter",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "f6ae523bb99b00c1613108d64945b0da9d4f249cf4f1f8292e812d786c5e1017",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-openrouter-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-std-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入 OpenAI、Anthropic、Google Gemini 官方密钥，以及任意兼容这三种格式的第三方或局域网模型接口。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-std-v0.0.1/provider-std-0.0.1.zenpie-plugin",
+      "id": "provider-std",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "OpenAI / Anthropic / Gemini 与自定义接口",
+      "path": "providers/std",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "962e3c8e475011f8477b152a0e1124b53ab102d3ed99d11acf79eb37dc3809ef",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-std-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入 ZenMux Builder Plan 订阅与按量付费（Pay As You Go），自动同步模型目录、价格与账户额度。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v0.0.1/provider-zenmux-0.0.1.zenpie-plugin",
+      "id": "provider-zenmux",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "ZenMux",
+      "path": "providers/zenmux",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "05720210f7cc5aad535241b187c39bef7476c40985498a3ef5492bcde3b6f411",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-zenmux-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.1",
+      "decl_version": "1.0",
+      "description": "为 Claude Code 同步模型、MCP 工具、技能库与 CLAUDE.md 全局规则（写入前可预览变更并自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.1/agent-claude-0.0.1.zenpie-plugin",
+      "id": "agent-claude",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "Claude Code",
+      "path": "agents/claude",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "a81eff72b4c081f064400864f8c63645952f213e9e96cdb9831771dca1a46904",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-claude-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-codex-v0.0.1",
+      "decl_version": "1.0",
+      "description": "为 OpenAI Codex CLI 同步模型、MCP 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-codex-v0.0.1/agent-codex-0.0.1.zenpie-plugin",
+      "id": "agent-codex",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "Codex CLI",
+      "path": "agents/codex",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "251141a9a6f3967767903112a6df3a8f602921880332cc75a2bd11e36c39a7e8",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-codex-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-dsh-v0.0.1",
+      "decl_version": "1.0",
+      "description": "为 Dsh 同步模型、MCP 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-dsh-v0.0.1/agent-dsh-0.0.1.zenpie-plugin",
+      "id": "agent-dsh",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "Dsh",
+      "path": "agents/dsh",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "876ed693dd4ee073b039561cb3adb82bc3a178ccb6e98c17efecca90598e065b",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-dsh-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-opencode-v0.0.1",
+      "decl_version": "1.0",
+      "description": "为 OpenCode 同步模型列表、MCP 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-opencode-v0.0.1/agent-opencode-0.0.1.zenpie-plugin",
+      "id": "agent-opencode",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "OpenCode",
+      "path": "agents/opencode",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "dfd371de3912337dd0d3cd7d110cba4f9d26f11e2964bd01615c561f236eb666",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-opencode-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-pi-v0.0.1",
+      "decl_version": "1.0",
+      "description": "为 Pi 同步模型配置、原生 mcp.json 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-pi-v0.0.1/agent-pi-0.0.1.zenpie-plugin",
+      "id": "agent-pi",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "Pi",
+      "path": "agents/pi",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "388c1e1dc92d25dc353fceb614a526ca344dc7074936aef0c29f61ab76ce1a5d",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-pi-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-zed-v0.0.1",
+      "decl_version": "1.0",
+      "description": "为 Zed 编辑器同步模型、系统钥匙串密钥、MCP 工具、技能指令与规则文件（写入前可预览变更并自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-zed-v0.0.1/agent-zed-0.0.1.zenpie-plugin",
+      "id": "agent-zed",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "Zed",
+      "path": "agents/zed",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "9bfcf0fa917134e85e1f91413b30481a97c88e6b57196217695243558e9d2030",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-zed-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v0.0.1",
+      "decl_version": "1.0",
+      "description": "发送请求前自动将密钥、邮箱、手机号、身份证号、IP、用户名与自定义敏感词替换为占位符，并在模型回复中自动还原。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v0.0.1/middleware-redact-0.0.1.zenpie-plugin",
+      "id": "middleware-redact",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "隐私信息脱敏",
+      "path": "middleware/redact",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "dbe7898c5c06dd7668a789c64a4e08502e5df370879039dff88a572bfe9da825",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "middleware"
+        }
+      ],
+      "tag": "middleware-redact-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-budget-v0.0.1",
+      "decl_version": "1.0",
+      "description": "在本地按模型与 AI 工具统计 Token 用量和预估花费，支持设置每日/每月预算上限与 Webhook 提醒。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-budget-v0.0.1/observer-budget-0.0.1.zenpie-plugin",
+      "id": "observer-budget",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "费用统计与预算提醒",
+      "path": "observers/budget",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "f218ebb33e7077f5a23d129219734ae3a22550b2d91d7845dc178fe4e53a5f5b",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "observer"
+        }
+      ],
+      "tag": "observer-budget-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-otel-v0.0.1",
+      "decl_version": "1.0",
+      "description": "将模型调用耗时、Token 指标与链路追踪批量导出到 Grafana、Jaeger、Tempo 或 Langfuse 等 OTLP 服务。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-otel-v0.0.1/observer-otel-0.0.1.zenpie-plugin",
+      "id": "observer-otel",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "OpenTelemetry 监控导出",
+      "path": "observers/otel",
+      "published_at": "2026-12-10T20:12:14Z",
+      "sha256": "7e0eeea3ab7870abcdff163f0dfc22a6134e4d38e3096724d309b563c1cec5f6",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "observer"
+        }
+      ],
+      "tag": "observer-otel-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    }
+  ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 0,
+  "revision": 1,
   "schema_version": 1,
-  "updated_at": "2026-12-11T00:00:00Z"
+  "updated_at": "2026-12-10T20:12:14Z"
 }
