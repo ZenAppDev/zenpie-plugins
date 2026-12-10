@@ -356,21 +356,29 @@ async fn unsafe_provider_entries_are_not_written_to_gateway_json() {
 }
 
 #[tokio::test]
-async fn a_chinese_mcp_name_uses_the_url_host_id() {
+async fn non_ascii_and_empty_mcp_names_use_host_metadata() {
     let fx = Fixture::new();
     fx.write(
         ".config/magpie/library.json",
-        r#"{"mcp": [{"name": "飞书文档", "transport": "http", "url": "https://feishu.cn/mcp", "agents": ["claude"]}]}"#,
+        r#"{"mcp": [
+            {"name": "飞书文档", "transport": "http", "url": "https://feishu.cn/mcp", "agents": ["claude"]},
+            {"name": "", "transport": "http", "url": "https://a.example/mcp", "agents": ["claude"]}
+        ]}"#,
     );
     fx.write(GATEWAY, ZENPIE_GATEWAY);
 
-    let after = applied(&fx, &plan(&fx).await.expect("plan-sync")).expect("中文名可导入");
+    let after = applied(&fx, &plan(&fx).await.expect("plan-sync")).expect("名称可回退");
     let servers = after["mcp"]["servers"].as_array().expect("servers");
-    assert_eq!(servers.len(), 2);
+    assert_eq!(servers.len(), 3);
     assert_eq!(servers[1]["id"], "mcp-feishu-cn");
     assert_eq!(servers[1]["label"], "飞书文档");
-    assert_eq!(after["mcp"]["assignments"][1]["id"], "mcp-feishu-cn");
-    assert_eq!(after["granted_hosts"]["mcp-hub"], json!(["feishu.cn"]));
+    assert_eq!(servers[2]["id"], "mcp-a-example");
+    assert_eq!(servers[2]["label"], "a.example");
+    assert_eq!(after["mcp"]["assignments"][2]["label"], "a.example");
+    assert_eq!(
+        after["granted_hosts"]["mcp-hub"],
+        json!(["a.example", "feishu.cn"])
+    );
 }
 
 #[tokio::test]

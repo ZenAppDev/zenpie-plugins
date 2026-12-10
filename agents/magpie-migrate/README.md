@@ -1,6 +1,6 @@
 # Magpie Migration (`agent-magpie-migrate`)
 
-Official ZenPie `agent` plugin that imports provider and remote MCP server definitions from [magpie](https://github.com/yetone/magpie) into ZenPie. Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`). Requires ZenPie v0.4.4 or later: the built-in MCP hub stores its servers in the first-class `mcp` section of `gateway.json`, which older hosts do not have. Desktop-style instance arrays require `provider-std` 1.0.2 or later; existing legacy object maps remain compatible with `provider-std` 1.0.1.
+Official ZenPie `agent` plugin that imports provider and remote MCP server definitions from [magpie](https://github.com/yetone/magpie) into ZenPie. Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`). Requires ZenPie v0.4.4 or later: the built-in MCP hub stores its servers in the first-class `mcp` section of `gateway.json`, which older hosts do not have. `provider-std` 1.0.2 must be published before or in the same release as this plugin: Desktop-style instance arrays require it, while existing legacy object maps remain compatible with `provider-std` 1.0.1.
 
 ## What Gets Imported
 
@@ -23,7 +23,7 @@ Both representations are written on purpose. `zenpied`'s MCP admin API (add / ed
 
 - An endpoint that an existing instance already points at is not imported again (while `instances` is unset, the three built-in providers count as existing and are written out explicitly, because `provider-std` stops providing them once `instances` is non-empty). The same holds across magpie providers: two of them pointing at one endpoint yield one instance.
 - An id that is taken by a different endpoint gets `-2`, `-3`, … appended.
-- An MCP server whose normalized URL or canonical ID slug already exists is skipped, using the same URL and ID normalization as the host (so `context7` and `mcp-context7` are duplicates); existing servers and assignment records are kept, including the ones that only the legacy mirror still has.
+- An MCP server whose normalized URL already exists is skipped, matching Desktop manual-add behavior; a different URL with the same name is kept and receives an ID suffix. Existing servers and assignment records are preserved, including the ones that only the legacy mirror still has.
 - Host grants are only ever appended.
 - Importing a second time produces no change.
 - `active_plugins` is never touched: `provider-std` stays enabled or disabled as the user set it.
