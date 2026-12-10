@@ -1,6 +1,6 @@
 # Request Redaction (`middleware-redact`)
 
-Official ZenPie `middleware` plugin (`slot = "middleware"`, `cardinality = "multi"`, `activation = "lazy"`). Runs inside `zenpied` on the inference surface and keeps secrets, personal contact data and machine-identifying values out of requests sent to model providers.
+Official ZenPie `middleware` plugin (`slot = "middleware"`, `cardinality = "multi"`, `activation = "lazy"`). Runs inside `zenpie` on the inference surface and keeps secrets, personal contact data and machine-identifying values out of requests sent to model providers.
 
 ## How It Works
 
@@ -61,7 +61,7 @@ Every type is on unless set to `false`. Recommended pipeline entry in `gateway.j
 {"plugin_id": "middleware-redact", "enabled": true, "surfaces": ["inference"], "on_error": "fail_closed", "timeout_ms": 5000}
 ```
 
-`fail_closed` guarantees an unredacted request is never sent upstream if the plugin fails. The whole request is scanned inside Wasm: a 1.3 MB conversation takes about 0.25 s on a release `zenpied` without custom patterns and about 0.5 s with 10, so the 2000 ms default is enough for typical sessions; the example above leaves headroom for busy machines and for requests near the 16 MiB rewrite limit.
+`fail_closed` guarantees an unredacted request is never sent upstream if the plugin fails. The whole request is scanned inside Wasm: a 1.3 MB conversation takes about 0.25 s on a release `zenpie` without custom patterns and about 0.5 s with 10, so the 2000 ms default is enough for typical sessions; the example above leaves headroom for busy machines and for requests near the 16 MiB rewrite limit.
 
 ### Custom patterns
 
@@ -71,7 +71,15 @@ Every type is on unless set to `false`. Recommended pipeline entry in `gateway.j
 - Matches shorter than 3 characters are skipped.
 - At most 32 patterns, each at most 512 characters and at most 1 MiB once compiled (Unicode classes with large repetitions such as `\w{200}` exceed this; use `[A-Za-z0-9_]{200}` instead). Only text fields are scanned; signed thinking blocks and binary content are left alone, like every other type.
 - If any pattern is invalid (syntax error, compiled size over the limit, or over the count or length limit) while `custom_pattern` is on, every inference request is rejected with HTTP 400 (`middleware_redact_invalid_pattern`), whatever the pipeline `on_error` policy is. The error, the log line and the settings page give the pattern's position and the error category only, never the pattern text.
-- Cost on a release `zenpied`, 10 patterns: a 1.3 MB conversation of 700 messages took 0.5 s on the first request and 0.12–0.14 s in later rounds that only add a few messages (field cache hits); a single 1.3 MB text field took 0.33 s the first time and 0.09 s when cached. A request served by another instance of the plugin, or the first one after a settings change, pays the first-request cost again.
+- Cost on a release `zenpie`, 10 patterns: a 1.3 MB conversation of 700 messages took 0.5 s on the first request and 0.12–0.14 s in later rounds that only add a few messages (field cache hits); a single 1.3 MB text field took 0.33 s the first time and 0.09 s when cached. A request served by another instance of the plugin, or the first one after a settings change, pays the first-request cost again.
+
+### Declarative UI (`zenpie-decl 1.1`)
+
+- **`config_schema`**: Exposes all 10 redaction type switches (`type_*` / `types.*`), `hostnames`, `custom_words`, and `custom_patterns` directly in ZenPie Desktop.
+- **`status` (`StatusView`)**: Displays enabled rule counts, remembered username count, cumulative request/replacement counters, and invalid-regex `notices` without leaking raw pattern text.
+- **`actions`**:
+  - `test_redact` (`multiline_text` input): dry-run redaction preview without storing secrets.
+  - `clear_known_users` (`danger` + confirmation): wipes remembered local usernames from plugin storage.
 
 ## Capabilities & Safety
 

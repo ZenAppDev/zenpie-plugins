@@ -1,0 +1,34 @@
+schema_version = 1
+id = "observer-budget"
+name = "费用统计与预算提醒"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "在本地按模型与 AI 工具统计 Token 用量和预估花费，支持设置每日/每月预算上限与 Webhook 提醒。"
+
+[[modules]]
+slot = "observer"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "费用与预算"
+icon = "icon.svg"
+
+[capabilities]
+# Runtime webhook host is granted explicitly by the user via FieldKind::AllowHosts
+http_allow_hosts = []
+use_slots = []
+storage = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 10000

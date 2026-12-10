@@ -1,0 +1,25 @@
+[package]
+name = "observer-otel"
+description = "ZenPie observer 插件：OTLP/HTTP JSON 批量 Trace 与 Metric 上报器"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json.workspace = true
+zenpie-decl.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[dev-dependencies]
+zenpie-core.workspace = true
+zenpie-host.workspace = true
+zenpie-plugins-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

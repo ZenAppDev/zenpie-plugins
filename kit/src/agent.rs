@@ -527,9 +527,10 @@ pub fn describe(p: &Profile) -> Value {
     json!({
         "layout": "grid_cards",
         "nodes": [{"type": "section", "title": p.label, "children": [
-            {"type": "key_value", "label": "Agent", "value": p.agent_id},
-            {"type": "key_value", "label": "可执行文件", "value": p.binary},
-            {"type": "table", "columns": ["配置文件", "格式"], "rows": files}
+            {"type": "key_value", "label": "工具标识", "value": p.agent_id},
+            {"type": "key_value", "label": "检测命令", "value": p.binary},
+            {"type": "table", "columns": ["配置文件", "格式"], "rows": files},
+            {"type": "key_value", "label": "适用范围", "value": if p.workspace.is_some() { "全局 / 项目目录" } else { "全局" }}
         ]}]
     })
 }
@@ -711,7 +712,7 @@ macro_rules! agent_plugin {
             _: zenpie_plugin::serde_json::Value,
         ) -> Option<zenpie_plugin::serde_json::Value> {
             zenpie_plugin::result(Err(zenpie_plugin::PluginError::unsupported(
-                "agent 插件没有界面动作",
+                "该 AI 工具接入插件无需单独操作，请在「AI 工具」页面一键同步配置",
             )))
         }
     };

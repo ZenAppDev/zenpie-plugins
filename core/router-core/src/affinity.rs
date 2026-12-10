@@ -393,46 +393,50 @@ pub fn bind_after_decision<S: StorageBackend>(storage: &S, p: &BindParams<'_>) -
     })
 }
 
+/// 故障切换原地改绑的参数。
+pub struct RebindParams<'a> {
+    pub session_key: &'a str,
+    pub route_group: &'a str,
+    pub candidate_id: &'a str,
+    pub candidate_key: &'a str,
+    pub first_user_hash: &'a str,
+    pub total_capacity: usize,
+    pub now_ms: u64,
+    pub ttl_ms: u64,
+}
+
 /// 故障切换接管成功后原地改绑到新目标（不回切旧目标，不重复计 `broken`/`hits`）。
-#[allow(clippy::too_many_arguments)]
-pub fn rebind_on_failover<S: StorageBackend>(
-    storage: &S,
-    session_key: &str,
-    route_group: &str,
-    candidate_id: &str,
-    candidate_key: &str,
-    first_user_hash: &str,
-    total_capacity: usize,
-    now_ms: u64,
-    ttl_ms: u64,
-) {
-    if session_key.is_empty() {
+pub fn rebind_on_failover<S: StorageBackend>(storage: &S, p: &RebindParams<'_>) {
+    if p.session_key.is_empty() {
         return;
     }
-    let (shard_idx, key) = shard_for_session(session_key, total_capacity);
-    let cap = shard_capacity(total_capacity, shard_idx);
+    let (shard_idx, key) = shard_for_session(p.session_key, p.total_capacity);
+    let cap = shard_capacity(p.total_capacity, shard_idx);
     cas_update_json::<S, AffinityShard, _, _>(storage, &key, |shard| {
-        shard.entries.retain(|e| e.expires_at_ms > now_ms);
-        let prev = shard.entries.iter().find(|e| e.session_key == session_key);
-        let eff_now = prev.map_or(now_ms, |e| e.last_used_ms.max(now_ms));
-        let kept_hash = if first_user_hash.is_empty() {
+        shard.entries.retain(|e| e.expires_at_ms > p.now_ms);
+        let prev = shard
+            .entries
+            .iter()
+            .find(|e| e.session_key == p.session_key);
+        let eff_now = prev.map_or(p.now_ms, |e| e.last_used_ms.max(p.now_ms));
+        let kept_hash = if p.first_user_hash.is_empty() {
             prev.map_or_else(String::new, |e| e.first_user_hash.clone())
         } else {
-            first_user_hash.to_string()
+            p.first_user_hash.to_string()
         };
         shard.next_seq = shard.next_seq.wrapping_add(1);
         let seq = shard.next_seq;
         let rec = AffinityRecord {
-            session_key: session_key.to_string(),
-            route_group: route_group.to_string(),
-            candidate_id: candidate_id.to_string(),
-            candidate_key: candidate_key.to_string(),
+            session_key: p.session_key.to_string(),
+            route_group: p.route_group.to_string(),
+            candidate_id: p.candidate_id.to_string(),
+            candidate_key: p.candidate_key.to_string(),
             first_user_hash: kept_hash,
             last_used_ms: eff_now,
-            expires_at_ms: eff_now.saturating_add(ttl_ms),
+            expires_at_ms: eff_now.saturating_add(p.ttl_ms),
             seq,
         };
-        upsert_into_shard(shard, cap, now_ms, rec);
+        upsert_into_shard(shard, cap, p.now_ms, rec);
         (true, ())
     });
 }

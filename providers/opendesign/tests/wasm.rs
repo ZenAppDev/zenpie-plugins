@@ -5,14 +5,14 @@
 //! 透传、零拷贝句柄直通、Anthropic Messages `redacted_thinking` 流式 SSE 修复、KeyPool 健康状态机、
 //! 实时模型目录合并与 Design Plan 额度查询。
 
-mod support;
-
 use std::time::Duration;
 
 use serde_json::json;
-use support::{Fixture, Reply, Sent};
 use zenpie_core::Health;
 use zenpie_host::bus::{ErrorCode, PluginError};
+use zenpie_plugins_test_support::{Reply, Sent};
+
+zenpie_plugins_test_support::define_fixture!();
 
 const PROVIDER: &str = "opendesign";
 const CHAT_PATH: &str = "/v1/chat/completions";
@@ -512,7 +512,7 @@ async fn rejects_bad_paths_methods_and_control_only_key_before_sending() {
         .expect_err("empty pool call");
     assert_eq!(call_err.code, ErrorCode::InvalidInput);
     assert!(
-        call_err.message.contains("OAuth")
+        call_err.message.contains("设备码登录")
             && call_err.message.contains("sk-amr-")
             && call_err.message.contains("provider-opendesign/opendesign")
             && !call_err.message.contains("额度"),
@@ -525,7 +525,7 @@ async fn rejects_bad_paths_methods_and_control_only_key_before_sending() {
         .expect_err("empty pool models");
     assert_eq!(models_err.code, ErrorCode::InvalidInput);
     assert!(
-        models_err.message.contains("OAuth")
+        models_err.message.contains("设备码登录")
             && models_err.message.contains("sk-amr-")
             && !models_err.message.contains("额度"),
         "{}",
@@ -775,7 +775,7 @@ async fn quota_reads_design_plan_with_oauth_and_warns_cleanly_on_api_key() {
         .await
         .expect_err("empty pool quota");
     assert_eq!(err.code, ErrorCode::InvalidInput);
-    assert!(err.message.contains("OAuth"), "{}", err.message);
+    assert!(err.message.contains("设备码登录"), "{}", err.message);
     assert!(fx_empty.http.sent().is_empty());
 
     // API Key 模式：给出明确提示、不发网络请求、不惩罚推理 Key

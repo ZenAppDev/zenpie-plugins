@@ -3,11 +3,13 @@ name = "xtask"
 description = "插件仓构建、校验、打包与 registry.json 生成"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
 serde_json.workspace = true
 zenpie-host.workspace = true
+zenpie-plugins-kit.workspace = true
 
 [lints]
 workspace = true

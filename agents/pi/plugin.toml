@@ -1,15 +1,15 @@
 schema_version = 1
 id = "agent-pi"
-name = "Pi Agent Adapter"
-version = "1.0.2"
+name = "Pi"
+version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
-min_host_version = "0.3.0"
+min_host_version = "0.0.1"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Plan-Only agent adapter for Pi Agent supporting model routing, native mcp.json, static/dynamic skills, and AGENTS.md managed blocks"
+license = "MIT"
+description = "为 Pi 同步模型配置、原生 mcp.json 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。"
 
 [[modules]]
 slot = "agent"

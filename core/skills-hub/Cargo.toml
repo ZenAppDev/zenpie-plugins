@@ -11,7 +11,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 serde_json.workspace = true
-sha2.workspace = true
 zenpie-decl.workspace = true
 zenpie-plugin.workspace = true
 zenpie-plugins-kit.workspace = true

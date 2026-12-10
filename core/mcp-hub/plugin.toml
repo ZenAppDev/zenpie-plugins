@@ -1,15 +1,15 @@
 schema_version = 1
 id = "mcp-hub"
-name = "MCP Hub"
-version = "1.2.0"
+name = "MCP 工具与联网搜索"
+version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
-min_host_version = "0.3.0"
+min_host_version = "0.0.1"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Exclusive MCP hub aggregating remote MCP servers, multi-source MCP yellow pages, built-in web_search / fetch, and federated peer tools with KeyPool."
+license = "MIT"
+description = "连接远程 MCP 工具服务，提供内置网页搜索与正文抓取，并按 AI 工具分配可用权限。"
 
 [[modules]]
 slot = "mcp"
@@ -19,7 +19,7 @@ cardinality = "exclusive"
 [ui]
 nav_slot = "capability"
 layout = "master_detail"
-label = "MCP"
+label = "MCP 工具"
 
 [capabilities]
 # 内置搜索源（fetch 经 AnySearch / Tavily / Exa 代抓，插件不直连目标网页）+ 多源 MCP 黄页目录

@@ -19,6 +19,7 @@ zenpie-plugins-kit.workspace = true
 zenpie-core.workspace = true
 zenpie-decl.workspace = true
 zenpie-host.workspace = true
+zenpie-plugins-test-support.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

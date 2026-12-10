@@ -36,7 +36,7 @@
   - `"cn"`（别名 `china` / `domestic` / `bigmodel` / `zhipu`）：仅暴露并允许国内两个 provider，别名均路由到 `open.bigmodel.cn`，并拒绝显式调用国际站点 `glm-zai*`。
   - `"global"`（别名 `intl` / `international` / `overseas` / `zai` / `z.ai`）：仅暴露并允许国际两个 provider，别名均路由到 `api.z.ai`，并拒绝显式调用国内站点 `glm-bigmodel*`。
 - `default_plan`：`"coding"`（默认）或 `"payg"`，决定逻辑别名 `glm` 指向 Coding Plan 还是 PAYG。
-- 声明式设置页（`ui-decl.describe`）会按当前 `region` 展示生效的 provider、上游地址、KeyPool 与官方控制台链接。
+- 声明式设置页（`ui-decl.describe`）提供 `zenpie-decl 1.1` `config_schema`、`StatusView` 与 `test_connection` 动作，并按当前 `region` 展示生效的 provider、上游地址、KeyPool 与官方控制台链接。
 
 ---
 

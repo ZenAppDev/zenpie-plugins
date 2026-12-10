@@ -1,6 +1,6 @@
 # Router Core (`router-core`)
 
-Default **exclusive** routing control plugin for ZenPie (`slot = "router"`, `cardinality = "exclusive"`). Runs inside `zenpied` with eager activation (`activation = "eager"`) so inference traffic routes with minimal overhead on startup.
+Default **exclusive** routing control plugin for ZenPie (`slot = "router"`, `cardinality = "exclusive"`). Runs inside `zenpie` with eager activation (`activation = "eager"`) so inference traffic routes with minimal overhead on startup.
 
 ## Overview
 
@@ -13,9 +13,7 @@ Default **exclusive** routing control plugin for ZenPie (`slot = "router"`, `car
 - **`failover`**: Evaluates candidates in priority order and falls back automatically when an upstream fails.
 - **Automatic Failure Demotion**: Tracks consecutive target failures reported via `on-outcome` (`>= 3` demotes a candidate to the tail until it succeeds again).
 
-### Dynamic Decision Routing & Session Affinity (`1.2.0`)
-
-Design specification: `ZenAppDev/zenpie` [`docs/specs/decision-routing-scope.md`](https://github.com/ZenAppDev/zenpie/blob/main/docs/specs/decision-routing-scope.md).
+### Dynamic Decision Routing & Session Affinity
 
 A route group may optionally enable a lightweight decision backend (`kind = "systemone"` for Jev or `kind = "openai_chat"` for any OpenAI-compatible chat model) while keeping static groups at zero overhead:
 
@@ -32,17 +30,18 @@ A route group may optionally enable a lightweight decision backend (`kind = "sys
 
 ### Protocol Filtering & Non-Chat Passthrough (`CHAT_PROTOCOLS` / `PASSTHROUGH_PROTOCOLS`)
 
-`router-core` normalizes inbound and candidate protocol aliases (`passthrough-protocols-scope.md` §2.1):
+`router-core` normalizes inbound and candidate protocol aliases:
 
 - **Chat protocols (`CHAT_PROTOCOLS`)**: `openai_chat` (`openai`, `chat`), `openai_responses` (`responses`), `anthropic` (`claude`, `messages`), and `gemini` (`google`). Eligible for two-tier same-protocol-first + cross-protocol Tier-2 fallback when `translatable_protocols` is supplied.
 - **Passthrough protocols (`PASSTHROUGH_PROTOCOLS`)**: `embeddings` (`embedding`, `openai_embeddings`, `openai-embeddings`), `rerank` (`reranking`, `openai_rerank`, `cohere_rerank`), and `systemone` (`system_one`, `system-one`, `decisions`, `decision`, `jev`). Restricted strictly to Tier-1 same-protocol candidates, never matched by untagged chat routes or `default_route`, never used as Tier-2 fallback targets for chat requests, and always skip external decision calls and `need_prompt_digest`.
 - Local `provider` candidates omitting `protocol` / `protocols` default strictly to `openai_chat`.
 - `target = "peer"` candidates match all protocols unless `protocol` / `protocols` is explicitly specified.
+- `select-candidates({"op": "route", ...})` always returns the structured object `{"candidates": [...], "decision": <trace or null>}`.
 - `select-candidates({"op": "list-models"})` returns `[{"id": "<name>", "protocols": [...]}]` (setting `allow_protocol_translation: false` on pure passthrough routes).
 
 ### Federation: Peer Candidates, Aliases and Zone Safety
 
-Since `0.2.0` a route group may mix local providers with **single-hop peer candidates** ([08-multi-instance-federation.md §4](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/08-multi-instance-federation.md)):
+A route group may mix local providers with **single-hop peer candidates** ([08-multi-instance-federation.md §4](https://github.com/ZenAppDev/zenpie/blob/main/docs/architecture/08-multi-instance-federation.md)):
 
 ```json
 {
@@ -64,9 +63,9 @@ Since `0.2.0` a route group may mix local providers with **single-hop peer candi
 }
 ```
 
-- **`target = "peer"`** candidates are emitted unchanged (`peer_id`, `model`, `allow_cross_zone_fallback`); `zenpied` forwards them one hop with `X-Zenpie-Hops-Remaining: 0`. The legacy compact form `{"plugin": "peer", "provider": "<peer_id>"}` is still accepted.
+- **`target = "peer"`** candidates are emitted unchanged (`peer_id`, `model`, `allow_cross_zone_fallback`); `zenpie` forwards them one hop with `X-Zenpie-Hops-Remaining: 0`. The legacy compact form `{"plugin": "peer", "provider": "<peer_id>"}` is still accepted.
 - **Protocol filtering**: peer candidates match every protocol (`openai`, `anthropic`, `gemini`) unless `protocol` or `protocols` is set explicitly (the peer routes by protocol itself).
-- **Zone safety**: `allow_cross_zone_fallback` defaults to `false` and can be set per route group or per candidate (candidate wins). The router only passes the switch through; `zenpied` blocks silent fallback from `local`/`intranet` to `external` nodes.
+- **Zone safety**: `allow_cross_zone_fallback` defaults to `false` and can be set per route group or per candidate (candidate wins). The router only passes the switch through; `zenpie` blocks silent fallback from `local`/`intranet` to `external` nodes.
 - **Logical aliases** bind an unprefixed name to `<peer_id>/<model>` or to another route group. Lookup order: route name → alias → `default_route`. `list-models` returns route names followed by aliases with their resolved `protocols`.
 - **Breaker keys**: peer candidates are tracked as `peer:<peer_id>/<model>` (hosts that report `target` / `peer_id` in `on-outcome`).
 
@@ -75,11 +74,11 @@ Since `0.2.0` a route group may mix local providers with **single-hop peer candi
 | Field | Value |
 | --- | --- |
 | Slot / Cardinality | `router` / `exclusive` |
-| Runtime Host | `zenpied` |
-| Version | `1.2.1` |
-| Minimum Host | `0.3.0` (bumped to the host release containing Slice 1 upon release) |
+| Runtime Host | `zenpie` |
+| Version | `0.0.1` |
+| Minimum Host | `0.0.1` |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
-| UI Layout | `form_settings` (6-column route group table + alias table, mounted inside **Models & Routing**) |
+| UI Layout | `form_settings` (route group table, alias table, and `zenpie-decl 1.1` `StatusView` for open breakers, demoted candidates, and session affinity stats, mounted inside **Models & Routing**) |
 | Capabilities | `storage = true`, `http_allow_hosts = []`, `use_slots = []` |
 
 ## Build & Install
@@ -87,6 +86,6 @@ Since `0.2.0` a route group may mix local providers with **single-hop peer candi
 ```bash
 cargo xtask build
 cargo xtask check
-zenpied plugins pack core/router-core
-zenpied plugins install --dev core/router-core
+zenpie plugins pack core/router-core
+zenpie plugins install --dev core/router-core
 ```

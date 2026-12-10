@@ -76,7 +76,7 @@ impl Credential {
         self.runtime_key.as_deref().ok_or_else(|| {
             PluginError::new(
                 "unauthorized",
-                "Open Design 模型请求需要运行时 Key（sk-amr-…），不能使用控制面 Key（vela_ctrl_…）",
+                "Open Design 模型请求需要对话密钥（sk-amr-…），不能使用账号管理密钥（vela_ctrl_…）",
             )
         })
     }
@@ -85,7 +85,7 @@ impl Credential {
     pub fn require_control_key(&self) -> Result<&str, PluginError> {
         self.control_key.as_deref().ok_or_else(|| {
             PluginError::invalid_input(
-                "当前使用的是 API Key，无法读取 Design Plan 额度（amr-api 需要通过 OAuth 设备码登录获得的控制面凭据）",
+                "当前使用的是 API 密钥，无法查询 Design Plan 额度（需通过浏览器设备码登录获取账号凭据）",
             )
         })
     }
@@ -316,7 +316,7 @@ pub fn validate_authorize_method(method: &str) -> Result<(), PluginError> {
         Ok(())
     } else {
         Err(PluginError::invalid_input(format!(
-            "provider-opendesign 不支持 `{m}` 授权方式（支持 OAuth 设备码 `device_code` / `oauth`，或直接在 KeyPool 添加 API Key）"
+            "Open Design 不支持 `{m}` 登录方式（支持浏览器设备码 `device_code` / `oauth`，或直接在设置页填入 API 密钥）"
         )))
     }
 }
@@ -400,7 +400,7 @@ pub fn interpret_device_start(status: u16, body: &Value) -> Result<DeviceStart, 
     let device_secret = non_empty_str(body.get("deviceSecret"));
     if !(200..300).contains(&status) || device_id.is_none() || device_secret.is_none() {
         return Err(PluginError::internal(format!(
-            "Open Design 设备登录启动失败：控制面返回 {status}（{}）",
+            "Open Design 设备登录启动失败：账号服务返回 {status}（{}）",
             said(body, "缺少 deviceId 或 deviceSecret")
         )));
     }
@@ -462,7 +462,7 @@ pub fn interpret_device_poll(status: u16, body: &Value) -> DevicePoll {
             non_empty_str(body.get("controlKey")).or_else(|| non_empty_str(user.get("controlKey")));
         if let (Some(rt), Some(ctrl)) = (runtime_key, control_key) {
             if !is_safe_header_token(&rt) || !is_safe_header_token(&ctrl) {
-                return DevicePoll::Transient("控制面返回的凭据格式不合法".into());
+                return DevicePoll::Transient("账号服务返回的凭据格式不合法".into());
             }
             let email = non_empty_str(user.get("email"));
             let account_id = email.clone();

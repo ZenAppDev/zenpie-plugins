@@ -1,16 +1,15 @@
 schema_version = 1
 id = "provider-glm"
-name = "Zhipu GLM / Z.ai"
-version = "1.0.3"
+name = "智谱 GLM / Z.ai"
+version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
-min_host_version = "0.3.0"
+min_host_version = "0.0.1"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Zhipu GLM (BigModel) and Z.ai provider supporting Coding Plan and Pay As You Go via API Key or ZCode OAuth, OpenAI/Responses/Anthropic routing, and quota/balance reporting."
+description = "接入智谱 BigModel（国内）与 Z.ai（国际）的 Coding Plan 套餐及按量付费模型，支持 API Key 与网页登录。"
 
 [[modules]]
 slot = "provider"
@@ -20,7 +19,7 @@ cardinality = "multi"
 [ui]
 nav_slot = "none"
 layout = "form_settings"
-label = "GLM"
+label = "智谱 GLM / Z.ai"
 
 [capabilities]
 # open.bigmodel.cn / api.z.ai：推理、模型目录、额度与余额接口

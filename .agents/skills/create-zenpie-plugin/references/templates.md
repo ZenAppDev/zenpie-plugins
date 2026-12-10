@@ -1,6 +1,7 @@
 # 文件模板
 
-以下以 `provider-foo`（目录 `providers/foo/`）为例；其它槽位替换 slot / cardinality / 导出即可。
+优先运行 `cargo xtask new <provider|agent|middleware|observer|tools> <name>` 自动生成文件。
+以下以 `provider-foo`（目录 `providers/foo/`）为例展示标准骨架；其它槽位替换 slot / cardinality / 导出即可。
 
 ## plugin.toml
 
@@ -8,10 +9,10 @@
 schema_version = 1
 id = "provider-foo"
 name = "Foo"
-version = "1.0.0"
+version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.3.0"
+min_host_version = "0.0.1"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -58,6 +59,11 @@ serde_json.workspace = true
 zenpie-plugin.workspace = true
 zenpie-plugins-kit.workspace = true
 
+[dev-dependencies]
+zenpie-decl.workspace = true
+zenpie-plugins-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
 [lints]
 workspace = true
 ```
@@ -78,15 +84,37 @@ workspace = true
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 
-/// 设置页声明（纯函数，可单测）。
+/// 设置页声明（纯函数，含 `zenpie-decl 1.1` `config_schema` / `status`）。
 pub fn describe(settings: &Value) -> Value {
     let base = settings
         .get("base_url")
         .and_then(Value::as_str)
         .unwrap_or("https://api.foo.example");
-    json!({"layout": "form_settings", "nodes": [
-        {"type": "key_value", "label": "地址", "value": base}
-    ]})
+    json!({
+        "layout": "form_settings",
+        "nodes": [
+            {"type": "key_value", "label": "地址", "value": base}
+        ],
+        "config_schema": {
+            "title": "Foo Credentials",
+            "module": "default",
+            "fields": [
+                {
+                    "key": "api_key",
+                    "label": "API Key",
+                    "kind": { "type": "secret", "pool": "foo" }
+                }
+            ]
+        },
+        "status": {
+            "summary": format!("Foo · {base}"),
+            "tone": "ok",
+            "items": [
+                { "label": "Endpoint", "value": base, "tone": "ok", "mono": true }
+            ],
+            "notices": []
+        }
+    })
 }
 
 zenpie_plugin::abi_section!("provider-plugin");
@@ -160,19 +188,19 @@ fn ui_describe(_: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zenpie_decl::{PluginUiDescribe, validate_config_schema, validate_status_view};
 
     #[test]
-    fn describe_uses_default_base_url() {
-        assert_eq!(
-            describe(&json!({}))["nodes"][0]["value"],
-            "https://api.foo.example"
-        );
+    fn describe_validates_against_decl_schema() {
+        let ui: PluginUiDescribe = serde_json::from_value(describe(&json!({}))).expect("decl");
+        validate_config_schema(ui.config_schema.as_ref().expect("schema")).expect("schema");
+        validate_status_view(ui.status.as_ref().expect("status")).expect("status");
     }
 }
 ```
 
-> 本骨架已实测通过 fmt / clippy / test / `xtask build` / `xtask check` / `xtask pack`。`models` / `call` 中的 `// ...` 处需替换为真实逻辑。
-> 若编写 ABI `1.1` 插件（如 `protocol` 槽位），将 `abi_section!` / `export!` / `guest::host` 替换为 `abi_section_1_1!` / `export_1_1!` / `guest::v1_1::host`，并将 `plugin.toml` 的 `abi_version` 设为 `"1.1"`、`min_host_version` 设为 `"0.4.2"`。
+> 本骨架符合 `cargo xtask lint-gate`（无 `mod.rs`、无 `#[allow(...)]`、无 `dead_code`）。`models` / `call` 中的 `// ...` 处需替换为真实逻辑。
+> 若编写 ABI `1.1` 插件（如 `protocol` 槽位），将 `abi_section!` / `export!` / `guest::host` 替换为 `abi_section_1_1!` / `export_1_1!` / `guest::v1_1::host`，并将 `plugin.toml` 的 `abi_version` 设为 `"1.1"`、`min_host_version` 设为 `"0.0.1"`。
 
 ## icon.svg
 

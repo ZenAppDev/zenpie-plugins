@@ -3,6 +3,7 @@ name = "mcp-hub"
 description = "ZenPie 独占 MCP 总控插件"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lib]

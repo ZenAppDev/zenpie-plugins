@@ -383,7 +383,7 @@ pub fn describe(settings: &Value) -> Value {
             let a = assignment(settings, &s.id);
             let who = match &a.targets {
                 Targets::Global => "全局默认".to_string(),
-                Targets::Specific { agents } => format!("{} 个 Agent", agents.len()),
+                Targets::Specific { agents } => format!("{} 款工具", agents.len()),
                 _ => "—".to_string(),
             };
             json!([
@@ -391,9 +391,9 @@ pub fn describe(settings: &Value) -> Value {
                 s.url,
                 who,
                 if a.load_mode == LoadMode::Dynamic {
-                    "动态渐进"
+                    "按需加载"
                 } else {
-                    "静态常驻"
+                    "常驻加载"
                 }
             ])
         })
@@ -404,28 +404,28 @@ pub fn describe(settings: &Value) -> Value {
             let peer = a.id.strip_prefix(PEER_PREFIX)?.to_string();
             let who = match &a.targets {
                 Targets::Global => "全局默认".to_string(),
-                Targets::Specific { agents } => format!("{} 个 Agent", agents.len()),
+                Targets::Specific { agents } => format!("{} 款工具", agents.len()),
                 _ => "—".to_string(),
             };
             Some(json!([
                 peer,
-                if a.enabled { "加载" } else { "不加载" },
+                if a.enabled { "已启用" } else { "未启用" },
                 who,
                 if a.load_mode == LoadMode::Dynamic {
-                    "动态渐进"
+                    "按需加载"
                 } else {
-                    "静态常驻"
+                    "常驻加载"
                 }
             ]))
         })
         .collect();
     json!({"layout": "master_detail", "nodes": [
-        {"type": "table", "columns": ["服务", "地址", "分发", "加载模式"], "rows": rows},
-        {"type": "section", "title": "对等节点工具（联邦，未分配的节点默认不可见）", "children": [
-            {"type": "table", "columns": ["节点", "加载", "分发", "加载模式"], "rows": peer_rows}
+        {"type": "table", "columns": ["服务", "地址", "可用工具", "加载方式"], "rows": rows},
+        {"type": "section", "title": "远程服务器工具（未勾选的服务器默认不加载）", "children": [
+            {"type": "table", "columns": ["远程服务器", "状态", "可用工具", "加载方式"], "rows": peer_rows}
         ]},
         {"type": "section", "title": "联网搜索（web_search / fetch）", "children": [
-            {"type": "table", "columns": ["搜索源", "类型", "KeyPool", "能力"], "rows": search::describe_rows(settings)}
+            {"type": "table", "columns": ["搜索源", "类型", "密钥标识", "能力"], "rows": search::describe_rows(settings)}
         ]}
     ]})
 }
@@ -611,7 +611,7 @@ mod wasm {
     }
 
     fn peer_forwarded_by_host() -> PluginError {
-        PluginError::unsupported("对等节点工具由宿主单跳转发，mcp-hub 不直连对端")
+        PluginError::unsupported("远程服务器工具由主程序直接转发，工具中心不单独直连")
     }
 
     pub fn load_tool_schema(args: Value) -> Option<Value> {
@@ -860,8 +860,8 @@ mod tests {
             "未勾选的 Agent 看不到 corp-gpu；没有冲突时恢复原名"
         );
         assert!(
-            describe(&s).to_string().contains("对等节点工具"),
-            "设置页列出对等节点分配"
+            describe(&s).to_string().contains("远程服务器工具"),
+            "设置页列出远程服务器工具分配"
         );
     }
 

@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-10T00:00:00Z",
+  "skills": [
+    {
+      "repository": "leonardomso/rust-skills",
+      "skill_id": "rust-skills",
+      "name": "Rust Best Practices",
+      "category": "rust",
+      "summary_zh": "编写地道、安全、高性能的 Rust 代码，避开多余 clone 与 unwrap 陷阱",
+      "description": "Comprehensive Rust ruleset covering ownership, idiomatic error handling, Clippy hygiene, and zero-cost abstractions.",
+      "keywords": ["rust", "cargo", "clippy", "ownership", "idiomatic"]
+    },
+    {
+      "repository": "actionbook/rust-skills",
+      "skill_id": "m01-ownership",
+      "name": "Rust Ownership & Borrowing",
+      "category": "rust",
+      "summary_zh": "系统化排查借用检查报错，从数据流设计根治所有权与生命周期问题",
+      "description": "Mental models and patterns for resolving Rust ownership, borrowing, and lifetime design issues cleanly.",
+      "keywords": ["rust", "ownership", "borrow-checker", "lifetimes"]
+    },
+    {
+      "repository": "actionbook/rust-skills",
+      "skill_id": "m06-error-handling",
+      "name": "Rust Error Handling",
+      "category": "rust",
+      "summary_zh": "规范库与应用的错误类型设计、上下文传播与可恢复错误处理",
+      "description": "Practical guidance for structured Rust error enums, Result propagation, and boundary error mapping.",
+      "keywords": ["rust", "error", "result", "thiserror"]
+    },
+    {
+      "repository": "actionbook/rust-skills",
+      "skill_id": "m07-concurrency",
+      "name": "Rust Concurrency & Async",
+      "category": "rust",
+      "summary_zh": "安全设计 Rust 多线程与异步任务，避免死锁、竞态与跨 await 持锁",
+      "description": "Concurrency and async Rust patterns covering channels, Send/Sync bounds, lock discipline, and task cancellation.",
+      "keywords": ["rust", "async", "tokio", "concurrency", "threads"]
+    },
+    {
+      "repository": "anthropics/skills",
+      "skill_id": "frontend-design",
+      "name": "Frontend Design",
+      "category": "frontend",
+      "summary_zh": "打造高完成度的网页与界面设计，注重排版层次、色彩克制与动效细节",
+      "description": "Create distinctive, production-grade frontend interfaces with thoughtful typography, layout, color systems, and motion.",
+      "keywords": ["frontend", "ui", "design", "css", "web", "typography"]
+    },
+    {
+      "repository": "vercel-labs/agent-skills",
+      "skill_id": "react-best-practices",
+      "name": "React & Next.js Best Practices",
+      "category": "frontend",
+      "summary_zh": "遵循现代 React 与 Next.js 性能规范，消除冗余渲染与数据瀑布",
+      "description": "Performance and architecture guidelines for React and Next.js applications covering rendering, caching, and bundle size.",
+      "keywords": ["react", "nextjs", "frontend", "performance", "typescript"]
+    },
+    {
+      "repository": "vercel-labs/agent-skills",
+      "skill_id": "web-design-guidelines",
+      "name": "Web Design & Accessibility Audit",
+      "category": "frontend",
+      "summary_zh": "全面巡检页面交互细节、键盘可访问性、表单体验与响应式布局",
+      "description": "Audit web interfaces for accessibility, focus states, layout consistency, responsive ergonomics, and interaction polish.",
+      "keywords": ["frontend", "a11y", "accessibility", "ui", "ux", "audit"]
+    },
+    {
+      "repository": "vercel-labs/agent-skills",
+      "skill_id": "composition-patterns",
+      "name": "React Composition Patterns",
+      "category": "frontend",
+      "summary_zh": "用组合式组件取代膨胀的布尔属性，保持复杂界面结构清晰易维护",
+      "description": "Scalable React component composition patterns that avoid prop-drilling and boolean prop explosion.",
+      "keywords": ["react", "components", "architecture", "frontend", "patterns"]
+    },
+    {
+      "repository": "obra/superpowers",
+      "skill_id": "requesting-code-review",
+      "name": "Requesting Code Review",
+      "category": "review",
+      "summary_zh": "合并前系统自查改动范围、风险点与边界条件，提炼清晰的评审上下文",
+      "description": "Structured workflow for preparing changes, verifying invariants, and requesting focused pre-merge code reviews.",
+      "keywords": ["review", "pr", "quality", "git", "audit"]
+    },
+    {
+      "repository": "obra/superpowers",
+      "skill_id": "receiving-code-review",
+      "name": "Receiving Code Review",
+      "category": "review",
+      "summary_zh": "理性核实评审意见并逐项验证技术依据，避免盲改或遗漏根因",
+      "description": "Disciplined method for evaluating review feedback on technical merit, verifying claims, and applying clean fixes.",
+      "keywords": ["review", "feedback", "pr", "engineering"]
+    },
+    {
+      "repository": "obra/superpowers",
+      "skill_id": "systematic-debugging",
+      "name": "Systematic Debugging",
+      "category": "review",
+      "summary_zh": "先定位根因再动手修改，用最小复现与假设验证终结反复试错",
+      "description": "Root-cause-first debugging process enforcing reproduction, evidence gathering, and targeted hypothesis testing before fixing.",
+      "keywords": ["debug", "bug", "root-cause", "review", "diagnostics"]
+    },
+    {
+      "repository": "actionbook/rust-skills",
+      "skill_id": "coding-guidelines",
+      "name": "Rust Coding Guidelines",
+      "category": "review",
+      "summary_zh": "按 Rust 社区工程规范审视模块边界、可见性、命名与 API 契约",
+      "description": "Code review checklist for Rust API ergonomics, module structure, naming clarity, and defensive invariants.",
+      "keywords": ["rust", "review", "guidelines", "clean-code"]
+    },
+    {
+      "repository": "anthropics/skills",
+      "skill_id": "webapp-testing",
+      "name": "Web App Testing (Playwright)",
+      "category": "testing",
+      "summary_zh": "用 Playwright 自动启动本地页面、驱动交互并截图验证前端行为",
+      "description": "End-to-end local web application testing with Playwright, DOM inspection, console log capture, and visual checks.",
+      "keywords": ["testing", "playwright", "e2e", "browser", "web"]
+    },
+    {
+      "repository": "obra/superpowers",
+      "skill_id": "test-driven-development",
+      "name": "Test-Driven Development (TDD)",
+      "category": "testing",
+      "summary_zh": "严格按先写失败测试、再实现功能、最后重构的节奏保证回归覆盖",
+      "description": "Red-green-refactor test-driven development workflow ensuring every behavior change is backed by an automated test.",
+      "keywords": ["tdd", "testing", "unit-test", "regression"]
+    },
+    {
+      "repository": "obra/superpowers",
+      "skill_id": "verification-before-completion",
+      "name": "Verification Before Completion",
+      "category": "testing",
+      "summary_zh": "交付前用真实命令输出核验每项结论，杜绝未经实测的乐观假设",
+      "description": "Pre-completion verification gate requiring fresh command execution evidence before claiming fixes or passing checks.",
+      "keywords": ["testing", "verification", "ci", "qa", "checklist"]
+    },
+    {
+      "repository": "anthropics/skills",
+      "skill_id": "doc-coauthoring",
+      "name": "Doc Co-authoring",
+      "category": "writing",
+      "summary_zh": "分阶段梳理背景、起草方案并反复打磨技术文档、PRD 与决策记录",
+      "description": "Structured workflow for co-authoring clear technical specs, design docs, proposals, and decision records.",
+      "keywords": ["writing", "docs", "spec", "rfc", "markdown"]
+    },
+    {
+      "repository": "vercel-labs/agent-skills",
+      "skill_id": "writing-guidelines",
+      "name": "Technical Writing Guidelines",
+      "category": "writing",
+      "summary_zh": "用直白简洁的句式写说明文档与界面文案，去掉空话与晦涩黑话",
+      "description": "Concise, user-focused technical writing principles for documentation, release notes, and product copy.",
+      "keywords": ["writing", "docs", "copywriting", "clarity", "style"]
+    },
+    {
+      "repository": "obra/superpowers",
+      "skill_id": "writing-plans",
+      "name": "Implementation Plans",
+      "category": "writing",
+      "summary_zh": "将复杂需求拆成可执行的小步骤、清晰文件边界与可验证验收标准",
+      "description": "Turn requirements into bite-sized, verifiable implementation plans with explicit file paths and test steps.",
+      "keywords": ["writing", "planning", "design", "architecture", "roadmap"]
+    }
+  ]
+}

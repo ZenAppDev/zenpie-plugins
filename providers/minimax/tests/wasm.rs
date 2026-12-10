@@ -4,14 +4,14 @@
 //! OpenAI Chat / Responses 与 Anthropic Messages / count_tokens 零拷贝直通、原生 `User-Agent` 透传、
 //! KeyPool 健康与冷却、`/v1/models` 合并与白名单、以及 `/v1/token_plan/remains` 统一配额视图。
 
-mod support;
-
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::{Fixture, Reply, Response, Sent};
 use zenpie_core::Health;
 use zenpie_host::bus::{ErrorCode, PluginError};
+use zenpie_plugins_test_support::{Reply, Response, Sent};
+
+zenpie_plugins_test_support::define_fixture!();
 
 const GLOBAL: &str = "minimax";
 const CHINA: &str = "minimax-cn";

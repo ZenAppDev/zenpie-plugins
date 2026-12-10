@@ -1,0 +1,35 @@
+schema_version = 1
+id = "provider-ollama"
+name = "Ollama"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入局域网自建 Ollama 服务或 Ollama Cloud 云端模型，自动发现已拉取模型并支持免密调用。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "Ollama"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["ollama.com"]
+# 允许访问 RFC1918（10/8、172.16/12、192.168/16）与 IPv6 ULA（fc00::/7）内的自建/局域网 Ollama；安装/升级时由宿主向用户明确确认。
+allow_private_network = true
+use_slots = []
+storage = false
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 600000

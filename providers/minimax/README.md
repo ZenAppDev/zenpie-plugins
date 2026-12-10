@@ -1,6 +1,6 @@
 # MiniMax (`provider-minimax`)
 
-MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpied` 里运行，界面聚合在「模型与路由」工作区。需要宿主 `zenpie` v0.3.0 及以上（插件 ABI 1.0）。
+MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpie` 里运行，界面聚合在「模型与路由」工作区（插件 ABI 1.0）。
 
 支持 **国际站（Global）** 与 **国内站（China）** 区域选择，按量付费（Pay As You Go）与编程 / Token 套餐（Coding Plan，`sk-cp-`）Key 共用各自站点的接口地址：
 
@@ -22,7 +22,7 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
 | `models` | 实时调用 `GET https://{host}/v1/models`，过滤纯语音 / 视频等非推理媒体模型，保留透传模型（如 `embo-01`）并补全 `MiniMax-M4` / `M3.1-Flash` / `M3` / `M2.7` / `M2.5` / `M2.1` / `M2` 的上下文上限、多模态能力与推荐协议，支持按站点白名单 |
 | `quota` | 直接使用站点 KeyPool 里的推理 Key 查询 `GET https://{host}/v1/token_plan/remains`（无需额外管理 Key），输出 ZenPie 统一配额视图（5 小时滚动窗口、7 天窗口、视频等独立计数桶）；按量付费 Key 被该端点拒绝时保持 Key 健康并返回 `unsupported` |
 | `authorize` / `finish` / `refresh` | 不支持（`unsupported`）：纯 API Key，凭据由宿主 KeyPool 管理 |
-| `ui-decl` | `form_settings` 声明式设置页，展示当前区域模式、国内站主机、各站点 KeyPool 与网关端点映射 |
+| `ui-decl` | `form_settings` 声明式设置页（含 `zenpie-decl 1.1` `config_schema`、`StatusView` 与 `test_connection` 动作），展示当前区域模式、国内站主机、各站点 KeyPool 与网关端点映射 |
 
 ### 网关入口与上游
 

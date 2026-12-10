@@ -18,5 +18,8 @@ sha2.workspace = true
 zenpie-plugin.workspace = true
 zenpie-plugins-kit.workspace = true
 
+[dev-dependencies]
+zenpie-decl.workspace = true
+
 [lints]
 workspace = true

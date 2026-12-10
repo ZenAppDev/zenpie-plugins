@@ -1,0 +1,16 @@
+[package]
+name = "zenpie-plugins-test-support"
+description = "官方插件 Wasm 端到端集成测试共享夹具（wasmi + 假 HTTP + 真实 KeyPool + 内存存储）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+zenpie-core.workspace = true
+zenpie-host.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[lints]
+workspace = true

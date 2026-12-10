@@ -10,7 +10,7 @@ Default **exclusive** skills management hub for ZenPie (`slot = "skills"`, `card
 
 Configured in ZenPie Desktop via `MasterDetail` layout with native `zenpie-decl` controls:
 
-- **Skill discovery & selection**: Toggle individual local, Git, or bundled skills.
+- **Skill discovery & selection**: Toggle individual local, Git, or bundled skills; empty-query discovery and `source = "curated"` immediately surface categorized recommendations bundled from [`catalogs/skills-curated.json`](../../catalogs/skills-curated.json) (`rust`, `frontend`, `review`, `testing`, `writing`) with zero extra network permissions.
 - **Target agents (`SettingType::AgentTargets`)**: Choose globally or per agent (`opencode`, `claude`, `codex`, `pi`, `dsh`, `zed`, and community agents) which agents receive each skill.
 - **Static vs. Dynamic 3-stage disclosure (`SettingType::LoadMode`)**:
   - `static`: Syncs full `SKILL.md` instructions and directory mappings directly to selected target agents.
@@ -30,6 +30,6 @@ Configured in ZenPie Desktop via `MasterDetail` layout with native `zenpie-decl`
 
 ```bash
 cargo xtask build
-zenpied plugins pack core/skills-hub
-zenpied plugins install --dev core/skills-hub
+zenpie plugins pack core/skills-hub
+zenpie plugins install --dev core/skills-hub
 ```

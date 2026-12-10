@@ -1,16 +1,16 @@
 schema_version = 1
 id = "skills-hub"
-name = "Skills Hub"
-version = "1.2.0"
+name = "技能库"
+version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0），v1.2.0 接管 skills.sh 搜索与 GitHub 仓库发现；
 # 刻意不声明 raw.githubusercontent.com，正文拉取与安全审阅始终由宿主直连执行。
-min_host_version = "0.4.6"
+min_host_version = "0.0.1"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Exclusive skills hub for discovering local, Git, and bundled skills with per-agent assignment and static sync or dynamic 3-stage progressive disclosure."
+license = "MIT"
+description = "浏览、安全审阅并管理可复用的 AI 技能指令（SKILL.md），按需同步给各款 AI 编程工具。"
 
 [[modules]]
 slot = "skills"
@@ -20,7 +20,7 @@ cardinality = "exclusive"
 [ui]
 nav_slot = "capability"
 layout = "master_detail"
-label = "Skills"
+label = "技能库"
 
 [capabilities]
 http_allow_hosts = ["skills.sh", "api.github.com"]

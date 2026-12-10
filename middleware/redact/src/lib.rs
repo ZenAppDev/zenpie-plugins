@@ -33,7 +33,6 @@ mod restore;
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{b64_decode, b64_encode};
 
 pub use cache::FieldCache;
@@ -81,8 +80,84 @@ pub fn reject_invalid_pattern(e: &PatternError) -> (u16, Value) {
     )
 }
 
-/// 设置页（纯函数，可单测）。
+/// 运行期实例脱敏统计（用于 `StatusView` 展示）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RedactStats {
+    pub requests_redacted: u64,
+    pub values_replaced: u64,
+}
+
+/// 纯函数试运行：对用户输入的样本文本执行「脱敏 → 还原」往返，供 `test_redact` 动作返回。
+pub fn dry_run_text(sample_text: &str, key: &Key, cfg: &Settings, known_users: &[String]) -> Value {
+    if let Some(e) = cfg.pattern_error() {
+        return json!({
+            "ok": false,
+            "error": format!("{e}"),
+        });
+    }
+    let req_body = serde_json::to_vec(&json!({
+        "model": "dry-run",
+        "messages": [{"role": "user", "content": sample_text}]
+    }))
+    .unwrap_or_default();
+    let mut users = known_users.to_vec();
+    let mut cache = FieldCache::default();
+    let Some(redacted) = redact_body(
+        Protocol::OpenAi,
+        &req_body,
+        key,
+        cfg,
+        &mut users,
+        &mut cache,
+    ) else {
+        return json!({
+            "ok": true,
+            "redacted_text": sample_text,
+            "restored_text": sample_text,
+            "replaced_counts": {},
+            "placeholder_count": 0,
+        });
+    };
+    let redacted_json: Value = serde_json::from_slice(&redacted.body).unwrap_or(Value::Null);
+    let redacted_text = redacted_json["messages"]
+        .as_array()
+        .and_then(|msgs| {
+            msgs.iter()
+                .rev()
+                .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        })
+        .and_then(|m| m.get("content").and_then(Value::as_str))
+        .unwrap_or(sample_text)
+        .to_string();
+    let restore = Restore::new(redacted.map.clone());
+    let resp_body = serde_json::to_vec(&json!({
+        "choices": [{"message": {"role": "assistant", "content": redacted_text}}]
+    }))
+    .unwrap_or_default();
+    let mut miss = 0;
+    let restored_raw = restore_json(&restore, &resp_body, &mut miss).unwrap_or(resp_body);
+    let restored_json: Value = serde_json::from_slice(&restored_raw).unwrap_or(Value::Null);
+    let restored_text = restored_json["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or(&redacted_text)
+        .to_string();
+    json!({
+        "ok": true,
+        "redacted_text": redacted_text,
+        "restored_text": restored_text,
+        "replaced_counts": redacted.counts,
+        "placeholder_count": redacted.map.len(),
+        "unrestored_count": miss,
+    })
+}
+
+/// 设置页（纯函数，兼容 1.0 `layout`/`nodes` 与 `zenpie-decl 1.1` `config_schema`/`actions`/`status`）。
 pub fn describe(cfg: &Settings, known_users: usize) -> Value {
+    describe_with_stats(cfg, known_users, RedactStats::default())
+}
+
+/// 带实时脱敏计数的声明式界面描述。
+pub fn describe_with_stats(cfg: &Settings, known_users: usize, stats: RedactStats) -> Value {
     let row = |label: &str, k: Kind, how: &str| {
         json!({"type": "key_value",
                "label": format!("{label}（types.{}）", k.key()),
@@ -90,52 +165,197 @@ pub fn describe(cfg: &Settings, known_users: usize) -> Value {
     };
     let list =
         |items: &[String]| -> Vec<Vec<String>> { items.iter().map(|s| vec![s.clone()]).collect() };
+    let mut notices = Vec::new();
+    let mut valid_patterns = 0usize;
     let patterns: Vec<Vec<String>> = cfg
         .patterns
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let state = match &p.compiled {
-                Ok(_) => "有效".to_string(),
-                Err(e) => format!("无效：{e}"),
+                Ok(_) => {
+                    valid_patterns += 1;
+                    "有效".to_string()
+                }
+                Err(e) => {
+                    notices.push(format!("第 {} 条自定义正则无效：{e}", i + 1));
+                    format!("无效：{e}")
+                }
             };
             let source = p.source.clone().unwrap_or_else(|| "（不是字符串）".into());
             vec![(i + 1).to_string(), source, state]
         })
         .collect();
-    json!({"layout": "form_settings", "nodes": [
-        {"type": "section", "title": "识别类型（默认全部开启，切换后下一个请求生效）", "children": [
-            {"type": "form", "children": [
-                row("密钥与令牌", Kind::Secret, "sk-、sk-ant-、ghp_ / github_pat_、AWS、Bearer、JWT 等，换成 {{SECRET_xxxxxxxx}}"),
-                row("邮箱", Kind::Email, "常见邮箱格式，含 git 作者行与 noreply 地址，换成 {{EMAIL_xxxxxxxx}}"),
-                row("电话", Kind::Phone, "大陆手机号（可带 +86 / 86 前缀与空格、横线）和 + 国家码的国际号码，换成 {{PHONE_xxxxxxxx}}"),
-                row("身份证号", Kind::IdCard, "18 位大陆居民身份证号，出生日期与校验位都要合法，换成 {{IDCARD_xxxxxxxx}}"),
-                row("用户名", Kind::Username, "从家目录路径自动识别，同一请求里单独出现的也替换，换成纯字母假词"),
-                row("主机名", Kind::Hostname, "按 hostnames 列表整词匹配，换成 {{HOSTNAME_xxxxxxxx}}"),
-                row("IP 地址", Kind::Ip, "IPv4 / IPv6，内网和公网都算，回环地址与 0.0.0.0 不换，换成 {{IP_xxxxxxxx}}"),
-                row("MAC 地址", Kind::Mac, "冒号或横线分隔的 6 组十六进制，全 0 与广播地址不换，换成 {{MAC_xxxxxxxx}}"),
-                row("自定义词", Kind::Custom, "按 custom_words 列表整词匹配，换成纯字母假词"),
-                row("自定义正则", Kind::CustomPattern, "按 custom_patterns 匹配，有捕获组时只换第 1 组，短于 3 个字符的不换，换成 {{CUSTOM_xxxxxxxx}}")
+
+    let enabled_count = Kind::ALL.iter().filter(|&&k| cfg.on(k)).count();
+    let has_invalid_pattern = cfg.pattern_error().is_some();
+    let status_tone = if has_invalid_pattern {
+        "error"
+    } else if !notices.is_empty() {
+        "warn"
+    } else {
+        "ok"
+    };
+    let status_summary = if has_invalid_pattern {
+        format!(
+            "自定义正则有误（{valid_patterns} / {} 条有效），已暂停放行对话请求",
+            cfg.patterns.len()
+        )
+    } else {
+        format!(
+            "已开启 {enabled_count} / {} 项脱敏 · {} 条自定义规则 · 已识别 {known_users} 个本机用户名",
+            Kind::ALL.len(),
+            cfg.patterns.len()
+        )
+    };
+
+    let bool_field = |k: Kind, label: &str, desc: &str| -> Value {
+        json!({
+            "key": format!("type_{}", k.key()),
+            "label": label,
+            "description": desc,
+            "group": "识别类型",
+            "kind": { "type": "bool" },
+            "default": true,
+        })
+    };
+
+    json!({
+        "layout": "form_settings",
+        "nodes": [
+            {"type": "section", "title": "识别类型（默认全部开启，切换后下一个请求生效）", "children": [
+                {"type": "form", "children": [
+                    row("密钥与令牌", Kind::Secret, "sk-、sk-ant-、ghp_ / github_pat_、AWS、Bearer、JWT 等，换成 {{SECRET_xxxxxxxx}}"),
+                    row("邮箱", Kind::Email, "常见邮箱格式，含 git 作者行与 noreply 地址，换成 {{EMAIL_xxxxxxxx}}"),
+                    row("电话", Kind::Phone, "大陆手机号（可带 +86 / 86 前缀与空格、横线）和 + 国家码的国际号码，换成 {{PHONE_xxxxxxxx}}"),
+                    row("身份证号", Kind::IdCard, "18 位大陆居民身份证号，出生日期与校验位都要合法，换成 {{IDCARD_xxxxxxxx}}"),
+                    row("用户名", Kind::Username, "从家目录路径自动识别，同一请求里单独出现的也替换，换成纯字母假词"),
+                    row("主机名", Kind::Hostname, "按 hostnames 列表整词匹配，换成 {{HOSTNAME_xxxxxxxx}}"),
+                    row("IP 地址", Kind::Ip, "IPv4 / IPv6，内网和公网都算，回环地址与 0.0.0.0 不换，换成 {{IP_xxxxxxxx}}"),
+                    row("MAC 地址", Kind::Mac, "冒号或横线分隔的 6 组十六进制，全 0 与广播地址不换，换成 {{MAC_xxxxxxxx}}"),
+                    row("自定义词", Kind::Custom, "按 custom_words 列表整词匹配，换成纯字母假词"),
+                    row("自定义正则", Kind::CustomPattern, "按 custom_patterns 匹配，有捕获组时只换第 1 组，短于 3 个字符的不换，换成 {{CUSTOM_xxxxxxxx}}")
+                ]}
+            ]},
+            {"type": "section", "title": "主机名（hostnames）", "children": [
+                {"type": "table", "columns": ["主机名"], "rows": list(&cfg.hostnames)}
+            ]},
+            {"type": "section", "title": "自定义词（custom_words）", "children": [
+                {"type": "table", "columns": ["词"], "rows": list(&cfg.custom_words)}
+            ]},
+            {"type": "section", "title": format!("自定义正则（custom_patterns，最多 {MAX_PATTERNS} 条，每条不超过 {MAX_PATTERN_CHARS} 个字符；有无效的会拒绝请求）"), "children": [
+                {"type": "table", "columns": ["序号", "正则", "状态"], "rows": patterns}
+            ]},
+            {"type": "section", "title": "工作方式", "children": [
+                {"type": "key_value", "label": "替换与还原", "value": "请求发往模型前先替换敏感信息，收到回复后自动换回原文，AI 工具看到的是真实值"},
+                {"type": "key_value", "label": "映射隔离", "value": "每次请求独立生成加密映射并随上下文传递，不写入磁盘"},
+                {"type": "key_value", "label": "重复字段加速", "value": "重复出现的长文本复用上次替换结果，仅存内存（单实例上限 32 MB，修改设置即清空）"},
+                {"type": "key_value", "label": "还原失败处理", "value": "模型改动了占位符或找不到原文时原样返回，日志仅记录次数"},
+                {"type": "key_value", "label": "已识别的用户名", "value": format!("{known_users} 个（仅保存在本机插件存储中）")},
+                {"type": "key_value", "label": "生效范围", "value": "模型对话请求（出错时默认拦截，防止泄露原文）"}
             ]}
-        ]},
-        {"type": "section", "title": "主机名（hostnames）", "children": [
-            {"type": "table", "columns": ["主机名"], "rows": list(&cfg.hostnames)}
-        ]},
-        {"type": "section", "title": "自定义词（custom_words）", "children": [
-            {"type": "table", "columns": ["词"], "rows": list(&cfg.custom_words)}
-        ]},
-        {"type": "section", "title": format!("自定义正则（custom_patterns，最多 {MAX_PATTERNS} 条，每条不超过 {MAX_PATTERN_CHARS} 个字符；有无效的会拒绝请求）"), "children": [
-            {"type": "table", "columns": ["序号", "正则", "状态"], "rows": patterns}
-        ]},
-        {"type": "section", "title": "工作方式", "children": [
-            {"type": "key_value", "label": "替换与还原", "value": "请求发往上游前替换，响应回来时换回原文，Agent 看到的是真实值"},
-            {"type": "key_value", "label": "映射", "value": "只用本次请求建立的映射，加密后随请求上下文传递，不落盘"},
-            {"type": "key_value", "label": "字段缓存", "value": "重复出现的长文字字段复用上次的替换结果，只存在实例内存（每个实例最多 32 MB，设置一变就清空）"},
-            {"type": "key_value", "label": "还原失败", "value": "模型改动了占位符或找不到原文时原样透传，日志里只记次数"},
-            {"type": "key_value", "label": "已识别的用户名", "value": format!("{known_users} 个（只存在本机插件存储）")},
-            {"type": "key_value", "label": "推荐管线设置", "value": "surfaces = [\"inference\"]，on_error = \"fail_closed\""}
-        ]}
-    ]})
+        ],
+        "config_schema": {
+            "title": "隐私脱敏规则",
+            "description": "在对话发往模型前自动将敏感信息替换为占位符，收到模型回复后再自动还原。",
+            "module": "default",
+            "fields": [
+                bool_field(Kind::Secret, "密钥与令牌", "自动隐藏 sk-*、ghp_*、AWS 密钥、Bearer 令牌和 JWT 等凭据。"),
+                bool_field(Kind::Email, "邮箱地址", "自动隐藏常见邮箱、Git 作者行及 noreply 地址。"),
+                bool_field(Kind::Phone, "手机与电话号码", "自动隐藏中国大陆手机号及带国家区号的国际电话号码。"),
+                bool_field(Kind::IdCard, "身份证号", "自动隐藏合法的 18 位中国大陆居民身份证号。"),
+                bool_field(Kind::Username, "本机用户名", "从本机目录路径自动识别用户名，并替换同一请求中出现的用户名。"),
+                bool_field(Kind::Hostname, "自定义主机名", "按下方主机名列表整词替换。"),
+                bool_field(Kind::Ip, "IP 地址", "自动隐藏公网和内网 IPv4 / IPv6 地址（不替换 127.0.0.1 等本机地址）。"),
+                bool_field(Kind::Mac, "MAC 地址", "自动隐藏冒号或横线分隔的网卡 MAC 地址。"),
+                bool_field(Kind::Custom, "自定义敏感词", "按下方敏感词列表整词替换。"),
+                bool_field(Kind::CustomPattern, "自定义正则", "按下方自定义正则表达式匹配替换（有捕获组时只替换第 1 组）。"),
+                {
+                    "key": "hostnames",
+                    "label": "主机名列表",
+                    "description": "需要隐藏的内网或敏感主机名，将替换为 {{HOSTNAME_*}}。",
+                    "group": "自定义列表",
+                    "kind": { "type": "string_list" }
+                },
+                {
+                    "key": "custom_words",
+                    "label": "敏感词列表",
+                    "description": "需要隐藏的项目代号或内部名称，将替换为随机假词。",
+                    "group": "自定义列表",
+                    "kind": { "type": "string_list" }
+                },
+                {
+                    "key": "custom_patterns",
+                    "label": "自定义正则表达式",
+                    "description": format!("最多 {MAX_PATTERNS} 条（每条不超过 {MAX_PATTERN_CHARS} 个字符）；开启后若存在语法错误将阻止发送请求以防泄露。"),
+                    "group": "自定义列表",
+                    "kind": { "type": "string_list" }
+                }
+            ]
+        },
+        "actions": [
+            {
+                "id": "test_redact",
+                "label": "测试脱敏效果",
+                "description": "在本地试跑当前脱敏与还原规则，不会向任何模型发送数据。",
+                "style": "primary",
+                "inputs": [
+                    {
+                        "key": "sample_text",
+                        "label": "测试文本",
+                        "description": "粘贴包含密钥、邮箱、IP 或自定义敏感词的示例文本。",
+                        "kind": { "type": "multiline_text" },
+                        "required": true,
+                        "placeholder": "例如：联系 alice@corp.example，密钥 sk-test-1234567890abcdef"
+                    }
+                ]
+            },
+            {
+                "id": "clear_known_users",
+                "label": "清除已记录的本机用户名",
+                "description": "删除从本机目录路径中自动学到的用户名记录。",
+                "style": "danger",
+                "confirm": "确定要清空本地保存的用户名记录吗？后续请求会自动重新学习。"
+            }
+        ],
+        "status": {
+            "summary": status_summary,
+            "tone": status_tone,
+            "items": [
+                {
+                    "label": "已开启脱敏项",
+                    "value": format!("{enabled_count} / {}", Kind::ALL.len()),
+                    "tone": if enabled_count > 0 { "ok" } else { "warn" },
+                    "mono": true
+                },
+                {
+                    "label": "自定义正则",
+                    "value": format!("{valid_patterns} / {} 条有效", cfg.patterns.len()),
+                    "tone": if has_invalid_pattern { "error" } else { "neutral" },
+                    "mono": true
+                },
+                {
+                    "label": "主机名 / 敏感词",
+                    "value": format!("{} / {}", cfg.hostnames.len(), cfg.custom_words.len()),
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "已识别本机用户名",
+                    "value": known_users.to_string(),
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "本次运行累计脱敏",
+                    "value": format!("{} 次请求 / {} 处内容", stats.requests_redacted, stats.values_replaced),
+                    "tone": "neutral",
+                    "mono": true
+                }
+            ],
+            "notices": notices
+        }
+    })
 }
 
 zenpie_plugin::abi_section!("middleware-plugin");
@@ -143,13 +363,7 @@ zenpie_plugin::export!("middleware", "on-request", on_request);
 zenpie_plugin::export!("middleware", "on-response", on_response);
 zenpie_plugin::export!("ui-decl", "describe", ui_describe);
 zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", unsupported);
-
-fn unsupported(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "middleware-redact 没有界面动作，请修改模块 default 的设置",
-    )))
-}
+zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
@@ -157,6 +371,7 @@ mod wasm {
     use std::collections::VecDeque;
 
     use zenpie_plugin::guest::host;
+    use zenpie_plugin::{PluginError, result};
     use zenpie_plugins_kit::wasm::{load_json, save_json, settings};
     use zenpie_plugins_kit::{header, header_value, str_of, without_headers};
 
@@ -174,6 +389,7 @@ mod wasm {
             const { RefCell::new(VecDeque::new()) };
         /// 按字段缓存的替换结果，只在本实例内存里。
         static CACHE: RefCell<FieldCache> = RefCell::new(FieldCache::default());
+        static STATS: Cell<RedactStats> = const { Cell::new(RedactStats { requests_redacted: 0, values_replaced: 0 }) };
     }
 
     fn load_key() -> Result<Option<Key>, PluginError> {
@@ -271,6 +487,11 @@ mod wasm {
             let Some(r) = out else {
                 return Ok(pass());
             };
+            let replaced_total: u64 = r.counts.values().copied().sum();
+            let mut st = STATS.get();
+            st.requests_redacted = st.requests_redacted.saturating_add(1);
+            st.values_replaced = st.values_replaced.saturating_add(replaced_total);
+            STATS.set(st);
             let (meta, sealed) = request_meta(&key, request_id, &r);
             if !sealed {
                 remember(request_id, r.map);
@@ -373,15 +594,50 @@ mod wasm {
     }
 
     pub fn ui_describe(_: Value) -> Option<Value> {
-        result(Ok(describe(
+        result(Ok(describe_with_stats(
             &Settings::parse(&settings("default")),
             known_users().len(),
+            STATS.get(),
         )))
+    }
+
+    pub fn ui_invoke_action(args: Value) -> Option<Value> {
+        let call = args.get("call").unwrap_or(&args);
+        let action = str_of(call, "action");
+        result((|| match action {
+            "test_redact" => {
+                let sample = call
+                    .get("inputs")
+                    .and_then(|v| v.get("sample_text"))
+                    .or_else(|| call.get("sample_text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if sample.trim().is_empty() {
+                    return Err(PluginError::invalid_input("请输入需要测试的文本"));
+                }
+                let cfg = Settings::parse(&settings("default"));
+                let key = match load_key()? {
+                    Some(k) => k,
+                    None => crypto::derive_master("dry-run", sample.as_bytes()),
+                };
+                Ok(dry_run_text(sample, &key, &cfg, &known_users()))
+            }
+            "clear_known_users" => {
+                let _ = host::storage_delete(USERS_STORE);
+                Ok(json!({
+                    "ok": true,
+                    "message": "已清除本地记录的用户名。",
+                }))
+            }
+            other => Err(PluginError::unsupported(format!(
+                "隐私脱敏插件不支持此操作 `{other}`"
+            ))),
+        })())
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{on_request, on_response, ui_describe};
+use wasm::{on_request, on_response, ui_describe, ui_invoke_action};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn on_request(_: Value) -> Option<Value> {
@@ -393,6 +649,10 @@ fn on_response(_: Value) -> Option<Value> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn ui_describe(_: Value) -> Option<Value> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn ui_invoke_action(_: Value) -> Option<Value> {
     None
 }
 
@@ -542,8 +802,41 @@ mod tests {
         }
         assert_eq!(d["nodes"][2]["children"][0]["rows"], json!([["Nebulon"]]));
         let cfg = Settings::parse(&json!({"custom_patterns": ["ok-\\d+", "("]}));
-        let rows = &describe(&cfg, 0)["nodes"][3]["children"][0]["rows"];
+        let bad_desc = describe(&cfg, 0);
+        let rows = &bad_desc["nodes"][3]["children"][0]["rows"];
         assert_eq!(rows[0], json!(["1", "ok-\\d+", "有效"]));
         assert_eq!(rows[1][2], "无效：语法错误");
+
+        let ui: zenpie_decl::PluginUiDescribe =
+            serde_json::from_value(bad_desc).expect("zenpie-decl 1.1 envelope");
+        zenpie_decl::validate_config_schema(ui.config_schema.as_ref().expect("config_schema"))
+            .expect("valid config_schema");
+        zenpie_decl::validate_actions(&ui.actions).expect("valid actions");
+        let status = ui.status.as_ref().expect("status");
+        zenpie_decl::validate_status_view(status).expect("valid status");
+        assert_eq!(status.tone, zenpie_decl::StatusTone::Error);
+        assert!(!status.notices.is_empty());
+
+        let flat_cfg = Settings::parse(&json!({
+            "type_email": false,
+            "custom_words": ["ProjectNebula"]
+        }));
+        assert!(!flat_cfg.on(Kind::Email));
+        assert!(flat_cfg.on(Kind::Secret));
+        let dry = dry_run_text(
+            "Key sk-test1234567890abcdef123456 for ProjectNebula",
+            &KEY,
+            &flat_cfg,
+            &[],
+        );
+        assert_eq!(dry["ok"], true);
+        assert_ne!(
+            dry["redacted_text"],
+            "Key sk-test1234567890abcdef123456 for ProjectNebula"
+        );
+        assert_eq!(
+            dry["restored_text"],
+            "Key sk-test1234567890abcdef123456 for ProjectNebula"
+        );
     }
 }

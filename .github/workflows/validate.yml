@@ -1,7 +1,7 @@
 name: Validate Plugins
 
-# PR 与 main 推送：单测 → 编译 Core Wasm → Stage 0 清单 + Stage 4 wasmi 静态校验（复用主仓 zenpie-host）
-# → 确定性打包冒烟 → registry.json 结构校验（05-plugin-discovery-update.md §2.2）。
+# PR 与 main 推送：Rust 门禁 → 单测 → 编译 Core Wasm → Stage 0 清单 + Stage 4 wasmi 静态校验（复用主仓 zenpie-host）
+# + Wasm 体积预算 + 精选目录校验 → 确定性打包冒烟 → registry.json 结构校验。
 
 on:
   push:
@@ -61,6 +61,9 @@ jobs:
           EOF
           cargo update -p zenpie-plugin -p zenpie-decl -p zenpie-host -p zenpie-abi -p zenpie-core -p zenpie-x
           echo "ZENPIE_SDK_DIR=$PWD/.zenpie-src" >> "$GITHUB_ENV"
+
+      - name: Rust lint gate & curated catalog validation
+        run: cargo xtask lint-gate
 
       - name: Format
         run: cargo fmt --all --check

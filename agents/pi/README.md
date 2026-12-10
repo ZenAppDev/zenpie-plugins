@@ -14,7 +14,7 @@ Detection relies solely on the host's read-only `host-local-probe` interface wit
 ZenPie Desktop builds a Global or Workspace Profile across four dimensions and invokes `agent::plan-sync` (or `agent::plan-unsync` when disconnecting):
 
 1. **Models & Routing**:
-   - Registers `providers.zenpie` in `~/.pi/agent/models.json` (schema: `https://pi.dev/schemas/models.schema.json`) pointing at `zenpied` (default `http://127.0.0.1:3625/v1`, `api = "openai-completions"`), with `compat.sendSessionAffinityHeaders = true`, `compat.promptCacheKeyMode = "enabled"`, and per-model `name`, `contextWindow`, and `maxTokens` metadata when provided so ZenPie's router preserves session affinity, prompt caches, and context caps.
+   - Registers `providers.zenpie` in `~/.pi/agent/models.json` (schema: `https://pi.dev/schemas/models.schema.json`) pointing at `zenpie` (default `http://127.0.0.1:3625/v1`, `api = "openai-completions"`), with `compat.sendSessionAffinityHeaders = true`, `compat.promptCacheKeyMode = "enabled"`, and per-model `name`, `contextWindow`, and `maxTokens` metadata when provided so ZenPie's router preserves session affinity, prompt caches, and context caps.
    - Escapes literal `$` / leading `!` in API keys per Pi's config-value syntax, and supplies a `"zenpie"` placeholder `apiKey` when targeting a keyless local gateway (Pi requires a configured auth value before custom models appear in `/model`).
    - Selects `defaultProvider = "zenpie"`, `defaultModel` (when models are exposed), and optional `defaultThinkingLevel` in `~/.pi/agent/settings.json` or `$WORKSPACE/.pi/settings.json`.
 2. **MCP (Native `mcp.json`)**:
