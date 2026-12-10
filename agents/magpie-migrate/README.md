@@ -1,6 +1,6 @@
 # Magpie Migration (`agent-magpie-migrate`)
 
-Official ZenPie `agent` plugin that imports provider and remote MCP server definitions from [magpie](https://github.com/yetone/magpie) into ZenPie. Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`). Requires ZenPie v0.4.4 or later: the built-in MCP hub stores its servers in the first-class `mcp` section of `gateway.json`, which older hosts do not have.
+Official ZenPie `agent` plugin that imports provider and remote MCP server definitions from [magpie](https://github.com/yetone/magpie) into ZenPie. Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`). Requires ZenPie v0.4.4 or later: the built-in MCP hub stores its servers in the first-class `mcp` section of `gateway.json`, which older hosts do not have. Provider import requires `provider-std` 1.0.2 or later, which reads the same instance-array format that ZenPie Desktop writes.
 
 ## What Gets Imported
 
@@ -13,7 +13,7 @@ The plugin reads magpie's `providers.json` and `library.json` and merges what Ze
 | Remote (Streamable HTTP) MCP servers that are assigned to at least one agent (`library.json` → `mcp[]`) | `mcp.servers` and `mcp.assignments` of the built-in MCP hub, plus the legacy mirror `plugin_settings["mcp-hub"]["default"]` that the host's MCP admin API reads and writes |
 | Hosts of those servers | `granted_hosts["mcp-hub"]` |
 
-**Providers.** A ZenPie instance speaks exactly one protocol, while magpie presets usually list several endpoints (OpenAI-compatible, Anthropic-compatible, Gemini native). Each distinct endpoint becomes its own `provider-std` instance: the first one keeps magpie's id, the others get the endpoint appended (`deepseek`, `deepseek-anthropic`). Addresses are rewritten the way `provider-std` expects (it appends the gateway path itself): `…/v1` is trimmed from OpenAI-compatible bases, Anthropic-compatible bases are reduced to their root, and a Gemini native base `…/v1beta` becomes the built-in `…/v1beta/openai` form. Endpoints the host would refuse (anything but `http`/`https`, addresses carrying a username and password, loopback) are left out.
+**Providers.** A ZenPie instance speaks exactly one protocol, while magpie presets usually list several endpoints (OpenAI-compatible, Anthropic-compatible, Gemini native). Each distinct endpoint becomes its own `provider-std` instance: the first one uses magpie's id normalized to Desktop's lowercase slug rules, the others get the endpoint appended (`deepseek`, `deepseek-anthropic`). Instances use Desktop's array records (`{id, label, protocol, base_url}`); legacy object maps are converted without dropping their extra fields. Addresses are rewritten the way `provider-std` expects (it appends the gateway path itself): `…/v1` is trimmed from OpenAI-compatible bases, Anthropic-compatible bases are reduced to their root, and a Gemini native base `…/v1beta` becomes the built-in `…/v1beta/openai` form. Invalid addresses, non-`http`/`https` URLs, userinfo, loopback, query strings and fragments are left out so credentials cannot leak into a base URL and paths cannot be appended after a query or fragment.
 
 **MCP servers.** Each server is written the same way the Desktop writes a manually added one (`source: {"kind": "manual"}`), with an assignment that keeps magpie's agent targeting. magpie and the official `agent-*` adapters use the same agent ids (`claude`, `codex`, `dsh`, `opencode`, `pi`, `zed`); agents ZenPie has no adapter for are dropped from the target list.
 
@@ -34,6 +34,7 @@ Both representations are written on purpose. `zenpied`'s MCP admin API (add / ed
 - **One exception, URLs**: an MCP endpoint is copied verbatim, so a token sitting in its query string is carried over. The plugin cannot tell a secret from an ordinary parameter, so it warns about every imported URL that has a query string; move such tokens into an auth header after importing.
 - **MCP servers that ZenPie cannot reach or that magpie owns**: `stdio` commands and `sse` endpoints (ZenPie speaks Streamable HTTP only), magpie's own tool servers and servers bridged from a remote magpie, servers switched off or not assigned to any agent, and non-public, non-HTTPS or credential-carrying URLs.
 - **Subscriptions**: providers without an upstream address are the model picks of an OAuth sign-in (ChatGPT, Claude, …) and have no `provider-std` counterpart. Accounts the user removed from magpie (`hidden`) are left out as well.
+- **Authentication shapes `provider-std` cannot represent**: Azure OpenAI (`api-key` rather than Bearer) and Anthropic endpoints that magpie learned accept only Bearer (`authHeader: "bearer"`). They are skipped and named in the host log instead of creating entries that cannot authenticate.
 - **Model picks, routing groups, web search APIs, profiles, and app preferences.**
 
 ## How to Run It

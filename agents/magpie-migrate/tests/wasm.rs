@@ -64,6 +64,15 @@ fn set(root: &mut Value, keys: &[String], value: Option<Value>) {
     }
 }
 
+fn instance<'a>(instances: &'a Value, id: &str) -> &'a Value {
+    instances
+        .as_array()
+        .expect("Desktop 实例数组")
+        .iter()
+        .find(|value| value["id"] == id)
+        .unwrap_or_else(|| panic!("缺少实例 {id}: {instances}"))
+}
+
 /// 宿主执行器落盘前的两步：计划的路径先过本插件清单的白名单，再把键设置作用到文件当前的内容上。
 /// 返回 `None` 表示空计划（没有需要落盘的变化）。
 fn applied(fx: &Fixture, plan: &SyncPlan) -> Option<Value> {
@@ -167,10 +176,17 @@ async fn the_config_dir_wins_over_home_for_files_it_has() {
     let after = applied(&fx, &plan(&fx).await.expect("plan-sync")).expect("有变化");
     let instances = &after["plugin_settings"]["provider-std"]["default"]["instances"];
     assert_eq!(
-        instances["only-here"],
-        json!({"kind": "openai", "base_url": "https://only-here.example"})
+        instance(instances, "only-here"),
+        &json!({"id": "only-here", "label": "only-here", "protocol": "openai", "base_url": "https://only-here.example"})
     );
-    assert!(instances.get("deepseek").is_none(), "{instances}");
+    assert!(
+        !instances
+            .as_array()
+            .expect("数组")
+            .iter()
+            .any(|value| value["id"] == "deepseek"),
+        "{instances}"
+    );
     // library.json 来自 ~/.config：MCP 照常导入
     assert_eq!(
         after["mcp"]["servers"].as_array().expect("servers").len(),
@@ -189,16 +205,16 @@ async fn plan_sync_adds_to_gateway_json_and_leaves_the_rest_alone() {
     // 供应商：内置的三个写明、新端点追加，与内置同端点的 openai / anthropic / google 不重复
     let instances = &after["plugin_settings"]["provider-std"]["default"]["instances"];
     assert_eq!(
-        instances["deepseek"],
-        json!({"kind": "openai", "base_url": "https://api.deepseek.com"})
+        instance(instances, "deepseek"),
+        &json!({"id": "deepseek", "label": "deepseek", "protocol": "openai", "base_url": "https://api.deepseek.com"})
     );
     assert_eq!(
-        instances["deepseek-anthropic"],
-        json!({"kind": "anthropic", "base_url": "https://api.deepseek.com/anthropic"})
+        instance(instances, "deepseek-anthropic"),
+        &json!({"id": "deepseek-anthropic", "label": "deepseek-anthropic", "protocol": "anthropic", "base_url": "https://api.deepseek.com/anthropic"})
     );
     assert_eq!(
-        instances["gemini"],
-        json!({"kind": "gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"})
+        instance(instances, "gemini"),
+        &json!({"id": "gemini", "label": "gemini", "protocol": "gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"})
     );
     // 别的设置、密文和已启用的插件原样保留
     assert_eq!(
@@ -264,7 +280,7 @@ async fn plan_sync_adds_to_gateway_json_and_leaves_the_rest_alone() {
     for expected in [
         "1 个条目没有上游地址（订阅登录留下的模型勾选），不需要导入",
         "1 个供应商未导入（在 magpie 里已停用）：Spare relay",
-        "1 个供应商端点未导入（不是 http(s) 地址、带用户名密码、指向本机回环地址或没有主机名，provider-std 连不上）：ollama",
+        "1 个供应商端点未导入（地址非法、不是 http(s)、带用户名密码、查询参数、片段或本机回环地址，provider-std 无法安全导入）：ollama",
         "3 个供应商端点未导入（ZenPie 里已有指向同一端点的实例）：openai、anthropic、google",
         "供应商 OpenAI、Anthropic、Google Gemini、DeepSeek 的 API Key 或其它凭据没有迁移：导入后请在「模型与路由」里重新填写",
         "2 个 MCP 服务未导入（是 stdio 或 SSE 服务，ZenPie 只支持 Streamable HTTP）：filesystem、legacy",
@@ -296,6 +312,39 @@ async fn importing_again_changes_nothing() {
         fx.log_lines()
             .iter()
             .any(|line| line == "magpie 里没有需要导入的新内容")
+    );
+}
+
+#[tokio::test]
+async fn unsafe_provider_entries_are_not_written_to_gateway_json() {
+    let fx = Fixture::new();
+    fx.write(
+        ".config/magpie/providers.json",
+        r#"{"providers": [
+            {"id": "Team/Relay", "chat": "https://relay.example/v1"},
+            {"id": "query", "chat": "https://query.example/v1?api_key=do-not-import"},
+            {"id": "azure", "name": "Azure", "preset": "azure", "chat": "https://contoso.openai.azure.com/openai/v1"}
+        ]}"#,
+    );
+    fx.write(GATEWAY, ZENPIE_GATEWAY);
+
+    let after = applied(&fx, &plan(&fx).await.expect("plan-sync")).expect("有效条目");
+    let instances = &after["plugin_settings"]["provider-std"]["default"]["instances"];
+    assert_eq!(instances.as_array().expect("数组").len(), 4);
+    assert_eq!(instance(instances, "team-relay")["protocol"], "openai");
+    assert!(
+        !serde_json::to_string(&after)
+            .expect("json")
+            .contains("do-not-import")
+    );
+    let logs = fx.log_lines();
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("query") && line.contains("查询参数"))
+    );
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("Azure") && line.contains("api-key"))
     );
 }
 

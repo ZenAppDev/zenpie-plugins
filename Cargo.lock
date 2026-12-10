@@ -93,6 +93,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",

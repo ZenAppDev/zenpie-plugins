@@ -351,28 +351,38 @@ fn builtin(id: &str) -> Option<Instance> {
     })
 }
 
-/// 列出实例（纯函数）。
+fn configured_instance(id: &str, value: &Value) -> Instance {
+    let kind = value
+        .get("kind")
+        .or_else(|| value.get("protocol"))
+        .and_then(Value::as_str)
+        .unwrap_or("openai")
+        .to_string();
+    let base_url = value
+        .get("base_url")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| builtin(&kind).map(|b| b.base_url))
+        .unwrap_or_default();
+    Instance {
+        id: id.to_string(),
+        kind,
+        base_url,
+    }
+}
+
+/// 列出实例（纯函数）：Desktop 写数组，旧版插件写对象，两种都保留兼容。
 pub fn instances(settings: &Value) -> Vec<Instance> {
-    match settings.get("instances").and_then(Value::as_object) {
-        Some(map) if !map.is_empty() => map
+    match settings.get("instances") {
+        Some(Value::Object(map)) if !map.is_empty() => map
             .iter()
-            .map(|(id, v)| {
-                let kind = v
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("openai")
-                    .to_string();
-                let base_url = v
-                    .get("base_url")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .or_else(|| builtin(&kind).map(|b| b.base_url))
-                    .unwrap_or_default();
-                Instance {
-                    id: id.clone(),
-                    kind,
-                    base_url,
-                }
+            .map(|(id, value)| configured_instance(id, value))
+            .collect(),
+        Some(Value::Array(items)) if !items.is_empty() => items
+            .iter()
+            .filter_map(|value| {
+                let id = value.get("id").and_then(Value::as_str)?;
+                Some(configured_instance(id, value))
             })
             .collect(),
         _ => ["openai", "anthropic", "gemini"]
@@ -564,6 +574,29 @@ mod tests {
             instance(&s, "openai").is_err(),
             "配置了 instances 后只认配置的"
         );
+
+        // Desktop 的现行写入格式：数组 + id / label / protocol / base_url。
+        let desktop = json!({"instances": [
+            {"id": "deepseek", "label": "DeepSeek", "protocol": "openai", "base_url": "https://api.deepseek.com"},
+            {"id": "claude", "label": "Claude", "protocol": "anthropic"}
+        ]});
+        assert_eq!(
+            instances(&desktop),
+            [
+                Instance {
+                    id: "deepseek".into(),
+                    kind: "openai".into(),
+                    base_url: "https://api.deepseek.com".into(),
+                },
+                Instance {
+                    id: "claude".into(),
+                    kind: "anthropic".into(),
+                    base_url: "https://api.anthropic.com".into(),
+                },
+            ]
+        );
+        assert_eq!(instances(&json!({"instances": []})), defaults);
+
         let g = builtin("gemini").expect("gemini");
         assert_eq!(g.protocols(), ["gemini", "openai"]);
         assert_eq!(

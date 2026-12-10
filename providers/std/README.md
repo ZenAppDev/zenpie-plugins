@@ -19,6 +19,10 @@ Multi-instance standard LLM provider bundle for ZenPie (`slot = "provider"`, `ca
 - **Zero-copy streaming pass-through & native header preservation**: Returns the host `BodyHandle` from `http-send` directly to `zenpied`'s `axum` inference plane with minimal latency overhead, stripping only gateway credentials and hop-by-hop headers while preserving the native agent's `User-Agent` and protocol headers verbatim.
 - **Host-enforced allowlist with explicitly confirmed intranet access**: Outbound traffic uses the host's pure-Rust `reqwest` client and requires a manifest or runtime-granted host allowlist. `allow_private_network = true` supports custom Ada/vLLM/corporate endpoints whose DNS resolves to RFC1918 or IPv6 ULA addresses. Loopback, link-local, CGNAT, and cloud metadata addresses remain blocked; this expanded capability requires ZenPie v0.4.3+ and user confirmation during install/update. Redirects remain disabled.
 
+## Instance Configuration
+
+ZenPie Desktop writes custom instances as an array of `{id, label, protocol, base_url}` records. Version 1.0.2 also remains compatible with the legacy object map keyed by instance ID, whose values use `{kind, base_url}`. Missing or empty `instances` keeps the three built-in providers; any non-empty configuration replaces that default set.
+
 ## Manifest Summary
 
 | Field | Value |

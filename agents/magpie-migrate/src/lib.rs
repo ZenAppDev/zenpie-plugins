@@ -34,8 +34,10 @@
 //! 每次保存配置，都会用内存里的旧配置盖掉这次导入。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use serde_json::{Map, Value, json};
+use url::Url;
 use zenpie_plugin::{PluginError, result};
 
 /// 与 `plugin.toml` 的 `id` 一致，也是 `SyncPlan.agent`（宿主校验两者相等）。
@@ -73,60 +75,59 @@ const BUILTIN_HOSTS: &[&str] = &[
 // 地址
 // ---------------------------------------------------------------------------
 
-/// 取地址的主机名：小写，去掉端口与 IPv6 的方括号。
+/// 取地址的规范化主机名：小写，IDNA 与 IP 字面量由 URL parser 统一处理，IPv6 去掉方括号。
 pub fn url_host(url: &str) -> Option<String> {
-    let (_, rest) = url.trim().split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit('@').next()?;
-    let host = match host_port.strip_prefix('[') {
-        Some(inner) => inner.split(']').next()?,
-        None => match host_port.rsplit_once(':') {
-            Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
-            _ => host_port,
-        },
-    };
-    (!host.is_empty()).then(|| host.trim_end_matches('.').to_ascii_lowercase())
-}
-
-/// 把主机名读成 IPv4 点分四段。
-fn dotted_quad(host: &str) -> Option<[u8; 4]> {
-    let mut out = [0u8; 4];
-    let mut parts = host.split('.');
-    for slot in &mut out {
-        let part = parts.next()?;
-        if part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        *slot = part.parse().ok()?;
-    }
-    parts.next().is_none().then_some(out)
+    let host = Url::parse(url.trim())
+        .ok()?
+        .host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
 }
 
 /// 本机回环地址：`provider-std` 与内置 MCP 中枢都连不上。
 fn is_loopback(host: &str) -> bool {
     host == "localhost"
         || host.ends_with(".localhost")
-        || matches!(dotted_quad(host), Some([127, ..]) | Some([0, 0, 0, 0]))
-        || host == "::1"
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| match ip.to_canonical() {
+                IpAddr::V4(ip) => ip.is_loopback() || ip.is_unspecified(),
+                IpAddr::V6(ip) => ip.is_loopback() || ip.is_unspecified(),
+            })
 }
 
-/// 本机、内网与链路本地地址：内置 MCP 中枢只连公网。
+/// 与宿主 `public_destination` 一致：只有这些地址可作为内置 MCP 的公网直连目标。
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !matches!(
+                (a, b, c),
+                (0 | 10 | 127 | 224..=255, _, _)
+                    | (100, 64..=127, _)
+                    | (169, 254, _)
+                    | (172, 16..=31, _)
+                    | (192, 0, 0 | 2)
+                    | (192, 168, _)
+                    | (198, 18 | 19, _)
+                    | (198, 51, 100)
+                    | (203, 0, 113)
+            )
+        }
+        IpAddr::V6(ip) => {
+            let [a, b, ..] = ip.segments();
+            (0x2000..=0x3fff).contains(&a)
+                && !(a == 0x2001 && matches!(b, 0 | 0x0db8))
+                && a != 0x2002
+        }
+    }
+}
+
+/// 内置 MCP 中枢只连公网；域名在建立连接时由宿主继续做 DNS 私网检查。
 fn is_private_network(host: &str) -> bool {
-    if is_loopback(host) || host.starts_with("fe80:") {
-        return true;
-    }
-    if matches!(
-        host.split(':').next().and_then(|h| h.get(..2)),
-        Some("fc" | "fd")
-    ) {
-        return true; // fc00::/7
-    }
-    match dotted_quad(host) {
-        Some([10, ..]) | Some([192, 168, ..]) | Some([169, 254, ..]) => true,
-        Some([172, second, ..]) => (16..=31).contains(&second),
-        Some([100, second, ..]) => (64..=127).contains(&second),
-        _ => false,
-    }
+    is_loopback(host) || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
 }
 
 /// 去掉结尾的 ASCII 后缀（不分大小写）；按字节比较，免得切在多字节字符中间。
@@ -141,7 +142,7 @@ fn strip_suffix_ci<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
 /// `#` 片段、去掉路径尾部的 `/`，查询参数原样保留。不这样比，插件会写进宿主自己判成冲突的重复服务。
 fn canonical_url(raw: &str) -> String {
     let trimmed = raw.trim();
-    let Some((scheme, rest)) = trimmed.split_once("://") else {
+    let Ok(parsed) = Url::parse(trimmed) else {
         return trimmed
             .split('#')
             .next()
@@ -149,56 +150,38 @@ fn canonical_url(raw: &str) -> String {
             .trim_end_matches('/')
             .to_ascii_lowercase();
     };
-    let scheme = scheme.to_ascii_lowercase();
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let (host, port) = match host_port.strip_prefix('[') {
-        Some(inner) => match inner.split_once(']') {
-            Some((host, tail)) => (host, tail.strip_prefix(':').filter(|p| !p.is_empty())),
-            None => (inner, None),
-        },
-        None => match host_port.rsplit_once(':') {
-            Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
-                (host, Some(port))
-            }
-            _ => (host_port, None),
-        },
-    };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    let port = port.filter(|p| !matches!((scheme.as_str(), *p), ("https", "443") | ("http", "80")));
-    let tail = rest[authority.len()..]
-        .split('#')
-        .next()
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let port = parsed
+        .port()
+        .map(|port| format!(":{port}"))
         .unwrap_or_default();
-    let (path, query) = match tail.split_once('?') {
-        Some((path, query)) => (path.trim_end_matches('/'), Some(query)),
-        None => (tail.trim_end_matches('/'), None),
-    };
-    format!(
-        "{scheme}://{host}{}{path}{}",
-        port.map_or(String::new(), |p| format!(":{p}")),
-        query.map_or(String::new(), |q| format!("?{q}"))
-    )
+    let path = parsed.path().trim_end_matches('/');
+    let query = parsed
+        .query()
+        .map(|query| format!("?{query}"))
+        .unwrap_or_default();
+    format!("{scheme}://{host}{port}{path}{query}")
 }
 
 fn same_url(a: &str, b: &str) -> bool {
     canonical_url(a) == canonical_url(b)
 }
 
-/// 地址里带用户名密码：宿主的地址核验直接拒绝（`URL 不允许携带用户名或密码`），导入进去也连不上。
-fn url_has_userinfo(url: &str) -> bool {
-    url.trim()
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
-        .is_some_and(|authority| authority.contains('@'))
+fn url_has_userinfo(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
 }
 
-/// `provider-std` 实际能请求的地址：宿主只放行 http(s)，且拒带用户名密码的地址。
-fn provider_url_is_importable(url: &str) -> bool {
-    url.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-    }) && !url_has_userinfo(url)
-        && url_host(url).is_some_and(|h| !is_loopback(&h))
+/// `provider-std` 的地址拼接不支持 query/fragment；其中还可能携带供应商密钥，不能原样落盘。
+fn provider_url_is_importable(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && !url_has_userinfo(&url)
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url_host(raw).is_some_and(|host| !is_loopback(&host))
 }
 
 /// 上游地址在 magpie `providers.json` 里的字段。
@@ -373,15 +356,44 @@ pub fn parse_library(text: &str) -> Result<Value, PluginError> {
     parse_magpie(text, "library.json")
 }
 
+/// 与 Desktop 的实例 ID 规则对齐；`/` 等分隔符转成 `-`，避免 provider/model 无法寻址。
+fn provider_id_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for ch in raw.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.push(lower);
+        } else if lower == '_' && !out.is_empty() && !out.ends_with(['-', '_']) {
+            out.push('_');
+            pending_dash = false;
+        } else {
+            pending_dash = true;
+        }
+    }
+    out.trim_matches(['-', '_']).to_string()
+}
+
 /// 把 magpie 的一个供应商映射成 `provider-std` 实例；没有上游地址（订阅登录只留了模型勾选）时返回空。
 ///
-/// 有几个不同的上游端点就生成几个实例：第一个沿用 magpie 的 id，其余在后面加端点名
+/// 有几个不同的上游端点就生成几个实例：第一个沿用规范化后的 magpie id，其余在后面加端点名
 /// （`deepseek-anthropic`）。ZenPie 的一个实例只对应一种协议，而 magpie 的预设大多同时给出
 /// OpenAI 兼容与 Anthropic 兼容两个地址。
 pub fn provider_instances(provider: &Value) -> Vec<Instance> {
-    let id = field(provider, "id").trim();
-    if id.is_empty() {
+    let raw_id = field(provider, "id").trim();
+    if raw_id.is_empty() {
         return Vec::new();
+    }
+    let mut id = provider_id_slug(raw_id);
+    if id.is_empty() {
+        id = provider_id_slug(field(provider, "name"));
+    }
+    if id.is_empty() {
+        id = "provider".to_string();
     }
     let mut out: Vec<Instance> = Vec::new();
     for (endpoint, raw) in [
@@ -439,12 +451,31 @@ fn provider_has_credentials(provider: &Value) -> bool {
     })
 }
 
+fn azure_host(host: &str) -> bool {
+    [
+        ".openai.azure.com",
+        ".cognitiveservices.azure.com",
+        ".services.ai.azure.com",
+    ]
+    .iter()
+    .any(|suffix| host.len() > suffix.len() && host.ends_with(suffix))
+}
+
+fn azure_provider(provider: &Value) -> bool {
+    field(provider, "preset") == "azure"
+        || ["chat", "responses"]
+            .iter()
+            .any(|key| url_host(field(provider, key)).is_some_and(|host| azure_host(&host)))
+}
+
 /// 读取 `providers.json` 里能导入的供应商。
 pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
     let mut out = Vec::new();
     let mut no_address = 0usize;
     let mut disabled = Vec::new();
     let mut removed = Vec::new();
+    let mut unsupported_auth = Vec::new();
+    let mut bearer_anthropic = Vec::new();
     let mut unusable = Vec::new();
     let mut keyed = Vec::new();
     let mut gemini_rewritten = Vec::new();
@@ -468,9 +499,24 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
             removed.push(provider_label(provider));
             continue;
         }
-        let (importable, skipped): (Vec<Instance>, Vec<Instance>) = instances
-            .into_iter()
-            .partition(|i| provider_url_is_importable(&i.base_url));
+        // Azure 的 API Key 必须放在 api-key，provider-std 的 openai 实例只会发送 Bearer。
+        if azure_provider(provider) {
+            unsupported_auth.push(provider_label(provider));
+            continue;
+        }
+        let mut importable = Vec::new();
+        for instance in instances {
+            // magpie 学到的 bearer-only Anthropic 服务无法用 provider-std 的 x-api-key 调用。
+            if instance.kind == "anthropic"
+                && field(provider, "authHeader").eq_ignore_ascii_case("bearer")
+            {
+                bearer_anthropic.push(instance.id);
+            } else if provider_url_is_importable(&instance.base_url) {
+                importable.push(instance);
+            } else {
+                unusable.push(instance.id);
+            }
+        }
         if !importable.is_empty() && provider_has_credentials(provider) {
             keyed.push(provider_label(provider));
         }
@@ -481,7 +527,6 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
         {
             gemini_rewritten.push(provider_label(provider));
         }
-        unusable.extend(skipped.into_iter().map(|i| i.id));
         out.extend(importable);
     }
     if no_address > 0 {
@@ -493,8 +538,18 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
     report.skipped("供应商", "在 magpie 里已停用", &disabled);
     report.skipped("供应商", "已从 magpie 移除", &removed);
     report.skipped(
+        "供应商",
+        "Azure 的 api-key 鉴权不受 provider-std 支持",
+        &unsupported_auth,
+    );
+    report.skipped(
         "供应商端点",
-        "不是 http(s) 地址、带用户名密码、指向本机回环地址或没有主机名，provider-std 连不上",
+        "该 Anthropic 服务仅接受 Bearer，provider-std 只支持 x-api-key",
+        &bearer_anthropic,
+    );
+    report.skipped(
+        "供应商端点",
+        "地址非法、不是 http(s)、带用户名密码、查询参数、片段或本机回环地址，provider-std 无法安全导入",
         &unusable,
     );
     if !keyed.is_empty() {
@@ -532,14 +587,16 @@ fn mcp_id(name: &str) -> String {
 }
 
 /// 内置 MCP 中枢只连公网 HTTPS；带占位符、`#` 片段或用户名密码的地址宿主也不收。
-fn mcp_url_is_importable(url: &str) -> bool {
-    url.len() <= 2048
-        && !url.contains(['{', '}', '#'])
-        && !url_has_userinfo(url)
-        && url
-            .split_once("://")
-            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
-        && url_host(url).is_some_and(|h| !is_private_network(&h))
+fn mcp_url_is_importable(raw: &str) -> bool {
+    if raw.len() > 2048 || raw.contains(['{', '}', '#']) {
+        return false;
+    }
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && !url_has_userinfo(&url)
+        && url_host(raw).is_some_and(|host| !is_private_network(&host))
 }
 
 /// 展示名：与宿主 `clean_label` 一样去掉控制字符、零宽与双向控制字符，最多 120 个字符。
@@ -665,21 +722,41 @@ pub fn map_mcp(library: &Value, report: &mut Report) -> Vec<McpImport> {
 // gateway.json 的合并
 // ---------------------------------------------------------------------------
 
-fn builtin_instances() -> Map<String, Value> {
+fn desktop_instance(id: &str, kind: &str, base_url: &str) -> Value {
+    json!({"id": id, "label": id, "protocol": kind, "base_url": base_url})
+}
+
+fn builtin_instances() -> Vec<Value> {
     BUILTIN_INSTANCES
         .iter()
-        .map(|(id, kind, base_url)| {
-            (
-                (*id).to_string(),
-                json!({"kind": kind, "base_url": base_url}),
-            )
+        .map(|(id, kind, base_url)| desktop_instance(id, kind, base_url))
+        .collect()
+}
+
+fn legacy_instances(map: &Map<String, Value>) -> Vec<Value> {
+    map.iter()
+        .map(|(id, value)| {
+            let mut record = value.as_object().cloned().unwrap_or_default();
+            record.insert("id".into(), json!(id));
+            record.entry("label").or_insert_with(|| json!(id));
+            let kind = field(value, "kind");
+            if !kind.is_empty() {
+                record.entry("protocol").or_insert_with(|| json!(kind));
+            }
+            Value::Object(record)
         })
         .collect()
 }
 
-/// 与 `provider-std` 读取实例的规则一致：缺 `kind` 当 `openai`，缺 `base_url` 用该 kind 的内置地址。
+/// 与 `provider-std` 读取实例的规则一致：缺 `kind` / `protocol` 当 `openai`，缺地址用内置地址。
 fn instance_endpoint(instance: &Value) -> Option<(&'static str, String)> {
-    let kind = match field(instance, "kind") {
+    let configured_kind = field(instance, "kind");
+    let configured_kind = if configured_kind.is_empty() {
+        field(instance, "protocol")
+    } else {
+        configured_kind
+    };
+    let kind = match configured_kind {
         "" | "openai" => "openai",
         "anthropic" => "anthropic",
         "gemini" => "gemini",
@@ -776,35 +853,40 @@ pub fn plan_import(
     let current = gateway.pointer(&format!(
         "/plugin_settings/{PROVIDER_STD}/default/instances"
     ));
-    let existing = match current {
-        Some(Value::Object(map)) if !map.is_empty() => map.clone(),
-        None | Some(Value::Null) | Some(Value::Object(_)) => builtin_instances(),
+    let mut merged = match current {
+        Some(Value::Object(map)) if !map.is_empty() => legacy_instances(map),
+        Some(Value::Array(items)) if !items.is_empty() => items.clone(),
+        None | Some(Value::Null) | Some(Value::Object(_)) | Some(Value::Array(_)) => {
+            builtin_instances()
+        }
         Some(_) => {
             return Err(PluginError::invalid_input(
-                "gateway.json 里 provider-std 的 instances 不是对象",
+                "gateway.json 里 provider-std 的 instances 不是对象或数组",
             ));
         }
     };
-    let mut merged = existing.clone();
+    let mut used_ids: BTreeSet<String> = merged.iter().filter_map(entry_id).collect();
     let mut provider_hosts = BTreeSet::new();
     let mut same_endpoint = Vec::new();
     let mut added_instances = 0usize;
     for instance in instances {
         // 与导入过程中已接受的实例也比（按宿主同样的规范化）：magpie 里两个供应商指向同一端点时只导入一个。
         let wanted = canonical_url(&instance.base_url);
-        if merged.iter().any(|(_, v)| {
-            instance_endpoint(v).is_some_and(|(kind, base_url)| {
+        if merged.iter().any(|value| {
+            instance_endpoint(value).is_some_and(|(kind, base_url)| {
                 kind == instance.kind && canonical_url(&base_url) == wanted
             })
         }) {
             same_endpoint.push(instance.id.clone());
             continue;
         }
-        let id = free_id(|id| merged.contains_key(id), &instance.id, usize::MAX);
-        merged.insert(
-            id,
-            json!({"kind": instance.kind, "base_url": instance.base_url}),
+        let id = free_id(
+            |id| used_ids.contains(&id.to_ascii_lowercase()),
+            &instance.id,
+            usize::MAX,
         );
+        used_ids.insert(id.clone());
+        merged.push(desktop_instance(&id, instance.kind, &instance.base_url));
         added_instances += 1;
         if let Some(host) = url_host(&instance.base_url)
             && !BUILTIN_HOSTS.contains(&host.as_str())
@@ -815,7 +897,7 @@ pub fn plan_import(
     if added_instances > 0 {
         edits.push(set(
             &["plugin_settings", PROVIDER_STD, "default", "instances"],
-            Value::Object(merged),
+            Value::Array(merged),
         ));
     }
     if let Some(hosts) = merge_hosts(
@@ -1287,7 +1369,7 @@ mod tests {
             [
                 "1 个条目没有上游地址（订阅登录留下的模型勾选），不需要导入",
                 "1 个供应商未导入（在 magpie 里已停用）：Spare relay",
-                "1 个供应商端点未导入（不是 http(s) 地址、带用户名密码、指向本机回环地址或没有主机名，provider-std 连不上）：ollama",
+                "1 个供应商端点未导入（地址非法、不是 http(s)、带用户名密码、查询参数、片段或本机回环地址，provider-std 无法安全导入）：ollama",
                 "供应商 OpenAI、Anthropic、Google Gemini、DeepSeek 的 API Key 或其它凭据没有迁移：导入后请在「模型与路由」里重新填写",
             ]
         );
@@ -1301,6 +1383,78 @@ mod tests {
         assert!(
             provider_instances(&json!({"id": "  ", "chat": "https://a.example/v1"})).is_empty()
         );
+    }
+
+    #[test]
+    fn map_providers_skips_auth_that_provider_std_cannot_represent() {
+        let providers = json!({"providers": [
+            {"id": "azure", "name": "Azure", "preset": "azure", "key": "k",
+             "chat": "https://contoso.openai.azure.com/openai/v1"},
+            {"id": "relay", "name": "Bearer relay", "authHeader": "bearer",
+             "chat": "https://relay.example/v1", "anthropic": "https://relay.example"}
+        ]});
+        let mut report = Report::default();
+        let mapped = map_providers(&providers, &mut report);
+
+        assert_eq!(
+            mapped
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["relay"],
+            "Azure 整条跳过；Bearer-only 供应商只跳过 Anthropic 端点"
+        );
+        let notes = notes(&report);
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("Azure") && note.contains("api-key"))
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("relay-anthropic") && note.contains("Bearer"))
+        );
+    }
+
+    #[test]
+    fn map_providers_rejects_query_fragment_and_invalid_urls() {
+        let providers = json!({"providers": [
+            {"id": "query", "chat": "https://relay.example/v1?api_key=secret"},
+            {"id": "fragment", "chat": "https://relay.example/v1#secret"},
+            {"id": "bad-port", "chat": "https://relay.example:bad/v1"},
+            {"id": "valid", "chat": "https://relay.example/v1"}
+        ]});
+        let mut report = Report::default();
+        let mapped = map_providers(&providers, &mut report);
+
+        assert_eq!(
+            mapped
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["valid"]
+        );
+        let serialized = format!("{mapped:?}");
+        assert!(!serialized.contains("secret"));
+        let notes = notes(&report);
+        for id in ["query", "fragment", "bad-port"] {
+            assert!(notes.iter().any(|note| note.contains(id)), "{notes:?}");
+        }
+    }
+
+    #[test]
+    fn provider_instances_slugifies_ids_for_model_routing() {
+        for (raw, name, expected) in [
+            ("Team/Relay", "", "team-relay"),
+            ("b.ai", "", "b-ai"),
+            ("UPPER_case", "", "upper_case"),
+            ("团队", "Relay", "relay"),
+            ("团队", "团队", "provider"),
+        ] {
+            let provider = json!({"id": raw, "name": name, "chat": "https://relay.example/v1"});
+            assert_eq!(provider_instances(&provider)[0].id, expected);
+        }
     }
 
     /// magpie 的 `library.json`：`mcp` 列表覆盖每种会被跳过的情况。
@@ -1373,6 +1527,10 @@ mod tests {
             ("https://mcp.example.com/mcp#frag", false),
             ("https://mcp.example.com/${TOKEN}", false),
             ("https://user:pw@mcp.example.com/mcp", false),
+            ("https://mcp.example.com:bad/mcp", false),
+            ("https://127.1/mcp", false),
+            ("https://[::ffff:127.0.0.1]/mcp", false),
+            ("https://[2001:db8::1]/mcp", false),
             ("mcp.example.com/mcp", false),
             ("", false),
         ] {
@@ -1418,15 +1576,24 @@ mod tests {
         out
     }
 
-    fn object_keys(value: &Value) -> Vec<&str> {
-        let mut keys: Vec<&str> = value
-            .as_object()
-            .expect("object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        keys
+    fn instance<'a>(instances: &'a Value, id: &str) -> &'a Value {
+        instances
+            .as_array()
+            .expect("Desktop 实例数组")
+            .iter()
+            .find(|value| value["id"] == id)
+            .unwrap_or_else(|| panic!("缺少实例 {id}: {instances}"))
+    }
+
+    fn instance_ids(value: &Value) -> Vec<&str> {
+        let mut ids = value
+            .as_array()
+            .expect("Desktop 实例数组")
+            .iter()
+            .map(|value| value["id"].as_str().expect("实例 id"))
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
     }
 
     #[test]
@@ -1454,7 +1621,7 @@ mod tests {
             .pointer("/plugin_settings/provider-std/default/instances")
             .expect("instances");
         assert_eq!(
-            object_keys(merged),
+            instance_ids(merged),
             [
                 "anthropic",
                 "deepseek",
@@ -1464,12 +1631,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            merged["deepseek"],
-            json!({"kind": "openai", "base_url": "https://api.deepseek.com"})
+            instance(merged, "deepseek"),
+            &json!({"id": "deepseek", "label": "deepseek", "protocol": "openai", "base_url": "https://api.deepseek.com"})
         );
         assert_eq!(
-            merged["gemini"],
-            json!({"kind": "gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"})
+            instance(merged, "gemini"),
+            &json!({"id": "gemini", "label": "gemini", "protocol": "gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"})
         );
         // 其他设置、密文与已启用的插件原样保留
         assert_eq!(
@@ -1532,6 +1699,34 @@ mod tests {
     }
 
     #[test]
+    fn plan_import_accepts_and_preserves_desktop_instance_arrays() {
+        let mut before = gateway();
+        before["plugin_settings"]["provider-std"]["default"]["instances"] = json!([
+            {"id": "desktop", "label": "Desktop", "protocol": "openai", "base_url": "https://desktop.example", "custom": 7}
+        ]);
+        let edits =
+            plan_import(&before, &instances(), &[], &mut Report::default()).expect("Desktop 数组");
+        let after = applied(&before, &edits);
+        let settings = &after["plugin_settings"]["provider-std"]["default"];
+        let merged = &settings["instances"];
+
+        assert!(merged.is_array());
+        assert_eq!(
+            merged[0],
+            before["plugin_settings"]["provider-std"]["default"]["instances"][0]
+        );
+        assert_eq!(instance(merged, "desktop")["custom"], 7);
+        assert_eq!(
+            instance(merged, "deepseek")["protocol"],
+            "openai",
+            "新条目沿用 Desktop 的 protocol 字段"
+        );
+        let parsed = provider_std::instances(settings);
+        assert!(parsed.iter().any(|item| item.id == "desktop"));
+        assert!(parsed.iter().any(|item| item.id == "deepseek"));
+    }
+
+    #[test]
     fn plan_import_is_idempotent() {
         let before = gateway();
         let edits =
@@ -1558,7 +1753,7 @@ mod tests {
     fn plan_import_never_overrides_what_the_user_already_has() {
         let mut before = gateway();
         before["plugin_settings"]["provider-std"]["default"]["instances"] = json!({
-            "openai": {"kind": "openai", "base_url": "https://my-relay.example/v1"},
+            "openai": {"kind": "openai", "base_url": "https://my-relay.example/v1", "notes": "keep"},
             "deepseek": {"kind": "openai", "base_url": "https://other-relay.example"},
             "gemini": {"kind": "gemini"}
         });
@@ -1572,31 +1767,35 @@ mod tests {
         let after = applied(&before, &edits);
 
         let merged = &after["plugin_settings"]["provider-std"]["default"]["instances"];
-        // 用户自己的 openai / deepseek 不动，magpie 里同 id、不同端点的改用 -2
-        assert_eq!(merged["openai"]["base_url"], "https://my-relay.example/v1");
+        // 用户自己的 openai / deepseek 不动，额外字段也保留；同 id、不同端点的改用 -2
         assert_eq!(
-            merged["deepseek"]["base_url"],
+            instance(merged, "openai")["base_url"],
+            "https://my-relay.example/v1"
+        );
+        assert_eq!(instance(merged, "openai")["notes"], "keep");
+        assert_eq!(
+            instance(merged, "deepseek")["base_url"],
             "https://other-relay.example"
         );
         assert_eq!(
-            merged["openai-2"],
-            json!({"kind": "openai", "base_url": "https://api.openai.com"})
+            instance(merged, "openai-2"),
+            &json!({"id": "openai-2", "label": "openai-2", "protocol": "openai", "base_url": "https://api.openai.com"})
         );
         assert_eq!(
-            merged["deepseek-2"],
-            json!({"kind": "openai", "base_url": "https://api.deepseek.com"})
+            instance(merged, "deepseek-2"),
+            &json!({"id": "deepseek-2", "label": "deepseek-2", "protocol": "openai", "base_url": "https://api.deepseek.com"})
         );
         // 用户没有的 anthropic 照常导入；缺地址的内置 gemini 与 magpie 的 google 同端点，不重复
         assert_eq!(
-            merged["anthropic"],
-            json!({"kind": "anthropic", "base_url": "https://api.anthropic.com"})
+            instance(merged, "anthropic"),
+            &json!({"id": "anthropic", "label": "anthropic", "protocol": "anthropic", "base_url": "https://api.anthropic.com"})
         );
         assert_eq!(
-            merged["deepseek-anthropic"],
-            json!({"kind": "anthropic", "base_url": "https://api.deepseek.com/anthropic"})
+            instance(merged, "deepseek-anthropic"),
+            &json!({"id": "deepseek-anthropic", "label": "deepseek-anthropic", "protocol": "anthropic", "base_url": "https://api.deepseek.com/anthropic"})
         );
         assert_eq!(
-            object_keys(merged),
+            instance_ids(merged),
             [
                 "anthropic",
                 "deepseek",
@@ -1654,9 +1853,20 @@ mod tests {
             "{}",
             error.message
         );
-        let misshapen = json!({"schema_version": 1, "plugin_settings": {"provider-std": {"default": {"instances": []}}}});
-        let error = plan_import(&misshapen, &[], &[], &mut report).expect_err("instances 不是对象");
-        assert!(error.message.contains("不是对象"), "{}", error.message);
+        let empty_array = json!({"schema_version": 1, "plugin_settings": {"provider-std": {"default": {"instances": []}}}});
+        assert!(
+            plan_import(&empty_array, &[], &[], &mut report)
+                .expect("空数组合法")
+                .is_empty()
+        );
+        let misshapen = json!({"schema_version": 1, "plugin_settings": {"provider-std": {"default": {"instances": "bad"}}}});
+        let error =
+            plan_import(&misshapen, &[], &[], &mut report).expect_err("instances 不是对象或数组");
+        assert!(
+            error.message.contains("不是对象或数组"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
@@ -1740,6 +1950,19 @@ mod tests {
             "{:?}",
             notes(&report)
         );
+
+        // 宿主用 URL parser 保存 punycode；magpie 里的 Unicode 形式必须判为同一服务。
+        before["mcp"]["servers"][0]["url"] = json!("https://xn--fsqu00a.xn--0zwm56d/mcp");
+        let international = [McpImport {
+            id: "international".into(),
+            label: "International".into(),
+            url: "https://例子.测试/mcp".into(),
+            agents: vec!["claude".into()],
+            needs_auth: false,
+        }];
+        let edits =
+            plan_import(&before, &[], &international, &mut Report::default()).expect("IDNA 去重");
+        assert!(edits.is_empty(), "{edits:?}");
     }
 
     #[test]
@@ -1819,10 +2042,10 @@ mod tests {
             .pointer("/plugin_settings/provider-std/default/instances")
             .expect("instances");
         assert_eq!(
-            merged["relay"],
-            json!({"kind": "openai", "base_url": "https://relay.example"})
+            instance(merged, "relay"),
+            &json!({"id": "relay", "label": "relay", "protocol": "openai", "base_url": "https://relay.example"})
         );
-        assert!(merged.get("relay-two").is_none(), "{merged}");
+        assert!(!instance_ids(merged).contains(&"relay-two"), "{merged}");
         assert!(
             notes(&report).iter().any(|note| note.contains("relay-two")),
             "{:?}",
@@ -1931,6 +2154,7 @@ mod tests {
 
     #[test]
     fn url_host_handles_ports_userinfo_and_ipv6() {
+        let idn = Url::parse("https://例子.测试/mcp").expect("IDN");
         for (url, host) in [
             ("https://api.openai.com/v1", Some("api.openai.com")),
             ("http://localhost:11434/v1", Some("localhost")),
@@ -1939,8 +2163,10 @@ mod tests {
                 Some("mcp.example.com"),
             ),
             ("https://[::1]:8443/mcp", Some("::1")),
-            ("https://EXAMPLE.com.", Some("example.com")),
-            ("https:///path", None),
+            ("https://EXAMPLE.com.", Some("example.com.")),
+            ("https://例子.测试/mcp", idn.host_str()),
+            ("https://mcp.example.com:bad/mcp", None),
+            ("https://", None),
             ("api.openai.com", None),
         ] {
             assert_eq!(url_host(url).as_deref(), host, "{url}");
@@ -1951,6 +2177,7 @@ mod tests {
             ("127.0.0.1", true),
             ("0.0.0.0", true),
             ("::1", true),
+            ("::ffff:127.0.0.1", true),
             ("api.openai.com", false),
             ("172.32.0.1", false),
         ] {
@@ -1966,6 +2193,8 @@ mod tests {
             ("fc00::1", true),
             ("fd12::1", true),
             ("fe80::1", true),
+            ("2001:db8::1", true),
+            ("::ffff:10.0.0.1", true),
             ("172.32.0.1", false),
             ("100.128.0.1", false),
             ("8.8.8.8", false),
