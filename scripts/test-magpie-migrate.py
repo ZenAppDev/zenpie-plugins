@@ -48,7 +48,7 @@ LIBRARY = {
         {
             "name": "Query Docs",
             "transport": "http",
-            "url": "https://query.example/mcp?token=query-secret",
+            "url": "https://query.example/mcp/path-secret?token=query-secret",
             "agents": ["codex"],
         },
         {
@@ -63,6 +63,7 @@ LIBRARY = {
         {"name": "No Agents", "transport": "http", "url": "https://unassigned.example/mcp", "agents": []},
         {"name": "Plain", "transport": "http", "url": "http://plain.example/mcp", "agents": ["claude"]},
         {"name": "Plugin", "transport": "http", "url": "https://plugin.example/mcp", "agents": ["claude"], "plugin": "magpie-browser"},
+        {"name": "PlainNoAgents", "transport": "http", "url": "http://plain.example/mcp", "agents": []},
         {"name": "Bridge", "transport": "http", "url": "https://bridge.example/mcp", "agents": ["claude"], "bridge": "remote"},
     ]
 }
@@ -79,6 +80,7 @@ ALL_SECRETS = [
     "sk-relay-backup",
     "sk-relay-off",
     "sk-relay-plan",
+    "path-secret",
     "query-secret",
 ]
 
@@ -255,14 +257,15 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.state.writes, [])
         self.assert_no_secrets(dry)
         self.assertIn('"id": "team-relay"', dry.stdout)
-        self.assertIn('"base_url": "https://relay.example"', dry.stdout)
+        self.assertIn('"base_url": "https://relay.example/***"', dry.stdout)
         self.assertIn('"pool": "team-relay"', dry.stdout)
-        self.assertIn('"url": "https://query.example/mcp?token=***"', dry.stdout)
+        self.assertIn('"url": "https://query.example/***?token=***"', dry.stdout)
         self.assertIn('"agents": [', dry.stdout)
         self.assertIn('"codex"', dry.stdout)
         self.assertIn("URL 带查询参数并原样迁移", dry.stdout)
         for reason in ["仅支持 Streamable HTTP", "已停用", "没有分配给 ZenPie 支持的 Agent", "不是公网 HTTPS 或地址非法", "magpie 自带或 bridge 服务", "ZenPie 已有同一地址"]:
             self.assertIn(reason, dry.stdout)
+        self.assertEqual(dry.stdout.count("PlainNoAgents"), 2)
 
         applied = self.run_script("--apply", "--yes")
         self.assertEqual(applied.returncode, 0, applied.stderr)
@@ -346,6 +349,9 @@ class MigrationTest(unittest.TestCase):
         self.assertIn("--skip-mcp 跳过", result.stdout)
         self.assertIn('"mcp_servers_to_add": 0', result.stdout)
         self.assertEqual(self.state.writes, [])
+        for reason in ["仅支持 Streamable HTTP", "已停用", "没有分配给 ZenPie 支持的 Agent", "不是公网 HTTPS 或地址非法", "magpie 自带或 bridge 服务"]:
+            self.assertIn(reason, result.stdout)
+        self.assertEqual(result.stdout.count("PlainNoAgents"), 2)
 
     def test_interrupted_run_resumes_keys_for_matching_instance_ids(self):
         self.state.settings = {"instances": [

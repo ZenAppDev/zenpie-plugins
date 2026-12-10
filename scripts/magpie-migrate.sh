@@ -346,7 +346,7 @@ def key_fingerprints(keypools):
 def redacted_url(url):
     parts = urllib.parse.urlsplit(url)
     query = "&".join(f"{key}=***" for key, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/***", query, ""))
 
 
 def map_mcp(library, mcp_servers, notes):
@@ -362,25 +362,24 @@ def map_mcp(library, mcp_servers, notes):
         if not isinstance(server, dict):
             skip("配置不是对象")
             continue
+        reasons = []
         if server.get("plugin") or server.get("bridge"):
-            skip("magpie 自带或 bridge 服务")
-            continue
+            reasons.append("magpie 自带或 bridge 服务")
         if server.get("transport") != "http":
-            skip("仅支持 Streamable HTTP")
-            continue
+            reasons.append("仅支持 Streamable HTTP")
         if server.get("hidden"):
-            skip("已停用")
-            continue
+            reasons.append("已停用")
         url = str(server.get("url") or "").strip()
         if not mcp_url_importable(url):
-            skip("不是公网 HTTPS 或地址非法")
-            continue
+            reasons.append("不是公网 HTTPS 或地址非法")
         agents = [agent for agent in sorted(KNOWN_AGENTS) if agent in (server.get("agents") or [])]
         if not agents:
-            skip("没有分配给 ZenPie 支持的 Agent")
-            continue
+            reasons.append("没有分配给 ZenPie 支持的 Agent")
         if canonical_url(url) in existing_urls:
-            skip("ZenPie 已有同一地址")
+            reasons.append("ZenPie 已有同一地址")
+        if reasons:
+            for reason in reasons:
+                skip(reason)
             continue
         existing_urls.add(canonical_url(url))
         headers = []
@@ -458,7 +457,7 @@ def plan_summary(plan, notes):
     return {
         "provider_instances_to_add": len(plan["instance_additions"]),
         "provider_instances": [
-            {"id": item["id"], "protocol": item["protocol"], "base_url": item["base_url"]}
+            {"id": item["id"], "protocol": item["protocol"], "base_url": redacted_url(item["base_url"])}
             for item in plan["instance_additions"]
         ],
         "provider_keys_to_add": sum(len(pool["keys"]) for pool in plan["key_pools"]),

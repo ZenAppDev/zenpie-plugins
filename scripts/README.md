@@ -10,9 +10,10 @@ A self-contained `curl | sh` migration tool. It imports provider endpoints, prov
 - ZenPie Desktop or `zenpied` running locally.
 - `provider-std` 1.0.2 or later, enabled. The script refuses older versions because they cannot read Desktop-style instance arrays.
 
-> provider-std 1.0.2 is not yet in the public registry. This script is for users who have that version installed (for example from a development build); general availability should be aligned with its release.
 - magpie configuration under `$XDG_CONFIG_HOME/magpie` or `~/.config/magpie`.
 - A local admin key, taken from `ZENPIE_ADMIN_KEY` or `~/.zenpie/data/desktop-admin.key` (created by ZenPie Desktop).
+
+> provider-std 1.0.2 is not yet in the public registry. This script is for users who have that version installed (for example from a development build); general availability should be aligned with its release.
 
 ## Usage
 
@@ -54,7 +55,7 @@ Environment:
 | `MAGPIE_CONFIG_DIR` | Optional magpie config directory. |
 | `XDG_CONFIG_HOME` | Used before `~/.config` for magpie files. |
 
-Dry-run lists each new instance (`id`, `protocol`, `base_url`), each KeyPool and key count, and each MCP server with a query-redacted URL and assigned agents. Skipped MCP servers are grouped by reason.
+Dry-run lists each new instance (`id`, `protocol`, host with a redacted path), each KeyPool and key count, and each MCP server with a path-and-query-redacted URL and assigned agents. Skipped MCP servers are grouped by reason; a server with several problems appears under each matching reason.
 
 ## What is migrated
 
@@ -72,7 +73,7 @@ Not migrated: OAuth apps, subscription sign-ins, `mcp-signins.json`, extra MCP `
 - Admin keys and secrets are never printed, included in process arguments, or sent through environment HTTP proxies. Errors are redacted before display.
 - Remote admin URLs require `--allow-remote-admin`; use an SSH tunnel or HTTPS when administering another machine.
 - `curl | sh` executes remote code. For production use a commit-pinned script URL and verify its SHA-256 before execution.
-- MCP URLs are migrated verbatim, including the path and query string. Query values are hidden in dry-run and accompanied by a warning, but a token embedded in the URL path cannot be detected as a secret. Move such tokens into an auth header after importing.
+- MCP URLs are migrated verbatim, including the path and query string. Dry-run hides paths and query values and warns about query strings, but tokens embedded in either are still carried into ZenPie. Move such tokens into an auth header after importing.
 
 The script does not create a rollback snapshot. Export a ZenPie configuration snapshot before applying if you need a full rollback. A failed run may leave already imported entries in place; fix the reported cause and rerun the same command to resume. Key writes are idempotent by fingerprint, and an interrupted run before the KeyPool step will add the missing keys on the next run.
 
