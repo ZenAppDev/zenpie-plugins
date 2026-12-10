@@ -491,7 +491,7 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
     let mut disabled = Vec::new();
     let mut removed = Vec::new();
     let mut unsupported_auth = Vec::new();
-    let mut unsupported_paths = Vec::new();
+    let mut unsupported_paths: Vec<(String, Vec<&'static str>)> = Vec::new();
     let mut bearer_anthropic = Vec::new();
     let mut unusable = Vec::new();
     let mut keyed = Vec::new();
@@ -523,8 +523,8 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
             unsupported_auth.push(provider_label(provider));
             continue;
         }
-        for endpoint in unsupported_path {
-            unsupported_paths.push(format!("{}（{endpoint}）", provider_label(provider)));
+        if !unsupported_path.is_empty() {
+            unsupported_paths.push((provider_label(provider), unsupported_path));
         }
         let mut importable = Vec::new();
         for instance in instances {
@@ -564,11 +564,15 @@ pub fn map_providers(providers: &Value, report: &mut Report) -> Vec<Instance> {
         "Azure 的 api-key 鉴权不受 provider-std 支持",
         &unsupported_auth,
     );
-    report.skipped(
-        "供应商端点",
-        "OpenAI 兼容地址不以 /v1 结尾，provider-std 会多拼一个 /v1",
-        &unsupported_paths,
-    );
+    for (label, endpoints) in unsupported_paths {
+        report.note(
+            3,
+            format!(
+                "供应商端点未导入（OpenAI 兼容地址不以 /v1 结尾，provider-std 会多拼一个 /v1）：{label}（{}）",
+                endpoints.join("、")
+            ),
+        );
+    }
     report.skipped(
         "供应商端点",
         "该 Anthropic 服务仅接受 Bearer，provider-std 只支持 x-api-key",
@@ -793,7 +797,7 @@ fn legacy_instances(map: &Map<String, Value>) -> Vec<Value> {
 /// 旧版 provider-std（1.0.1）只读对象；原始对象原样保留，只把新增实例转换后追加。
 fn legacy_instance_value(original: &Map<String, Value>, records: &[Value]) -> Value {
     let mut out = original.clone();
-    for record in records.iter().skip(original.len()) {
+    for record in records {
         let id = field(record, "id").to_string();
         let mut fields = record.as_object().cloned().unwrap_or_default();
         let protocol = field(record, "protocol");
@@ -929,6 +933,7 @@ pub fn plan_import(
     let mut used_ids: BTreeSet<String> = merged.iter().filter_map(entry_id).collect();
     let mut provider_hosts = BTreeSet::new();
     let mut same_endpoint = Vec::new();
+    let mut added_records = Vec::new();
     let mut added_instances = 0usize;
     for instance in instances {
         // 与导入过程中已接受的实例也比（按宿主同样的规范化）：magpie 里两个供应商指向同一端点时只导入一个。
@@ -947,7 +952,9 @@ pub fn plan_import(
             usize::MAX,
         );
         used_ids.insert(id.clone());
-        merged.push(desktop_instance(&id, instance.kind, &instance.base_url));
+        let record = desktop_instance(&id, instance.kind, &instance.base_url);
+        merged.push(record.clone());
+        added_records.push(record);
         added_instances += 1;
         if let Some(host) = url_host(&instance.base_url)
             && !BUILTIN_HOSTS.contains(&host.as_str())
@@ -957,7 +964,13 @@ pub fn plan_import(
     }
     if added_instances > 0 {
         let value = if let Some(original) = &legacy_original {
-            legacy_instance_value(original, &merged)
+            // 空对象原本也依赖内置实例，因此要把内置项和新增项一起显式写出。
+            let records = if original.is_empty() {
+                merged.as_slice()
+            } else {
+                added_records.as_slice()
+            };
+            legacy_instance_value(original, records)
         } else {
             Value::Array(merged)
         };
@@ -1544,6 +1557,27 @@ mod tests {
                 .iter()
                 .any(|note| note.contains("Ark") && note.contains("/v1"))
         );
+    }
+
+    #[test]
+    fn unsupported_endpoint_notes_are_grouped_per_provider() {
+        let providers = json!({"providers": [{
+            "id": "kilo",
+            "name": "Kilo",
+            "chat": "https://relay.example/api/openrouter",
+            "responses": "https://relay.example/api/openrouter"
+        }]});
+        let mut report = Report::default();
+        assert!(map_providers(&providers, &mut report).is_empty());
+
+        let notes = notes(&report);
+        let matching: Vec<&str> = notes
+            .iter()
+            .filter(|note| note.contains("Kilo"))
+            .copied()
+            .collect();
+        assert_eq!(matching.len(), 1, "{notes:?}");
+        assert!(matching[0].contains("chat、responses"), "{matching:?}");
     }
 
     #[test]
