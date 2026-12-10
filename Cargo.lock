@@ -1031,7 +1031,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "protocol-hub"
+name = "protocol-bridge"
 version = "1.0.0"
 dependencies = [
  "serde_json",

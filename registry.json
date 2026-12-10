@@ -2,53 +2,53 @@
   "plugins": [
     {
       "abi_version": "1.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-hub-v1.0.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v1.0.1",
       "decl_version": "1.0",
       "description": "Official exclusive MxN protocol translator for OpenAI Chat, OpenAI Responses, Anthropic, and Gemini (non-streaming and streaming SSE).",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-hub-v1.0.0/protocol-hub-1.0.0.zenpie-plugin",
-      "id": "protocol-hub",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v1.0.1/protocol-bridge-1.0.1.zenpie-plugin",
+      "id": "protocol-bridge",
       "kind": "wasm",
       "min_host_version": "0.4.2",
-      "name": "Protocol Hub",
-      "path": "core/protocol-hub",
-      "published_at": "2026-12-09T08:03:33Z",
-      "sha256": "7218b5cffb34b49bf66c9ae5043fbe6c5659865e5cb63b92949e5c15e5fd0446",
+      "name": "Protocol Bridge",
+      "path": "core/protocol-bridge",
+      "published_at": "2026-12-09T17:22:26Z",
+      "sha256": "26a1c5d55cc23a60e45a1bb1d6617a6374bb4d723d338033bd324d9db3368998",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "protocol"
         }
       ],
-      "tag": "protocol-hub-v1.0.0",
+      "tag": "protocol-bridge-v1.0.1",
       "targets": [
         "*"
       ],
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v1.1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v1.2.0",
       "decl_version": "1.0",
-      "description": "Exclusive router for OpenAI Chat/Responses, Anthropic, and Gemini protocols with two-tier cross-protocol fallback, failover/round-robin/random scheduling, peer candidates, and aliases.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v1.1.0/router-core-1.1.0.zenpie-plugin",
+      "description": "Exclusive router for OpenAI/Anthropic/Gemini with two-tier cross-protocol fallback, failover/round-robin/random scheduling, peers, aliases, dynamic decision routing, and session affinity.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v1.2.0/router-core-1.2.0.zenpie-plugin",
       "id": "router-core",
       "kind": "wasm",
       "min_host_version": "0.3.0",
       "name": "Router Core",
       "path": "core/router-core",
-      "published_at": "2026-12-09T08:03:33Z",
-      "sha256": "65a6e5bb6fd4faa977e5e9e3db1b7ae0cda4c35f1ef015328feb1eb4b426d5ee",
+      "published_at": "2026-12-09T15:00:30Z",
+      "sha256": "1e0b911bb8df173c748ca0b9fa7eafbbb708ce5e7526b8836d71a58404b5e4cc",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "router"
         }
       ],
-      "tag": "router-core-v1.1.0",
+      "tag": "router-core-v1.2.0",
       "targets": [
         "*"
       ],
-      "version": "1.1.0"
+      "version": "1.2.0"
     },
     {
       "abi_version": "1.0",
@@ -78,51 +78,25 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-glm-v1.0.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-glm-v1.0.1",
       "decl_version": "1.0",
       "description": "Zhipu GLM (BigModel) and Z.ai provider supporting Coding Plan and Pay As You Go via API Key or ZCode OAuth, OpenAI/Responses/Anthropic routing, and quota/balance reporting.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-glm-v1.0.0/provider-glm-1.0.0.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-glm-v1.0.1/provider-glm-1.0.1.zenpie-plugin",
       "id": "provider-glm",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.3.0",
       "name": "Zhipu GLM / Z.ai",
       "path": "providers/glm",
-      "published_at": "2026-12-09T05:56:46Z",
-      "sha256": "ca232bc01b514013fdfc99112b771c35608da38cf88fc75fa487890495499467",
+      "published_at": "2026-12-09T17:22:26Z",
+      "sha256": "7488c140153da958608953d3eb4441b4901652a7a129325cef062991087bd046",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-glm-v1.0.0",
-      "targets": [
-        "*"
-      ],
-      "version": "1.0.0"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-minimax-v1.0.1",
-      "decl_version": "1.0",
-      "description": "MiniMax Global and China API Key provider supporting OpenAI Chat/Responses, Anthropic Messages, model catalog, and Coding/Token Plan quota windows.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-minimax-v1.0.1/provider-minimax-1.0.1.zenpie-plugin",
-      "id": "provider-minimax",
-      "kind": "wasm",
-      "license": "MIT",
-      "min_host_version": "0.3.0",
-      "name": "MiniMax",
-      "path": "providers/minimax",
-      "published_at": "2026-12-09T10:51:23Z",
-      "sha256": "7b9e79077f855da49849002a2895f825c0448fcbf42bf9ad74d41ebbee0de5dd",
-      "slots": [
-        {
-          "cardinality": "multi",
-          "slot": "provider"
-        }
-      ],
-      "tag": "provider-minimax-v1.0.1",
+      "tag": "provider-glm-v1.0.1",
       "targets": [
         "*"
       ],
@@ -130,29 +104,55 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-opendesign-v1.0.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-minimax-v1.0.2",
       "decl_version": "1.0",
-      "description": "Open Design Cloud (Design Plan) provider with OAuth device auth and API Key, OpenAI/Anthropic routing, live catalog, and quota.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-opendesign-v1.0.0/provider-opendesign-1.0.0.zenpie-plugin",
-      "id": "provider-opendesign",
+      "description": "MiniMax Global and China API Key provider supporting OpenAI Chat/Responses, Anthropic Messages, model catalog, and Coding/Token Plan quota windows.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-minimax-v1.0.2/provider-minimax-1.0.2.zenpie-plugin",
+      "id": "provider-minimax",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.3.0",
-      "name": "Open Design",
-      "path": "providers/opendesign",
-      "published_at": "2026-12-09T05:56:46Z",
-      "sha256": "e64b4b411c106b2507a81685dc48f801e974854c07ae9d406432012b651287fd",
+      "name": "MiniMax",
+      "path": "providers/minimax",
+      "published_at": "2026-12-09T17:22:26Z",
+      "sha256": "487eec2feebaa5bab343c188cc36198b18061e12610d5b810d07d092b6e9cf0e",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-opendesign-v1.0.0",
+      "tag": "provider-minimax-v1.0.2",
       "targets": [
         "*"
       ],
-      "version": "1.0.0"
+      "version": "1.0.2"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-opendesign-v1.0.1",
+      "decl_version": "1.0",
+      "description": "Open Design Cloud (Design Plan) provider with OAuth device auth and API Key, OpenAI/Anthropic routing, live catalog, and quota.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-opendesign-v1.0.1/provider-opendesign-1.0.1.zenpie-plugin",
+      "id": "provider-opendesign",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.3.0",
+      "name": "Open Design",
+      "path": "providers/opendesign",
+      "published_at": "2026-12-09T17:22:26Z",
+      "sha256": "f79590532a15834a746d3da12bc1a75ee52587fbc79c6c7fccbdc982939a0c33",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-opendesign-v1.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "1.0.1"
     },
     {
       "abi_version": "1.0",
@@ -181,29 +181,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v1.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v1.0.2",
       "decl_version": "1.0",
       "description": "ZenMux Builder Plan and Pay As You Go provider with per-plan KeyPool isolation, OpenAI, Anthropic, and Gemini protocol routing, catalog metadata, and management API quota.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v1.0.1/provider-zenmux-1.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v1.0.2/provider-zenmux-1.0.2.zenpie-plugin",
       "id": "provider-zenmux",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.3.0",
       "name": "ZenMux",
       "path": "providers/zenmux",
-      "published_at": "2026-12-09T10:51:23Z",
-      "sha256": "108369dc99caf5ac9a22aa2e00cd3b021bf4202070847f8b8e979ba285ce6023",
+      "published_at": "2026-12-09T17:22:26Z",
+      "sha256": "84db25b071975abce56589700cd3211adc3c828710d43290474df37c3b1a62cf",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-zenmux-v1.0.1",
+      "tag": "provider-zenmux-v1.0.2",
       "targets": [
         "*"
       ],
-      "version": "1.0.1"
+      "version": "1.0.2"
     },
     {
       "abi_version": "1.0",
@@ -354,10 +354,36 @@
         "*"
       ],
       "version": "1.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v1.0.0",
+      "decl_version": "1.0",
+      "description": "Replaces secrets, emails, phone and ID numbers, user names, host names, IP/MAC addresses, custom words and patterns in inference requests with placeholders and restores them in responses.",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v1.0.0/middleware-redact-1.0.0.zenpie-plugin",
+      "id": "middleware-redact",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.4.0",
+      "name": "Request Redaction",
+      "path": "middleware/redact",
+      "published_at": "2026-12-09T15:00:30Z",
+      "sha256": "2ca8b7f9847369b9d997c57636967a62a627993ed5894e6bd7edea94de8d9eba",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "middleware"
+        }
+      ],
+      "tag": "middleware-redact-v1.0.0",
+      "targets": [
+        "*"
+      ],
+      "version": "1.0.0"
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 11,
+  "revision": 14,
   "schema_version": 1,
-  "updated_at": "2026-12-09T10:51:23Z"
+  "updated_at": "2026-12-09T17:22:26Z"
 }

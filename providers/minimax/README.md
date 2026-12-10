@@ -17,7 +17,7 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
 
 | 导出 | 行为 |
 | --- | --- |
-| `list-providers` | 按模块设置里的 `region` 列出当前启用的站点（默认同时导出 `minimax` 与 `minimax-cn`），协议 `openai` + `anthropic`，鉴权 `api_key`，声明 `quota_supported: true` |
+| `list-providers` | 按模块设置里的 `region` 列出当前启用的站点（默认同时导出 `minimax` 与 `minimax-cn`），协议 `openai` + `openai_responses` + `anthropic`，鉴权 `api_key`，声明 `quota_supported: true` |
 | `call` | 网关同协议零拷贝直通（仅接受 `POST`）。请求体与响应体句柄原样交回，字节不进 Wasm 线性内存，流式 SSE 与工具调用不受影响 |
 | `models` | 实时调用 `GET https://{host}/v1/models`，过滤纯语音 / 视频 / 向量等非对话模型，补全 `MiniMax-M4` / `M3.1-Flash` / `M3` / `M2.7` / `M2.5` / `M2.1` / `M2` 的上下文上限、多模态能力与推荐协议，支持按站点白名单 |
 | `quota` | 直接使用站点 KeyPool 里的推理 Key 查询 `GET https://{host}/v1/token_plan/remains`（无需额外管理 Key），输出 ZenPie 统一配额视图（5 小时滚动窗口、7 天窗口、视频等独立计数桶）；按量付费 Key 被该端点拒绝时保持 Key 健康并返回 `unsupported` |
@@ -29,7 +29,7 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
 | 网关路径 | 协议 | MiniMax 上游（`{host}` 按站点选择） |
 | --- | --- | --- |
 | `/v1/chat/completions` | `openai` | `https://{host}/v1/chat/completions` |
-| `/v1/responses` | `openai` | `https://{host}/v1/responses` |
+| `/v1/responses` | `openai_responses` | `https://{host}/v1/responses` |
 | `/v1/messages` | `anthropic` | `https://{host}/anthropic/v1/messages` |
 | `/v1/messages/count_tokens` | `anthropic` | `https://{host}/anthropic/v1/messages/count_tokens` |
 
@@ -87,8 +87,8 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
 {
   "routes": [
     {"name": "minimax-m4", "strategy": "failover", "candidates": [
-      {"plugin": "provider-minimax", "provider": "minimax-cn", "model": "MiniMax-M4", "protocols": ["anthropic", "openai"]},
-      {"plugin": "provider-minimax", "provider": "minimax", "model": "MiniMax-M4", "protocols": ["anthropic", "openai"]}
+      {"plugin": "provider-minimax", "provider": "minimax-cn", "model": "MiniMax-M4", "protocols": ["anthropic", "openai", "openai_responses"]},
+      {"plugin": "provider-minimax", "provider": "minimax", "model": "MiniMax-M4", "protocols": ["anthropic", "openai", "openai_responses"]}
     ]}
   ],
   "aliases": {"MiniMax-M4": "minimax-m4"}

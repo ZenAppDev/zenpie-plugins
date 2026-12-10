@@ -10,8 +10,9 @@ use crate::ir::{
     CanonicalError, CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse,
     CanonicalResponseFormat, CanonicalStreamEvent, CanonicalThinking, CanonicalTool,
     CanonicalToolChoice, CanonicalUsage, FileSource, FinishReason, GEMINI_SKIP_THOUGHT_SIGNATURE,
-    INTERRUPTED_TOOL_NOTE, ImageSource, PromptUsageTracker, RequestMeta, Role, WarningSink,
-    arguments_to_string, ensure_object_root_schema, parse_arguments_object,
+    INTERRUPTED_TOOL_NOTE, ImageSource, PromptUsageTracker, ProtocolKind, RequestMeta, Role,
+    WarningSink, arguments_to_string, ensure_object_root_schema, get_non_empty_str_val,
+    get_u64_any, parse_arguments_object,
 };
 
 const GEMINI_NAME_LEAD: &str = "_x_";
@@ -28,8 +29,35 @@ fn gemini_generation(model: &str) -> u32 {
     digits.parse().unwrap_or(0)
 }
 
-/// Gemini 函数名必须以字母或下划线开头；以数字/符号开头时加 `_x_` 前缀，解码时还原。
+fn is_gemini_2_5_pro(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.strip_prefix("models/").unwrap_or(&lower);
+    bare.contains("gemini-2.5-pro")
+}
+
+/// 规范化并校验 Gemini `inlineData` 官方支持的图片 MIME（`image/jpg` 归一化为 `image/jpeg`）。
+fn normalize_gemini_image_mime(media_type: &str) -> Option<&'static str> {
+    let base = media_type
+        .split(';')
+        .next()
+        .unwrap_or(media_type)
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "image/jpg" | "image/jpeg" => Some("image/jpeg"),
+        "image/png" => Some("image/png"),
+        "image/webp" => Some("image/webp"),
+        "image/heic" => Some("image/heic"),
+        "image/heif" => Some("image/heif"),
+        _ => None,
+    }
+}
+
+/// Gemini 函数名必须以字母或下划线开头；以数字/符号开头或自身以 `_x_` 开头时加 `_x_` 前缀，确保单射可逆。
 fn gemini_func_name(name: &str) -> String {
+    if name.starts_with(GEMINI_NAME_LEAD) {
+        return format!("{GEMINI_NAME_LEAD}{name}");
+    }
     if let Some(first) = name.bytes().next()
         && !(first.is_ascii_alphabetic() || first == b'_')
     {
@@ -47,6 +75,24 @@ fn decode_gemini_func_name(name: &str) -> String {
         .strip_prefix(GEMINI_NAME_LEAD)
         .unwrap_or(stripped)
         .to_string()
+}
+
+/// 为缺失 `id` 的 Gemini `functionCall` 生成跨回合不碰撞的确定性 ID。
+fn synth_gemini_call_id(resp_id: &str, idx: usize) -> String {
+    let tag: String = resp_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .rev()
+        .take(12)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if tag.is_empty() {
+        format!("call_gemini_{idx}")
+    } else {
+        format!("call_g_{tag}_{idx}")
+    }
 }
 
 pub fn decode_request(
@@ -93,7 +139,6 @@ pub fn decode_request(
     let mut call_seq = 0usize;
     // FIFO 队列按函数名匹配无 id 的并行 functionResponse（防止同名并行调用 ID 碰撞）
     let mut open_calls_by_name: BTreeMap<String, VecDeque<String>> = BTreeMap::new();
-    let mut last_id_by_name: BTreeMap<String, String> = BTreeMap::new();
 
     if let Some(contents) = obj.get("contents").and_then(Value::as_array) {
         for c in contents {
@@ -153,8 +198,6 @@ pub fn decode_request(
                             && let Some(fifo_id) = q.pop_front()
                         {
                             fifo_id
-                        } else if let Some(last) = last_id_by_name.get(&name) {
-                            last.clone()
                         } else {
                             call_seq += 1;
                             format!("call_gemini_{call_seq}")
@@ -176,6 +219,7 @@ pub fn decode_request(
                     } else if let Some(fc) =
                         p.get("functionCall").or_else(|| p.get("function_call"))
                     {
+                        in_response_turn = false;
                         flush_turn(
                             &mut messages,
                             &mut cur_role,
@@ -197,7 +241,6 @@ pub fn decode_request(
                             .entry(name.clone())
                             .or_default()
                             .push_back(id.clone());
-                        last_id_by_name.insert(name.clone(), id.clone());
                         let arguments =
                             parse_arguments_object(fc.get("args").unwrap_or(&Value::Null));
                         cur_parts.push(CanonicalPart::ToolCall {
@@ -218,12 +261,32 @@ pub fn decode_request(
                             if is_thought {
                                 cur_parts.push(CanonicalPart::Thinking {
                                     text: text.to_string(),
+                                    signature_protocol: part_sig
+                                        .as_ref()
+                                        .map(|_| ProtocolKind::Gemini),
                                     signature: part_sig,
                                     sealed: None,
                                 });
-                            } else if !text.is_empty() {
-                                cur_parts.push(CanonicalPart::Text(text.to_string()));
+                            } else {
+                                if !text.is_empty() {
+                                    cur_parts.push(CanonicalPart::Text(text.to_string()));
+                                }
+                                if let Some(sig) = part_sig {
+                                    cur_parts.push(CanonicalPart::Thinking {
+                                        text: String::new(),
+                                        signature: Some(sig),
+                                        signature_protocol: Some(ProtocolKind::Gemini),
+                                        sealed: None,
+                                    });
+                                }
                             }
+                        } else if is_thought && part_sig.is_some() {
+                            cur_parts.push(CanonicalPart::Thinking {
+                                text: String::new(),
+                                signature: part_sig,
+                                signature_protocol: Some(ProtocolKind::Gemini),
+                                sealed: None,
+                            });
                         } else if let Some(inline) =
                             p.get("inlineData").or_else(|| p.get("inline_data"))
                         {
@@ -364,6 +427,7 @@ pub fn decode_request(
                         description,
                         parameters,
                         strict: None,
+                        responses_shape: None,
                     });
                 }
             }
@@ -426,11 +490,9 @@ pub fn decode_request(
     let thinking = gen_cfg
         .and_then(|g| g.get("thinkingConfig").or_else(|| g.get("thinking_config")))
         .map(|tc| {
-            let level = tc
-                .get("thinkingLevel")
-                .or_else(|| tc.get("thinking_level"))
-                .and_then(Value::as_str)
-                .and_then(CanonicalThinking::normalize_effort);
+            let raw_level = get_non_empty_str_val(tc, &["thinkingLevel", "thinking_level"]);
+            let level_is_off = raw_level.is_some_and(|l| l.trim().eq_ignore_ascii_case("none"));
+            let level = raw_level.and_then(CanonicalThinking::normalize_effort);
             let raw_budget = tc
                 .get("thinkingBudget")
                 .or_else(|| tc.get("thinking_budget"))
@@ -440,6 +502,13 @@ pub fn decode_request(
                 .or_else(|| tc.get("include_thoughts"))
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
+            if level_is_off {
+                return CanonicalThinking {
+                    enabled: false,
+                    budget_tokens: Some(0),
+                    effort: None,
+                };
+            }
             match (level, raw_budget) {
                 (Some(lv), _) => CanonicalThinking {
                     enabled: true,
@@ -615,7 +684,7 @@ fn decode_function_response_parts(
     (images, files)
 }
 
-/// 将 Gemini OpenAPI 风格 Schema 规范化为标准 JSON Schema（小写 `type`、`nullable` 转 `["T","null"]`、剔除 `propertyOrdering`）。
+/// 将 Gemini OpenAPI 风格 Schema 规范化为标准 JSON Schema（小写 `type`、`nullable` 转 `["T","null"]`、转 ProtoJSON 整数、剔除 `propertyOrdering`）。
 fn normalize_gemini_schema(val: &Value) -> Value {
     match val {
         Value::Array(arr) => Value::Array(arr.iter().map(normalize_gemini_schema).collect()),
@@ -626,23 +695,41 @@ fn normalize_gemini_schema(val: &Value) -> Value {
                 match k.as_str() {
                     "type" => match v {
                         Value::String(s) => {
-                            out.insert(k.clone(), Value::String(s.to_ascii_lowercase()));
+                            let lower = s.to_ascii_lowercase();
+                            if lower != "type_unspecified" {
+                                out.insert(k.clone(), Value::String(lower));
+                            }
                         }
                         Value::Array(ts) => {
                             let lower: Vec<Value> = ts
                                 .iter()
-                                .map(|e| match e {
-                                    Value::String(s) => Value::String(s.to_ascii_lowercase()),
-                                    other => other.clone(),
+                                .filter_map(|e| match e {
+                                    Value::String(s) => {
+                                        let l = s.to_ascii_lowercase();
+                                        (l != "type_unspecified").then_some(Value::String(l))
+                                    }
+                                    other => Some(other.clone()),
                                 })
                                 .collect();
-                            out.insert(k.clone(), Value::Array(lower));
+                            if !lower.is_empty() {
+                                out.insert(k.clone(), Value::Array(lower));
+                            }
                         }
                         other => {
                             out.insert(k.clone(), other.clone());
                         }
                     },
                     "nullable" | "propertyOrdering" | "example" => {}
+                    "minItems" | "maxItems" | "minLength" | "maxLength" | "minProperties"
+                    | "maxProperties" => {
+                        if let Some(s) = v.as_str()
+                            && let Ok(n) = s.parse::<u64>()
+                        {
+                            out.insert(k.clone(), json!(n));
+                        } else {
+                            out.insert(k.clone(), v.clone());
+                        }
+                    }
                     "default" | "const" | "enum" | "examples" => {
                         out.insert(k.clone(), v.clone());
                     }
@@ -663,14 +750,30 @@ fn normalize_gemini_schema(val: &Value) -> Value {
                 }
             }
             if is_nullable {
-                if let Some(Value::String(t)) = out.get("type").cloned()
-                    && t != "null"
-                {
-                    out.insert("type".into(), json!([t, "null"]));
-                } else if !out.contains_key("type")
-                    && let Some(Value::Array(alts)) = out.get_mut("anyOf")
-                {
-                    alts.push(json!({"type": "null"}));
+                match out.get("type").cloned() {
+                    Some(Value::String(t)) if t != "null" => {
+                        out.insert("type".into(), json!([t, "null"]));
+                    }
+                    Some(Value::Array(mut ts)) => {
+                        if !ts.iter().any(|x| x.as_str() == Some("null")) {
+                            ts.push(json!("null"));
+                        }
+                        out.insert("type".into(), Value::Array(ts));
+                    }
+                    None => {
+                        for key in ["anyOf", "oneOf"] {
+                            if let Some(Value::Array(alts)) = out.get_mut(key) {
+                                if !alts
+                                    .iter()
+                                    .any(|a| a.get("type").and_then(Value::as_str) == Some("null"))
+                                {
+                                    alts.push(json!({"type": "null"}));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
             Value::Object(out)
@@ -679,19 +782,28 @@ fn normalize_gemini_schema(val: &Value) -> Value {
     }
 }
 
-/// 将标准 JSON Schema 清洗为 Gemini `parameters` 兼容的 OpenAPI 子集（展开本地 `$ref` 并防环、折叠 union、剔除不识别关键字）。
-fn clean_schema_for_gemini(schema: &Value) -> Value {
-    let root = ensure_object_root_schema(schema);
+/// 将标准 JSON Schema 清洗为 Gemini 工具 `parameters` 兼容的 OpenAPI 子集（先展开 `$ref`、折叠 union、确保根 `object`）。
+fn clean_tool_schema_for_gemini(schema: &Value) -> Value {
+    let cleaned = clean_schema_for_gemini_inner(schema);
+    ensure_object_root_schema(&cleaned)
+}
+
+/// 将标准 JSON Schema 清洗为 Gemini `responseSchema`（允许根为 `array` 等非对象类型）。
+fn clean_response_schema_for_gemini(schema: &Value) -> Value {
+    clean_schema_for_gemini_inner(schema)
+}
+
+fn clean_schema_for_gemini_inner(schema: &Value) -> Value {
     let mut defs = Map::new();
     for key in ["$defs", "definitions"] {
-        if let Some(m) = root.get(key).and_then(Value::as_object) {
+        if let Some(m) = schema.get(key).and_then(Value::as_object) {
             for (k, v) in m {
                 defs.insert(k.clone(), v.clone());
             }
         }
     }
     let mut expanding = BTreeSet::new();
-    clean_schema_node(&root, &root, &defs, &mut expanding, 0)
+    clean_schema_node(schema, schema, &defs, &mut expanding, 0)
 }
 
 fn resolve_local_ref<'a>(
@@ -707,11 +819,29 @@ fn resolve_local_ref<'a>(
         let mut ok = true;
         for seg in rest.split('/') {
             let unescaped = seg.replace("~1", "/").replace("~0", "~");
-            if let Some(next) = cur.get(&unescaped) {
-                cur = next;
-            } else {
-                ok = false;
-                break;
+            match cur {
+                Value::Object(m) => {
+                    if let Some(next) = m.get(&unescaped) {
+                        cur = next;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                Value::Array(arr) => {
+                    if let Ok(idx) = unescaped.parse::<usize>()
+                        && let Some(next) = arr.get(idx)
+                    {
+                        cur = next;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
             }
         }
         if ok {
@@ -720,6 +850,31 @@ fn resolve_local_ref<'a>(
     }
     let tail = ref_str.rsplit('/').next().unwrap_or(ref_str);
     defs.get(tail)
+}
+
+fn merge_gemini_union_property(props: &mut Map<String, Value>, pk: &str, pv: &Value) {
+    let Some(existing) = props.get_mut(pk) else {
+        props.insert(pk.to_string(), pv.clone());
+        return;
+    };
+    let existing_has_enum = existing.get("enum").and_then(Value::as_array).is_some();
+    if !existing_has_enum {
+        return;
+    }
+    if let Some(e2) = pv.get("enum").and_then(Value::as_array) {
+        if let Some(e1) = existing.get_mut("enum").and_then(Value::as_array_mut) {
+            for item in e2 {
+                if !e1.contains(item) {
+                    e1.push(item.clone());
+                }
+            }
+        }
+    } else if pv.get("type").and_then(Value::as_str) == Some("string")
+        && let Some(obj) = existing.as_object_mut()
+    {
+        // 另一分支为无约束 string，展宽去掉 enum
+        obj.remove("enum");
+    }
 }
 
 fn clean_schema_node(
@@ -733,8 +888,7 @@ fn clean_schema_node(
         return json!({"type": "object"});
     }
     match node {
-        Value::Bool(true) => json!({}),
-        Value::Bool(false) => json!({}),
+        Value::Bool(_) => json!({}),
         Value::Array(arr) => Value::Array(
             arr.iter()
                 .map(|e| clean_schema_node(e, root, defs, expanding, depth + 1))
@@ -742,22 +896,42 @@ fn clean_schema_node(
         ),
         Value::Object(map) => {
             if let Some(ref_str) = map.get("$ref").and_then(Value::as_str) {
-                if let Some(target) = resolve_local_ref(ref_str, root, defs) {
+                let mut res = if let Some(target) = resolve_local_ref(ref_str, root, defs) {
                     if !expanding.insert(ref_str.to_string()) {
                         let ty = target
                             .get("type")
                             .and_then(Value::as_str)
-                            .unwrap_or("object");
-                        return json!({"type": ty});
+                            .map(str::to_ascii_lowercase)
+                            .unwrap_or_else(|| "object".into());
+                        // 打破无终止递归 $ref 环：标记为 nullable（或提供合法子项类型），
+                        // 并带内部标记供父对象将其移出 required，满足 Gemini / Vertex AI 递归环校验。
+                        if ty == "array" {
+                            json!({"type": "array", "items": {"type": "object"}, "nullable": true, "__zenpie_cycle_broken": true})
+                        } else {
+                            json!({"type": ty, "nullable": true, "__zenpie_cycle_broken": true})
+                        }
+                    } else {
+                        let v = clean_schema_node(target, root, defs, expanding, depth + 1);
+                        expanding.remove(ref_str);
+                        v
                     }
-                    let res = clean_schema_node(target, root, defs, expanding, depth + 1);
-                    expanding.remove(ref_str);
-                    return res;
+                } else {
+                    json!({"type": "object"})
+                };
+                if let Some(rm) = res.as_object_mut() {
+                    if let Some(desc) = map.get("description").and_then(Value::as_str)
+                        && !rm.contains_key("description")
+                    {
+                        rm.insert("description".into(), json!(desc));
+                    }
+                    if map.get("nullable").and_then(Value::as_bool) == Some(true) {
+                        rm.insert("nullable".into(), json!(true));
+                    }
                 }
-                return json!({"type": "object"});
+                return res;
             }
 
-            // allOf 合并
+            // allOf：先展开分支并汇总 properties + required，最后统一清洗（避免按单分支误删 required）
             if let Some(all) = map.get("allOf").and_then(Value::as_array) {
                 let mut merged = Map::new();
                 for (k, v) in map {
@@ -781,6 +955,14 @@ fn clean_schema_node(
                     })
                     .unwrap_or_default();
                 for branch in all {
+                    // 先把分支的原始 required 收集起来，防止子分支本身无 properties 时被提前剪掉
+                    if let Some(raw_req) = branch.get("required").and_then(Value::as_array) {
+                        for r in raw_req.iter().filter_map(Value::as_str) {
+                            if !required.iter().any(|x| x == r) {
+                                required.push(r.to_string());
+                            }
+                        }
+                    }
                     let cleaned = clean_schema_node(branch, root, defs, expanding, depth + 1);
                     if let Some(bm) = cleaned.as_object() {
                         if let Some(bp) = bm.get("properties").and_then(Value::as_object) {
@@ -811,23 +993,153 @@ fn clean_schema_node(
                 return clean_schema_node(&Value::Object(merged), root, defs, expanding, depth + 1);
             }
 
-            // anyOf / oneOf 折叠为第一个非 null 分支 + nullable
+            // anyOf / oneOf 处理：
+            // 1) 父节点自身已声明 properties（如互斥必填约束）时保留父节点属性并合并分支属性；
+            // 2) 全为字符串 const/enum 时合并完整枚举；
+            // 3) 多对象联合（如 discriminatedUnion）合并所有分支属性与公共 required；
+            // 4) 其他标量/可空联合取首个非 null 分支 + nullable。
             for union_key in ["anyOf", "oneOf"] {
                 if let Some(alts) = map.get(union_key).and_then(Value::as_array) {
-                    let mut pick: Option<&Value> = None;
+                    let parent_has_props = map
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(|p| !p.is_empty());
+                    if parent_has_props {
+                        let mut merged = Map::new();
+                        for (k, v) in map {
+                            if k != union_key {
+                                merged.insert(k.clone(), v.clone());
+                            }
+                        }
+                        let mut props = Map::new();
+                        if let Some(pp) = merged.get("properties").and_then(Value::as_object) {
+                            for (pk, pv) in pp {
+                                props.insert(
+                                    pk.clone(),
+                                    clean_schema_node(pv, root, defs, expanding, depth + 1),
+                                );
+                            }
+                        }
+                        for a in alts {
+                            if a.get("type").and_then(Value::as_str) == Some("null") {
+                                merged.insert("nullable".into(), json!(true));
+                                continue;
+                            }
+                            let cleaned = clean_schema_node(a, root, defs, expanding, depth + 1);
+                            if let Some(bp) = cleaned.get("properties").and_then(Value::as_object) {
+                                for (pk, pv) in bp {
+                                    merge_gemini_union_property(&mut props, pk, pv);
+                                }
+                            }
+                        }
+                        merged.insert("properties".into(), Value::Object(props));
+                        return clean_schema_node(
+                            &Value::Object(merged),
+                            root,
+                            defs,
+                            expanding,
+                            depth + 1,
+                        );
+                    }
+
                     let mut nullable = false;
+                    let mut non_null: Vec<&Value> = Vec::new();
                     for a in alts {
                         if a.get("type").and_then(Value::as_str) == Some("null") {
                             nullable = true;
-                        } else if pick.is_none() && a.is_object() {
-                            pick = Some(a);
+                        } else if a.is_object() {
+                            non_null.push(a);
                         }
                     }
-                    let mut out = if let Some(p) = pick {
-                        clean_schema_node(p, root, defs, expanding, depth + 1)
-                            .as_object()
-                            .cloned()
-                            .unwrap_or_default()
+                    let cleaned_branches: Vec<Value> = non_null
+                        .iter()
+                        .map(|b| clean_schema_node(b, root, defs, expanding, depth + 1))
+                        .collect();
+                    // 先展开 $ref 再检查纯字符串字面量联合（如 `{"anyOf":[{"$ref":"#/$defs/Status"},{"const":"custom"}]}`）
+                    let mut literal_vals: Vec<Value> = Vec::new();
+                    let all_str_literals = cleaned_branches.len() > 1
+                        && cleaned_branches.iter().all(|cb| {
+                            if cb.get("type").and_then(Value::as_str) != Some("string")
+                                || cb.get("properties").is_some()
+                            {
+                                return false;
+                            }
+                            if let Some(es) = cb.get("enum").and_then(Value::as_array)
+                                && !es.is_empty()
+                                && es
+                                    .iter()
+                                    .all(|e| e.as_str().is_some_and(|s| !s.trim().is_empty()))
+                            {
+                                for e in es {
+                                    if !literal_vals.contains(e) {
+                                        literal_vals.push(e.clone());
+                                    }
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                    let mut out = if all_str_literals {
+                        if cleaned_branches
+                            .iter()
+                            .any(|cb| cb.get("nullable") == Some(&json!(true)))
+                        {
+                            nullable = true;
+                        }
+                        let mut m = Map::new();
+                        m.insert("type".into(), json!("string"));
+                        m.insert("enum".into(), Value::Array(literal_vals));
+                        m
+                    } else if cleaned_branches.len() > 1 {
+                        let all_objects = cleaned_branches.iter().all(|b| {
+                            b.get("type").and_then(Value::as_str) == Some("object")
+                                || b.get("properties").is_some_and(Value::is_object)
+                        });
+                        if all_objects {
+                            let mut props = Map::new();
+                            let mut common_req: Option<Vec<String>> = None;
+                            for cb in &cleaned_branches {
+                                if let Some(bp) = cb.get("properties").and_then(Value::as_object) {
+                                    for (pk, pv) in bp {
+                                        merge_gemini_union_property(&mut props, pk, pv);
+                                    }
+                                }
+                                let br: Vec<String> = cb
+                                    .get("required")
+                                    .and_then(Value::as_array)
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(Value::as_str)
+                                            .map(str::to_string)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                common_req = Some(match common_req {
+                                    None => br,
+                                    Some(prev) => {
+                                        prev.into_iter().filter(|x| br.contains(x)).collect()
+                                    }
+                                });
+                            }
+                            let mut m = Map::new();
+                            m.insert("type".into(), json!("object"));
+                            m.insert("properties".into(), Value::Object(props));
+                            if let Some(cr) = common_req
+                                && !cr.is_empty()
+                            {
+                                m.insert("required".into(), json!(cr));
+                            }
+                            m
+                        } else {
+                            cleaned_branches
+                                .into_iter()
+                                .next()
+                                .and_then(|v| v.as_object().cloned())
+                                .unwrap_or_default()
+                        }
+                    } else if let Some(first) = cleaned_branches.into_iter().next() {
+                        first.as_object().cloned().unwrap_or_default()
                     } else {
                         Map::new()
                     };
@@ -846,6 +1158,8 @@ fn clean_schema_node(
                 }
             }
 
+            let mut cycle_broken_props: BTreeSet<String> = BTreeSet::new();
+            let mut cycle_broken_items = false;
             let mut out = Map::new();
             for (k, v) in map {
                 match k.as_str() {
@@ -856,20 +1170,26 @@ fn clean_schema_node(
                     }
                     "type" => match v {
                         Value::Array(ts) => {
-                            let mut chosen: Option<&str> = None;
+                            let mut chosen: Option<String> = None;
                             for t in ts.iter().filter_map(Value::as_str) {
-                                if t == "null" {
+                                let lower = t.to_ascii_lowercase();
+                                if lower == "null" {
                                     out.insert("nullable".into(), json!(true));
-                                } else if chosen.is_none() {
-                                    chosen = Some(t);
+                                } else if chosen.is_none() && lower != "type_unspecified" {
+                                    chosen = Some(lower);
                                 }
                             }
                             if let Some(t) = chosen {
                                 out.insert("type".into(), json!(t));
+                            } else if out.get("nullable") == Some(&json!(true)) {
+                                out.insert("type".into(), json!("string"));
                             }
                         }
                         Value::String(s) => {
-                            out.insert("type".into(), json!(s));
+                            let lower = s.to_ascii_lowercase();
+                            if lower != "type_unspecified" {
+                                out.insert("type".into(), json!(lower));
+                            }
                         }
                         _ => {}
                     },
@@ -880,42 +1200,62 @@ fn clean_schema_node(
                                 if pk.is_empty() || pv == &Value::Bool(false) {
                                     continue;
                                 }
-                                cleaned_props.insert(
-                                    pk.clone(),
-                                    clean_schema_node(pv, root, defs, expanding, depth + 1),
-                                );
+                                let mut cp =
+                                    clean_schema_node(pv, root, defs, expanding, depth + 1);
+                                if let Some(cm) = cp.as_object_mut()
+                                    && cm.remove("__zenpie_cycle_broken").is_some()
+                                {
+                                    cycle_broken_props.insert(pk.clone());
+                                }
+                                cleaned_props.insert(pk.clone(), cp);
                             }
                             out.insert("properties".into(), Value::Object(cleaned_props));
                         }
                     }
                     "items" => {
                         if v == &Value::Bool(false) {
-                            out.insert("items".into(), json!({}));
+                            out.insert("items".into(), json!({"type": "string"}));
                             out.entry("maxItems".to_string())
                                 .or_insert_with(|| json!(0));
                         } else if let Some(arr) = v.as_array() {
-                            let item = arr
+                            let mut item = arr
                                 .first()
                                 .map(|f| clean_schema_node(f, root, defs, expanding, depth + 1))
-                                .unwrap_or_else(|| json!({}));
+                                .unwrap_or_else(|| json!({"type": "string"}));
+                            if let Some(im) = item.as_object_mut()
+                                && im.remove("__zenpie_cycle_broken").is_some()
+                            {
+                                cycle_broken_items = true;
+                            }
                             out.insert("items".into(), item);
                         } else {
-                            out.insert(
-                                "items".into(),
-                                clean_schema_node(v, root, defs, expanding, depth + 1),
-                            );
+                            let mut item = clean_schema_node(v, root, defs, expanding, depth + 1);
+                            if let Some(im) = item.as_object_mut()
+                                && im.remove("__zenpie_cycle_broken").is_some()
+                            {
+                                cycle_broken_items = true;
+                            }
+                            out.insert("items".into(), item);
                         }
                     }
                     "enum" => {
-                        // Gemini 仅支持非空字符串枚举
+                        // Gemini 仅支持非空字符串枚举；兼容 nullable enum `["a","b",null]`
                         if let Some(es) = v.as_array() {
-                            let strs: Vec<Value> = es
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .filter(|s| !s.trim().is_empty())
-                                .map(|s| json!(s))
-                                .collect();
-                            if strs.len() == es.len() && !strs.is_empty() {
+                            let mut strs = Vec::new();
+                            let mut all_valid = true;
+                            for e in es {
+                                if e.is_null() {
+                                    out.insert("nullable".into(), json!(true));
+                                } else if let Some(s) = e.as_str()
+                                    && !s.trim().is_empty()
+                                {
+                                    strs.push(json!(s));
+                                } else {
+                                    all_valid = false;
+                                    break;
+                                }
+                            }
+                            if all_valid && !strs.is_empty() {
                                 out.insert("enum".into(), Value::Array(strs));
                             }
                         }
@@ -936,12 +1276,20 @@ fn clean_schema_node(
                     out.insert("type".into(), json!("object"));
                 } else if out.contains_key("items") {
                     out.insert("type".into(), json!("array"));
+                } else if out.contains_key("enum") {
+                    out.insert("type".into(), json!("string"));
                 }
+            }
+            if out.get("type").and_then(Value::as_str) != Some("string") {
+                out.remove("enum");
             }
             if out.get("type").and_then(Value::as_str) == Some("array")
                 && !out.contains_key("items")
             {
-                out.insert("items".into(), json!({}));
+                out.insert("items".into(), json!({"type": "string"}));
+            }
+            if cycle_broken_items {
+                out.remove("minItems");
             }
             if let Some(ty) = out.get("type").and_then(Value::as_str).map(str::to_string) {
                 if ty != "array" {
@@ -962,8 +1310,10 @@ fn clean_schema_node(
                 let kept: Vec<Value> = req_arr
                     .iter()
                     .filter(|r| {
-                        r.as_str()
-                            .is_some_and(|name| props.is_some_and(|p| p.contains_key(name)))
+                        r.as_str().is_some_and(|name| {
+                            !cycle_broken_props.contains(name)
+                                && props.is_some_and(|p| p.contains_key(name))
+                        })
                     })
                     .cloned()
                     .collect();
@@ -987,18 +1337,12 @@ pub fn encode_request(
     req: &CanonicalRequest,
     warnings: &mut WarningSink,
 ) -> Result<Value, PluginError> {
-    // 收集 call_id -> tool_name，便于 Gemini functionResponse 回填函数名
+    // 顺序扫描维护 call_id -> tool_name，避免后轮复用 ID 覆盖前轮工具名
     let mut id_to_name: BTreeMap<String, String> = BTreeMap::new();
-    for msg in &req.messages {
-        for p in &msg.parts {
-            if let CanonicalPart::ToolCall { id, name, .. } = p {
-                id_to_name.insert(id.clone(), name.clone());
-            }
-        }
-    }
-
     let mut contents: Vec<Value> = Vec::new();
     let mut answered_calls: BTreeSet<String> = BTreeSet::new();
+    // 并行 ToolResult 中降级出的图片 URL 文本延后到整批 functionResponse 之后输出，避免拆裂同批回合
+    let mut deferred_tool_notes: Vec<Value> = Vec::new();
 
     let push_content = |contents: &mut Vec<Value>, role_str: &str, parts: Vec<Value>| {
         if parts.is_empty() {
@@ -1023,18 +1367,12 @@ pub fn encode_request(
             Role::Assistant => "model",
             Role::User | Role::Tool => "user",
         };
-        let turn_has_sig = msg.parts.iter().any(|p| {
-            matches!(
-                p,
-                CanonicalPart::ToolCall {
-                    thought_signature: Some(_),
-                    ..
-                }
-            )
-        });
+        if msg.role == Role::Assistant && !deferred_tool_notes.is_empty() {
+            let notes = std::mem::take(&mut deferred_tool_notes);
+            push_content(&mut contents, "user", notes);
+        }
         let mut response_parts = Vec::new();
         let mut normal_parts = Vec::new();
-        let mut first_unsigned_call_marked = false;
 
         for p in &msg.parts {
             match p {
@@ -1045,12 +1383,24 @@ pub fn encode_request(
                 }
                 CanonicalPart::Image(src) => match src {
                     ImageSource::Base64 { media_type, data } => {
-                        normal_parts.push(json!({
-                            "inlineData": {
-                                "mimeType": media_type,
-                                "data": data,
-                            }
-                        }));
+                        if let Some(norm_mime) = normalize_gemini_image_mime(media_type) {
+                            normal_parts.push(json!({
+                                "inlineData": {
+                                    "mimeType": norm_mime,
+                                    "data": data,
+                                }
+                            }));
+                        } else {
+                            warnings.warn_or_reject(
+                                "dropped:unsupported_image_mime",
+                                &format!(
+                                    "gemini inlineData supports PNG, JPEG, WEBP, HEIC, and HEIF images only (got `{media_type}`)"
+                                ),
+                            )?;
+                            normal_parts.push(
+                                json!({"text": format!("[unsupported image: {media_type}]")}),
+                            );
+                        }
                     }
                     ImageSource::Url(u) => {
                         warnings.warn_or_reject(
@@ -1074,20 +1424,53 @@ pub fn encode_request(
                     FileSource::Url {
                         media_type, url, ..
                     } => {
-                        let mut fd = json!({"fileUri": url});
-                        if let Some(mt) = media_type {
-                            fd["mimeType"] = json!(mt);
+                        let is_gemini_file_uri = url.starts_with("gs://")
+                            || url.contains("generativelanguage.googleapis.com");
+                        if is_gemini_file_uri {
+                            let mut fd = json!({
+                                "fileUri": url,
+                                "mimeType": media_type.as_deref().unwrap_or("application/pdf"),
+                            });
+                            if let Some(mt) = media_type {
+                                fd["mimeType"] = json!(mt);
+                            }
+                            normal_parts.push(json!({"fileData": fd}));
+                        } else {
+                            warnings.warn_or_reject(
+                                "degraded:file_attachment",
+                                "gemini fileData requires a Gemini Files API or gs:// URI rather than cross-vendor file_id or external URL",
+                            )?;
+                            normal_parts.push(json!({"text": src.attachment_text()}));
                         }
-                        normal_parts.push(json!({"fileData": fd}));
                     }
                 },
-                CanonicalPart::Thinking { signature, .. } => {
-                    // 不将跨厂商历史 thinking 作为 thought:true 回传给 Gemini，防止 Google 校验签名拒收
-                    if signature.is_some() {
-                        warnings.warn_or_reject(
-                            "dropped:thinking.signature",
-                            "gemini cannot verify cross-vendor thinking signatures",
-                        )?;
+                CanonicalPart::Thinking {
+                    text,
+                    signature,
+                    signature_protocol,
+                    ..
+                } => {
+                    // Gemini 3 普通文本附带的 thoughtSignature 还原回前一个非 thought 文本块；
+                    // 绝不将跨厂商历史 thinking 作为 thought:true 回传给 Gemini，防止 Google 校验签名拒收。
+                    if *signature_protocol == Some(ProtocolKind::Gemini)
+                        && let Some(sig) = signature.as_deref().filter(|s| !s.is_empty())
+                    {
+                        if text.is_empty()
+                            && let Some(prev) = normal_parts.last_mut()
+                            && prev.get("text").is_some()
+                            && prev.get("thought").is_none()
+                            && prev.get("thoughtSignature").is_none()
+                        {
+                            prev["thoughtSignature"] = json!(sig);
+                        } else if !text.is_empty() {
+                            normal_parts.push(json!({
+                                "text": text,
+                                "thought": true,
+                                "thoughtSignature": sig,
+                            }));
+                        }
+                    } else if signature.is_some() {
+                        warnings.note("dropped:thinking.signature");
                     }
                 }
                 CanonicalPart::ToolCall {
@@ -1096,20 +1479,20 @@ pub fn encode_request(
                     arguments,
                     thought_signature,
                 } => {
-                    answered_calls.remove(id);
-                    let mut part = json!({
-                        "functionCall": {
-                            "id": id,
-                            "name": gemini_func_name(name),
-                            "args": arguments,
-                        }
+                    if !id.is_empty() {
+                        id_to_name.insert(id.clone(), name.clone());
+                        answered_calls.remove(id);
+                    }
+                    let mut fc = json!({
+                        "name": gemini_func_name(name),
+                        "args": arguments,
                     });
-                    if let Some(sig) = thought_signature {
+                    if !id.is_empty() {
+                        fc["id"] = json!(id);
+                    }
+                    let mut part = json!({ "functionCall": fc });
+                    if let Some(sig) = thought_signature.as_deref().filter(|s| !s.is_empty()) {
                         part["thoughtSignature"] = json!(sig);
-                    } else if !turn_has_sig && !first_unsigned_call_marked {
-                        // Gemini 3+ 要求每步首个 functionCall 带 thoughtSignature，跨模型历史使用官方跳过标记
-                        first_unsigned_call_marked = true;
-                        part["thoughtSignature"] = json!(GEMINI_SKIP_THOUGHT_SIGNATURE);
                     }
                     normal_parts.push(part);
                 }
@@ -1137,27 +1520,41 @@ pub fn encode_request(
                             .unwrap_or_else(|| json!({"output": content}))
                     };
                     let mut fr = json!({
-                        "id": call_id,
                         "name": gemini_func_name(&fn_name),
                         "response": resp_obj,
                     });
+                    if !call_id.is_empty() {
+                        fr["id"] = json!(call_id);
+                    }
                     let mut fr_parts = Vec::new();
                     for im in images {
                         match im {
                             ImageSource::Base64 { media_type, data } => {
-                                fr_parts.push(json!({
-                                    "inlineData": {
-                                        "mimeType": media_type,
-                                        "data": data,
-                                    }
-                                }));
+                                if let Some(norm_mime) = normalize_gemini_image_mime(media_type) {
+                                    fr_parts.push(json!({
+                                        "inlineData": {
+                                            "mimeType": norm_mime,
+                                            "data": data,
+                                        }
+                                    }));
+                                } else {
+                                    warnings.warn_or_reject(
+                                        "dropped:unsupported_image_mime",
+                                        &format!(
+                                            "gemini inlineData supports PNG, JPEG, WEBP, HEIC, and HEIF images only (got `{media_type}`)"
+                                        ),
+                                    )?;
+                                    deferred_tool_notes.push(json!({
+                                        "text": format!("[unsupported image: {media_type}]")
+                                    }));
+                                }
                             }
                             ImageSource::Url(u) => {
                                 warnings.warn_or_reject(
                                     "dropped:image_url",
                                     "gemini inlineData cannot fetch arbitrary external HTTP image URLs",
                                 )?;
-                                normal_parts.push(json!({"text": format!("[image: {u}]")}));
+                                deferred_tool_notes.push(json!({"text": format!("[image: {u}]")}));
                             }
                         }
                     }
@@ -1171,14 +1568,46 @@ pub fn encode_request(
 
         if role_str == "user" {
             push_content(&mut contents, "user", response_parts);
-            push_content(&mut contents, "user", normal_parts);
+            if !normal_parts.is_empty() {
+                if !deferred_tool_notes.is_empty() {
+                    let mut combined = std::mem::take(&mut deferred_tool_notes);
+                    combined.extend(normal_parts);
+                    push_content(&mut contents, "user", combined);
+                } else {
+                    push_content(&mut contents, "user", normal_parts);
+                }
+            }
         } else {
             push_content(&mut contents, "model", normal_parts);
         }
     }
+    if !deferred_tool_notes.is_empty() {
+        push_content(&mut contents, "user", deferred_tool_notes);
+    }
 
-    // 修复未配对的 functionCall，并确保 contents 不以 model 开头或结尾
+    // 合并后的每个 model 回合统一校验首个 functionCall 是否带 thoughtSignature；缺失时注入官方跳过标记
+    for c in &mut contents {
+        if c.get("role").and_then(Value::as_str) != Some("model") {
+            continue;
+        }
+        if let Some(parts) = c.get_mut("parts").and_then(Value::as_array_mut)
+            && let Some(first_fc) = parts.iter_mut().find(|p| p.get("functionCall").is_some())
+        {
+            let has_sig = first_fc
+                .get("thoughtSignature")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            if !has_sig {
+                first_fc["thoughtSignature"] = json!(GEMINI_SKIP_THOUGHT_SIGNATURE);
+            }
+        }
+    }
+
+    // 修复未配对的 functionCall，并确保 contents 非空且不以 model 开头或结尾
     let mut contents = pair_function_turns(contents);
+    if contents.is_empty() {
+        contents.push(json!({"role": "user", "parts": [{"text": "."}]}));
+    }
     if let Some(first) = contents.first()
         && first.get("role").and_then(Value::as_str) == Some("model")
     {
@@ -1220,29 +1649,52 @@ pub fn encode_request(
     }
     if let Some(th) = &req.thinking {
         let generation = gemini_generation(&req.model);
+        let lower_model = req.model.to_ascii_lowercase();
+        let is_flash = lower_model.contains("flash");
+        // Gemini 3.0 Pro 仅支持 low / high；Flash、Gemini 3.1+ 及 4+ 支持 medium
+        let supports_medium = is_flash || lower_model.contains("gemini-3.1") || generation >= 4;
         if th.enabled {
             let mut tc = json!({"includeThoughts": true});
             if generation >= 3 {
                 let eff = th.effective_effort();
                 let level = match eff {
-                    "minimal" => "minimal",
+                    "minimal" => {
+                        if is_flash {
+                            "minimal"
+                        } else {
+                            "low"
+                        }
+                    }
                     "low" => "low",
-                    "medium" => "medium",
-                    "xhigh" | "max" if generation >= 4 => "xhigh",
+                    "medium" if supports_medium => "medium",
+                    // Gemini 3 / 4+ 官方 thinkingLevel 仅支持 minimal | low | medium | high（无 xhigh 枚举）
                     _ => "high",
                 };
                 tc["thinkingLevel"] = json!(level);
             } else {
-                tc["thinkingBudget"] = json!(th.effective_budget());
+                let raw_budget = th.effective_budget();
+                let clamped = if is_gemini_2_5_pro(&req.model) {
+                    raw_budget.clamp(128, 32_768)
+                } else if lower_model.contains("flash-lite") {
+                    raw_budget.clamp(512, 24_576)
+                } else {
+                    raw_budget.clamp(1, 24_576)
+                };
+                tc["thinkingBudget"] = json!(clamped);
             }
             gen_cfg.insert("thinkingConfig".into(), tc);
         } else if generation >= 3 {
-            let level = if req.model.to_ascii_lowercase().contains("flash") {
-                "minimal"
-            } else {
-                "low"
-            };
-            gen_cfg.insert("thinkingConfig".into(), json!({"thinkingLevel": level}));
+            let level = if is_flash { "minimal" } else { "low" };
+            gen_cfg.insert(
+                "thinkingConfig".into(),
+                json!({
+                    "includeThoughts": false,
+                    "thinkingLevel": level,
+                }),
+            );
+        } else if is_gemini_2_5_pro(&req.model) {
+            // Gemini 2.5 Pro 强制思考模式，budget=0 会报 400，最低合法值为 128
+            gen_cfg.insert("thinkingConfig".into(), json!({"thinkingBudget": 128}));
         } else {
             gen_cfg.insert("thinkingConfig".into(), json!({"thinkingBudget": 0}));
         }
@@ -1255,7 +1707,10 @@ pub fn encode_request(
             }
             CanonicalResponseFormat::JsonSchema { schema, .. } => {
                 gen_cfg.insert("responseMimeType".into(), json!("application/json"));
-                gen_cfg.insert("responseSchema".into(), clean_schema_for_gemini(schema));
+                gen_cfg.insert(
+                    "responseSchema".into(),
+                    clean_response_schema_for_gemini(schema),
+                );
             }
         }
     }
@@ -1268,10 +1723,19 @@ pub fn encode_request(
             .tools
             .iter()
             .map(|t| {
+                let params = clean_tool_schema_for_gemini(&t.parameters);
+                // Gemini v1beta 拒绝 `parameters: {"type": "object", "properties": {}}`（零参工具须省略 parameters）
+                let is_empty_object = params.get("type").and_then(Value::as_str) == Some("object")
+                    && params
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(Map::is_empty);
                 let mut o = json!({
                     "name": gemini_func_name(&t.name),
-                    "parameters": clean_schema_for_gemini(&t.parameters),
                 });
+                if !is_empty_object {
+                    o["parameters"] = params;
+                }
                 if let Some(d) = &t.description {
                     o["description"] = json!(d);
                 }
@@ -1295,85 +1759,224 @@ pub fn encode_request(
     Ok(Value::Object(body))
 }
 
-/// 修复 Gemini `contents` 中未得到回答的 `functionCall`，避免 400 (`number of function response parts must equal function call parts`)。
+fn degrade_fr_part_to_text(fr: &Value) -> Value {
+    let name = fr
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("tool");
+    let (txt, _) = decode_function_response_body(fr.get("response"));
+    let body = if txt.trim().is_empty() {
+        format!("[Tool result from {name}]")
+    } else {
+        format!("[Tool result from {name}]: {txt}")
+    };
+    json!({"text": body})
+}
+
+fn push_turn_merged(out: &mut Vec<Value>, turn: Value) {
+    let role = turn.get("role").and_then(Value::as_str).unwrap_or("user");
+    let new_parts = turn
+        .get("parts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if new_parts.is_empty() {
+        return;
+    }
+    // 仅合并连续两个都不含 functionResponse 的普通 user 回合（绝不将 functionResponse 与普通文本混放）
+    if role == "user"
+        && !has_function_response(&new_parts)
+        && let Some(prev) = out.last_mut()
+        && prev.get("role").and_then(Value::as_str) == Some("user")
+        && let Some(prev_parts) = prev.get_mut("parts").and_then(Value::as_array_mut)
+        && !has_function_response(prev_parts)
+    {
+        prev_parts.extend(new_parts);
+        return;
+    }
+    out.push(turn);
+}
+
+/// 逐回合修复 Gemini `contents` 中紧邻的 `functionCall` / `functionResponse` 严格配对：
+/// - 保证每个带 `functionCall` 的 `model` 回合紧随一个数量与 ID/名称一一对应的 `user` `functionResponse` 回合；
+/// - 将夹在调用与结果之间的普通 `user` 提示（如 `<system-reminder>`）延后到 `functionResponse` 回合之后；
+/// - 清理并降级任何多余、陈旧或孤立的 `functionResponse` 为普通文本，避免 Gemini 400。
 fn pair_function_turns(contents: Vec<Value>) -> Vec<Value> {
     if contents.is_empty() {
         return contents;
     }
-    let mut answered_ids = BTreeSet::new();
-    let mut answered_names = BTreeSet::new();
-    for c in &contents {
-        if let Some(parts) = c.get("parts").and_then(Value::as_array) {
-            for p in parts {
-                if let Some(fr) = p.get("functionResponse") {
-                    if let Some(id) = fr
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        answered_ids.insert(id.to_string());
-                    } else if let Some(name) = fr.get("name").and_then(Value::as_str) {
-                        answered_names.insert(name.to_string());
-                    }
-                }
-            }
-        }
-    }
 
     let mut out: Vec<Value> = Vec::with_capacity(contents.len());
-    let mut idx = 0usize;
     let len = contents.len();
-    let mut iter_contents = contents;
+    let mut idx = 0usize;
     while idx < len {
-        let c = iter_contents[idx].clone();
-        let is_model = c.get("role").and_then(Value::as_str) == Some("model");
-        out.push(c);
-        if is_model {
-            let mut synth = Vec::new();
-            if let Some(parts) = out
-                .last()
-                .and_then(|m| m.get("parts"))
-                .and_then(Value::as_array)
-            {
-                for p in parts {
-                    let Some(fc) = p.get("functionCall") else {
-                        continue;
-                    };
-                    let id = fc.get("id").and_then(Value::as_str).unwrap_or_default();
-                    let name = fc.get("name").and_then(Value::as_str).unwrap_or("tool");
-                    let already = (!id.is_empty() && answered_ids.contains(id))
-                        || (id.is_empty() && answered_names.contains(name));
-                    if !already {
-                        let mut fr = json!({
-                            "name": name,
-                            "response": {"error": INTERRUPTED_TOOL_NOTE},
-                        });
-                        if !id.is_empty() {
-                            fr["id"] = json!(id);
-                        }
-                        synth.push(json!({"functionResponse": fr}));
-                    }
+        let c = &contents[idx];
+        let role = c.get("role").and_then(Value::as_str).unwrap_or("user");
+        let parts = c
+            .get("parts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        if role == "model" {
+            let calls: Vec<(String, String)> = parts
+                .iter()
+                .filter_map(|p| {
+                    let fc = p.get("functionCall")?;
+                    let id = fc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let name = fc
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_string();
+                    Some((id, name))
+                })
+                .collect();
+            out.push(c.clone());
+            idx += 1;
+
+            if calls.is_empty() {
+                continue;
+            }
+
+            // 向前扫描至下一个 model 回合之前的所有 user 回合：
+            // 收集全部 functionResponse（兼容多 tool 响应被 <system-reminder> 拆断的场景），
+            // 并将夹在中间的普通 user 文本回合暂存到 functionResponse 回合之后。
+            let mut look = idx;
+            let mut held_plain_users: Vec<Value> = Vec::new();
+            let mut matched_fr_parts: Vec<Value> = Vec::new();
+            while look < len {
+                let next_c = &contents[look];
+                let next_role = next_c.get("role").and_then(Value::as_str).unwrap_or("user");
+                if next_role != "user" {
+                    break;
+                }
+                let next_parts = next_c
+                    .get("parts")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if has_function_response(&next_parts) {
+                    matched_fr_parts.extend(next_parts);
+                } else {
+                    held_plain_users.push(next_c.clone());
+                }
+                look += 1;
+            }
+            if !matched_fr_parts.is_empty() {
+                idx = look;
+            } else {
+                held_plain_users.clear();
+            }
+
+            // 按 calls 精确匹配 functionResponse，多余/陈旧的降级为普通 user 文本
+            let mut remaining_ids: BTreeSet<String> = BTreeSet::new();
+            let mut remaining_names: BTreeMap<String, usize> = BTreeMap::new();
+            for (cid, cname) in &calls {
+                if !cid.is_empty() {
+                    remaining_ids.insert(cid.clone());
+                } else {
+                    *remaining_names.entry(cname.clone()).or_insert(0) += 1;
                 }
             }
-            if !synth.is_empty() {
-                if idx + 1 < len
-                    && iter_contents[idx + 1].get("role").and_then(Value::as_str) == Some("user")
-                    && iter_contents[idx + 1]
-                        .get("parts")
-                        .and_then(Value::as_array)
-                        .is_some_and(|ps| has_function_response(ps))
-                {
-                    if let Some(next_parts) = iter_contents[idx + 1]
-                        .get_mut("parts")
-                        .and_then(Value::as_array_mut)
+
+            let mut kept_frs: Vec<Value> = Vec::new();
+            let mut orphan_texts: Vec<Value> = Vec::new();
+            for p in matched_fr_parts {
+                if let Some(fr) = p.get("functionResponse") {
+                    let fid = fr.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let fname = fr.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    let is_match = if !fid.is_empty() {
+                        remaining_ids.remove(fid)
+                    } else if let Some(cnt) = remaining_names.get_mut(fname)
+                        && *cnt > 0
                     {
-                        synth.append(next_parts);
-                        *next_parts = synth;
+                        *cnt -= 1;
+                        true
+                    } else {
+                        false
+                    };
+                    if is_match {
+                        kept_frs.push(p);
+                    } else {
+                        orphan_texts.push(degrade_fr_part_to_text(fr));
                     }
                 } else {
-                    out.push(json!({"role": "user", "parts": synth}));
+                    orphan_texts.push(p);
                 }
             }
+
+            // 为本回合仍未获答的 functionCall 补发合成中断响应，确保数量严格一致
+            let mut answered_id_check: BTreeSet<String> = BTreeSet::new();
+            let mut answered_name_check: BTreeMap<String, usize> = BTreeMap::new();
+            for p in &kept_frs {
+                if let Some(fr) = p.get("functionResponse") {
+                    let fid = fr.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let fname = fr.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    if !fid.is_empty() {
+                        answered_id_check.insert(fid.to_string());
+                    } else {
+                        *answered_name_check.entry(fname.to_string()).or_insert(0) += 1;
+                    }
+                }
+            }
+            for (cid, cname) in &calls {
+                let matched = if !cid.is_empty() {
+                    answered_id_check.remove(cid)
+                } else if let Some(cnt) = answered_name_check.get_mut(cname)
+                    && *cnt > 0
+                {
+                    *cnt -= 1;
+                    true
+                } else {
+                    false
+                };
+                if !matched {
+                    let mut fr = json!({
+                        "name": cname,
+                        "response": {"error": INTERRUPTED_TOOL_NOTE},
+                    });
+                    if !cid.is_empty() {
+                        fr["id"] = json!(cid);
+                    }
+                    kept_frs.push(json!({"functionResponse": fr}));
+                }
+            }
+
+            if !kept_frs.is_empty() {
+                push_turn_merged(&mut out, json!({"role": "user", "parts": kept_frs}));
+            }
+            for u in held_plain_users {
+                push_turn_merged(&mut out, u);
+            }
+            if !orphan_texts.is_empty() {
+                push_turn_merged(&mut out, json!({"role": "user", "parts": orphan_texts}));
+            }
+            continue;
+        }
+
+        // 未被前序 model functionCall 回合消费的孤立 functionResponse 回合：降级为普通 user 文本
+        if has_function_response(&parts) {
+            let degraded: Vec<Value> = parts
+                .into_iter()
+                .map(|p| {
+                    if let Some(fr) = p.get("functionResponse") {
+                        degrade_fr_part_to_text(fr)
+                    } else {
+                        p
+                    }
+                })
+                .collect();
+            if !degraded.is_empty() {
+                push_turn_merged(&mut out, json!({"role": "user", "parts": degraded}));
+            }
+        } else {
+            push_turn_merged(&mut out, c.clone());
         }
         idx += 1;
     }
@@ -1385,16 +1988,24 @@ pub fn decode_response(
     meta: &RequestMeta,
     _warnings: &mut WarningSink,
 ) -> Result<CanonicalResponse, PluginError> {
-    let root = body.get("response").unwrap_or(body);
-    let model = root
-        .get("modelVersion")
-        .and_then(Value::as_str)
+    let unwrapped = match body {
+        Value::Array(arr) if !arr.is_empty() => &arr[0],
+        other => other,
+    };
+    let root = unwrapped
+        .get("response")
+        .filter(|v| v.is_object())
+        .unwrap_or(unwrapped);
+    if let Some(err) = root.get("error").filter(|e| !e.is_null()) {
+        let msg = get_non_empty_str_val(err, &["message"])
+            .or_else(|| err.as_str())
+            .unwrap_or("gemini returned error payload");
+        return Err(PluginError::internal(format!("upstream error: {msg}")));
+    }
+    let model = get_non_empty_str_val(root, &["modelVersion", "model_version"])
         .unwrap_or(&meta.inbound_model)
         .to_string();
-    let id = root
-        .get("responseId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    let id = get_non_empty_str_val(root, &["responseId", "response_id"])
         .unwrap_or(&meta.response_id)
         .to_string();
     let cand = root
@@ -1412,23 +2023,63 @@ pub fn decode_response(
     {
         for (idx, p) in arr.iter().enumerate() {
             let is_thought = p.get("thought").and_then(Value::as_bool).unwrap_or(false);
-            let part_sig = p
-                .get("thoughtSignature")
-                .or_else(|| p.get("thought_signature"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
+            let part_sig = get_non_empty_str_val(p, &["thoughtSignature", "thought_signature"])
                 .map(str::to_string);
             if let Some(t) = p.get("text").and_then(Value::as_str) {
                 if is_thought {
                     if !t.is_empty() || part_sig.is_some() {
                         parts.push(CanonicalPart::Thinking {
                             text: t.to_string(),
+                            signature_protocol: part_sig.as_ref().map(|_| ProtocolKind::Gemini),
                             signature: part_sig,
                             sealed: None,
                         });
                     }
-                } else if !t.is_empty() {
-                    parts.push(CanonicalPart::Text(t.to_string()));
+                } else {
+                    if !t.is_empty() {
+                        parts.push(CanonicalPart::Text(t.to_string()));
+                    }
+                    if let Some(sig) = part_sig {
+                        parts.push(CanonicalPart::Thinking {
+                            text: String::new(),
+                            signature: Some(sig),
+                            signature_protocol: Some(ProtocolKind::Gemini),
+                            sealed: None,
+                        });
+                    }
+                }
+            } else if is_thought && part_sig.is_some() {
+                parts.push(CanonicalPart::Thinking {
+                    text: String::new(),
+                    signature: part_sig,
+                    signature_protocol: Some(ProtocolKind::Gemini),
+                    sealed: None,
+                });
+            } else if let Some(inline) = p.get("inlineData").or_else(|| p.get("inline_data")) {
+                let media_type = inline
+                    .get("mimeType")
+                    .or_else(|| inline.get("mime_type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("image/png")
+                    .to_string();
+                let data = inline
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if !data.is_empty() {
+                    if media_type.to_ascii_lowercase().starts_with("image/") {
+                        parts.push(CanonicalPart::Image(ImageSource::Base64 {
+                            media_type,
+                            data,
+                        }));
+                    } else {
+                        parts.push(CanonicalPart::File(FileSource::Base64 {
+                            media_type,
+                            data,
+                            filename: None,
+                        }));
+                    }
                 }
             } else if let Some(fc) = p.get("functionCall").or_else(|| p.get("function_call")) {
                 has_tool = true;
@@ -1437,7 +2088,7 @@ pub fn decode_response(
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("call_gemini_{idx}"));
+                    .unwrap_or_else(|| synth_gemini_call_id(&id, idx));
                 let name = decode_gemini_func_name(
                     fc.get("name").and_then(Value::as_str).unwrap_or_default(),
                 );
@@ -1451,7 +2102,17 @@ pub fn decode_response(
             }
         }
     }
-    let mut finish_reason = parse_finish_reason(cand.get("finishReason").and_then(Value::as_str));
+    let prompt_blocked = root
+        .get("promptFeedback")
+        .or_else(|| root.get("prompt_feedback"))
+        .and_then(|pf| get_non_empty_str_val(pf, &["blockReason", "block_reason"]))
+        .is_some_and(|r| r != "BLOCK_REASON_UNSPECIFIED");
+    let raw_fr = get_non_empty_str_val(&cand, &["finishReason", "finish_reason"]);
+    let mut finish_reason = if prompt_blocked && raw_fr.is_none() {
+        FinishReason::ContentFilter
+    } else {
+        parse_finish_reason(raw_fr)
+    };
     if has_tool && finish_reason == FinishReason::Stop {
         finish_reason = FinishReason::ToolCalls;
     }
@@ -1474,17 +2135,39 @@ pub fn encode_response(
     meta: &RequestMeta,
     warnings: &mut WarningSink,
 ) -> Value {
-    let mut parts = Vec::new();
+    let mut parts: Vec<Value> = Vec::new();
     for p in &resp.parts {
         match p {
             CanonicalPart::Thinking {
-                text, signature, ..
+                text,
+                signature,
+                signature_protocol,
+                ..
             } => {
-                if signature.is_some() {
-                    warnings.note("dropped:thinking.signature");
-                }
-                if !text.is_empty() {
-                    parts.push(json!({"text": text, "thought": true}));
+                if *signature_protocol == Some(ProtocolKind::Gemini)
+                    && let Some(sig) = signature.as_deref().filter(|s| !s.is_empty())
+                {
+                    if text.is_empty()
+                        && let Some(prev) = parts.last_mut()
+                        && prev.get("text").is_some()
+                        && prev.get("thought").is_none()
+                        && prev.get("thoughtSignature").is_none()
+                    {
+                        prev["thoughtSignature"] = json!(sig);
+                    } else {
+                        parts.push(json!({
+                            "text": text,
+                            "thought": true,
+                            "thoughtSignature": sig,
+                        }));
+                    }
+                } else {
+                    if signature.is_some() {
+                        warnings.note("dropped:thinking.signature");
+                    }
+                    if !text.is_empty() {
+                        parts.push(json!({"text": text, "thought": true}));
+                    }
                 }
             }
             CanonicalPart::Text(t) => {
@@ -1492,20 +2175,34 @@ pub fn encode_response(
                     parts.push(json!({"text": t}));
                 }
             }
+            CanonicalPart::Image(src) => match src {
+                ImageSource::Base64 { media_type, data } => {
+                    parts.push(json!({
+                        "inlineData": {
+                            "mimeType": media_type,
+                            "data": data,
+                        }
+                    }));
+                }
+                ImageSource::Url(u) => {
+                    parts.push(json!({"text": format!("![image]({u})")}));
+                }
+            },
             CanonicalPart::ToolCall {
                 id,
                 name,
                 arguments,
                 thought_signature,
             } => {
-                let mut part = json!({
-                    "functionCall": {
-                        "id": id,
-                        "name": name,
-                        "args": arguments,
-                    }
+                let mut fc = json!({
+                    "name": gemini_func_name(name),
+                    "args": arguments,
                 });
-                if let Some(sig) = thought_signature {
+                if !id.is_empty() {
+                    fc["id"] = json!(id);
+                }
+                let mut part = json!({ "functionCall": fc });
+                if let Some(sig) = thought_signature.as_deref().filter(|s| !s.is_empty()) {
                     part["thoughtSignature"] = json!(sig);
                 }
                 parts.push(part);
@@ -1542,17 +2239,17 @@ pub fn encode_response(
 }
 
 pub fn decode_error(status: u16, parsed: Option<&Value>, raw: &[u8]) -> CanonicalError {
-    if let Some(v) = parsed
-        && let Some(err) = v.get("error")
+    let candidate = parsed.and_then(|v| match v {
+        Value::Array(arr) => arr.first(),
+        other => Some(other),
+    });
+    if let Some(v) = candidate
+        && let Some(err) = v.get("error").filter(|e| !e.is_null())
     {
-        let code = err
-            .get("status")
-            .and_then(Value::as_str)
+        let code = get_non_empty_str_val(err, &["status", "type"])
             .unwrap_or("INTERNAL")
             .to_string();
-        let message = err
-            .get("message")
-            .and_then(Value::as_str)
+        let message = get_non_empty_str_val(err, &["message"])
             .or_else(|| err.as_str())
             .unwrap_or("upstream error")
             .to_string();
@@ -1600,11 +2297,7 @@ fn parse_finish_reason(raw: Option<&str>) -> FinishReason {
         | Some("PROHIBITED_CONTENT")
         | Some("SPII")
         | Some("IMAGE_SAFETY") => FinishReason::ContentFilter,
-        Some("STOP")
-        | Some("FINISH_REASON_UNSPECIFIED")
-        | Some("MALFORMED_FUNCTION_CALL")
-        | Some("UNEXPECTED_TOOL_CALL")
-        | None => FinishReason::Stop,
+        Some("STOP") | Some("FINISH_REASON_UNSPECIFIED") | None => FinishReason::Stop,
         Some(_) => FinishReason::Other,
     }
 }
@@ -1619,7 +2312,7 @@ fn encode_finish_reason(reason: FinishReason) -> &'static str {
 
 struct RawGeminiUsage {
     prompt: u64,
-    total_output: u64,
+    candidates: u64,
     total_tokens: Option<u64>,
     cached: Option<u64>,
     thoughts: Option<u64>,
@@ -1627,31 +2320,17 @@ struct RawGeminiUsage {
 
 fn parse_usage_raw(v: Option<&Value>) -> Option<RawGeminiUsage> {
     let u = v?;
-    let prompt = u
-        .get("promptTokenCount")
-        .or_else(|| u.get("prompt_token_count"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let candidates = u
-        .get("candidatesTokenCount")
-        .or_else(|| u.get("candidates_token_count"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let total_tokens = u
-        .get("totalTokenCount")
-        .or_else(|| u.get("total_token_count"))
-        .and_then(Value::as_u64);
-    let cached = u
-        .get("cachedContentTokenCount")
-        .or_else(|| u.get("cached_content_token_count"))
-        .and_then(Value::as_u64);
-    let thoughts = u
-        .get("thoughtsTokenCount")
-        .or_else(|| u.get("thoughts_token_count"))
-        .and_then(Value::as_u64);
-    let total_output = candidates.saturating_add(thoughts.unwrap_or(0));
+    let prompt = get_u64_any(u, &["promptTokenCount", "prompt_token_count"]).unwrap_or(0);
+    let candidates =
+        get_u64_any(u, &["candidatesTokenCount", "candidates_token_count"]).unwrap_or(0);
+    let total_tokens = get_u64_any(u, &["totalTokenCount", "total_token_count"]);
+    let cached = get_u64_any(
+        u,
+        &["cachedContentTokenCount", "cached_content_token_count"],
+    );
+    let thoughts = get_u64_any(u, &["thoughtsTokenCount", "thoughts_token_count"]);
     if prompt == 0
-        && total_output == 0
+        && candidates == 0
         && total_tokens.is_none()
         && cached.is_none()
         && thoughts.is_none()
@@ -1660,7 +2339,7 @@ fn parse_usage_raw(v: Option<&Value>) -> Option<RawGeminiUsage> {
     }
     Some(RawGeminiUsage {
         prompt,
-        total_output,
+        candidates,
         total_tokens,
         cached,
         thoughts,
@@ -1671,9 +2350,10 @@ fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
     let Some(raw) = parse_usage_raw(v) else {
         return CanonicalUsage::default();
     };
+    let total_output = raw.candidates.saturating_add(raw.thoughts.unwrap_or(0));
     CanonicalUsage::from_total_prompt(
         raw.prompt,
-        raw.total_output,
+        total_output,
         raw.total_tokens,
         raw.cached,
         None,
@@ -1705,6 +2385,7 @@ pub struct StreamDecoder {
     started: bool,
     finished: bool,
     had_tool: bool,
+    resp_id: String,
     next_tool_index: usize,
     pending_finish: Option<FinishReason>,
     usage_tracker: PromptUsageTracker,
@@ -1713,6 +2394,9 @@ pub struct StreamDecoder {
 
 impl StreamDecoder {
     pub fn decode_frame(&mut self, frame: &SseFrame) -> Vec<CanonicalStreamEvent> {
+        if self.finished {
+            return Vec::new();
+        }
         let data = frame.data.trim();
         if data.is_empty() || data == "[DONE]" {
             return Vec::new();
@@ -1722,18 +2406,27 @@ impl StreamDecoder {
         };
         let mut events = Vec::new();
 
-        // 识别流内 JSON 错误（含 SseParser 捕获的裸 JSON 错误体）
-        if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+        // 解包数组包裹 `[{"error":...}]` 与 Code Assist `{response: {...}}` 信封
+        let unwrapped = match &v {
+            Value::Array(arr) if !arr.is_empty() => &arr[0],
+            other => other,
+        };
+        let root = unwrapped
+            .get("response")
+            .filter(|x| x.is_object())
+            .unwrap_or(unwrapped);
+
+        // 识别流内 JSON 错误（含数组包裹与 Code Assist 嵌套错误）
+        if let Some(err) = unwrapped
+            .get("error")
+            .filter(|e| !e.is_null())
+            .or_else(|| root.get("error").filter(|e| !e.is_null()))
+        {
             self.finished = true;
-            let error_type = err
-                .get("status")
-                .or_else(|| err.get("type"))
-                .and_then(Value::as_str)
+            let error_type = get_non_empty_str_val(err, &["status", "type", "code"])
                 .unwrap_or("api_error")
                 .to_string();
-            let message = err
-                .get("message")
-                .and_then(Value::as_str)
+            let message = get_non_empty_str_val(err, &["message"])
                 .or_else(|| err.as_str())
                 .unwrap_or("upstream error")
                 .to_string();
@@ -1744,19 +2437,17 @@ impl StreamDecoder {
             return events;
         }
 
-        // 兼容 Code Assist `{response: {...}}` 信封
-        let root = v.get("response").unwrap_or(&v);
+        if let Some(rid) = get_non_empty_str_val(root, &["responseId", "response_id"])
+            && self.resp_id.is_empty()
+        {
+            self.resp_id = rid.to_string();
+        }
 
         if !self.started {
             self.started = true;
             events.push(CanonicalStreamEvent::Start {
-                id: root
-                    .get("responseId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                model: root
-                    .get("modelVersion")
-                    .and_then(Value::as_str)
+                id: (!self.resp_id.is_empty()).then(|| self.resp_id.clone()),
+                model: get_non_empty_str_val(root, &["modelVersion", "model_version"])
                     .map(str::to_string),
             });
         }
@@ -1764,18 +2455,25 @@ impl StreamDecoder {
             root.get("usageMetadata")
                 .or_else(|| root.get("usage_metadata")),
         ) {
-            let u = self.usage_tracker.fit(
+            let u = self.usage_tracker.fit_split_output(
                 raw.prompt,
-                raw.total_output,
+                raw.candidates,
+                raw.thoughts,
                 raw.total_tokens,
                 raw.cached,
-                None,
-                raw.thoughts,
             );
             if !u.is_empty() {
                 self.last_usage = Some(u);
                 events.push(CanonicalStreamEvent::Usage(u));
             }
+        }
+        if root
+            .get("promptFeedback")
+            .or_else(|| root.get("prompt_feedback"))
+            .and_then(|pf| get_non_empty_str_val(pf, &["blockReason", "block_reason"]))
+            .is_some_and(|r| r != "BLOCK_REASON_UNSPECIFIED")
+        {
+            self.pending_finish = Some(FinishReason::ContentFilter);
         }
         if let Some(cand) = root
             .get("candidates")
@@ -1789,22 +2487,53 @@ impl StreamDecoder {
             {
                 for p in parts {
                     let is_thought = p.get("thought").and_then(Value::as_bool).unwrap_or(false);
-                    let part_sig = p
-                        .get("thoughtSignature")
-                        .or_else(|| p.get("thought_signature"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
+                    let part_sig =
+                        get_non_empty_str_val(p, &["thoughtSignature", "thought_signature"])
+                            .map(str::to_string);
                     if let Some(t) = p.get("text").and_then(Value::as_str) {
                         if is_thought {
                             if !t.is_empty() {
                                 events.push(CanonicalStreamEvent::ThinkingDelta(t.to_string()));
                             }
                             if let Some(sig) = part_sig {
-                                events.push(CanonicalStreamEvent::ThinkingSignatureDelta(sig));
+                                events.push(CanonicalStreamEvent::ThinkingSignatureDelta {
+                                    protocol: ProtocolKind::Gemini,
+                                    signature: sig,
+                                });
                             }
-                        } else if !t.is_empty() {
-                            events.push(CanonicalStreamEvent::TextDelta(t.to_string()));
+                        } else {
+                            if !t.is_empty() {
+                                events.push(CanonicalStreamEvent::TextDelta(t.to_string()));
+                            }
+                            if let Some(sig) = part_sig {
+                                events.push(CanonicalStreamEvent::ThinkingSignatureDelta {
+                                    protocol: ProtocolKind::Gemini,
+                                    signature: sig,
+                                });
+                            }
+                        }
+                    } else if is_thought && let Some(sig) = part_sig {
+                        events.push(CanonicalStreamEvent::ThinkingSignatureDelta {
+                            protocol: ProtocolKind::Gemini,
+                            signature: sig,
+                        });
+                    } else if let Some(inline) =
+                        p.get("inlineData").or_else(|| p.get("inline_data"))
+                    {
+                        let media_type = inline
+                            .get("mimeType")
+                            .or_else(|| inline.get("mime_type"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/png");
+                        let data = inline
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if !data.is_empty() && media_type.to_ascii_lowercase().starts_with("image/")
+                        {
+                            events.push(CanonicalStreamEvent::TextDelta(format!(
+                                "![image](data:{media_type};base64,{data})"
+                            )));
                         }
                     } else if let Some(fc) =
                         p.get("functionCall").or_else(|| p.get("function_call"))
@@ -1817,7 +2546,7 @@ impl StreamDecoder {
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                             .map(str::to_string)
-                            .unwrap_or_else(|| format!("call_gemini_{idx}"));
+                            .unwrap_or_else(|| synth_gemini_call_id(&self.resp_id, idx));
                         let name = decode_gemini_func_name(
                             fc.get("name").and_then(Value::as_str).unwrap_or_default(),
                         );
@@ -1838,17 +2567,15 @@ impl StreamDecoder {
                     }
                 }
             }
-            if let Some(fr) = cand
-                .get("finishReason")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                let mut reason = parse_finish_reason(Some(fr));
-                if self.had_tool && reason == FinishReason::Stop {
-                    reason = FinishReason::ToolCalls;
+            if let Some(fr) = get_non_empty_str_val(cand, &["finishReason", "finish_reason"]) {
+                // ProtoJSON 尾部 usage 帧常带默认 FINISH_REASON_UNSPECIFIED，不得覆写已捕获的真实结束原因
+                if fr != "FINISH_REASON_UNSPECIFIED" || self.pending_finish.is_none() {
+                    let mut reason = parse_finish_reason(Some(fr));
+                    if self.had_tool && reason == FinishReason::Stop {
+                        reason = FinishReason::ToolCalls;
+                    }
+                    self.pending_finish = Some(reason);
                 }
-                // 延迟到流结束再发 Finish，避免遗漏下一帧才到达的 usageMetadata
-                self.pending_finish = Some(reason);
             }
         }
         events
@@ -1904,14 +2631,15 @@ impl StreamEncoder {
     fn flush_tool(&mut self, index: usize, out: &mut Vec<Vec<u8>>) {
         if let Some(tool) = self.pending_tools.remove(&index) {
             let args = parse_arguments_object(&Value::String(tool.args_buf));
-            let mut part = json!({
-                "functionCall": {
-                    "id": tool.id,
-                    "name": tool.name,
-                    "args": args,
-                }
+            let mut fc = json!({
+                "name": gemini_func_name(&tool.name),
+                "args": args,
             });
-            if let Some(sig) = tool.thought_signature {
+            if !tool.id.is_empty() {
+                fc["id"] = json!(tool.id);
+            }
+            let mut part = json!({ "functionCall": fc });
+            if let Some(sig) = tool.thought_signature.filter(|s| !s.is_empty()) {
                 part["thoughtSignature"] = json!(sig);
             }
             let chunk = json!({
@@ -1931,6 +2659,9 @@ impl StreamEncoder {
 
     pub fn encode_event(&mut self, ev: CanonicalStreamEvent) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
+        if self.finished {
+            return out;
+        }
         match ev {
             CanonicalStreamEvent::Start { id, model } => {
                 if let Some(i) = id.filter(|s| !s.is_empty()) {
@@ -1968,13 +2699,34 @@ impl StreamEncoder {
                     out.push(format_sse(None, &chunk.to_string()));
                 }
             }
-            CanonicalStreamEvent::ThinkingSignatureDelta(_) => {}
+            CanonicalStreamEvent::ThinkingSignatureDelta {
+                protocol,
+                signature,
+            } => {
+                if protocol == ProtocolKind::Gemini && !signature.is_empty() {
+                    let chunk = json!({
+                        "candidates": [{
+                            "index": 0,
+                            "content": {
+                                "role": "model",
+                                "parts": [{"text": "", "thought": true, "thoughtSignature": signature}]
+                            },
+                        }],
+                        "modelVersion": self.model,
+                        "responseId": self.id,
+                    });
+                    out.push(format_sse(None, &chunk.to_string()));
+                }
+            }
             CanonicalStreamEvent::ToolCallStart {
                 index,
                 id,
                 name,
                 thought_signature,
             } => {
+                if self.pending_tools.contains_key(&index) {
+                    self.flush_tool(index, &mut out);
+                }
                 self.pending_tools.insert(
                     index,
                     PendingGeminiTool {
@@ -2007,27 +2759,40 @@ impl StreamEncoder {
                 for idx in remaining {
                     self.flush_tool(idx, &mut out);
                 }
-                if !self.finished {
-                    self.finished = true;
-                    let mut chunk = json!({
-                        "candidates": [{
-                            "index": 0,
-                            "content": {"role": "model", "parts": []},
-                            "finishReason": encode_finish_reason(reason),
-                        }],
-                        "modelVersion": self.model,
-                        "responseId": self.id,
-                    });
-                    if !self.usage.is_empty() {
-                        chunk["usageMetadata"] = encode_usage(self.usage);
-                    }
-                    out.push(format_sse(None, &chunk.to_string()));
-                }
-            }
-            CanonicalStreamEvent::Error { message, .. } => {
                 self.finished = true;
+                let mut chunk = json!({
+                    "candidates": [{
+                        "index": 0,
+                        "content": {"role": "model", "parts": []},
+                        "finishReason": encode_finish_reason(reason),
+                    }],
+                    "modelVersion": self.model,
+                    "responseId": self.id,
+                });
+                if !self.usage.is_empty() {
+                    chunk["usageMetadata"] = encode_usage(self.usage);
+                }
+                out.push(format_sse(None, &chunk.to_string()));
+            }
+            CanonicalStreamEvent::Error {
+                error_type,
+                message,
+            } => {
+                self.finished = true;
+                self.pending_tools.clear();
+                let (code, status) = match error_type.to_ascii_lowercase().as_str() {
+                    "invalid_request_error" | "invalid_argument" => (400, "INVALID_ARGUMENT"),
+                    "authentication_error" | "unauthenticated" => (401, "UNAUTHENTICATED"),
+                    "permission_error" | "permission_denied" => (403, "PERMISSION_DENIED"),
+                    "not_found_error" | "not_found" => (404, "NOT_FOUND"),
+                    "rate_limit_error" | "rate_limit_exceeded" | "resource_exhausted" => {
+                        (429, "RESOURCE_EXHAUSTED")
+                    }
+                    "overloaded_error" | "unavailable" => (503, "UNAVAILABLE"),
+                    _ => (500, "INTERNAL"),
+                };
                 let chunk = json!({
-                    "error": {"code": 500, "message": message, "status": "INTERNAL"}
+                    "error": {"code": code, "message": message, "status": status}
                 });
                 out.push(format_sse(None, &chunk.to_string()));
             }

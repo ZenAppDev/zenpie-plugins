@@ -1,4 +1,4 @@
-//! `protocol-hub`：ZenPie 官方 M×N 模型协议转换独占插件（`protocol` 槽位，`ABI 1.1`）。
+//! `protocol-bridge`：ZenPie 官方 M×N 模型协议转换独占插件（`protocol` 槽位，`ABI 1.1`）。
 //!
 //! 内部采用星型架构 `M → Canonical IR → N`，完整支持：
 //! - `openai_chat`（`POST /v1/chat/completions`）
@@ -12,6 +12,8 @@ pub mod codecs;
 pub mod ir;
 #[cfg(test)]
 mod regression_tests;
+#[cfg(test)]
+mod round6_core_tests;
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
@@ -76,11 +78,7 @@ pub fn translate_request_pure(
         .get("inbound_model")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let target_model = ctx
-        .get("upstream_model")
-        .or_else(|| ctx.get("target_model"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    let target_model = ir::get_non_empty_str_val(ctx, &["upstream_model", "target_model"])
         .unwrap_or(inbound_model);
     let ctx_stream = ctx.get("stream").and_then(Value::as_bool).unwrap_or(false);
 
@@ -106,19 +104,31 @@ pub fn translate_request_pure(
         .map_err(|e| PluginError::internal(format!("serialize target request: {e}")))?;
     let out_url = to.endpoint_path(&effective_target_model, canonical.stream);
 
-    // 清理源协议专属头与长度头，补齐目标协议必备内容类型
-    let mut out_headers = without_headers(
-        req_headers,
-        &[
-            "content-type",
-            "content-length",
-            "anthropic-version",
-            "anthropic-beta",
-        ],
-    );
+    // 清理源协议专属头与协商/长度头，避免跨协议泄露给异构上游，并补齐目标协议必备内容类型
+    let mut strip_names = vec![
+        "content-type",
+        "content-length",
+        "accept",
+        "anthropic-version",
+        "anthropic-beta",
+    ];
+    if !matches!(to, ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses) {
+        strip_names.extend_from_slice(&["openai-beta", "openai-organization", "openai-project"]);
+    }
+    if to != ProtocolKind::Gemini {
+        strip_names.extend_from_slice(&["x-goog-api-client", "x-goog-request-params"]);
+    }
+    let mut out_headers = without_headers(req_headers, &strip_names);
     out_headers.push(header("content-type", "application/json"));
     if to == ProtocolKind::Anthropic {
         out_headers.push(header("anthropic-version", "2023-06-01"));
+    }
+
+    let mut responses_tools = std::collections::BTreeMap::new();
+    for t in &canonical.tools {
+        if let Some(shape) = &t.responses_shape {
+            responses_tools.insert(t.name.clone(), shape.clone());
+        }
     }
 
     let meta = RequestMeta {
@@ -131,6 +141,7 @@ pub fn translate_request_pure(
                 .and_then(Value::as_str)
                 .unwrap_or("resp")
         ),
+        responses_tools,
     };
 
     Ok(PureRequestOut {
@@ -142,7 +153,320 @@ pub fn translate_request_pure(
     })
 }
 
-/// 纯函数非流式响应转换：`from (upstream) -> Canonical IR -> to (inbound)`。
+/// 将上游 SSE 流聚合并转换为单个非流式目标协议 JSON 响应（用于客户端 `stream=false` 但上游返回 `text/event-stream` 的场景）。
+pub fn gather_sse_to_canonical_response(
+    from: ProtocolKind,
+    meta: &RequestMeta,
+    raw_sse: &[u8],
+) -> Result<ir::CanonicalResponse, PluginError> {
+    struct GatherTool {
+        id: String,
+        name: String,
+        args: String,
+        thought_signature: Option<String>,
+    }
+
+    let mut parser = SseParser::default();
+    let mut decoder = StreamDecoder::new(from);
+    let mut events = Vec::new();
+    for frame in parser.push(raw_sse) {
+        events.extend(decoder.decode_frame(&frame));
+    }
+    for frame in parser.finish() {
+        events.extend(decoder.decode_frame(&frame));
+    }
+    events.extend(decoder.finish());
+
+    let mut resp_id = meta.response_id.clone();
+    let mut model = meta.inbound_model.clone();
+    let mut thinking_text = String::new();
+    let mut thinking_sig: Option<(ProtocolKind, String)> = None;
+    let mut responses_sealed: Vec<Value> = Vec::new();
+    let mut text_buf = String::new();
+    let mut tools: std::collections::BTreeMap<usize, GatherTool> =
+        std::collections::BTreeMap::new();
+    let mut usage = ir::CanonicalUsage::default();
+    let mut finish_reason = ir::FinishReason::Stop;
+
+    for ev in events {
+        match ev {
+            ir::CanonicalStreamEvent::Start { id, model: m } => {
+                if let Some(id) = id.filter(|s| !s.is_empty()) {
+                    resp_id = id;
+                }
+                if let Some(m) = m.filter(|s| !s.is_empty()) {
+                    model = m;
+                }
+            }
+            ir::CanonicalStreamEvent::ThinkingDelta(d) => thinking_text.push_str(&d),
+            ir::CanonicalStreamEvent::ThinkingSignatureDelta {
+                protocol,
+                signature,
+            } => {
+                if !signature.is_empty() {
+                    if protocol == ProtocolKind::OpenAiResponses {
+                        if let Ok(mut clean) = serde_json::from_str::<Value>(&signature) {
+                            if let Some(m) = clean.as_object_mut() {
+                                m.remove("content");
+                                m.remove("status");
+                            }
+                            if clean
+                                .get("encrypted_content")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty())
+                            {
+                                responses_sealed.push(clean);
+                            }
+                        }
+                    } else {
+                        match &mut thinking_sig {
+                            Some((p, existing)) if *p == protocol => existing.push_str(&signature),
+                            _ => thinking_sig = Some((protocol, signature)),
+                        }
+                    }
+                }
+            }
+            ir::CanonicalStreamEvent::TextDelta(t) => text_buf.push_str(&t),
+            ir::CanonicalStreamEvent::ToolCallStart {
+                index,
+                id,
+                name,
+                thought_signature,
+            } => {
+                tools.insert(
+                    index,
+                    GatherTool {
+                        id,
+                        name,
+                        args: String::new(),
+                        thought_signature,
+                    },
+                );
+            }
+            ir::CanonicalStreamEvent::ToolCallArgsDelta {
+                index,
+                arguments_delta,
+            } => {
+                if let Some(t) = tools.get_mut(&index) {
+                    t.args.push_str(&arguments_delta);
+                }
+            }
+            ir::CanonicalStreamEvent::ToolCallEnd { .. } => {}
+            ir::CanonicalStreamEvent::Usage(u) => usage.merge_from(u),
+            ir::CanonicalStreamEvent::Finish { reason, usage: u } => {
+                finish_reason = reason;
+                if let Some(u) = u {
+                    usage.merge_from(u);
+                }
+            }
+            ir::CanonicalStreamEvent::Error {
+                error_type,
+                message,
+            } => {
+                return Err(PluginError::internal(format!(
+                    "upstream stream failed ({error_type}): {message}"
+                )));
+            }
+        }
+    }
+
+    let mut parts = Vec::new();
+    if !responses_sealed.is_empty() {
+        let mut iter = responses_sealed.into_iter();
+        if let Some(first_raw) = iter.next() {
+            parts.push(ir::CanonicalPart::Thinking {
+                text: thinking_text,
+                signature: None,
+                signature_protocol: None,
+                sealed: Some(ir::SealedThinking {
+                    protocol: ProtocolKind::OpenAiResponses,
+                    raw: first_raw,
+                }),
+            });
+        }
+        for extra_raw in iter {
+            parts.push(ir::CanonicalPart::Thinking {
+                text: String::new(),
+                signature: None,
+                signature_protocol: None,
+                sealed: Some(ir::SealedThinking {
+                    protocol: ProtocolKind::OpenAiResponses,
+                    raw: extra_raw,
+                }),
+            });
+        }
+    } else if !thinking_text.is_empty() || thinking_sig.is_some() {
+        let (sig_proto, sig) = match thinking_sig {
+            Some((p, s)) => (Some(p), Some(s)),
+            None => (None, None),
+        };
+        parts.push(ir::CanonicalPart::Thinking {
+            text: thinking_text,
+            signature: sig,
+            signature_protocol: sig_proto,
+            sealed: None,
+        });
+    }
+    if !text_buf.is_empty() {
+        parts.push(ir::CanonicalPart::Text(text_buf));
+    }
+    let has_tools = !tools.is_empty();
+    for (_, t) in tools {
+        parts.push(ir::CanonicalPart::ToolCall {
+            id: t.id,
+            name: t.name,
+            arguments: ir::parse_arguments_object(&Value::String(t.args)),
+            thought_signature: t.thought_signature,
+        });
+    }
+    if has_tools && finish_reason == ir::FinishReason::Stop {
+        finish_reason = ir::FinishReason::ToolCalls;
+    }
+
+    Ok(ir::CanonicalResponse {
+        id: resp_id,
+        model,
+        parts,
+        finish_reason,
+        usage,
+    })
+}
+
+/// 将单个非流式上游 JSON 响应转换为目标协议的标准 SSE 事件字节流（用于客户端 `stream=true` 但上游回传整包 `application/json` 的场景）。
+pub fn translate_non_stream_to_sse_pure(
+    ctx: &Value,
+    raw_body: &[u8],
+) -> Result<(Vec<u8>, Vec<String>), PluginError> {
+    let from = ProtocolKind::parse(
+        ctx.get("from_protocol")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )?;
+    let to = ProtocolKind::parse(
+        ctx.get("to_protocol")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )?;
+    let lossy = LossyMode::parse(ctx.get("lossy_mode").and_then(Value::as_str));
+    let mut warnings = WarningSink::new(lossy);
+    let fallback_model = ctx
+        .get("inbound_model")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let meta = RequestMeta::from_json(
+        ctx.get("request_meta").unwrap_or(&Value::Null),
+        fallback_model,
+        true,
+    );
+    let body_json: Value = serde_json::from_slice(raw_body)
+        .map_err(|e| PluginError::internal(format!("invalid upstream JSON response: {e}")))?;
+    let canonical = codecs::decode_response(from, &body_json, &meta, &mut warnings)?;
+
+    let mut encoder = StreamEncoder::new(to, meta.clone());
+    let mut out = Vec::new();
+    let mut push_ev = |ev: ir::CanonicalStreamEvent| {
+        for frame in encoder.encode_event(ev) {
+            out.extend_from_slice(&frame);
+        }
+    };
+
+    push_ev(ir::CanonicalStreamEvent::Start {
+        id: (!canonical.id.is_empty()).then(|| canonical.id.clone()),
+        model: (!canonical.model.is_empty()).then(|| canonical.model.clone()),
+    });
+    let mut tool_idx = 0usize;
+    for part in canonical.parts {
+        match part {
+            ir::CanonicalPart::Thinking {
+                text,
+                signature,
+                signature_protocol,
+                sealed,
+            } => {
+                if !text.is_empty() {
+                    push_ev(ir::CanonicalStreamEvent::ThinkingDelta(text));
+                }
+                if let Some(s) = sealed
+                    && s.protocol == ProtocolKind::OpenAiResponses
+                {
+                    let mut clean = s.raw;
+                    if let Some(m) = clean.as_object_mut() {
+                        m.remove("content");
+                        m.remove("status");
+                    }
+                    if clean
+                        .get("encrypted_content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|e| !e.is_empty())
+                    {
+                        push_ev(ir::CanonicalStreamEvent::ThinkingSignatureDelta {
+                            protocol: ProtocolKind::OpenAiResponses,
+                            signature: clean.to_string(),
+                        });
+                    }
+                } else if let (Some(proto), Some(sig)) =
+                    (signature_protocol, signature.filter(|s| !s.is_empty()))
+                {
+                    push_ev(ir::CanonicalStreamEvent::ThinkingSignatureDelta {
+                        protocol: proto,
+                        signature: sig,
+                    });
+                }
+            }
+            ir::CanonicalPart::Text(t) => {
+                if !t.is_empty() {
+                    push_ev(ir::CanonicalStreamEvent::TextDelta(t));
+                }
+            }
+            ir::CanonicalPart::Image(src) => match src {
+                ir::ImageSource::Base64 { media_type, data } => {
+                    push_ev(ir::CanonicalStreamEvent::TextDelta(format!(
+                        "![image](data:{media_type};base64,{data})"
+                    )));
+                }
+                ir::ImageSource::Url(u) => {
+                    push_ev(ir::CanonicalStreamEvent::TextDelta(format!(
+                        "![image]({u})"
+                    )));
+                }
+            },
+            ir::CanonicalPart::ToolCall {
+                id,
+                name,
+                arguments,
+                thought_signature,
+            } => {
+                let idx = tool_idx;
+                tool_idx += 1;
+                push_ev(ir::CanonicalStreamEvent::ToolCallStart {
+                    index: idx,
+                    id,
+                    name,
+                    thought_signature,
+                });
+                let args_str = ir::arguments_to_string(&arguments);
+                if !args_str.is_empty() {
+                    push_ev(ir::CanonicalStreamEvent::ToolCallArgsDelta {
+                        index: idx,
+                        arguments_delta: args_str,
+                    });
+                }
+                push_ev(ir::CanonicalStreamEvent::ToolCallEnd { index: idx });
+            }
+            _ => {}
+        }
+    }
+    push_ev(ir::CanonicalStreamEvent::Finish {
+        reason: canonical.finish_reason,
+        usage: (!canonical.usage.is_empty()).then_some(canonical.usage),
+    });
+    for frame in encoder.finish() {
+        out.extend_from_slice(&frame);
+    }
+    Ok((out, warnings.into_vec()))
+}
+
+/// 纯函数非流式响应转换：`from (upstream) -> Canonical IR -> to (inbound)`（自动兼容上游意外返回 SSE 流的聚合转换）。
 pub fn translate_response_non_stream_pure(
     ctx: &Value,
     status: u16,
@@ -177,13 +501,30 @@ pub fn translate_response_non_stream_pure(
         fallback_model,
         false,
     );
-    let body_json: Value = serde_json::from_slice(raw_body)
-        .map_err(|e| PluginError::internal(format!("invalid upstream JSON response: {e}")))?;
-    let canonical = codecs::decode_response(from, &body_json, &meta, &mut warnings)?;
+    let canonical = if let Ok(body_json) = serde_json::from_slice::<Value>(raw_body) {
+        codecs::decode_response(from, &body_json, &meta, &mut warnings)?
+    } else if raw_looks_like_sse(raw_body) {
+        gather_sse_to_canonical_response(from, &meta, raw_body)?
+    } else {
+        let err = serde_json::from_slice::<Value>(raw_body).unwrap_err();
+        return Err(PluginError::internal(format!(
+            "invalid upstream JSON response: {err}"
+        )));
+    };
     let encoded = codecs::encode_response(to, &canonical, &meta, &mut warnings);
     let out_bytes = serde_json::to_vec(&encoded)
         .map_err(|e| PluginError::internal(format!("serialize response: {e}")))?;
     Ok((out_bytes, warnings.into_vec()))
+}
+
+fn raw_looks_like_sse(raw: &[u8]) -> bool {
+    let trimmed_start = match raw.iter().position(|b| !b.is_ascii_whitespace()) {
+        Some(i) => &raw[i..],
+        None => return false,
+    };
+    trimmed_start.starts_with(b"data:")
+        || trimmed_start.starts_with(b"event:")
+        || trimmed_start.starts_with(b":")
 }
 
 /// 纯函数流式 SSE 转换（按任意分块序列模拟真实流式增量处理，供单测与 Golden Tests 校验）。
@@ -249,21 +590,32 @@ pub fn describe() -> Value {
     })
 }
 
-#[cfg(target_arch = "wasm32")]
-fn is_sse_response(ctx: &Value, resp_headers: &Value, status: u16) -> bool {
+/// 判定响应管道的传输模式（严格以 `ctx.stream` 决定返回给客户端的形态，同时探测上游真实负载形态）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseWirePlan {
+    /// 非流式返回 `application/json`（含错误状态码，或上游虽为 SSE 但客户端请求 `stream=false` 需聚合为 JSON）。
+    ClientJson,
+    /// 客户端请求 `stream=true`，但上游返回整包 `application/json`，需展开为目标协议标准 SSE 流。
+    WholeJsonToClientSse,
+    /// 客户端请求 `stream=true` 且上游为 SSE 流，经 `early_return` 增量流式管道转发。
+    StreamPipeSse,
+}
+
+pub fn plan_response_wire(ctx: &Value, resp_headers: &Value, status: u16) -> ResponseWirePlan {
     if status >= 400 {
-        return false;
+        return ResponseWirePlan::ClientJson;
+    }
+    let want_stream = ctx.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    if !want_stream {
+        return ResponseWirePlan::ClientJson;
     }
     if let Some(ct) = zenpie_plugins_kit::header_value(resp_headers, "content-type") {
         let lower = ct.to_ascii_lowercase();
-        if lower.contains("text/event-stream") {
-            return true;
-        }
-        if lower.contains("application/json") {
-            return false;
+        if lower.contains("application/json") && !lower.contains("text/event-stream") {
+            return ResponseWirePlan::WholeJsonToClientSse;
         }
     }
-    ctx.get("stream").and_then(Value::as_bool).unwrap_or(false)
+    ResponseWirePlan::StreamPipeSse
 }
 
 // ---------------------------------------------------------------- WIT 1.1 导出
@@ -286,7 +638,7 @@ fn wasm_describe(_: Value) -> Option<Value> {
 
 fn wasm_unsupported(_: Value) -> Option<Value> {
     result(Err(PluginError::unsupported(
-        "protocol-hub 没有独立界面动作；请在「模型与路由」中调整降级模式",
+        "protocol-bridge 没有独立界面动作；请在「模型与路由」中调整降级模式",
     )))
 }
 
@@ -358,33 +710,79 @@ fn wasm_translate_response(args: Value) -> Option<Value> {
         }
     };
 
-    if !is_sse_response(ctx, &resp["headers"], status) {
-        let raw = match host::body_read_all(upstream_h) {
-            Ok(b) => b,
-            Err(e) => {
-                host::body_drop(upstream_h);
-                return result(Err(e));
-            }
-        };
-        host::body_drop(upstream_h);
-        let (out_bytes, warnings) = match translate_response_non_stream_pure(ctx, status, &raw) {
-            Ok(v) => v,
-            Err(e) => return result(Err(e)),
-        };
-        let out_h = host::body_from_bytes(&out_bytes);
-        let mut out_headers = without_headers(
-            &resp["headers"],
-            &["content-type", "content-length", "transfer-encoding"],
-        );
-        out_headers.push(header("content-type", "application/json"));
-        return result(Ok(json!({
-            "resp": {
-                "status": status,
-                "headers": out_headers,
-                "body": out_h,
-            },
-            "warnings": warnings,
-        })));
+    match plan_response_wire(ctx, &resp["headers"], status) {
+        ResponseWirePlan::ClientJson => {
+            let raw = match host::body_read_all(upstream_h) {
+                Ok(b) => b,
+                Err(e) => {
+                    host::body_drop(upstream_h);
+                    return result(Err(e));
+                }
+            };
+            host::body_drop(upstream_h);
+            let (out_bytes, warnings) = match translate_response_non_stream_pure(ctx, status, &raw)
+            {
+                Ok(v) => v,
+                Err(e) => return result(Err(e)),
+            };
+            let out_h = host::body_from_bytes(&out_bytes);
+            let mut out_headers = without_headers(
+                &resp["headers"],
+                &["content-type", "content-length", "transfer-encoding"],
+            );
+            out_headers.push(header("content-type", "application/json"));
+            return result(Ok(json!({
+                "resp": {
+                    "status": status,
+                    "headers": out_headers,
+                    "body": out_h,
+                },
+                "warnings": warnings,
+            })));
+        }
+        ResponseWirePlan::WholeJsonToClientSse => {
+            let raw = match host::body_read_all(upstream_h) {
+                Ok(b) => b,
+                Err(e) => {
+                    host::body_drop(upstream_h);
+                    return result(Err(e));
+                }
+            };
+            host::body_drop(upstream_h);
+            let (out_bytes, warnings) = if raw_looks_like_sse(&raw) {
+                let chunks = translate_response_stream_pure(ctx, &[&raw]);
+                match chunks {
+                    Ok(frames) => (frames.into_iter().flatten().collect(), Vec::new()),
+                    Err(e) => return result(Err(e)),
+                }
+            } else {
+                match translate_non_stream_to_sse_pure(ctx, &raw) {
+                    Ok(v) => v,
+                    Err(e) => return result(Err(e)),
+                }
+            };
+            let out_h = host::body_from_bytes(&out_bytes);
+            let mut out_headers = without_headers(
+                &resp["headers"],
+                &[
+                    "content-type",
+                    "content-length",
+                    "transfer-encoding",
+                    "cache-control",
+                ],
+            );
+            out_headers.push(header("content-type", "text/event-stream; charset=utf-8"));
+            out_headers.push(header("cache-control", "no-cache"));
+            return result(Ok(json!({
+                "resp": {
+                    "status": status,
+                    "headers": out_headers,
+                    "body": out_h,
+                },
+                "warnings": warnings,
+            })));
+        }
+        ResponseWirePlan::StreamPipeSse => {}
     }
 
     // 流式 SSE 路径：先通过 early_return 返回响应头 + 管道读端，再增量转换
@@ -649,6 +1047,7 @@ mod tests {
             target_model: "upstream-m".into(),
             stream: true,
             response_id: "id_stream".into(),
+            ..Default::default()
         };
         let mut enc = StreamEncoder::new(proto, meta);
         let events = vec![

@@ -18,7 +18,20 @@ const DEFAULT_CONTEXT_LIMIT: u64 = 200_000;
 const DEFAULT_OUTPUT_LIMIT: u64 = 32_000;
 const INPUT_MODALITIES: &[&str] = &["text", "image", "audio", "video", "file"];
 const SERVED_APIS: [&str; 3] = ["chat.completions", "responses", "messages"];
-const SERVED_PROTOCOLS: [&str; 2] = ["openai", "anthropic"];
+
+fn protocols_for_apis(apis: &[&str]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if apis.contains(&"chat.completions") {
+        out.push("openai");
+    }
+    if apis.contains(&"responses") {
+        out.push("openai_responses");
+    }
+    if apis.contains(&"messages") {
+        out.push("anthropic");
+    }
+    out
+}
 
 /// 内置种子模型元数据（来自 Magpie `models.mjs`）。
 #[derive(Debug, Clone, Copy)]
@@ -225,6 +238,7 @@ pub fn preferred_api(model_id: &str) -> &'static str {
 pub fn api_to_protocol(api: &str) -> &'static str {
     match api {
         "messages" => "anthropic",
+        "responses" => "openai_responses",
         _ => "openai",
     }
 }
@@ -453,7 +467,7 @@ fn normalize_model(id: &str, item: Option<&Value>) -> Value {
         "preferred_api": pref_api,
         "preferred_protocol": pref_proto,
         "supported_apis": SERVED_APIS,
-        "protocols": SERVED_PROTOCOLS,
+        "protocols": protocols_for_apis(&SERVED_APIS),
         "limit": {
             "context": context,
             "output": output,

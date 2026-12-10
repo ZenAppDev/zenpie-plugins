@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
-use crate::{PROTOCOLS, Region, Site};
+use crate::{Region, Site};
 
 /// 未知未来对话模型的缺省上下文窗口。
 const DEFAULT_CONTEXT_LIMIT: u64 = 204_800;
@@ -179,6 +179,20 @@ fn normalize_efforts(val: Option<&Value>) -> Vec<String> {
     out
 }
 
+fn protocols_for_apis(apis: &[&str]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if apis.contains(&"chat.completions") {
+        out.push("openai");
+    }
+    if apis.contains(&"responses") {
+        out.push("openai_responses");
+    }
+    if apis.contains(&"messages") {
+        out.push("anthropic");
+    }
+    out
+}
+
 /// 将 `/v1/models` 响应转换为归一化对话模型目录，保留上游顺序与原始字段。
 pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
     if allowlist.is_some_and(<[String]>::is_empty) {
@@ -239,10 +253,10 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
         let reasoning = meta.is_none_or(|m| m.reasoning);
         let tool_call = meta.is_none_or(|m| m.tool_call);
         let preferred_api = meta.map_or("chat.completions", |m| m.preferred_api);
-        let preferred_protocol = if preferred_api == "messages" {
-            "anthropic"
-        } else {
-            "openai"
+        let preferred_protocol = match preferred_api {
+            "messages" => "anthropic",
+            "responses" => "openai_responses",
+            _ => "openai",
         };
 
         obj.insert(
@@ -270,7 +284,10 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
             }),
         );
         obj.insert("supported_apis".into(), json!(SUPPORTED_APIS));
-        obj.insert("protocols".into(), json!(PROTOCOLS));
+        obj.insert(
+            "protocols".into(),
+            json!(protocols_for_apis(&SUPPORTED_APIS)),
+        );
         obj.insert("preferred_api".into(), json!(preferred_api));
         obj.insert("preferred_protocol".into(), json!(preferred_protocol));
 

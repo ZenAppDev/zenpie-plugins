@@ -130,15 +130,18 @@ fn enrich_entry(spec: &ProviderSpec, mut base: Map<String, Value>) -> Value {
         let label = known.map_or(id.as_str(), |k| k.display_name);
         base.insert("display_name".into(), json!(label));
     }
-    base.insert("protocols".into(), json!(["openai", "anthropic"]));
-    base.insert(
-        "supported_apis".into(),
-        if spec.plan == PlanKind::Coding {
-            json!(["chat.completions", "responses", "messages"])
-        } else {
-            json!(["chat.completions", "messages"])
-        },
-    );
+    let supported_apis = if spec.plan == PlanKind::Coding {
+        &["chat.completions", "responses", "messages"][..]
+    } else {
+        &["chat.completions", "messages"][..]
+    };
+    let protocols = if supported_apis.contains(&"responses") {
+        &["openai", "openai_responses", "anthropic"][..]
+    } else {
+        &["openai", "anthropic"][..]
+    };
+    base.insert("protocols".into(), json!(protocols));
+    base.insert("supported_apis".into(), json!(supported_apis));
     if let Some(k) = known {
         base.entry("limit".to_string())
             .or_insert_with(|| json!({"context": k.context, "output": k.output}));

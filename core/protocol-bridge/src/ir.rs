@@ -1,6 +1,8 @@
 //! 内部星型中间表示（Canonical IR）与协议元数据（14-protocol-translation.md §6.1 / §6.2）。
 //!
-//! Canonical IR 仅存在于 `protocol-hub` 插件内部，不暴露到 WIT ABI。
+//! Canonical IR 仅存在于 `protocol-bridge` 插件内部，不暴露到 WIT ABI。
+
+use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
@@ -147,23 +149,52 @@ impl WarningSink {
     }
 }
 
-/// 单次请求转换透传给响应转换的轻量元数据（`meta`，受宿主 `<= 4 KiB` 限制）。
+/// OpenAI Responses 入站工具原始形态（供响应侧精确还原 `custom_tool_call` 与 `namespace`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResponsesToolShape {
+    /// 是否为 Responses `"type": "custom"` 自由文本/语法工具（如 Codex `apply_patch`）。
+    pub is_custom: bool,
+    /// 拍平前所属的 `"namespace"` 名称。
+    pub namespace: Option<String>,
+    /// 拍平前的短工具名（无 `namespace` 时与 IR `name` 一致）。
+    pub raw_name: String,
+}
+
+/// 单次请求转换透传给响应转换的轻量元数据（`meta`，受宿主 `<= 64 KiB` 限制）。
 #[derive(Debug, Clone, Default)]
 pub struct RequestMeta {
     pub inbound_model: String,
     pub target_model: String,
     pub stream: bool,
     pub response_id: String,
+    /// OpenAI Responses 入站特殊工具形态映射（key 为 IR 工具名）。
+    pub responses_tools: BTreeMap<String, ResponsesToolShape>,
 }
 
 impl RequestMeta {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut obj = json!({
             "inbound_model": self.inbound_model,
             "target_model": self.target_model,
             "stream": self.stream,
             "response_id": self.response_id,
-        })
+        });
+        if !self.responses_tools.is_empty() {
+            let mut tools_map = Map::new();
+            for (k, shape) in &self.responses_tools {
+                let mut s = Map::new();
+                if shape.is_custom {
+                    s.insert("custom".into(), json!(true));
+                }
+                if let Some(ns) = &shape.namespace {
+                    s.insert("namespace".into(), json!(ns));
+                }
+                s.insert("raw_name".into(), json!(shape.raw_name));
+                tools_map.insert(k.clone(), Value::Object(s));
+            }
+            obj["responses_tools"] = Value::Object(tools_map);
+        }
+        obj
     }
 
     pub fn from_json(v: &Value, fallback_model: &str, fallback_stream: bool) -> Self {
@@ -189,11 +220,37 @@ impl RequestMeta {
             .filter(|s| !s.is_empty())
             .unwrap_or("resp_zenpie")
             .to_string();
+        let mut responses_tools = BTreeMap::new();
+        if let Some(tm) = v.get("responses_tools").and_then(Value::as_object) {
+            for (k, sv) in tm {
+                let is_custom = sv.get("custom").and_then(Value::as_bool).unwrap_or(false);
+                let namespace = sv
+                    .get("namespace")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let raw_name = sv
+                    .get("raw_name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(k.as_str())
+                    .to_string();
+                responses_tools.insert(
+                    k.clone(),
+                    ResponsesToolShape {
+                        is_custom,
+                        namespace,
+                        raw_name,
+                    },
+                );
+            }
+        }
         Self {
             inbound_model,
             target_model,
             stream,
             response_id,
+            responses_tools,
         }
     }
 }
@@ -259,6 +316,8 @@ pub enum CanonicalPart {
     Thinking {
         text: String,
         signature: Option<String>,
+        /// 签名来源协议（仅回传给同协议时透传，避免把 Gemini `thoughtSignature` 当 Anthropic 签名发出触发 400）。
+        signature_protocol: Option<ProtocolKind>,
         sealed: Option<SealedThinking>,
     },
     ToolCall {
@@ -312,6 +371,7 @@ pub struct CanonicalTool {
     pub description: Option<String>,
     pub parameters: Value,
     pub strict: Option<bool>,
+    pub responses_shape: Option<ResponsesToolShape>,
 }
 
 /// 工具选择策略。
@@ -497,10 +557,12 @@ impl CanonicalUsage {
             .saturating_add(self.cache_write_tokens.unwrap_or(0))
     }
 
-    /// 总 Token 数。
+    /// 总 Token 数（始终不低于 `prompt_tokens() + output_tokens`，防止旧帧 `total_tokens` 滞后）。
     pub fn total(self) -> u64 {
+        let computed = self.prompt_tokens().saturating_add(self.output_tokens);
         self.total_tokens
-            .unwrap_or_else(|| self.prompt_tokens().saturating_add(self.output_tokens))
+            .map(|t| t.max(computed))
+            .unwrap_or(computed)
     }
 
     pub fn is_empty(self) -> bool {
@@ -513,33 +575,59 @@ impl CanonicalUsage {
     }
 
     pub fn merge_from(&mut self, other: CanonicalUsage) {
+        let prev_cache = self
+            .cached_tokens
+            .unwrap_or(0)
+            .saturating_add(self.cache_write_tokens.unwrap_or(0));
+
+        if let Some(c) = other.cached_tokens
+            && (c > 0 || self.cached_tokens.is_none())
+        {
+            self.cached_tokens = Some(c);
+        }
+        if let Some(w) = other.cache_write_tokens
+            && (w > 0 || self.cache_write_tokens.is_none())
+        {
+            self.cache_write_tokens = Some(w);
+        }
+        if let Some(r) = other.reasoning_tokens
+            && (r > 0 || self.reasoning_tokens.is_none())
+        {
+            self.reasoning_tokens = Some(r);
+        }
+
+        let next_cache = self
+            .cached_tokens
+            .unwrap_or(0)
+            .saturating_add(self.cache_write_tokens.unwrap_or(0));
+
         if other.input_tokens > 0 {
             self.input_tokens = other.input_tokens;
+        } else if next_cache > prev_cache {
+            // 100% 缓存命中场景：前序帧先报 prompt_tokens（记在 input_tokens），后序帧揭示 cached_tokens，
+            // 此时 net input_tokens 为 0，需从旧 input_tokens 中扣除新增缓存部分，避免 prompt_tokens 翻倍。
+            self.input_tokens = self.input_tokens.saturating_sub(next_cache - prev_cache);
         }
+
         if other.output_tokens > 0 {
-            self.output_tokens = other.output_tokens;
+            self.output_tokens = self.output_tokens.max(other.output_tokens);
         }
-        if other.total_tokens.is_some() {
-            self.total_tokens = other.total_tokens;
-        }
-        if other.cached_tokens.is_some() {
-            self.cached_tokens = other.cached_tokens;
-        }
-        if other.cache_write_tokens.is_some() {
-            self.cache_write_tokens = other.cache_write_tokens;
-        }
-        if other.reasoning_tokens.is_some() {
-            self.reasoning_tokens = other.reasoning_tokens;
+        if let Some(t) = other.total_tokens
+            && (t > 0 || self.total_tokens.is_none())
+        {
+            self.total_tokens = Some(t);
         }
     }
 }
 
 /// 面向「总 Prompt 口径」流式响应（OpenAI Chat / Gemini）的多帧 Usage 合并器，
-/// 防止后续帧只报 `prompt_tokens` 不报 `cached_tokens` 时把缓存重复计入 `input_tokens`。
+/// 防止后续帧只报 `prompt_tokens` 不报 `cached_tokens` 时把缓存重复计入 `input_tokens`，
+/// 并支持 Gemini 拆分的 `candidatesTokenCount` / `thoughtsTokenCount` 独立累计。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PromptUsageTracker {
     prompt: u64,
     output: u64,
+    candidates_output: u64,
     total: Option<u64>,
     cache_read: Option<u64>,
     cache_write: Option<u64>,
@@ -557,13 +645,15 @@ impl PromptUsageTracker {
         reasoning_tokens: Option<u64>,
     ) -> CanonicalUsage {
         if total_prompt > 0 {
-            self.prompt = total_prompt;
+            self.prompt = self.prompt.max(total_prompt);
         }
         if output_tokens > 0 {
-            self.output = output_tokens;
+            self.output = self.output.max(output_tokens);
         }
-        if total_tokens.is_some() {
-            self.total = total_tokens;
+        if let Some(t) = total_tokens
+            && (t > 0 || self.total.is_none())
+        {
+            self.total = Some(t);
         }
         if let Some(c) = cache_read
             && (c > 0 || self.cache_read.is_none())
@@ -579,6 +669,49 @@ impl PromptUsageTracker {
             && (r > 0 || self.reasoning.is_none())
         {
             self.reasoning = Some(r);
+        }
+        CanonicalUsage::from_total_prompt(
+            self.prompt,
+            self.output,
+            self.total,
+            self.cache_read,
+            self.cache_write,
+            self.reasoning,
+        )
+    }
+
+    /// 面向 Gemini 独立拆分字段（`candidatesTokenCount` 与 `thoughtsTokenCount` 互不包含且可能分帧到达）的合并入口。
+    pub fn fit_split_output(
+        &mut self,
+        total_prompt: u64,
+        candidates_tokens: u64,
+        thoughts_tokens: Option<u64>,
+        total_tokens: Option<u64>,
+        cache_read: Option<u64>,
+    ) -> CanonicalUsage {
+        if total_prompt > 0 {
+            self.prompt = self.prompt.max(total_prompt);
+        }
+        if candidates_tokens > 0 {
+            self.candidates_output = self.candidates_output.max(candidates_tokens);
+        }
+        if let Some(r) = thoughts_tokens
+            && (r > 0 || self.reasoning.is_none())
+        {
+            self.reasoning = Some(r);
+        }
+        self.output = self
+            .candidates_output
+            .saturating_add(self.reasoning.unwrap_or(0));
+        if let Some(t) = total_tokens
+            && (t > 0 || self.total.is_none())
+        {
+            self.total = Some(t);
+        }
+        if let Some(c) = cache_read
+            && (c > 0 || self.cache_read.is_none())
+        {
+            self.cache_read = Some(c);
         }
         CanonicalUsage::from_total_prompt(
             self.prompt,
@@ -610,7 +743,10 @@ pub enum CanonicalStreamEvent {
     },
     TextDelta(String),
     ThinkingDelta(String),
-    ThinkingSignatureDelta(String),
+    ThinkingSignatureDelta {
+        protocol: ProtocolKind,
+        signature: String,
+    },
     ToolCallStart {
         index: usize,
         id: String,
@@ -721,17 +857,24 @@ pub fn parse_arguments_object(v: &Value) -> Value {
     }
 }
 
-/// 辅助函数：将 `data:<media>;base64,<data>` URL 拆分为 `(media_type, base64_data)`。
+/// 辅助函数：将 `data:<media>;base64,<data>` URL 拆分为 `(media_type, base64_data)`（大小写不敏感，兼容附加参数如 `;charset=utf-8;BASE64`）。
 pub fn parse_data_url(url: &str) -> Option<(String, String)> {
-    let rest = url.strip_prefix("data:")?;
+    let trimmed = url.trim();
+    if trimmed.len() < 5 || !trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
+        return None;
+    }
+    let rest = &trimmed[5..];
     let (meta, data) = rest.split_once(',')?;
-    let media_type = meta
-        .split(';')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("image/png");
-    if meta.contains(";base64") {
-        Some((media_type.to_string(), data.to_string()))
+    let mut parts = meta.split(';');
+    let first = parts.next().unwrap_or("").trim();
+    let (media_type, first_is_b64) = if first.eq_ignore_ascii_case("base64") {
+        ("image/png", true)
+    } else {
+        (if first.is_empty() { "image/png" } else { first }, false)
+    };
+    let is_base64 = first_is_b64 || parts.any(|p| p.trim().eq_ignore_ascii_case("base64"));
+    if is_base64 {
+        Some((media_type.to_string(), data.trim().to_string()))
     } else {
         None
     }
@@ -763,32 +906,46 @@ fn is_safe_anthropic_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// 将任意来源的 `tool_call_id` 无状态可逆编码为符合 Anthropic `[A-Za-z0-9_-]+` 字符集的安全 ID。
+/// 将任意来源的 `tool_call_id` 编码为符合 Anthropic `^[A-Za-z0-9_-]{1,64}$` 约束的安全 ID：
+/// - 已合法且不以 `zp_` 开头、长度 `<= 64` 时原样透传；
+/// - 含特殊字符或以 `zp_` 开头时尝试 `zp_` + URL-safe Base64 无状态可逆编码；
+/// - 若原 ID 或 Base64 转义后长度超过 64 字符，确定性回退至 64 字符哈希截断，防止突破 64 字符上限触发 400。
 pub fn encode_safe_anthropic_id(id: &str) -> String {
     if id.is_empty() {
         return "toolu_0".into();
     }
     if is_safe_anthropic_id(id) && !id.starts_with(ANTHROPIC_ID_MARK) {
-        return id.to_string();
+        if id.len() <= 64 {
+            return id.to_string();
+        }
+        return bound_call_id_max(id, 64);
     }
     let b64 = zenpie_plugins_kit::b64_encode(id.as_bytes())
         .replace('+', "-")
         .replace('/', "_")
         .trim_end_matches('=')
         .to_string();
-    format!("{ANTHROPIC_ID_MARK}{b64}")
+    let encoded = format!("{ANTHROPIC_ID_MARK}{b64}");
+    if encoded.len() <= 64 {
+        return encoded;
+    }
+    let mut bounded = hash_call_id(id, 64);
+    if let Some(rest) = bounded.strip_prefix(ANTHROPIC_ID_MARK) {
+        bounded = format!("z__{rest}");
+    }
+    bounded
 }
 
-/// 还原由 [`encode_safe_anthropic_id`] 编码的原始 `tool_call_id`；非本编码器生成的 ID 原样返回。
+/// 还原由 [`encode_safe_anthropic_id`] 编码的原始 `tool_call_id`；非本编码器生成或已回退哈希截断的 ID 原样返回。
 pub fn decode_safe_anthropic_id(id: &str) -> String {
     let Some(rest) = id.strip_prefix(ANTHROPIC_ID_MARK) else {
         return id.to_string();
     };
-    if !is_safe_anthropic_id(rest) {
+    if !is_safe_anthropic_id(rest) || rest.len() % 4 == 1 {
         return id.to_string();
     }
     let mut std_b64 = rest.replace('-', "+").replace('_', "/");
-    while std_b64.len() % 4 != 0 {
+    while !std_b64.len().is_multiple_of(4) {
         std_b64.push('=');
     }
     let Some(raw) = zenpie_plugins_kit::b64_decode(&std_b64) else {
@@ -803,21 +960,35 @@ pub fn decode_safe_anthropic_id(id: &str) -> String {
     decoded
 }
 
-/// 确定性截断超过 64 字符的 `tool_call_id`（OpenAI / 部分中转校验 64 字符上限），保证调用与结果映射一致。
+/// 确定性截断超过 64 字符的 `tool_call_id`（Responses / Anthropic 上限），保证调用与结果映射一致。
 pub fn bound_call_id(id: &str) -> String {
-    if id.len() <= 64 {
+    bound_call_id_max(id, 64)
+}
+
+/// 确定性截断超过 `max_len` 字符的 `tool_call_id`（OpenAI Chat 上限 40，Responses 上限 64）。
+pub fn bound_call_id_max(id: &str, max_len: usize) -> String {
+    if id.len() <= max_len {
         return id.to_string();
     }
+    hash_call_id(id, max_len)
+}
+
+/// 将任意 ID 清洗为 `[A-Za-z0-9_-]` 字符集并附带 64-bit FNV-1a 摘要，总长度不超过 `max_len`。
+fn hash_call_id(id: &str, max_len: usize) -> String {
     // 64-bit FNV-1a 确定性摘要（纯 Rust 零外部依赖）
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in id.as_bytes() {
         hash ^= u64::from(*b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    // 保留前 47 字节安全 ASCII 前缀 + "_" + 16 字节 hex = 64 字节
+    if max_len <= 17 {
+        let hex = format!("{hash:016x}");
+        return hex[..max_len.min(hex.len())].to_string();
+    }
+    let keep = max_len - 17; // prefix + "_" + 16 hex = max_len
     let prefix: String = id
         .chars()
-        .take(47)
+        .take(keep)
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
                 c
@@ -829,29 +1000,222 @@ pub fn bound_call_id(id: &str) -> String {
     format!("{prefix}_{hash:016x}")
 }
 
-/// 确保工具参数 JSON Schema 的根节点是 `type: "object"`，并把顶层 `oneOf` / `anyOf` / `allOf` 折叠进对象属性
-/// （OpenAI / Anthropic / xAI 均拒绝顶层无 `type: "object"` 或顶层含 union 的工具参数）。
+/// 依次尝试多个候选键，返回首个非 `null` 且非空的字符串值（避免 `.get(a).or_else(|| .get(b))` 遇 `null` 短路）。
+pub fn get_non_empty_str<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    for key in keys {
+        if let Some(s) = obj.get(*key).and_then(Value::as_str)
+            && !s.is_empty()
+        {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// 同 [`get_non_empty_str`]，接受任意 `&Value`。
+pub fn get_non_empty_str_val<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    let obj = v.as_object()?;
+    get_non_empty_str(obj, keys)
+}
+
+/// 依次尝试多个候选键，返回首个合法 `u64`（避免 JSON `null` 短路）。
+pub fn get_u64_any(v: &Value, keys: &[&str]) -> Option<u64> {
+    let obj = v.as_object()?;
+    for key in keys {
+        if let Some(n) = obj.get(*key).and_then(Value::as_u64) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// 依次尝试多个候选键，返回首个合法 `i64`（避免 JSON `null` 短路）。
+pub fn get_i64_any(v: &Value, keys: &[&str]) -> Option<i64> {
+    let obj = v.as_object()?;
+    for key in keys {
+        if let Some(n) = obj.get(*key).and_then(Value::as_i64) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// 在根 JSON Schema 内解析本地 `$ref`（支持 RFC 6901 JSON Pointer 含数组下标及 `$defs`/`definitions` 兜底）。
+pub fn resolve_local_ref<'a>(
+    ref_str: &str,
+    root: &'a Value,
+    defs: Option<&'a Map<String, Value>>,
+) -> Option<&'a Value> {
+    if ref_str == "#" {
+        return Some(root);
+    }
+    if let Some(rest) = ref_str.strip_prefix("#/") {
+        let mut cur = root;
+        let mut ok = true;
+        for seg in rest.split('/') {
+            let unescaped = seg.replace("~1", "/").replace("~0", "~");
+            match cur {
+                Value::Object(m) => {
+                    if let Some(next) = m.get(&unescaped) {
+                        cur = next;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                Value::Array(arr) => {
+                    if let Ok(idx) = unescaped.parse::<usize>()
+                        && let Some(next) = arr.get(idx)
+                    {
+                        cur = next;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            return Some(cur);
+        }
+    }
+    let tail = ref_str.rsplit('/').next().unwrap_or(ref_str);
+    if let Some(d) = defs
+        && let Some(v) = d.get(tail)
+    {
+        return Some(v);
+    }
+    for key in ["$defs", "definitions"] {
+        if let Some(v) = root
+            .get(key)
+            .and_then(Value::as_object)
+            .and_then(|m| m.get(tail))
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn resolve_branch_object<'a>(
+    branch: &'a Value,
+    root: &'a Value,
+    depth: usize,
+) -> Option<&'a Map<String, Value>> {
+    if depth > 8 {
+        return None;
+    }
+    let m = branch.as_object()?;
+    if let Some(ref_str) = m.get("$ref").and_then(Value::as_str)
+        && let Some(target) = resolve_local_ref(ref_str, root, None)
+    {
+        return resolve_branch_object(target, root, depth + 1);
+    }
+    Some(m)
+}
+
+fn extract_string_literals(schema: &Value) -> Option<Vec<String>> {
+    let obj = schema.as_object()?;
+    if let Some(c) = obj.get("const").and_then(Value::as_str) {
+        return Some(vec![c.to_string()]);
+    }
+    if let Some(arr) = obj.get("enum").and_then(Value::as_array)
+        && !arr.is_empty()
+        && arr.iter().all(Value::is_string)
+    {
+        return Some(
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        );
+    }
+    None
+}
+
+fn merge_union_property(props: &mut Map<String, Value>, pk: &str, pv: &Value) {
+    let Some(existing) = props.get_mut(pk) else {
+        props.insert(pk.to_string(), pv.clone());
+        return;
+    };
+    match (
+        extract_string_literals(existing),
+        extract_string_literals(pv),
+    ) {
+        (Some(mut lits), Some(more)) => {
+            for item in more {
+                if !lits.contains(&item) {
+                    lits.push(item);
+                }
+            }
+            if let Some(obj) = existing.as_object_mut() {
+                obj.remove("const");
+                obj.insert("type".into(), json!("string"));
+                obj.insert("enum".into(), json!(lits));
+            }
+        }
+        (Some(_), None) => {
+            // 一支为枚举/常量、另一支为无约束 string，展宽为无约束 string
+            if pv.get("type").and_then(Value::as_str) == Some("string")
+                && let Some(obj) = existing.as_object_mut()
+            {
+                obj.remove("const");
+                obj.remove("enum");
+                obj.insert("type".into(), json!("string"));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 确保工具参数 JSON Schema 的根节点是 `type: "object"`，并把顶层 `oneOf` / `anyOf` / `allOf`（含 `$ref` 分支）
+/// 折叠进对象属性（OpenAI / Anthropic / Gemini 均拒绝顶层无 `type: "object"`、`"properties": null` 或顶层含 union 的工具参数）。
 pub fn ensure_object_root_schema(schema: &Value) -> Value {
-    let Some(obj) = schema.as_object() else {
+    let Some(raw_obj) = schema.as_object() else {
         return json!({"type": "object", "properties": {}});
+    };
+    let obj = if let Some(ref_str) = raw_obj.get("$ref").and_then(Value::as_str)
+        && let Some(resolved) = resolve_local_ref(ref_str, schema, None).and_then(Value::as_object)
+    {
+        resolved
+    } else {
+        raw_obj
     };
     let has_root_union =
         obj.contains_key("oneOf") || obj.contains_key("anyOf") || obj.contains_key("allOf");
     let is_object = obj.get("type").and_then(Value::as_str) == Some("object");
-    if is_object && !has_root_union {
+    if is_object && !has_root_union && !raw_obj.contains_key("$ref") {
         let mut cloned = obj.clone();
-        if !cloned.contains_key("properties") {
+        if !cloned.get("properties").is_some_and(Value::is_object) {
             cloned.insert("properties".into(), json!({}));
+        }
+        // 仅移除非数组形态的 required（如 null）；保留显式 `required: []` 以兼容 OpenAI strict: true 零参工具
+        if cloned.get("required").is_some_and(|r| !r.is_array()) {
+            cloned.remove("required");
         }
         return Value::Object(cloned);
     }
 
+    let had_required_array = obj.get("required").and_then(Value::as_array).is_some();
     let mut out = Map::new();
     for (k, v) in obj {
-        if !matches!(k.as_str(), "oneOf" | "anyOf" | "allOf") {
+        if !matches!(k.as_str(), "oneOf" | "anyOf" | "allOf" | "$ref") {
             out.insert(k.clone(), v.clone());
         }
     }
+    // 保留外层 $defs / definitions 以便嵌套属性 $ref 继续有效
+    for key in ["$defs", "definitions"] {
+        if !out.contains_key(key)
+            && let Some(d) = raw_obj.get(key)
+        {
+            out.insert(key.into(), d.clone());
+        }
+    }
+
     let mut props = out
         .get("properties")
         .and_then(Value::as_object)
@@ -868,10 +1232,10 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
         })
         .unwrap_or_default();
 
-    // allOf：合并全部属性与 required
+    // allOf：展开 $ref 并合并全部属性与 required
     if let Some(all) = obj.get("allOf").and_then(Value::as_array) {
         for branch in all {
-            if let Some(bm) = branch.as_object() {
+            if let Some(bm) = resolve_branch_object(branch, schema, 0) {
                 if let Some(bp) = bm.get("properties").and_then(Value::as_object) {
                     for (pk, pv) in bp {
                         props.entry(pk.clone()).or_insert_with(|| pv.clone());
@@ -888,12 +1252,12 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
         }
     }
 
-    // oneOf / anyOf：合并各分支属性，仅取所有非 null 分支的交集作为公共 required
+    // oneOf / anyOf：展开 $ref 并合并各分支属性（判别字段合并 enum），仅取所有非 null 分支的交集作为公共 required
     for union_key in ["oneOf", "anyOf"] {
         if let Some(branches) = obj.get(union_key).and_then(Value::as_array) {
             let mut common_req: Option<Vec<String>> = None;
             for branch in branches {
-                let Some(bm) = branch.as_object() else {
+                let Some(bm) = resolve_branch_object(branch, schema, 0) else {
                     continue;
                 };
                 if bm.get("type").and_then(Value::as_str) == Some("null") {
@@ -901,7 +1265,7 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
                 }
                 if let Some(bp) = bm.get("properties").and_then(Value::as_object) {
                     for (pk, pv) in bp {
-                        props.entry(pk.clone()).or_insert_with(|| pv.clone());
+                        merge_union_property(&mut props, pk, pv);
                     }
                 }
                 let br: Vec<String> = bm
@@ -931,7 +1295,9 @@ pub fn ensure_object_root_schema(schema: &Value) -> Value {
 
     out.insert("type".into(), json!("object"));
     out.insert("properties".into(), Value::Object(props));
-    if !required.is_empty() {
+    if required.is_empty() && !had_required_array {
+        out.remove("required");
+    } else {
         out.insert("required".into(), json!(required));
     }
     Value::Object(out)
