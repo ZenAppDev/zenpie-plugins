@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-10T00:00:00Z",
+  "servers": [
+    {
+      "name": "io.github.github/github-mcp-server",
+      "title": "GitHub",
+      "description": "GitHub 官方远程 MCP：仓库代码搜索、Issue、Pull Request、Actions 与 Release 管理",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "host": "api.githubcopilot.com",
+      "headers": [
+        {
+          "name": "authorization",
+          "description": "GitHub Personal Access Token (PAT，粘贴原始 Token 即可，自动附带 Bearer 前缀)",
+          "required": true,
+          "bearer": true
+        }
+      ],
+      "keywords": ["github", "gh", "git", "repo", "pr", "issue", "code"]
+    },
+    {
+      "name": "io.github.upstash/context7",
+      "title": "Context7",
+      "description": "Upstash Context7 官方文档 MCP：实时获取最新版开源库文档与代码示例",
+      "url": "https://mcp.context7.com/mcp",
+      "host": "mcp.context7.com",
+      "headers": [
+        {
+          "name": "authorization",
+          "description": "Context7 API Key（选填，填写后可提升限额）",
+          "required": false,
+          "bearer": true
+        }
+      ],
+      "keywords": ["context7", "c7", "upstash", "docs", "documentation", "library"]
+    },
+    {
+      "name": "app.linear/linear",
+      "title": "Linear",
+      "description": "Linear 官方远程 MCP：查询与管理 Issue、项目里程碑与团队任务",
+      "url": "https://mcp.linear.app/mcp",
+      "host": "mcp.linear.app",
+      "headers": [
+        {
+          "name": "authorization",
+          "description": "API Key / 访问令牌（选填，自动附带 Bearer 前缀）",
+          "required": false,
+          "bearer": true
+        }
+      ],
+      "keywords": ["linear", "issue", "project", "tracker"]
+    },
+    {
+      "name": "com.notion/mcp",
+      "title": "Notion",
+      "description": "Notion 官方远程 MCP：检索、读取与更新工作区页面和数据库",
+      "url": "https://mcp.notion.com/mcp",
+      "host": "mcp.notion.com",
+      "headers": [
+        {
+          "name": "authorization",
+          "description": "API Key / 访问令牌（选填，自动附带 Bearer 前缀）",
+          "required": false,
+          "bearer": true
+        }
+      ],
+      "keywords": ["notion", "wiki", "notes", "docs"]
+    },
+    {
+      "name": "com.figma.mcp/mcp",
+      "title": "Figma",
+      "description": "Figma 官方远程 MCP：读取设计稿节点、样式变量与组件结构",
+      "url": "https://mcp.figma.com/mcp",
+      "host": "mcp.figma.com",
+      "headers": [
+        {
+          "name": "authorization",
+          "description": "API Key / 访问令牌（选填，自动附带 Bearer 前缀）",
+          "required": false,
+          "bearer": true
+        }
+      ],
+      "keywords": ["figma", "design", "ui", "prototype"]
+    },
+    {
+      "name": "com.cloudflare.mcp/mcp",
+      "title": "Cloudflare Docs",
+      "description": "Cloudflare 官方文档远程 MCP（免鉴权）：查询 Workers / Pages / R2 / D1 文档",
+      "url": "https://docs.mcp.cloudflare.com/mcp",
+      "host": "docs.mcp.cloudflare.com",
+      "headers": [],
+      "keywords": ["cloudflare", "cf", "workers", "docs"]
+    },
+    {
+      "name": "com.supabase/mcp",
+      "title": "Supabase",
+      "description": "Supabase 官方远程 MCP：数据库 Schema、SQL 查询、Edge Functions 与项目管理",
+      "url": "https://mcp.supabase.com/mcp",
+      "host": "mcp.supabase.com",
+      "headers": [
+        {
+          "name": "authorization",
+          "description": "API Key / 访问令牌（选填，自动附带 Bearer 前缀）",
+          "required": false,
+          "bearer": true
+        }
+      ],
+      "keywords": ["supabase", "db", "postgres", "database", "sql"]
+    },
+    {
+      "name": "com.stripe/mcp",
+      "title": "Stripe",
+      "description": "Stripe 官方远程 MCP：账单、支付、订阅与文档查询",
+      "url": "https://mcp.stripe.com",
+      "host": "mcp.stripe.com",
+      "headers": [
+        {
+          "name": "authorization",
+          "description": "API Key / 访问令牌（选填，自动附带 Bearer 前缀）",
+          "required": false,
+          "bearer": true
+        }
+      ],
+      "keywords": ["stripe", "payment", "billing"]
+    },
+    {
+      "name": "com.vercel/vercel-mcp",
+      "title": "Vercel",
+      "description": "Vercel 官方远程 MCP：部署记录、日志、域名与项目配置查询",
+      "url": "https://mcp.vercel.com",
+      "host": "mcp.vercel.com",
+      "headers": [
+        {
+          "name": "authorization",
+          "description": "API Key / 访问令牌（选填，自动附带 Bearer 前缀）",
+          "required": false,
+          "bearer": true
+        }
+      ],
+      "keywords": ["vercel", "deploy", "hosting", "nextjs"]
+    },
+    {
+      "name": "ai.exa/exa",
+      "title": "Exa",
+      "description": "Exa 官方远程 MCP：AI 语义网页搜索与代码上下文检索",
+      "url": "https://mcp.exa.ai/mcp",
+      "host": "mcp.exa.ai",
+      "headers": [
+        {
+          "name": "authorization",
+          "description": "API Key / 访问令牌（选填，自动附带 Bearer 前缀）",
+          "required": false,
+          "bearer": true
+        }
+      ],
+      "keywords": ["exa", "search", "web", "ai"]
+    },
+    {
+      "name": "io.sentry/sentry",
+      "title": "Sentry",
+      "description": "Sentry 官方远程 MCP：线上异常、堆栈追踪与性能告警排查",
+      "url": "https://mcp.sentry.dev/mcp",
+      "host": "mcp.sentry.dev",
+      "headers": [
+        {
+          "name": "authorization",
+          "description": "API Key / 访问令牌（选填，自动附带 Bearer 前缀）",
+          "required": false,
+          "bearer": true
+        }
+      ],
+      "keywords": ["sentry", "error", "monitoring", "trace"]
+    },
+    {
+      "name": "dev.devin/deepwiki",
+      "title": "DeepWiki",
+      "description": "DeepWiki 官方远程 MCP（免鉴权）：读取任意公开 GitHub 仓库的架构文档与问答",
+      "url": "https://mcp.deepwiki.com/mcp",
+      "host": "mcp.deepwiki.com",
+      "headers": [],
+      "keywords": ["deepwiki", "github", "repo", "wiki", "code", "docs"]
+    }
+  ]
+}

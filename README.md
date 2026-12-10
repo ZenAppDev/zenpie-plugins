@@ -47,9 +47,11 @@ Released packages are published to [GitHub Releases](https://github.com/ZenAppDe
 | --- | --- | --- | --- | --- |
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpied` | Exclusive routing engine with `random`, `round_robin`, and `failover` scheduling, two-tier cross-protocol fallback, peer candidates, aliases, dynamic decision routing, and session affinity. |
 | [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpied` | Exclusive MxN protocol translator for OpenAI Chat, OpenAI Responses, Anthropic, and Gemini (non-streaming and streaming SSE). |
+| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpied` | Exclusive MCP hub aggregating remote Streamable HTTP MCP servers, built-in `web_search` / `fetch` (AnySearch, Tavily, Exa, Brave, SearXNG), and federated peer tools with per-agent targeting. |
+| [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Exclusive skills hub with per-agent assignment, static sync, and dynamic L1/L2/L3 progressive disclosure backed by read-only `$ZENPIE_SKILLS/**` lazy reads. |
 
 > [!NOTE]
-> ZenPie Core ships built-in router, four-protocol fallback, MCP (including `web_search` / `fetch`), and Skills hubs out of the box. Installing and activating an external plugin in `router`, `protocol`, `mcp`, or `skills` takes precedence over the built-in implementation.
+> ZenPie Core ships built-in router and four-protocol fallback out of the box, while keeping thin OS/security primitives for MCP and Skills (`KeyPool`, `HostGrants`, `SyncExecutor`, `<data>/skills/` store). Installing and activating `mcp-hub` / `skills-hub` (or any community plugin in an exclusive slot) provides standalone hub logic that updates independently via [`registry.json`](registry.json); curated MCP yellow-pages listings are published in [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json).
 
 ### Model providers (`providers/`)
 
@@ -89,7 +91,7 @@ ZenPie enforces **slot cardinality** natively in `zenpie-host` and `zenpie-agent
 
 | Cardinality | Behavior | Slots | UI placement |
 | --- | --- | --- | --- |
-| **`exclusive`** | Multiple packages may be installed, but **at most one plugin is active per slot** globally. Switching swaps atomically. | `router`, `protocol`, `mcp`, `skills` | `router` and `protocol` mount under **Models & Routing**; `mcp` and `skills` mount one entry each in the sidebar when overriding built-in hubs. |
+| **`exclusive`** | Multiple packages may be installed, but **at most one plugin is active per slot** globally. Switching swaps atomically. | `router`, `protocol`, `mcp`, `skills` | `router` and `protocol` mount under **Models & Routing**; `mcp` and `skills` mount one entry each in the sidebar when installed and enabled. |
 | **`multi`** | **0..N plugins** run concurrently in the same slot. | `provider`, `agent`, `middleware`, `observer` | Aggregated into **Models & Routing** or **Agent Integration** workspaces without cluttering the sidebar. |
 
 Plugins never call each other directly. Cross-plugin calls go through the host **Capability Slot Bus**, gated by `[capabilities].use_slots` in `plugin.toml`.
@@ -169,7 +171,8 @@ For agent-assisted scaffolding, this repository ships the [`create-zenpie-plugin
 
 | Area | Start here |
 | --- | --- |
-| Exclusive hubs | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) |
+| Exclusive hubs | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) · [`core/mcp-hub`](core/mcp-hub) · [`core/skills-hub`](core/skills-hub) |
+| Curated yellow pages | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) |
 | Model providers | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) |
 | Agent adapters | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
 | Middleware and observers | [`middleware/redact`](middleware/redact) · [`observers/`](observers) |

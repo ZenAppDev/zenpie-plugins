@@ -405,25 +405,27 @@ impl CanonicalThinking {
         }
     }
 
-    /// 将 effort 强度映射为 Anthropic / Gemini 2.x 思考预算（对齐 magpie `budgetOf`）。
+    /// 将 effort 强度映射为 Anthropic / Gemini 2.x 思考预算（对齐 magpie `budgetOf`，区分 `xhigh` 与 `max`）。
     pub fn budget_for_effort(effort: &str) -> u64 {
         match effort.trim().to_ascii_lowercase().as_str() {
             "minimal" => 1024,
             "low" => 4096,
             "medium" => 10_000,
             "high" => 24_000,
-            "xhigh" | "max" | "ultra" => 32_000,
+            "xhigh" => 28_000,
+            "max" | "ultra" => 32_000,
             _ => 10_000,
         }
     }
 
-    /// 将思考预算映射为最接近的 effort 强度（对齐 magpie `effortOfBudget`）。
+    /// 将思考预算映射为最接近的 effort 强度（对齐 magpie `effortOfBudget`，区分 `xhigh` 与 `max`）。
     pub fn effort_for_budget(budget: u64) -> &'static str {
         match budget {
             0..=4096 => "low",
             4097..=12_000 => "medium",
             12_001..=24_000 => "high",
-            _ => "xhigh",
+            24_001..=30_000 => "xhigh",
+            _ => "max",
         }
     }
 

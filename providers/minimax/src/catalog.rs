@@ -36,6 +36,7 @@ struct KnownModel {
     reasoning: bool,
     tool_call: bool,
     preferred_api: &'static str,
+    efforts: &'static [&'static str],
 }
 
 fn known_model(id: &str) -> Option<KnownModel> {
@@ -50,6 +51,19 @@ fn known_model(id: &str) -> Option<KnownModel> {
             reasoning: true,
             tool_call: true,
             preferred_api: "messages",
+            efforts: &["low", "medium", "high", "xhigh", "max"],
+        });
+    }
+    if lower.starts_with("minimax-m3.1") || lower.starts_with("minimax-m3-1") {
+        return Some(KnownModel {
+            context: 1_048_576,
+            output: 524_288,
+            image_input: true,
+            video_input: true,
+            reasoning: true,
+            tool_call: true,
+            preferred_api: "messages",
+            efforts: &["low", "medium", "high", "xhigh", "max"],
         });
     }
     if lower == "minimax-m3" || lower.starts_with("minimax-m3-") || lower.starts_with("minimax-m3.")
@@ -62,6 +76,7 @@ fn known_model(id: &str) -> Option<KnownModel> {
             reasoning: true,
             tool_call: true,
             preferred_api: "messages",
+            efforts: &["none", "high"],
         });
     }
     if lower == "minimax-m2" || lower.starts_with("minimax-m2.") || lower.starts_with("minimax-m2-")
@@ -74,6 +89,7 @@ fn known_model(id: &str) -> Option<KnownModel> {
             reasoning: true,
             tool_call: true,
             preferred_api: "messages",
+            efforts: &[],
         });
     }
     None
@@ -353,6 +369,10 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
         );
         if !upstream_efforts.is_empty() {
             obj.insert("reasoning_efforts".into(), json!(upstream_efforts));
+        } else if let Some(m) = meta
+            && !m.efforts.is_empty()
+        {
+            obj.insert("reasoning_efforts".into(), json!(m.efforts));
         }
         if let Some(default_effort) = obj
             .get("default_reasoning_effort")
@@ -383,6 +403,12 @@ mod tests {
                     "default_reasoning_effort": "High"
                 },
                 {
+                    "id": "MiniMax-M3.1-Flash"
+                },
+                {
+                    "id": "MiniMax-M3"
+                },
+                {
                     "id": "MiniMax-M2.7"
                 }
             ]
@@ -390,6 +416,12 @@ mod tests {
         let out = catalog_models(&body, None);
         assert_eq!(out[0]["reasoning_efforts"], json!(["low", "high", "max"]));
         assert_eq!(out[0]["default_reasoning_effort"], json!("high"));
-        assert!(out[1].get("reasoning_efforts").is_none());
+        assert_eq!(
+            out[1]["reasoning_efforts"],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
+        assert_eq!(out[2]["reasoning_efforts"], json!(["none", "high"]));
+        // M2.x is fixed always-on thinking with no effort levels.
+        assert!(out[3].get("reasoning_efforts").is_none());
     }
 }

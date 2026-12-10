@@ -594,7 +594,7 @@ fn mid_conversation_system_preserves_prefix_cache() {
 
 #[test]
 fn anthropic_hard_constraints_adaptive_thinking_and_safe_ids() {
-    // 1. Claude 4.6 adaptive thinking + xhigh->max + temp/top_p omitted + json_schema -> output_config.format
+    // 1. Claude 4.6 adaptive thinking + xhigh->high + temp/top_p omitted + json_schema -> output_config.format
     let req_46 = serde_json::to_vec(&json!({
         "model": "gpt-5",
         "temperature": 0.7,
@@ -628,7 +628,7 @@ fn anthropic_hard_constraints_adaptive_thinking_and_safe_ids() {
     assert!(v46.get("top_p").is_none());
     assert_eq!(v46["thinking"]["type"], "adaptive");
     assert_eq!(v46["thinking"]["display"], "summarized");
-    assert_eq!(v46["output_config"]["effort"], "max");
+    assert_eq!(v46["output_config"]["effort"], "high");
     assert_eq!(v46["output_config"]["format"]["type"], "json_schema");
     assert!(
         !out_46
@@ -3631,4 +3631,224 @@ fn round5_defect9_11_12_files_gemini_images_think_markdown_and_ref_cycles() {
     let loop_list = &entry_schema["properties"]["list"];
     assert!(loop_list["items"]["items"].get("type").is_some());
     assert!(loop_list["items"].get("minItems").is_none());
+}
+
+#[test]
+fn effort_levels_preserved_for_xhigh_max_and_off_across_codecs() {
+    let xhigh_chat_req = serde_json::to_vec(&json!({
+        "model": "claude-opus-4-7",
+        "reasoning_effort": "xhigh",
+        "messages": [{"role": "user", "content": "reason deeply"}]
+    }))
+    .unwrap();
+
+    // 1. Gemini 4 Neon/Hydrogen preserve xhigh natively and in OpenAI-compat extra_body; Gemini 4 Argon clamps to high.
+    for (target, expected) in [
+        ("google/gemini-4-neon", "xhigh"),
+        ("google/gemini-4-hydrogen", "xhigh"),
+        ("google/gemini-4-argon", "high"),
+        ("google/gemini-3-pro", "high"),
+    ] {
+        let out_gem = translate_request_pure(
+            &json!({
+                "from_protocol": "openai_chat",
+                "to_protocol": "gemini",
+                "inbound_model": "claude-opus-4-7",
+                "target_model": target,
+                "lossy_mode": "best_effort"
+            }),
+            &json!([]),
+            &xhigh_chat_req,
+        )
+        .unwrap();
+        let v_gem: Value = serde_json::from_slice(&out_gem.body).unwrap();
+        assert_eq!(
+            v_gem["generationConfig"]["thinkingConfig"]["thinkingLevel"], expected,
+            "native gemini effort mismatch for {target}"
+        );
+
+        let out_chat = translate_request_pure(
+            &json!({
+                "from_protocol": "openai_chat",
+                "to_protocol": "openai_chat",
+                "inbound_model": "claude-opus-4-7",
+                "target_model": target,
+                "lossy_mode": "best_effort"
+            }),
+            &json!([]),
+            &xhigh_chat_req,
+        )
+        .unwrap();
+        let v_chat: Value = serde_json::from_slice(&out_chat.body).unwrap();
+        assert_eq!(
+            v_chat["extra_body"]["google"]["thinking_config"]["thinking_level"], expected,
+            "openai-chat gemini effort mismatch for {target}"
+        );
+    }
+
+    // 2. Models supporting max/xhigh preserve them instead of collapsing to high on Chat & Responses.
+    let max_chat_req = serde_json::to_vec(&json!({
+        "model": "claude-opus-4-7",
+        "reasoning_effort": "max",
+        "messages": [{"role": "user", "content": "max effort"}]
+    }))
+    .unwrap();
+    for target in [
+        "openai/gpt-6-sol",
+        "openai/gpt-5.6-sol",
+        "deepseek/deepseek-v4-pro",
+        "z-ai/glm-5.3",
+        "moonshotai/kimi-k3",
+        "minimax/minimax-m3.1-flash",
+    ] {
+        let out_chat = translate_request_pure(
+            &json!({
+                "from_protocol": "openai_chat",
+                "to_protocol": "openai_chat",
+                "inbound_model": "claude-opus-4-7",
+                "target_model": target,
+                "lossy_mode": "best_effort"
+            }),
+            &json!([]),
+            &max_chat_req,
+        )
+        .unwrap();
+        let v_chat: Value = serde_json::from_slice(&out_chat.body).unwrap();
+        assert_eq!(
+            v_chat["reasoning_effort"], "max",
+            "chat max effort should be preserved for {target}"
+        );
+    }
+    let out_resp_max = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "openai_responses",
+            "inbound_model": "claude-opus-4-7",
+            "target_model": "openai/gpt-6-sol",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &max_chat_req,
+    )
+    .unwrap();
+    let v_resp_max: Value = serde_json::from_slice(&out_resp_max.body).unwrap();
+    assert_eq!(v_resp_max["reasoning"]["effort"], "max");
+
+    let out_grok = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "openai_chat",
+            "inbound_model": "claude-opus-4-7",
+            "target_model": "x-ai/grok-4.6",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &xhigh_chat_req,
+    )
+    .unwrap();
+    let v_grok: Value = serde_json::from_slice(&out_grok.body).unwrap();
+    assert_eq!(v_grok["reasoning_effort"], "xhigh");
+
+    // Qwen 3.8 preserves xhigh on Responses and uses distinct 28_000 thinking_budget on streaming Chat.
+    let out_qwen_resp = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "openai_responses",
+            "inbound_model": "claude-opus-4-7",
+            "target_model": "qwen/qwen3.8-max",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &xhigh_chat_req,
+    )
+    .unwrap();
+    let v_qwen_resp: Value = serde_json::from_slice(&out_qwen_resp.body).unwrap();
+    assert_eq!(v_qwen_resp["reasoning"]["effort"], "xhigh");
+
+    let xhigh_stream_chat_req = serde_json::to_vec(&json!({
+        "model": "claude-opus-4-7",
+        "stream": true,
+        "reasoning_effort": "xhigh",
+        "messages": [{"role": "user", "content": "reason deeply"}]
+    }))
+    .unwrap();
+    let out_qwen_chat = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "openai_chat",
+            "inbound_model": "claude-opus-4-7",
+            "target_model": "qwen/qwen3.8-max",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &xhigh_stream_chat_req,
+    )
+    .unwrap();
+    let v_qwen_chat: Value = serde_json::from_slice(&out_qwen_chat.body).unwrap();
+    assert_eq!(v_qwen_chat["enable_thinking"], true);
+    assert_eq!(v_qwen_chat["thinking_budget"], 28_000);
+
+    // 3. "off" decodes as thinking disabled in both Chat and Responses.
+    let mut w = WarningSink::new(LossyMode::BestEffort);
+    let chat_off = codecs::decode_request(
+        ProtocolKind::OpenAiChat,
+        &json!({
+            "model": "gpt-5.4",
+            "reasoning_effort": "off",
+            "messages": [{"role": "user", "content": "hi"}]
+        }),
+        "gpt-5.4",
+        false,
+        &mut w,
+    )
+    .unwrap();
+    assert!(!chat_off.thinking.as_ref().unwrap().enabled);
+
+    let resp_off = codecs::decode_request(
+        ProtocolKind::OpenAiResponses,
+        &json!({
+            "model": "gpt-5.4",
+            "reasoning": {"effort": "off"},
+            "input": "hi"
+        }),
+        "gpt-5.4",
+        false,
+        &mut w,
+    )
+    .unwrap();
+    assert!(!resp_off.thinking.as_ref().unwrap().enabled);
+
+    // 4. Anthropic /v1/messages: GLM 5.3 uses thinking enabled + output_config.effort; MiniMax M3.1 uses adaptive + output_config.effort.
+    let out_glm = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "anthropic",
+            "inbound_model": "claude-opus-4-7",
+            "target_model": "z-ai/glm-5.3",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &max_chat_req,
+    )
+    .unwrap();
+    let v_glm: Value = serde_json::from_slice(&out_glm.body).unwrap();
+    assert_eq!(v_glm["thinking"]["type"], "enabled");
+    assert_eq!(v_glm["output_config"]["effort"], "max");
+
+    let out_mm = translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "anthropic",
+            "inbound_model": "claude-opus-4-7",
+            "target_model": "minimax/minimax-m3.1-flash",
+            "lossy_mode": "best_effort"
+        }),
+        &json!([]),
+        &xhigh_chat_req,
+    )
+    .unwrap();
+    let v_mm: Value = serde_json::from_slice(&out_mm.body).unwrap();
+    assert_eq!(v_mm["thinking"]["type"], "adaptive");
+    assert_eq!(v_mm["thinking"]["display"], "summarized");
+    assert_eq!(v_mm["output_config"]["effort"], "xhigh");
 }

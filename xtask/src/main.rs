@@ -30,7 +30,100 @@ struct PluginDir {
     rel: String,
     dir: PathBuf,
     manifest: Manifest,
+    /// 可选的改名替换声明（来自 `plugin.toml` 顶层 `replaces = [...]`），空时不写入 `registry.json`。
+    replaces: Vec<String>,
     crate_name: Option<String>,
+}
+
+/// 解析 `plugin.toml` 顶层可选 `replaces = ["old-id", ...]` 声明（兼容未升级旧版 `zenpie-host`）。
+fn parse_replaces(toml_text: &str) -> Result<Vec<String>, String> {
+    let mut in_array = false;
+    let mut buf = String::new();
+    for raw_line in toml_text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !in_array {
+            if line.starts_with('[') {
+                // 已离开顶层表
+                break;
+            }
+            if let Some(rest) = line.strip_prefix("replaces") {
+                let rest = rest.trim_start();
+                if let Some(after_eq) = rest.strip_prefix('=') {
+                    let val = after_eq.trim();
+                    if !val.starts_with('[') {
+                        return Err("replaces 必须是字符串数组".into());
+                    }
+                    buf.push_str(val);
+                    if val.contains(']') {
+                        break;
+                    }
+                    in_array = true;
+                }
+            }
+        } else {
+            buf.push(' ');
+            buf.push_str(line);
+            if line.contains(']') {
+                break;
+            }
+        }
+    }
+    if buf.is_empty() {
+        return Ok(Vec::new());
+    }
+    let trimmed = buf.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .ok_or_else(|| "replaces 数组语法不完整".to_string())?;
+    let mut out = Vec::new();
+    for item in inner.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let s = item
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| item.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .ok_or_else(|| format!("replaces 条目 `{item}` 必须是字符串"))?;
+        if !s.is_empty() && !out.iter().any(|x| x == s) {
+            out.push(s.to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '#' => return &line[..idx],
+                _ => {}
+            }
+        }
+    }
+    line
 }
 
 fn plugins() -> Result<Vec<PluginDir>, String> {
@@ -49,6 +142,7 @@ fn plugins() -> Result<Vec<PluginDir>, String> {
             let text =
                 std::fs::read_to_string(dir.join("plugin.toml")).map_err(|e| e.to_string())?;
             let manifest = Manifest::parse(&text).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let replaces = parse_replaces(&text).map_err(|e| format!("{}: {e}", dir.display()))?;
             let crate_name = std::fs::read_to_string(dir.join("Cargo.toml"))
                 .ok()
                 .and_then(|t| {
@@ -65,6 +159,7 @@ fn plugins() -> Result<Vec<PluginDir>, String> {
                 rel,
                 dir,
                 manifest,
+                replaces,
                 crate_name,
             });
         }
@@ -323,6 +418,9 @@ fn registry_entry(p: &PluginDir, sha: &str, previous: Option<&Value>, now: &str)
     if let Some(h) = &m.min_host_version {
         entry["min_host_version"] = json!(h);
     }
+    if !p.replaces.is_empty() {
+        entry["replaces"] = json!(p.replaces);
+    }
     entry
 }
 
@@ -457,6 +555,26 @@ fn verify_registry(args: &[String]) -> Result<(), String> {
             if e["abi_version"] != json!(m.abi_version) {
                 errors.push(format!("{id}: abi_version 与 plugin.toml 不一致"));
             }
+            let entry_replaces: Vec<String> = e
+                .get("replaces")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if entry_replaces != p.replaces {
+                errors.push(format!("{id}: replaces 与 plugin.toml 不一致"));
+            }
+        }
+        if let Some(rep) = e.get("replaces")
+            && !rep
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty() && arr.iter().all(Value::is_string))
+        {
+            errors.push(format!("{id}: replaces 必须是非空字符串数组"));
         }
         let sha = e["sha256"].as_str().unwrap_or_default();
         if sha.len() != 64
@@ -506,5 +624,29 @@ fn main() -> ExitCode {
             eprintln!("xtask: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_replaces_handles_single_multiline_and_absent() {
+        let none = "schema_version = 1\nid = \"a\"\n[capabilities]\nreplaces = [\"ignored\"]\n";
+        assert!(parse_replaces(none).expect("none").is_empty());
+
+        let single = "schema_version = 1\nid = \"protocol-bridge\"\nreplaces = [\"protocol-hub\"] # renamed\n";
+        assert_eq!(
+            parse_replaces(single).expect("single"),
+            vec!["protocol-hub".to_string()]
+        );
+
+        let multi =
+            "schema_version = 1\nreplaces = [\n  \"old-a\",\n  \"old-b\", # comment\n]\n[ui]\n";
+        assert_eq!(
+            parse_replaces(multi).expect("multi"),
+            vec!["old-a".to_string(), "old-b".to_string()]
+        );
     }
 }

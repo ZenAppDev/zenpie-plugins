@@ -35,13 +35,22 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
         v.push(entry(&["env", "ANTHROPIC_MODEL"], json!(m)));
     }
     if let Some(effort) = &gw.reasoning_effort {
-        if effort == "max" {
+        let norm = effort.trim().to_ascii_lowercase();
+        if matches!(norm.as_str(), "off" | "none") {
+            // Claude Code rejects `effortLevel: "off"` / `"none"`; disable thinking via
+            // `alwaysThinkingEnabled: false` and clear effort keys.
+            v.push(entry(&["alwaysThinkingEnabled"], json!(false)));
+            v.push(entry(&["effortLevel"], Value::Null));
+            v.push(entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], Value::Null));
+        } else if norm == "max" {
             // Claude Code `settings.json` rejects `effortLevel: "max"`, so `max` goes through env.
             v.push(entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], json!("max")));
             v.push(entry(&["effortLevel"], Value::Null));
-        } else {
-            v.push(entry(&["effortLevel"], json!(effort)));
+            v.push(entry(&["alwaysThinkingEnabled"], Value::Null));
+        } else if !norm.is_empty() {
+            v.push(entry(&["effortLevel"], json!(norm)));
             v.push(entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], Value::Null));
+            v.push(entry(&["alwaysThinkingEnabled"], Value::Null));
         }
     }
     v
@@ -54,6 +63,7 @@ const ENV_OWNED: &[&[&str]] = &[
     &["env", "ANTHROPIC_MODEL"],
     &["env", "CLAUDE_CODE_EFFORT_LEVEL"],
     &["effortLevel"],
+    &["alwaysThinkingEnabled"],
 ];
 
 /// Claude Code 接入描述。
@@ -180,5 +190,35 @@ mod tests {
             "value": "max"
         })));
         assert!(max_edits.contains(&json!({"keys": ["effortLevel"], "value": null})));
+        assert!(max_edits.contains(&json!({"keys": ["alwaysThinkingEnabled"], "value": null})));
+
+        // off / none -> alwaysThinkingEnabled: false and clears effortLevel/env
+        for disabled in ["off", "none"] {
+            let off_plan = plan(
+                &PROFILE,
+                &json!({
+                    "scope": "global",
+                    "gateway": {
+                        "base_url": "http://127.0.0.1:3625",
+                        "models": ["claude-opus-4-7"],
+                        "reasoning_effort": disabled
+                    }
+                }),
+                false,
+            )
+            .expect("off claude plan");
+            let off_edits = off_plan["operations"][1]["edits"]
+                .as_array()
+                .expect("edits");
+            assert!(off_edits.contains(&json!({
+                "keys": ["alwaysThinkingEnabled"],
+                "value": false
+            })));
+            assert!(off_edits.contains(&json!({"keys": ["effortLevel"], "value": null})));
+            assert!(off_edits.contains(&json!({
+                "keys": ["env", "CLAUDE_CODE_EFFORT_LEVEL"],
+                "value": null
+            })));
+        }
     }
 }

@@ -168,7 +168,164 @@ fn normalize_efforts(val: Option<&Value>) -> Vec<String> {
     out
 }
 
-fn attach_reasoning_metadata(src: &Map<String, Value>, entry: &mut Map<String, Value>) {
+fn parse_claude_version(bare: &str) -> Option<(&'static str, u32, u32)> {
+    if !bare.contains("claude") {
+        return None;
+    }
+    let family = if bare.contains("opus") {
+        "opus"
+    } else if bare.contains("sonnet") {
+        "sonnet"
+    } else if bare.contains("haiku") {
+        "haiku"
+    } else if bare.contains("fable") {
+        "fable"
+    } else if bare.contains("mythos") {
+        "mythos"
+    } else {
+        ""
+    };
+    let tokens: Vec<&str> = bare
+        .split(['-', '_', '@', ':'])
+        .filter(|t| !t.is_empty())
+        .collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        if let Some((maj_s, min_s)) = tok.split_once('.') {
+            let min_head = min_s.split('.').next().unwrap_or(min_s);
+            if let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_head.parse::<u32>())
+                && (3..=9).contains(&maj)
+                && min <= 99
+            {
+                return Some((family, maj, min));
+            }
+        }
+        if tok.len() == 1
+            && let Ok(maj) = tok.parse::<u32>()
+            && (3..=9).contains(&maj)
+        {
+            if let Some(next) = tokens.get(idx + 1)
+                && next.len() <= 2
+                && let Ok(min) = next.parse::<u32>()
+            {
+                return Some((family, maj, min));
+            }
+            return Some((family, maj, 0));
+        }
+    }
+    None
+}
+
+fn infer_known_reasoning(model_id: &str) -> Option<(bool, &'static [&'static str])> {
+    let lower = model_id.trim().to_ascii_lowercase();
+    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
+    if bare.contains("non-reasoning")
+        || bare.ends_with("-chat")
+        || bare.contains("-chat-latest")
+        || bare.starts_with("gpt-4")
+        || bare.starts_with("gpt-3.5")
+        || bare.starts_with("chatgpt-4o")
+    {
+        return Some((false, &[]));
+    }
+    if let Some((family, maj, min)) = parse_claude_version(bare) {
+        if maj >= 5 || (maj == 4 && min >= 7) {
+            return Some((true, &["low", "medium", "high", "xhigh", "max"]));
+        }
+        if maj == 4 && min == 6 {
+            return Some((true, &["low", "medium", "high", "max"]));
+        }
+        if maj == 4 && min == 5 && family == "opus" {
+            return Some((true, &["low", "medium", "high"]));
+        }
+        if (maj == 4 && min <= 5) || (maj == 3 && min >= 7) {
+            return Some((true, &["low", "medium", "high", "max"]));
+        }
+        return Some((false, &[]));
+    }
+    if bare == "gpt-5-pro" || bare.starts_with("gpt-5-pro-") {
+        return Some((true, &["high"]));
+    }
+    if bare.starts_with("gpt-5.") && bare.contains("-pro") {
+        return Some((true, &["medium", "high", "xhigh"]));
+    }
+    if bare.starts_with("gpt-6") || bare.starts_with("gpt-5.6") || bare.starts_with("gpt-daybreak")
+    {
+        if bare.contains("astra") || bare.starts_with("gpt-6.1-sol") || bare.starts_with("gpt-6.2")
+        {
+            return Some((true, &["low", "medium", "high", "xhigh", "max"]));
+        }
+        return Some((true, &["none", "low", "medium", "high", "xhigh", "max"]));
+    }
+    if bare.starts_with("gpt-5.2")
+        || bare.starts_with("gpt-5.3")
+        || bare.starts_with("gpt-5.4")
+        || bare.starts_with("gpt-5.5")
+    {
+        if bare.starts_with("gpt-5.2-codex") {
+            return Some((true, &["low", "medium", "high", "xhigh"]));
+        }
+        return Some((true, &["none", "low", "medium", "high", "xhigh"]));
+    }
+    if bare.starts_with("gpt-5.1") {
+        if bare.contains("-codex-max") {
+            return Some((true, &["low", "medium", "high", "xhigh"]));
+        }
+        if bare.contains("-codex") {
+            return Some((true, &["low", "medium", "high"]));
+        }
+        return Some((true, &["none", "low", "medium", "high"]));
+    }
+    if bare == "gpt-5"
+        || bare.starts_with("gpt-5-mini")
+        || bare.starts_with("gpt-5-nano")
+        || bare.starts_with("gpt-5-2025")
+    {
+        return Some((true, &["minimal", "low", "medium", "high"]));
+    }
+    if bare.starts_with("gpt-5-codex") {
+        return Some((true, &["low", "medium", "high"]));
+    }
+    if bare.starts_with("o1") || bare.starts_with("o3") || bare.starts_with("o4") {
+        let next = bare.as_bytes().get(2).copied();
+        if matches!(next, None | Some(b'-' | b'.' | b'_')) {
+            return Some((true, &["low", "medium", "high"]));
+        }
+    }
+    if bare.starts_with("gemini-4-neon") || bare.starts_with("gemini-4-hydrogen") {
+        return Some((true, &["low", "medium", "high", "xhigh"]));
+    }
+    if bare.starts_with("gemini-4-") {
+        return Some((true, &["low", "medium", "high"]));
+    }
+    if bare.starts_with("gemini-3") {
+        if bare.contains("-image") {
+            if bare.contains("flash") {
+                return Some((true, &["minimal", "high"]));
+            }
+            return Some((true, &["low", "high"]));
+        }
+        if bare.contains("flash")
+            && !bare.starts_with("gemini-3.7")
+            && !bare.starts_with("gemini-3.8")
+        {
+            return Some((true, &["minimal", "low", "medium", "high"]));
+        }
+        return Some((true, &["low", "medium", "high"]));
+    }
+    if bare.starts_with("gemini-2.5-pro") {
+        return Some((true, &["low", "medium", "high", "max"]));
+    }
+    if bare.starts_with("gemini-2.5-flash") && !bare.contains("-image") && !bare.contains("-tts") {
+        return Some((true, &["none", "low", "medium", "high", "max"]));
+    }
+    None
+}
+
+fn attach_reasoning_metadata(
+    model_id: &str,
+    src: &Map<String, Value>,
+    entry: &mut Map<String, Value>,
+) {
     let efforts = normalize_efforts(
         src.get("reasoning_efforts")
             .or_else(|| src.get("supported_reasoning_efforts"))
@@ -177,13 +334,37 @@ fn attach_reasoning_metadata(src: &Map<String, Value>, entry: &mut Map<String, V
                     .and_then(|c| c.get("reasoning_efforts"))
             }),
     );
-    if !efforts.is_empty() {
+    let explicit_disabled = src
+        .get("capabilities")
+        .and_then(|c| c.get("reasoning"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    if !efforts.is_empty() && !explicit_disabled {
         entry.insert("reasoning_efforts".into(), json!(efforts));
-    } else if src.get("thinking").and_then(Value::as_bool) == Some(true) {
-        entry.insert("reasoning_efforts".into(), json!(["low", "medium", "high"]));
         entry
             .entry("capabilities")
             .or_insert_with(|| json!({"reasoning": true}));
+    } else if !explicit_disabled && src.get("thinking").and_then(Value::as_bool) == Some(true) {
+        let inferred = infer_known_reasoning(model_id)
+            .filter(|(r, _)| *r)
+            .map(|(_, e)| e)
+            .filter(|e| !e.is_empty())
+            .unwrap_or(&["low", "medium", "high"]);
+        entry.insert("reasoning_efforts".into(), json!(inferred));
+        entry
+            .entry("capabilities")
+            .or_insert_with(|| json!({"reasoning": true}));
+    } else if !explicit_disabled
+        && let Some((reasoning, inferred)) = infer_known_reasoning(model_id)
+    {
+        if !entry.contains_key("capabilities") {
+            entry.insert("capabilities".into(), json!({"reasoning": reasoning}));
+        } else if let Some(caps) = entry.get_mut("capabilities").and_then(Value::as_object_mut) {
+            caps.entry("reasoning").or_insert_with(|| json!(reasoning));
+        }
+        if reasoning && !inferred.is_empty() {
+            entry.insert("reasoning_efforts".into(), json!(inferred));
+        }
     }
     if let Some(default_effort) = src
         .get("default_reasoning_effort")
@@ -294,7 +475,7 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
                     base
                 };
                 entry.insert("protocols".into(), json!(merged_protos));
-                attach_reasoning_metadata(obj, &mut entry);
+                attach_reasoning_metadata(id, obj, &mut entry);
             }
             out.push(Value::Object(entry));
         }
@@ -358,7 +539,7 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
             if !limit.is_empty() {
                 entry.insert("limit".into(), Value::Object(limit));
             }
-            attach_reasoning_metadata(obj, &mut entry);
+            attach_reasoning_metadata(id, obj, &mut entry);
             out.push(Value::Object(entry));
         }
         return Ok(out);
@@ -856,10 +1037,55 @@ mod tests {
         .expect("gemini");
         assert_eq!(
             gm_models[0]["reasoning_efforts"],
-            json!(["low", "medium", "high"])
+            json!(["low", "medium", "high", "max"])
         );
         assert_eq!(gm_models[0]["capabilities"]["reasoning"], json!(true));
         assert!(gm_models[1].get("reasoning_efforts").is_none());
+
+        // Official /v1/models without explicit reasoning_efforts still infers known reasoning models.
+        let inferred_oa = parse_models_response(
+            &oa,
+            &json!({
+                "data": [
+                    {"id": "gpt-5.4"},
+                    {"id": "gpt-6-sol"},
+                    {"id": "gpt-5-pro"},
+                    {"id": "gpt-4.1"}
+                ]
+            }),
+        )
+        .expect("inferred openai");
+        assert_eq!(
+            inferred_oa[0]["reasoning_efforts"],
+            json!(["none", "low", "medium", "high", "xhigh"])
+        );
+        assert_eq!(
+            inferred_oa[1]["reasoning_efforts"],
+            json!(["none", "low", "medium", "high", "xhigh", "max"])
+        );
+        assert_eq!(inferred_oa[2]["reasoning_efforts"], json!(["high"]));
+        assert!(inferred_oa[3].get("reasoning_efforts").is_none());
+        assert_eq!(inferred_oa[3]["capabilities"]["reasoning"], json!(false));
+
+        let ant = builtin("anthropic").expect("anthropic");
+        let inferred_ant = parse_models_response(
+            &ant,
+            &json!({
+                "data": [
+                    {"id": "claude-opus-4-7"},
+                    {"id": "claude-sonnet-4-6"}
+                ]
+            }),
+        )
+        .expect("inferred anthropic");
+        assert_eq!(
+            inferred_ant[0]["reasoning_efforts"],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
+        assert_eq!(
+            inferred_ant[1]["reasoning_efforts"],
+            json!(["low", "medium", "high", "max"])
+        );
     }
 
     #[test]

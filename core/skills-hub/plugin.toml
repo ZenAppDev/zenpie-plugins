@@ -1,0 +1,29 @@
+schema_version = 1
+id = "skills-hub"
+name = "Skills Hub"
+version = "1.1.0"
+abi_version = "1.0"
+decl_version = "1.0"
+# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0），v1.1.0 通过 $ZENPIE_SKILLS/** 只读懒读技能正文（旧宿主仍兼容内联 files）
+min_host_version = "0.4.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Exclusive skills hub for discovering local, Git, and bundled skills with per-agent assignment and static sync or dynamic 3-stage progressive disclosure."
+
+[[modules]]
+slot = "skills"
+name = "default"
+cardinality = "exclusive"
+
+[ui]
+nav_slot = "capability"
+layout = "master_detail"
+label = "Skills"
+
+[capabilities]
+http_allow_hosts = []
+use_slots = []
+storage = true
+agent_paths = ["$ZENPIE_SKILLS/**"]
+probe_binaries = []

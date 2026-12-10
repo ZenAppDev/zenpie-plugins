@@ -98,6 +98,7 @@ fn responses_reasoning_tier(model: &str) -> ResponsesReasoningTier {
 fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let stripped_glm = bare.strip_prefix("zai-").unwrap_or(bare);
     let norm = effort.trim().to_ascii_lowercase();
     // gpt-5-pro（初代）仅支持 high；gpt-5.2-pro 等后续 pro 支持 medium / high / xhigh
     if bare == "gpt-5-pro" || bare.starts_with("gpt-5-pro-") {
@@ -111,17 +112,66 @@ fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
             _ => "medium",
         };
     }
+    if stripped_glm.starts_with("glm-5.2") || stripped_glm.starts_with("glm-5-2") {
+        return match norm.as_str() {
+            "max" | "ultra" => "max",
+            _ => "high",
+        };
+    }
+    if stripped_glm.starts_with("glm-5.3")
+        || stripped_glm.starts_with("glm-5-3")
+        || stripped_glm.starts_with("glm-5.4")
+        || stripped_glm.starts_with("glm-5-4")
+        || stripped_glm.starts_with("glm-6")
+        || bare.starts_with("deepseek-v4")
+        || bare.starts_with("deepseek-flash")
+        || bare == "kimi-k3"
+        || (bare.starts_with("kimi-k3-") && !bare.starts_with("kimi-k3-1"))
+    {
+        return match norm.as_str() {
+            "minimal" | "low" => "low",
+            "max" | "ultra" => "max",
+            _ => "high",
+        };
+    }
+    if bare.starts_with("kimi-k3.1") || bare.starts_with("kimi-k3-1") {
+        return match norm.as_str() {
+            "minimal" | "low" => "low",
+            "medium" => "medium",
+            "max" | "ultra" => "max",
+            _ => "high",
+        };
+    }
     let tier = responses_reasoning_tier(model);
-    let supports_xhigh = bare.contains("codex-max")
+    let supports_max = bare.starts_with("gpt-5.6")
+        || bare.starts_with("gpt-6")
+        || bare.starts_with("gpt-daybreak")
+        || bare.starts_with("minimax-m3.1")
+        || bare.starts_with("minimax-m3-1")
+        || bare.starts_with("minimax-m4");
+    let supports_xhigh = supports_max
+        || bare.contains("codex-max")
         || bare.starts_with("gpt-5.2")
         || bare.starts_with("gpt-5.3")
-        || bare.starts_with("gpt-6")
+        || bare.starts_with("gpt-5.4")
+        || bare.starts_with("gpt-5.5")
+        || bare.starts_with("grok-4.3")
+        || bare.starts_with("grok-4.5")
+        || bare.starts_with("grok-4.6")
+        || bare.starts_with("grok-4.7")
+        || bare.starts_with("grok-5")
+        || bare.starts_with("qwen3.8")
+        || bare.starts_with("qwen4")
         || (tier == ResponsesReasoningTier::Adaptive && !bare.starts_with("gpt-5.1"));
     let rejects_minimal = tier == ResponsesReasoningTier::Fixed
         || tier == ResponsesReasoningTier::Compatible
         || bare.starts_with("gpt-5.1")
         || bare.starts_with("gpt-5.2")
-        || bare.starts_with("gpt-5.3");
+        || bare.starts_with("gpt-5.3")
+        || bare.starts_with("gpt-5.4")
+        || bare.starts_with("gpt-5.5")
+        || bare.starts_with("gpt-5.6")
+        || bare.starts_with("gpt-6");
     match norm.as_str() {
         "minimal" => {
             if rejects_minimal {
@@ -133,8 +183,17 @@ fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
         "low" => "low",
         "medium" => "medium",
         "high" => "high",
-        "xhigh" | "max" | "ultra" => {
+        "xhigh" => {
             if supports_xhigh {
+                "xhigh"
+            } else {
+                "high"
+            }
+        }
+        "max" | "ultra" => {
+            if supports_max {
+                "max"
+            } else if supports_xhigh {
                 "xhigh"
             } else {
                 "high"
@@ -521,7 +580,10 @@ pub fn decode_request(
         if raw_effort.is_none() && !has_summary {
             return None;
         }
-        let is_off = raw_effort.is_some_and(|e| e.trim().eq_ignore_ascii_case("none"));
+        let is_off = raw_effort.is_some_and(|e| {
+            let trimmed = e.trim();
+            trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("off")
+        });
         let effort = raw_effort.and_then(CanonicalThinking::normalize_effort);
         Some(CanonicalThinking {
             enabled: !is_off,

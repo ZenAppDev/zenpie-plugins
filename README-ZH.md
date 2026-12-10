@@ -47,9 +47,11 @@ zenpied plugins enable provider-std
 | --- | --- | --- | --- | --- |
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpied` | 独占路由引擎，支持 `random`、`round_robin` 与 `failover` 调度、两级跨协议回退、对等节点候选、别名、动态决策路由与会话亲和。 |
 | [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpied` | 官方独占 MxN 协议转换插件，支持 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 互通（含非流式与流式 SSE）。 |
+| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpied` | 独占 MCP 总控插件，统一聚合远程 Streamable HTTP MCP 服务、内置 `web_search` / `fetch`（AnySearch、Tavily、Exa、Brave、SearXNG）及联邦对等节点工具。 |
+| [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 独占 Skills 总控插件，提供按 Agent 分配、静态同步与基于 `$ZENPIE_SKILLS/**` 只读懒读的 L1/L2/L3 渐进披露。 |
 
 > [!NOTE]
-> ZenPie Core 现已内置路由引擎、四协议兜底转换、MCP（含内置 `web_search` / `fetch` 工具）与 Skills 中枢，零插件即可开箱运行。在 `router`、`protocol`、`mcp` 或 `skills` 独占槽位安装并启用外部插件后，外部插件仍优先接管。
+> ZenPie Core 内置路由与四协议兜底转换，并保留 MCP / Skills 所需的底层安全原语（`KeyPool`、`HostGrants`、`SyncExecutor` 与 `<data>/skills/` 托管库）。`mcp-hub` 与 `skills-hub` 作为独立独占插件随 [`registry.json`](registry.json) 独立演进；精选 MCP 黄页目录维护在 [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json)。
 
 ### 模型供应商（`providers/`）
 
@@ -89,7 +91,7 @@ ZenPie 在宿主加载器（`zenpie-host` / `zenpie-agent`）中原生强制执�
 
 | 基数类型 | 运行机制 | 对应槽位 | 界面位置 |
 | --- | --- | --- | --- |
-| **`exclusive`（独占总控）** | 同槽位可安装多个插件包，但全局**最多同时启用 1 个**；切换时原子生效。 | `router`、`protocol`、`mcp`、`skills` | `router` 与 `protocol` 挂载于「路由与限制」；`mcp` 与 `skills` 覆写内置中枢时在侧边栏挂载单入口。 |
+| **`exclusive`（独占总控）** | 同槽位可安装多个插件包，但全局**最多同时启用 1 个**；切换时原子生效。 | `router`、`protocol`、`mcp`、`skills` | `router` 与 `protocol` 挂载于「路由与限制」；`mcp` 与 `skills` 安装并启用后在侧边栏挂载单入口。 |
 | **`multi`（多例扩展）** | 同槽位允许 **0..N 个插件**并行运行。 | `provider`、`agent`、`middleware`、`observer` | 统一聚合在「模型与路由」或「Agent 接入」工作区中，不占用主侧边栏。 |
 
 插件之间严禁直接互调；所有跨插件协作都通过宿主**能力槽位总线（Capability Slot Bus）**流转，并严格受 `plugin.toml` 中的 `[capabilities].use_slots` 声明约束。
@@ -169,7 +171,8 @@ cargo xtask build --config 'patch."https://github.com/ZenAppDev/zenpie".zenpie-p
 
 | 开发方向 | 代码入口 |
 | --- | --- |
-| 独占中枢 | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) |
+| 独占中枢 | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) · [`core/mcp-hub`](core/mcp-hub) · [`core/skills-hub`](core/skills-hub) |
+| 精选黄页目录 | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) |
 | 模型供应商 | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) |
 | Agent 适配器 | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
 | 中间件与观察者 | [`middleware/redact`](middleware/redact) · [`observers/`](observers) |

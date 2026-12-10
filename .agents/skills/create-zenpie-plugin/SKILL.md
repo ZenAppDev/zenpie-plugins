@@ -25,8 +25,8 @@ description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插�
 | --- | --- | --- | --- | --- | --- |
 | `router` | exclusive | `core/<name>/` | 如 `router-core` | zenpied | `core/router-core` |
 | `protocol` | exclusive | `core/<name>/` | 如 `protocol-<name>` | zenpied | `core/protocol-bridge`（ABI `1.1`） |
-| `mcp` | exclusive | `core/<name>/` | 如 `mcp-<name>` | zenpied | 宿主内置默认实现（可选社区覆写） |
-| `skills` | exclusive | `core/<name>/` | 如 `skills-<name>` | zenpie-agent | 宿主内置默认实现（可选社区覆写） |
+| `mcp` | exclusive | `core/<name>/` | 如 `mcp-<name>` | zenpied | `core/mcp-hub`（官方独立 Wasm 插件；宿主保留兼容回退） |
+| `skills` | exclusive | `core/<name>/` | 如 `skills-<name>` | zenpie-agent | `core/skills-hub`（官方独立 Wasm 插件，按需只读 `$ZENPIE_SKILLS/**`） |
 | `provider` | multi | `providers/<name>/` | `provider-<name>` | zenpied | `providers/std`（API Key）、`providers/copilot`（OAuth 设备码）、`providers/glm`（多区域 + 额度） |
 | `agent` | multi | `agents/<name>/` | `agent-<name>` | zenpie-agent | `agents/dsh`（最小）、`agents/claude` |
 | `middleware` | multi | `middleware/<name>/` | `middleware-<name>` | zenpied | `middleware/redact`（请求/SSE 流式改写 + `early_return`） |

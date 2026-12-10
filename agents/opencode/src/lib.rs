@@ -18,6 +18,15 @@
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
 
+fn normalize_opencode_effort(raw: &str) -> String {
+    let norm = raw.trim().to_ascii_lowercase();
+    if norm == "off" {
+        "none".to_string()
+    } else {
+        norm
+    }
+}
+
 fn config(gw: &Gateway) -> Vec<Entry> {
     let mut edits = Vec::new();
     if gw.sync_models {
@@ -29,15 +38,22 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         let models: Map<String, Value> = resolved
             .iter()
             .map(|m| {
+                let mut normalized_efforts: Vec<String> = Vec::new();
+                for effort in &m.reasoning_efforts {
+                    let norm = normalize_opencode_effort(effort);
+                    if !norm.is_empty() && !normalized_efforts.contains(&norm) {
+                        normalized_efforts.push(norm);
+                    }
+                }
                 let mut capabilities = json!({
                     "tools": true,
                     "input": ["text"],
                     "output": ["text"],
                 });
-                if !m.reasoning_efforts.is_empty() {
+                if !normalized_efforts.is_empty() {
                     capabilities["reasoning"] = json!({
                         "supported": true,
-                        "effort": m.reasoning_efforts,
+                        "effort": normalized_efforts,
                     });
                 }
                 let mut model_obj = json!({
@@ -54,9 +70,8 @@ fn config(gw: &Gateway) -> Vec<Entry> {
                 if !limit.is_empty() {
                     model_obj["limit"] = Value::Object(limit);
                 }
-                if !m.reasoning_efforts.is_empty() {
-                    let variants: Vec<Value> = m
-                        .reasoning_efforts
+                if !normalized_efforts.is_empty() {
+                    let variants: Vec<Value> = normalized_efforts
                         .iter()
                         .map(|effort| {
                             json!({
@@ -89,7 +104,14 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         }
         if let Some(default_model) = resolved.first() {
             let model_ref = match &gw.reasoning_effort {
-                Some(effort) => format!("zenpie/{}#{effort}", default_model.id),
+                Some(effort) => {
+                    let norm = normalize_opencode_effort(effort);
+                    if norm.is_empty() {
+                        format!("zenpie/{}", default_model.id)
+                    } else {
+                        format!("zenpie/{}#{norm}", default_model.id)
+                    }
+                }
                 None => format!("zenpie/{}", default_model.id),
             };
             edits.push(entry(&["model"], json!(model_ref)));
@@ -457,6 +479,40 @@ mod tests {
         assert_eq!(
             edits[2],
             json!({"keys": ["model"], "value": "zenpie/anthropic/claude-sonnet-4#high"})
+        );
+
+        // `off` is normalized to OpenCode V2 `none` and deduplicated.
+        let off_input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": ["openai/gpt-5.4"],
+                "reasoning_effort": "off",
+                "model_details": [
+                    {
+                        "id": "openai/gpt-5.4",
+                        "display_name": "gpt-5.4",
+                        "reasoning_efforts": ["off", "none", "low", "medium", "high", "xhigh"]
+                    }
+                ]
+            }
+        });
+        let off_plan = plan(&PROFILE, &off_input, false).expect("opencode off plan");
+        let off_edits = off_plan["operations"][0]["edits"]
+            .as_array()
+            .expect("edits");
+        let off_model = &off_edits[0]["value"]["models"]["openai/gpt-5.4"];
+        assert_eq!(
+            off_model["capabilities"]["reasoning"]["effort"],
+            json!(["none", "low", "medium", "high", "xhigh"])
+        );
+        assert_eq!(
+            off_model["variants"][0],
+            json!({"id": "none", "body": {"reasoning_effort": "none"}})
+        );
+        assert_eq!(
+            off_edits[2],
+            json!({"keys": ["model"], "value": "zenpie/openai/gpt-5.4#none"})
         );
     }
 
