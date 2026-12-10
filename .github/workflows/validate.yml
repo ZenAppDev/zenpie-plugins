@@ -70,6 +70,9 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace
 
+      - name: Migration script integration tests
+        run: python3 scripts/test-magpie-migrate.py
+
       - name: Build Core Wasm plugins
         run: cargo xtask build
 

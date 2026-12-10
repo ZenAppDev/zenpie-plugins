@@ -37,6 +37,10 @@ zenpied plugins enable provider-std
 
 The first `install` command prints the permission diff and `new_combined_sha256` without writing to disk. Re-run with `--sha256` to confirm and install. To test a local checkout during development, pass `--dev <plugin-dir>` instead of a plugin ID.
 
+## One-time migration from magpie
+
+For a one-time import of provider endpoints, API keys, and remote MCP servers, use [`scripts/magpie-migrate.sh`](scripts/README.md) instead of installing an agent plugin. It defaults to dry-run and applies changes through the local admin API with host-side key encryption.
+
 ## Plugin catalog
 
 Released packages are published to [GitHub Releases](https://github.com/ZenAppDev/zenpie-plugins/releases) and indexed in [`registry.json`](registry.json).

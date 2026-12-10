@@ -37,6 +37,10 @@ zenpied plugins enable provider-std
 
 首次执行 `install` 只会打印权限 Diff 与 `new_combined_sha256`，不会落盘；带上 `--sha256` 再次执行才会确认安装。本地开发调试时，可用 `--dev <插件目录>` 替代插件 ID 直接从工作目录安装。
 
+## 从 magpie 一次性迁移
+
+如需一次性导入供应商端点、API Key 与远程 MCP 服务，可直接使用 [`scripts/magpie-migrate.sh`](scripts/README-ZH.md)，无需安装 Agent 插件。脚本默认只预览，通过本机管理 API 写入，密钥由宿主加密保存。
+
 ## 插件目录
 
 已发布的插件包托管在 [GitHub Releases](https://github.com/ZenAppDev/zenpie-plugins/releases)，并由 [`registry.json`](registry.json) 统一索引。
