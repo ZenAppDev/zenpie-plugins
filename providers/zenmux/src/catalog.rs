@@ -295,8 +295,111 @@ fn frontend_config_has_thinking(val: Option<&Value>) -> bool {
 struct DetailOverlay {
     defaults: Map<String, Value>,
     supported_apis: Vec<String>,
+    /// Native web-search protocols parsed strictly from `endpoints[].adapters[].builtin_tools`
+    /// (NEVER from `pricing_web_search`, which is non-zero even on models without native search).
+    web_search_protocols: Vec<String>,
+    /// Whether the frontend detail endpoint explicitly had `endpoints[]` present so empty
+    /// `web_search_protocols` is an authoritative "no native search" signal.
+    has_endpoints_meta: bool,
     flat_prices: FlatPrices,
     variable_pricings: Vec<Value>,
+}
+
+/// Normalize a ZenMux adapter API token into ZenPie canonical chat protocol name.
+fn canonical_web_search_protocol(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "messages" | "anthropic" | "anthropic_messages" => Some("anthropic"),
+        "responses" | "openai_responses" | "openai-responses" => Some("openai_responses"),
+        "chat.completions" | "chat_completions" | "openai" | "openai_chat" | "openai-chat" => {
+            Some("openai_chat")
+        }
+        "gemini" | "google" | "google_gemini" => Some("gemini"),
+        _ => None,
+    }
+}
+
+/// Extract canonical protocols advertising `web_search` from a single ZenMux endpoint's `adapters`.
+///
+/// Supports both array (`adapters: [{ api/protocol/type, builtin_tools: [...] }]`) and object map
+/// (`adapters: { "messages": { builtin_tools: [...] } }`), and both prefixed (`"messages:web_search"`)
+/// and bare (`"web_search"`) tool entries. Never reads `pricing_web_search`.
+fn collect_endpoint_web_search_protocols(
+    ep_obj: &Map<String, Value>,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    let mut record_tools = |adapter_api: Option<&str>, tools_val: Option<&Value>| {
+        let mut tokens: Vec<&str> = Vec::new();
+        match tools_val {
+            Some(Value::Array(arr)) => {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        tokens.push(s);
+                    } else if let Some(s) = item
+                        .get("type")
+                        .or_else(|| item.get("name"))
+                        .and_then(Value::as_str)
+                    {
+                        tokens.push(s);
+                    }
+                }
+            }
+            Some(Value::String(s)) => {
+                for part in s.split(',') {
+                    tokens.push(part);
+                }
+            }
+            _ => {}
+        }
+        for raw in tokens {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((api_part, tool_part)) = trimmed.split_once(':') {
+                if tool_part.trim().eq_ignore_ascii_case("web_search")
+                    && let Some(proto) = canonical_web_search_protocol(api_part)
+                    && seen.insert(proto.to_string())
+                {
+                    out.push(proto.to_string());
+                }
+            } else if trimmed.eq_ignore_ascii_case("web_search")
+                && let Some(api) = adapter_api
+                && let Some(proto) = canonical_web_search_protocol(api)
+                && seen.insert(proto.to_string())
+            {
+                out.push(proto.to_string());
+            }
+        }
+    };
+
+    match ep_obj.get("adapters") {
+        Some(Value::Array(adapters)) => {
+            for ad in adapters {
+                let Some(ad_obj) = ad.as_object() else {
+                    continue;
+                };
+                let api = ad_obj
+                    .get("api")
+                    .or_else(|| ad_obj.get("adapter"))
+                    .or_else(|| ad_obj.get("protocol"))
+                    .or_else(|| ad_obj.get("type"))
+                    .or_else(|| ad_obj.get("suitable_api"))
+                    .and_then(Value::as_str);
+                record_tools(api, ad_obj.get("builtin_tools"));
+            }
+        }
+        Some(Value::Object(adapters)) => {
+            for (api_key, ad) in adapters {
+                if let Some(ad_obj) = ad.as_object() {
+                    record_tools(Some(api_key.as_str()), ad_obj.get("builtin_tools"));
+                } else {
+                    record_tools(Some(api_key.as_str()), Some(ad));
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn extract_details(details_body: &Value) -> BTreeMap<String, DetailOverlay> {
@@ -358,8 +461,12 @@ fn extract_details(details_body: &Value) -> BTreeMap<String, DetailOverlay> {
 
         let mut seen_apis = BTreeSet::new();
         let mut supported_apis = Vec::new();
+        let mut seen_ws_protos = BTreeSet::new();
+        let mut web_search_protocols = Vec::new();
+        let mut has_endpoints_meta = false;
         let mut variable_pricings = Vec::new();
         if let Some(endpoints) = obj.get("endpoints").and_then(Value::as_array) {
+            has_endpoints_meta = !endpoints.is_empty();
             for ep in endpoints {
                 let Some(ep_obj) = ep.as_object() else {
                     continue;
@@ -371,6 +478,11 @@ fn extract_details(details_body: &Value) -> BTreeMap<String, DetailOverlay> {
                         }
                     }
                 }
+                collect_endpoint_web_search_protocols(
+                    ep_obj,
+                    &mut seen_ws_protos,
+                    &mut web_search_protocols,
+                );
                 variable_pricings.extend(parse_variable_pricings(ep_obj));
             }
         }
@@ -387,6 +499,8 @@ fn extract_details(details_body: &Value) -> BTreeMap<String, DetailOverlay> {
             DetailOverlay {
                 defaults,
                 supported_apis,
+                web_search_protocols,
+                has_endpoints_meta,
                 flat_prices,
                 variable_pricings,
             },
@@ -642,6 +756,30 @@ pub fn catalog_models(
         );
         merged.insert("capabilities".into(), Value::Object(caps));
 
+        if !pure_passthrough
+            && let Some(d) = detail.as_ref()
+            && (d.has_endpoints_meta || !d.web_search_protocols.is_empty())
+        {
+            let ws_protocols: Vec<String> = if image_output {
+                d.web_search_protocols
+                    .iter()
+                    .filter(|p| p.as_str() != "gemini")
+                    .cloned()
+                    .collect()
+            } else {
+                d.web_search_protocols.clone()
+            };
+            let with_function_tools = ws_protocols.iter().any(|p| p != "gemini");
+            merged.insert(
+                "web_search".into(),
+                json!({
+                    "protocols": ws_protocols,
+                    "with_function_tools": with_function_tools,
+                    "quirks": [],
+                }),
+            );
+        }
+
         merged.insert("preferred_api".into(), json!(preferred));
         merged.insert("preferred_protocol".into(), json!(preferred_proto));
         if let Some(apis) = &served_apis {
@@ -820,6 +958,82 @@ mod tests {
         assert_eq!(
             by_id("deepseek/deepseek-r1")["default_reasoning_effort"],
             json!("high")
+        );
+    }
+
+    #[test]
+    fn zenmux_web_search_uses_adapters_builtin_tools_not_pricing() {
+        let models_body = json!({
+            "data": [
+                {"id": "anthropic/claude-sonnet-4-6", "output_modalities": ["text"]},
+                {"id": "minimax/minimax-m4", "output_modalities": ["text"]},
+                {"id": "google/gemini-2.5-pro", "output_modalities": ["text"]}
+            ]
+        });
+        let details_body = json!({
+            "data": [
+                {
+                    "slug": "anthropic/claude-sonnet-4-6",
+                    "output_modalities": ["text"],
+                    "pricing_web_search": "0.01",
+                    "endpoints": [{
+                        "suitable_api": "messages,responses",
+                        "adapters": [
+                            {"api": "messages", "builtin_tools": ["web_search"]},
+                            {"api": "responses", "builtin_tools": ["responses:web_search"]}
+                        ]
+                    }]
+                },
+                {
+                    "slug": "minimax/minimax-m4",
+                    "output_modalities": ["text"],
+                    // Non-zero pricing_web_search with empty builtin_tools MUST NOT mark native search!
+                    "pricing_web_search": "0.01",
+                    "endpoints": [{
+                        "suitable_api": "messages,chat.completions",
+                        "adapters": [
+                            {"api": "messages", "builtin_tools": []},
+                            {"api": "chat.completions", "builtin_tools": []}
+                        ]
+                    }]
+                },
+                {
+                    "slug": "google/gemini-2.5-pro",
+                    "output_modalities": ["text"],
+                    "endpoints": [{
+                        "suitable_api": "gemini",
+                        "adapters": [
+                            {"api": "gemini", "builtin_tools": ["gemini:web_search"]}
+                        ]
+                    }]
+                }
+            ]
+        });
+        let list = catalog_models(&models_body, Some(&details_body), &PAYG, None);
+        let by_id = |id: &str| list.iter().find(|m| m["id"] == id).unwrap();
+        assert_eq!(
+            by_id("anthropic/claude-sonnet-4-6")["web_search"],
+            json!({
+                "protocols": ["anthropic", "openai_responses"],
+                "with_function_tools": true,
+                "quirks": []
+            })
+        );
+        assert_eq!(
+            by_id("minimax/minimax-m4")["web_search"],
+            json!({
+                "protocols": [],
+                "with_function_tools": false,
+                "quirks": []
+            })
+        );
+        assert_eq!(
+            by_id("google/gemini-2.5-pro")["web_search"],
+            json!({
+                "protocols": ["gemini"],
+                "with_function_tools": false,
+                "quirks": []
+            })
         );
     }
 }

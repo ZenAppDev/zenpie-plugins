@@ -25,6 +25,8 @@
 //!
 //! 没有 `assignments` 条目的技能默认对全部 Agent 静态可见（与能力中心「加载什么」的默认值一致）。
 
+pub mod discovery;
+
 use serde_json::{Map, Value, json};
 use zenpie_decl::{Assignment, LoadMode, assignments_of};
 use zenpie_plugin::{PluginError, result};
@@ -403,7 +405,7 @@ zenpie_plugin::export!("skills-hub", "load-skill", wasm_load_skill);
 zenpie_plugin::export!("skills-hub", "load-asset", wasm_load_asset);
 zenpie_plugin::export!("ui-decl", "describe", wasm_describe);
 zenpie_plugin::export!("ui-decl", "render-view", wasm_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", wasm_unsupported);
+zenpie_plugin::export!("ui-decl", "invoke-action", wasm_invoke_action);
 
 #[cfg(target_arch = "wasm32")]
 struct WasmProbe;
@@ -468,8 +470,8 @@ fn wasm_describe(_: Value) -> Option<Value> {
     result(Ok(describe(&conf())))
 }
 
-fn wasm_unsupported(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported("skills-hub 没有界面动作")))
+fn wasm_invoke_action(args: Value) -> Option<Value> {
+    result(discovery::invoke_action_wasm(&args))
 }
 
 #[cfg(test)]

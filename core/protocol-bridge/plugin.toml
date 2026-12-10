@@ -1,7 +1,7 @@
 schema_version = 1
 id = "protocol-bridge"
 name = "Protocol Bridge"
-version = "1.0.2"
+version = "1.1.0"
 replaces = ["protocol-hub"]
 abi_version = "1.1"
 decl_version = "1.0"

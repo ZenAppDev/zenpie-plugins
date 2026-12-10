@@ -56,6 +56,7 @@ fn d1_responses_stream_encoder_queued_custom_tool_never_emits_function_args_delt
         stream: true,
         response_id: "resp_d1".into(),
         responses_tools,
+        ..RequestMeta::default()
     };
 
     // 场景 A：并行工具 0 活跃时，custom 工具 1 与 custom 工具 2 入队（工具 1 已结束、工具 2 仍在增量流式中）
@@ -224,6 +225,7 @@ fn d2_anthropic_and_responses_call_id_64_char_bounds_and_roundtrip() {
         stream: false,
         response_id: "resp_d2".into(),
         responses_tools: responses_tools.clone(),
+        ..RequestMeta::default()
     };
     let resp = CanonicalResponse {
         id: "resp_d2".into(),

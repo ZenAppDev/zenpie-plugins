@@ -1546,6 +1546,7 @@ name = "skills-hub"
 version = "1.0.0"
 dependencies = [
  "serde_json",
+ "sha2",
  "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",

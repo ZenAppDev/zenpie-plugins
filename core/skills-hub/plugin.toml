@@ -1,10 +1,11 @@
 schema_version = 1
 id = "skills-hub"
 name = "Skills Hub"
-version = "1.1.0"
+version = "1.2.0"
 abi_version = "1.0"
 decl_version = "1.0"
-# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0），v1.1.0 通过 $ZENPIE_SKILLS/** 只读懒读技能正文（旧宿主仍兼容内联 files）
+# 以 zenpie-plugin 1.0 SDK 编译（abi 1.0），v1.2.0 接管 skills.sh 搜索与 GitHub 仓库发现；
+# 刻意不声明 raw.githubusercontent.com，正文拉取与安全审阅始终由宿主直连执行。
 min_host_version = "0.4.6"
 kind = "wasm"
 activation = "lazy"
@@ -22,7 +23,7 @@ layout = "master_detail"
 label = "Skills"
 
 [capabilities]
-http_allow_hosts = []
+http_allow_hosts = ["skills.sh", "api.github.com"]
 use_slots = []
 storage = true
 agent_paths = ["$ZENPIE_SKILLS/**"]

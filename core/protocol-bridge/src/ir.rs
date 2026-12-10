@@ -7,6 +7,12 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
+pub use crate::web_search::{
+    CanonicalCitation, CanonicalSearchHit, CanonicalUserLocation, CanonicalWebSearch, LineCiter,
+    STANDIN_SEARCH_TOOL_FALLBACK_NAME, STANDIN_SEARCH_TOOL_NAME, SYNTHETIC_SEARCH_ID_PREFIX,
+    WebSearchMode, WebSearchQuirks,
+};
+
 /// 工具调用被中断未获得结果时的合成说明文本。
 pub const INTERRUPTED_TOOL_NOTE: &str =
     "[The result of this tool call is unavailable: the turn was interrupted.]";
@@ -169,6 +175,10 @@ pub struct RequestMeta {
     pub response_id: String,
     /// OpenAI Responses 入站特殊工具形态映射（key 为 IR 工具名）。
     pub responses_tools: BTreeMap<String, ResponsesToolShape>,
+    /// 当 `web_search_mode == "emulate"` 注入替身函数工具时记录替身工具名。
+    pub emulated_search_tool: Option<String>,
+    /// 供宿主模拟循环读取的入站 WebSearch 配置（`max_uses` / `allowed_domains` / `blocked_domains`）。
+    pub emulated_search_config: Option<CanonicalWebSearch>,
 }
 
 impl RequestMeta {
@@ -193,6 +203,12 @@ impl RequestMeta {
                 tools_map.insert(k.clone(), Value::Object(s));
             }
             obj["responses_tools"] = Value::Object(tools_map);
+        }
+        if let Some(tool) = &self.emulated_search_tool {
+            obj["emulated_search_tool"] = json!(tool);
+        }
+        if let Some(cfg) = &self.emulated_search_config {
+            obj["emulated_search_config"] = cfg.to_meta_json();
         }
         obj
     }
@@ -245,12 +261,22 @@ impl RequestMeta {
                 );
             }
         }
+        let emulated_search_tool = v
+            .get("emulated_search_tool")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let emulated_search_config = v
+            .get("emulated_search_config")
+            .and_then(CanonicalWebSearch::from_meta_json);
         Self {
             inbound_model,
             target_model,
             stream,
             response_id,
             responses_tools,
+            emulated_search_tool,
+            emulated_search_config,
         }
     }
 }
@@ -333,6 +359,13 @@ pub enum CanonicalPart {
         images: Vec<ImageSource>,
         is_error: bool,
     },
+    WebSearch {
+        id: String,
+        query: String,
+        hits: Vec<CanonicalSearchHit>,
+        error_code: Option<String>,
+    },
+    Citation(CanonicalCitation),
 }
 
 /// 单条规范化消息。
@@ -484,6 +517,8 @@ pub struct CanonicalRequest {
     pub stop: Vec<String>,
     pub thinking: Option<CanonicalThinking>,
     pub response_format: Option<CanonicalResponseFormat>,
+    pub web_search: Option<CanonicalWebSearch>,
+    pub web_search_quirks: WebSearchQuirks,
 }
 
 impl CanonicalRequest {
@@ -526,6 +561,7 @@ pub struct CanonicalUsage {
     pub cached_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
     pub reasoning_tokens: Option<u64>,
+    pub web_search_requests: Option<u64>,
 }
 
 impl CanonicalUsage {
@@ -549,6 +585,7 @@ impl CanonicalUsage {
             cached_tokens,
             cache_write_tokens,
             reasoning_tokens,
+            web_search_requests: None,
         }
     }
 
@@ -574,6 +611,7 @@ impl CanonicalUsage {
             && self.cached_tokens.is_none()
             && self.cache_write_tokens.is_none()
             && self.reasoning_tokens.is_none()
+            && self.web_search_requests.is_none()
     }
 
     pub fn merge_from(&mut self, other: CanonicalUsage) {
@@ -618,6 +656,12 @@ impl CanonicalUsage {
             && (t > 0 || self.total_tokens.is_none())
         {
             self.total_tokens = Some(t);
+        }
+        if let Some(ws) = other.web_search_requests
+            && ws > 0
+        {
+            self.web_search_requests =
+                Some(self.web_search_requests.map_or(ws, |prev| prev.max(ws)));
         }
     }
 }
@@ -762,6 +806,13 @@ pub enum CanonicalStreamEvent {
     ToolCallEnd {
         index: usize,
     },
+    WebSearch {
+        id: String,
+        query: String,
+        hits: Vec<CanonicalSearchHit>,
+        error_code: Option<String>,
+    },
+    Citation(CanonicalCitation),
     Usage(CanonicalUsage),
     Finish {
         reason: FinishReason,

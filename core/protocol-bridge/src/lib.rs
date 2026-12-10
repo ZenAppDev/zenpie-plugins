@@ -14,13 +14,16 @@ pub mod ir;
 mod regression_tests;
 #[cfg(test)]
 mod round6_core_tests;
+pub mod web_search;
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{header, without_headers};
 
 use crate::codecs::{SseParser, StreamDecoder, StreamEncoder};
-use crate::ir::{LossyMode, ProtocolKind, RequestMeta, WarningSink};
+use crate::ir::{
+    LossyMode, ProtocolKind, RequestMeta, WarningSink, WebSearchMode, WebSearchQuirks,
+};
 
 /// 声明本插件支持的全部 4×4 跨协议转换对（12 条跨协议路径）。
 pub fn capabilities_json() -> Value {
@@ -73,6 +76,8 @@ pub fn translate_request_pure(
     )?;
     let lossy = LossyMode::parse(ctx.get("lossy_mode").and_then(Value::as_str));
     let mut warnings = WarningSink::new(lossy);
+    let web_search_mode = WebSearchMode::parse(ctx.get("web_search_mode").and_then(Value::as_str));
+    let web_search_quirks = WebSearchQuirks::from_ctx(ctx);
 
     let inbound_model = ctx
         .get("inbound_model")
@@ -82,10 +87,35 @@ pub fn translate_request_pure(
         .unwrap_or(inbound_model);
     let ctx_stream = ctx.get("stream").and_then(Value::as_bool).unwrap_or(false);
 
-    let body_json: Value = serde_json::from_slice(raw_body)
+    let mut body_json: Value = serde_json::from_slice(raw_body)
         .map_err(|e| PluginError::invalid_input(format!("invalid JSON request body: {e}")))?;
+    web_search::sanitize_synthetic_search_history(from, &mut body_json);
     let mut canonical =
         codecs::decode_request(from, &body_json, inbound_model, ctx_stream, &mut warnings)?;
+    canonical.web_search_quirks = web_search_quirks;
+
+    let mut emulated_search_tool = None;
+    let mut emulated_search_config = None;
+    match web_search_mode {
+        WebSearchMode::Native => {}
+        WebSearchMode::Drop => {
+            if let Some(ws) = canonical.web_search.take() {
+                warnings.warn_or_reject(
+                    &format!("dropped:hosted_tool:{}", ws.warning_name()),
+                    "web_search is disabled or unsupported by upstream",
+                )?;
+            }
+        }
+        WebSearchMode::Emulate => {
+            if let Some(ws) = canonical.web_search.take() {
+                let standin_name = web_search::pick_standin_search_tool_name(&canonical.tools);
+                let standin_tool = web_search::build_standin_search_tool(standin_name.clone(), &ws);
+                canonical.tools.push(standin_tool);
+                emulated_search_tool = Some(standin_name);
+                emulated_search_config = Some(ws);
+            }
+        }
+    }
 
     let effective_inbound_model = if !inbound_model.is_empty() {
         inbound_model.to_string()
@@ -142,6 +172,8 @@ pub fn translate_request_pure(
                 .unwrap_or("resp")
         ),
         responses_tools,
+        emulated_search_tool,
+        emulated_search_config,
     };
 
     Ok(PureRequestOut {
@@ -183,6 +215,8 @@ pub fn gather_sse_to_canonical_response(
     let mut thinking_sig: Option<(ProtocolKind, String)> = None;
     let mut responses_sealed: Vec<Value> = Vec::new();
     let mut text_buf = String::new();
+    let mut searches: Vec<ir::CanonicalPart> = Vec::new();
+    let mut citations: Vec<ir::CanonicalPart> = Vec::new();
     let mut tools: std::collections::BTreeMap<usize, GatherTool> =
         std::collections::BTreeMap::new();
     let mut usage = ir::CanonicalUsage::default();
@@ -252,6 +286,22 @@ pub fn gather_sse_to_canonical_response(
                 }
             }
             ir::CanonicalStreamEvent::ToolCallEnd { .. } => {}
+            ir::CanonicalStreamEvent::WebSearch {
+                id,
+                query,
+                hits,
+                error_code,
+            } => {
+                searches.push(ir::CanonicalPart::WebSearch {
+                    id,
+                    query,
+                    hits,
+                    error_code,
+                });
+            }
+            ir::CanonicalStreamEvent::Citation(cit) => {
+                citations.push(ir::CanonicalPart::Citation(cit));
+            }
             ir::CanonicalStreamEvent::Usage(u) => usage.merge_from(u),
             ir::CanonicalStreamEvent::Finish { reason, usage: u } => {
                 finish_reason = reason;
@@ -307,9 +357,11 @@ pub fn gather_sse_to_canonical_response(
             sealed: None,
         });
     }
+    parts.extend(searches);
     if !text_buf.is_empty() {
         parts.push(ir::CanonicalPart::Text(text_buf));
     }
+    parts.extend(citations);
     let has_tools = !tools.is_empty();
     for (_, t) in tools {
         parts.push(ir::CanonicalPart::ToolCall {
@@ -452,6 +504,22 @@ pub fn translate_non_stream_to_sse_pure(
                     });
                 }
                 push_ev(ir::CanonicalStreamEvent::ToolCallEnd { index: idx });
+            }
+            ir::CanonicalPart::WebSearch {
+                id,
+                query,
+                hits,
+                error_code,
+            } => {
+                push_ev(ir::CanonicalStreamEvent::WebSearch {
+                    id,
+                    query,
+                    hits,
+                    error_code,
+                });
+            }
+            ir::CanonicalPart::Citation(cit) => {
+                push_ev(ir::CanonicalStreamEvent::Citation(cit));
             }
             _ => {}
         }
@@ -1078,6 +1146,7 @@ mod tests {
                     cached_tokens: None,
                     cache_write_tokens: None,
                     reasoning_tokens: None,
+                    web_search_requests: None,
                 }),
             },
         ];

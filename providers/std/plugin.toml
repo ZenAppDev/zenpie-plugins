@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-std"
 name = "Standard Model Providers"
-version = "1.0.3"
+version = "1.0.4"
 abi_version = "1.0"
 decl_version = "1.0"
 # HTTP 与显式内网访问需要 ZenPie v0.4.3 的宿主权限策略和独立内网客户端。

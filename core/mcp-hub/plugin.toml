@@ -1,7 +1,7 @@
 schema_version = 1
 id = "mcp-hub"
 name = "MCP Hub"
-version = "1.1.0"
+version = "1.2.0"
 abi_version = "1.0"
 decl_version = "1.0"
 # 以 zenpie-plugin 1.0 SDK 编译（abi 1.0，导入导出名带 @1.0.0），需要实现 1.0 ABI 的宿主 v0.3.0 起
@@ -9,7 +9,7 @@ min_host_version = "0.3.0"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Exclusive MCP hub aggregating upstream MCP servers, built-in web_search / fetch (AnySearch, Tavily, Exa, Brave, SearXNG), and federated peer tools with KeyPool and per-agent targeting."
+description = "Exclusive MCP hub aggregating upstream MCP servers, multi-source MCP yellow pages (Curated, Official Registry, Glama, Smithery), built-in web_search / fetch (AnySearch, Tavily, Exa, Brave, SearXNG), and federated peer tools with KeyPool and per-agent targeting."
 
 [[modules]]
 slot = "mcp"
@@ -22,12 +22,16 @@ layout = "master_detail"
 label = "MCP"
 
 [capabilities]
-# 内置搜索源；fetch 经 AnySearch / Tavily extract 或 Exa contents 代抓，插件从不直连目标网页（07-websearch.md）
+# 内置搜索源（fetch 经 AnySearch / Tavily / Exa 代抓，插件不直连目标网页）+ 多源 MCP 黄页目录
 http_allow_hosts = [
   "api.anysearch.com",
   "api.tavily.com",
   "api.exa.ai",
   "api.search.brave.com",
+  "raw.githubusercontent.com",
+  "registry.modelcontextprotocol.io",
+  "glama.ai",
+  "api.smithery.ai",
 ]
 use_slots = []
 storage = true
