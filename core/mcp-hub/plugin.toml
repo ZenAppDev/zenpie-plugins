@@ -9,7 +9,7 @@ min_host_version = "0.3.0"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
-description = "Exclusive MCP hub aggregating upstream MCP servers, multi-source MCP yellow pages (Curated, Official Registry, Glama, Smithery), built-in web_search / fetch (AnySearch, Tavily, Exa, Brave, SearXNG), and federated peer tools with KeyPool and per-agent targeting."
+description = "Exclusive MCP hub aggregating remote MCP servers, multi-source MCP yellow pages, built-in web_search / fetch, and federated peer tools with KeyPool."
 
 [[modules]]
 slot = "mcp"
