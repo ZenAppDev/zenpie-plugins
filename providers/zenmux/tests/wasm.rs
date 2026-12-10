@@ -972,3 +972,79 @@ async fn unknown_provider_and_missing_pool_are_reported_without_requests() {
     assert!(err.message.contains(PAYG), "{}", err.message);
     assert!(fx.http.sent().is_empty());
 }
+
+#[tokio::test]
+async fn passthrough_endpoints_and_models_forward_end_to_end_in_wasmi() {
+    let fx = Fixture::new(&[(PAYG, PAYG_KEY)]);
+    for (path, expected_url, payload) in [
+        (
+            "/v1/embeddings",
+            "https://zenmux.ai/api/v1/embeddings",
+            br#"{"model":"openai/text-embedding-3-large","input":["hello"],"dimensions":256}"#
+                .as_slice(),
+        ),
+        (
+            "/v1/rerank",
+            "https://zenmux.ai/api/v1/rerank",
+            br#"{"model":"baai/bge-reranker-v2-m3","query":"rust","documents":["a","b"],"top_n":1}"#
+                .as_slice(),
+        ),
+        (
+            "/v1/systemone",
+            "https://zenmux.ai/api/v1/systemone",
+            br#"{"model":"typesafe/jev-1","state":{"protocol":"openai"},"questions":{}}"#
+                .as_slice(),
+        ),
+    ] {
+        fx.http.push(Reply::ok(payload.to_vec()));
+        let resp = fx
+            .inference(
+                PAYG,
+                json!({}),
+                path,
+                &[
+                    ("content-type", "application/json"),
+                    ("x-api-key", "zpk_gateway_key"),
+                    ("user-agent", "zenpie-rag/1.0"),
+                ],
+                payload,
+            )
+            .await
+            .expect(path);
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, payload);
+        let last = fx.http.sent().last().expect("sent").clone();
+        assert_eq!(last.url, expected_url);
+        assert_eq!(last.header("authorization"), Some("Bearer sk-payg-1"));
+        assert_eq!(last.header("x-api-key"), None);
+        assert_eq!(last.header("user-agent"), Some("zenpie-rag/1.0"));
+        assert_eq!(last.body, payload);
+    }
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "data": [
+                {"id": "openai/text-embedding-3-large", "output_modalities": ["embeddings"]},
+                {"id": "baai/bge-reranker-v2-m3", "output_modalities": ["rerank"]},
+                {"id": "typesafe/jev-1", "output_modalities": ["decision"]}
+            ]
+        }),
+    ));
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "success": true,
+            "data": [
+                {"slug": "openai/text-embedding-3-large", "endpoints": [{"suitable_api": "embeddings"}]},
+                {"slug": "baai/bge-reranker-v2-m3", "endpoints": [{"suitable_api": "rerank"}]},
+                {"slug": "typesafe/jev-1", "endpoints": [{"suitable_api": "decisions"}]}
+            ]
+        }),
+    ));
+    let catalog = fx.provider("models", args(PAYG)).await.expect("models");
+    assert_eq!(catalog[0]["protocols"], json!(["embeddings"]));
+    assert_eq!(catalog[1]["protocols"], json!(["rerank"]));
+    assert_eq!(catalog[2]["protocols"], json!(["systemone"]));
+    assert_eq!(catalog[2]["supported_apis"], json!(["decisions"]));
+}

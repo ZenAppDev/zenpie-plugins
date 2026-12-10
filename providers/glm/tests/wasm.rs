@@ -275,7 +275,7 @@ async fn inference_routes_all_lanes_and_preserves_native_agent_headers() {
         .inference(
             BM_CODING,
             json!({"pool": BM_CODING}),
-            "/v1/embeddings",
+            "/v1/audio/transcriptions",
             &[],
             b"{}",
         )
@@ -283,6 +283,49 @@ async fn inference_routes_all_lanes_and_preserves_native_agent_headers() {
         .expect_err("unknown path rejected");
     assert_eq!(bad_path.code, ErrorCode::InvalidInput);
     assert_eq!(f.http.sent().len(), 3);
+
+    // 5. 同协议透传端点（/v1/embeddings、/v1/rerank、/v1/systemone）原样转发载荷与 Bearer 凭据
+    for (path, expected_url, body) in [
+        (
+            "/v1/embeddings",
+            "https://open.bigmodel.cn/api/coding/paas/v4/embeddings",
+            br#"{"model":"embedding-3","input":["a"],"dimensions":512}"#.as_slice(),
+        ),
+        (
+            "/v1/rerank",
+            "https://open.bigmodel.cn/api/coding/paas/v4/rerank",
+            br#"{"model":"rerank","query":"q","documents":["d1","d2"],"top_n":1}"#.as_slice(),
+        ),
+        (
+            "/v1/systemone",
+            "https://open.bigmodel.cn/api/coding/paas/v4/systemone",
+            br#"{"model":"jev-1","state":{},"questions":{}}"#.as_slice(),
+        ),
+    ] {
+        f.http.push(Reply::json(200, &json!({"ok": true})));
+        let resp = f
+            .inference(
+                BM_CODING,
+                json!({"pool": BM_CODING}),
+                path,
+                &[
+                    ("content-type", "application/json"),
+                    ("x-api-key", "zpk_gateway_key"),
+                ],
+                body,
+            )
+            .await
+            .expect(path);
+        assert_eq!(resp.status, 200);
+        let last = f.http.sent().last().expect("sent").clone();
+        assert_eq!(last.url, expected_url);
+        assert_eq!(
+            last.header("authorization"),
+            Some("Bearer bm_id.bm_secret_123456")
+        );
+        assert_eq!(last.header("x-api-key"), None);
+        assert_eq!(last.body, body);
+    }
 }
 
 #[tokio::test]

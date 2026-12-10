@@ -2,6 +2,7 @@
 //! 与 `magpie-community/plugins/packages/zcode/index.mjs`）。
 
 use serde_json::{Map, Value, json};
+use zenpie_plugins_kit::{extract_model_protocols_and_apis, is_passthrough_protocol};
 
 use crate::{PlanKind, ProviderSpec};
 
@@ -130,16 +131,41 @@ fn enrich_entry(spec: &ProviderSpec, mut base: Map<String, Value>) -> Value {
         let label = known.map_or(id.as_str(), |k| k.display_name);
         base.insert("display_name".into(), json!(label));
     }
-    let supported_apis = if spec.plan == PlanKind::Coding {
-        &["chat.completions", "responses", "messages"][..]
+    let (extracted_protos, extracted_apis) = extract_model_protocols_and_apis(&id, &base);
+    let pure_passthrough =
+        !extracted_protos.is_empty() && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
+    if pure_passthrough {
+        base.insert("protocols".into(), json!(extracted_protos));
+        if !base.get("supported_apis").is_some_and(Value::is_array) && !extracted_apis.is_empty() {
+            base.insert("supported_apis".into(), json!(extracted_apis));
+        }
+        base.remove("reasoning_efforts");
+        base.remove("default_reasoning_effort");
+        return Value::Object(base);
+    }
+
+    let default_apis: &[&str] = if spec.plan == PlanKind::Coding {
+        &["chat.completions", "responses", "messages"]
     } else {
-        &["chat.completions", "messages"][..]
+        &["chat.completions", "messages"]
     };
-    let protocols = if supported_apis.contains(&"responses") {
-        &["openai", "openai_responses", "anthropic"][..]
+    let mut supported_apis: Vec<String> = default_apis.iter().map(|s| (*s).to_string()).collect();
+    for api in extracted_apis {
+        if !supported_apis.iter().any(|x| x == &api) {
+            supported_apis.push(api);
+        }
+    }
+    let default_protos: &[&str] = if default_apis.contains(&"responses") {
+        &["openai", "openai_responses", "anthropic"]
     } else {
-        &["openai", "anthropic"][..]
+        &["openai", "anthropic"]
     };
+    let mut protocols: Vec<String> = default_protos.iter().map(|s| (*s).to_string()).collect();
+    for proto in extracted_protos {
+        if !protocols.iter().any(|x| x == &proto) {
+            protocols.push(proto);
+        }
+    }
     base.insert("protocols".into(), json!(protocols));
     base.insert("supported_apis".into(), json!(supported_apis));
     if let Some(k) = known {

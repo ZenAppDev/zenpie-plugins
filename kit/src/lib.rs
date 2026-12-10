@@ -123,6 +123,232 @@ pub fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or_default()
 }
 
+/// 网关向量嵌入透传入口。
+pub const EMBEDDINGS_PATH: &str = "/v1/embeddings";
+/// 网关文档重排透传入口。
+pub const RERANK_PATH: &str = "/v1/rerank";
+/// 网关结构化判定（TypeSafe Jev `systemone`）透传入口。
+pub const SYSTEMONE_PATH: &str = "/v1/systemone";
+
+/// 非对话透传协议规范 ID 列表（`passthrough-protocols-scope.md` §2.1）。
+pub const PASSTHROUGH_PROTOCOLS: [&str; 3] = ["embeddings", "rerank", "systemone"];
+
+/// 将上游 `supported_apis` / `protocols` / `type` / `output_modalities` 字符串映射为插件目录协议名。
+///
+/// 对话协议保持插件目录既有惯例（OpenAI Chat 用 `"openai"`），透传协议统一用规范 ID
+/// （`"embeddings"`、`"rerank"`、`"systemone"`）。
+pub fn normalize_catalog_protocol(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let stripped = lower
+        .strip_prefix("/v1beta/")
+        .or_else(|| lower.strip_prefix("v1beta/"))
+        .or_else(|| lower.strip_prefix("/v1/"))
+        .or_else(|| lower.strip_prefix("v1/"))
+        .unwrap_or(lower.as_str())
+        .trim_matches('/');
+    match stripped {
+        "openai" | "openai_chat" | "openai-chat" | "chat" | "chat.completions"
+        | "chat_completions" | "chat/completions" => Some("openai"),
+        "responses" | "openai_responses" | "openai-responses" => Some("openai_responses"),
+        "anthropic" | "claude" | "messages" | "anthropic_messages" | "anthropic-messages" => {
+            Some("anthropic")
+        }
+        "gemini"
+        | "google"
+        | "google_gemini"
+        | "generatecontent"
+        | "streamgeneratecontent"
+        | ":generatecontent"
+        | ":streamgeneratecontent" => Some("gemini"),
+        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
+            Some("embeddings")
+        }
+        "rerank" | "reranking" | "openai_rerank" | "openai-rerank" | "cohere_rerank"
+        | "cohere-rerank" => Some("rerank"),
+        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
+            Some("systemone")
+        }
+        _ => None,
+    }
+}
+
+/// 将目录协议名映射为规范 `supported_apis` 标识。
+pub fn canonical_supported_api(protocol: &str) -> Option<&'static str> {
+    match normalize_catalog_protocol(protocol)? {
+        "openai" => Some("chat.completions"),
+        "openai_responses" => Some("responses"),
+        "anthropic" => Some("messages"),
+        "gemini" => Some("gemini"),
+        "embeddings" => Some("embeddings"),
+        "rerank" => Some("rerank"),
+        "systemone" => Some("systemone"),
+        _ => None,
+    }
+}
+
+/// 判断协议名是否属于非对话透传协议（`embeddings`、`rerank`、`systemone`）。
+pub fn is_passthrough_protocol(raw: &str) -> bool {
+    matches!(
+        normalize_catalog_protocol(raw),
+        Some("embeddings" | "rerank" | "systemone")
+    )
+}
+
+/// 按模型 ID 命名特征识别明显的非对话透传模型（用于上游 `/v1/models` 未返回 `supported_apis` / `protocols` 时）。
+pub fn infer_passthrough_protocol_from_id(model_id: &str) -> Option<&'static str> {
+    let lower = model_id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let bare = lower
+        .rsplit_once('/')
+        .map_or(lower.as_str(), |(_, tail)| tail);
+    if lower.contains("rerank") {
+        return Some("rerank");
+    }
+    if lower.contains("embedding")
+        || bare.starts_with("embo-")
+        || bare.starts_with("embed-")
+        || bare.contains("-embed-")
+        || bare.ends_with("-embed")
+    {
+        return Some("embeddings");
+    }
+    if bare == "systemone"
+        || bare.starts_with("systemone-")
+        || bare.starts_with("system-one-")
+        || bare.starts_with("system_one_")
+        || bare == "jev"
+        || bare.starts_with("jev-")
+    {
+        return Some("systemone");
+    }
+    None
+}
+
+fn push_unique_protocol(protocols: &mut Vec<String>, p: &str) {
+    if !p.is_empty() && !protocols.iter().any(|x| x == p) {
+        protocols.push(p.to_string());
+    }
+}
+
+/// 从上游单条模型 JSON 对象中提取显式声明或推导出的透传/多协议元数据。
+///
+/// 返回 `(recognized_protocols, preserved_supported_apis)`：
+/// - `preserved_supported_apis` 原样保留上游 `supported_apis` 非空字符串项；若上游未给 `supported_apis`
+///   但由 `type` / `output_modalities` / 模型 ID 识别出纯透传协议，则填入对应规范 API 名。
+/// - `recognized_protocols` 按规范顺序去重输出识别到的协议列表；若上游未给出任何协议线索且模型 ID
+///   也不属于已知透传命名，返回空列表（由各供应商插件按自身默认对话协议补齐）。
+pub fn extract_model_protocols_and_apis(
+    model_id: &str,
+    obj: &serde_json::Map<String, Value>,
+) -> (Vec<String>, Vec<String>) {
+    let mut protocols: Vec<String> = Vec::new();
+
+    let mut preserved_apis: Vec<String> = Vec::new();
+    if let Some(arr) = obj.get("supported_apis").and_then(Value::as_array) {
+        for item in arr.iter().filter_map(Value::as_str) {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !preserved_apis.iter().any(|x| x == trimmed) {
+                preserved_apis.push(trimmed.to_string());
+            }
+            if let Some(proto) = normalize_catalog_protocol(trimmed) {
+                push_unique_protocol(&mut protocols, proto);
+            }
+        }
+    }
+
+    let mut explicit_protocols: Vec<String> = Vec::new();
+    if let Some(arr) = obj.get("protocols").and_then(Value::as_array) {
+        for item in arr.iter().filter_map(Value::as_str) {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = normalize_catalog_protocol(trimmed)
+                .map(str::to_string)
+                .unwrap_or_else(|| trimmed.to_ascii_lowercase());
+            if !explicit_protocols.iter().any(|x| x == &norm) {
+                explicit_protocols.push(norm);
+            }
+        }
+    }
+
+    // 若 supported_apis 仅声明了纯透传协议，则以其为准（防止旧缓存兜底 ["openai"] 残留，对齐 §4.1）；
+    // 否则合并上游显式声明的 protocols。
+    let apis_pure_passthrough =
+        !protocols.is_empty() && protocols.iter().all(|p| is_passthrough_protocol(p));
+    if !apis_pure_passthrough {
+        let mut merged = explicit_protocols;
+        for p in protocols {
+            if !merged.iter().any(|x| x == &p) {
+                merged.push(p);
+            }
+        }
+        protocols = merged;
+    }
+
+    if protocols.is_empty() {
+        for field in [
+            obj.get("type"),
+            obj.get("task"),
+            obj.get("capabilities").and_then(|c| c.get("type")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(raw) = field.as_str()
+                && let Some(proto) = normalize_catalog_protocol(raw)
+                && is_passthrough_protocol(proto)
+            {
+                push_unique_protocol(&mut protocols, proto);
+            }
+        }
+    }
+
+    if protocols.is_empty()
+        && let Some(mods) = obj
+            .get("output_modalities")
+            .or_else(|| {
+                obj.get("architecture")
+                    .and_then(|a| a.get("output_modalities"))
+            })
+            .and_then(Value::as_array)
+    {
+        for m in mods.iter().filter_map(Value::as_str) {
+            if let Some(proto) = normalize_catalog_protocol(m)
+                && is_passthrough_protocol(proto)
+            {
+                push_unique_protocol(&mut protocols, proto);
+            }
+        }
+    }
+
+    if protocols.is_empty()
+        && let Some(proto) = infer_passthrough_protocol_from_id(model_id)
+    {
+        push_unique_protocol(&mut protocols, proto);
+    }
+
+    if preserved_apis.is_empty()
+        && !protocols.is_empty()
+        && protocols.iter().all(|p| is_passthrough_protocol(p))
+    {
+        for p in &protocols {
+            if let Some(api) = canonical_supported_api(p)
+                && !preserved_apis.iter().any(|x| x == api)
+            {
+                preserved_apis.push(api.to_string());
+            }
+        }
+    }
+
+    (protocols, preserved_apis)
+}
+
 /// wasm 端的宿主调用便捷封装。
 #[cfg(target_arch = "wasm32")]
 pub mod wasm {
@@ -218,5 +444,87 @@ mod tests {
         assert_eq!(key_outcome(503, None).0, "transient-error");
         assert_eq!(key_outcome(400, None).0, "ok");
         assert_eq!(join_url("https://a.com/", "/v1/x"), "https://a.com/v1/x");
+    }
+
+    #[test]
+    fn passthrough_protocol_normalization_and_metadata_extraction() {
+        for alias in [
+            "embeddings",
+            "embedding",
+            "openai_embeddings",
+            "openai-embeddings",
+            "/v1/embeddings",
+        ] {
+            assert_eq!(normalize_catalog_protocol(alias), Some("embeddings"));
+            assert!(is_passthrough_protocol(alias));
+        }
+        for alias in [
+            "rerank",
+            "reranking",
+            "openai_rerank",
+            "cohere_rerank",
+            "/v1/rerank",
+        ] {
+            assert_eq!(normalize_catalog_protocol(alias), Some("rerank"));
+            assert!(is_passthrough_protocol(alias));
+        }
+        for alias in [
+            "systemone",
+            "system_one",
+            "system-one",
+            "decisions",
+            "decision",
+            "jev",
+            "/v1/systemone",
+        ] {
+            assert_eq!(normalize_catalog_protocol(alias), Some("systemone"));
+            assert!(is_passthrough_protocol(alias));
+        }
+        assert_eq!(
+            normalize_catalog_protocol("chat.completions"),
+            Some("openai")
+        );
+        assert!(!is_passthrough_protocol("chat.completions"));
+        assert_eq!(
+            normalize_catalog_protocol("responses"),
+            Some("openai_responses")
+        );
+
+        assert_eq!(
+            infer_passthrough_protocol_from_id("text-embedding-3-large"),
+            Some("embeddings")
+        );
+        assert_eq!(
+            infer_passthrough_protocol_from_id("embo-01"),
+            Some("embeddings")
+        );
+        assert_eq!(
+            infer_passthrough_protocol_from_id("baai/bge-reranker-v2-m3"),
+            Some("rerank")
+        );
+        assert_eq!(
+            infer_passthrough_protocol_from_id("typesafe/jev-router-v1"),
+            Some("systemone")
+        );
+        assert_eq!(infer_passthrough_protocol_from_id("gpt-5.2"), None);
+
+        let pure_api = json!({
+            "id": "custom-model",
+            "protocols": ["openai"],
+            "supported_apis": ["decisions"]
+        });
+        let (protos, apis) =
+            extract_model_protocols_and_apis("custom-model", pure_api.as_object().expect("obj"));
+        assert_eq!(protos, vec!["systemone"]);
+        assert_eq!(apis, vec!["decisions"]);
+
+        let hybrid = json!({
+            "id": "hybrid-1",
+            "supported_apis": ["chat.completions", "embeddings"]
+        });
+        let (protos, apis) =
+            extract_model_protocols_and_apis("hybrid-1", hybrid.as_object().expect("obj"));
+        assert_eq!(protos, vec!["openai", "embeddings"]);
+        assert_eq!(apis, vec!["chat.completions", "embeddings"]);
     }
 }

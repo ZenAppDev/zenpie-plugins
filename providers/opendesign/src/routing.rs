@@ -20,6 +20,12 @@ pub const RESPONSES_PATH: &str = "/v1/responses";
 pub const MESSAGES_PATH: &str = "/v1/messages";
 /// 网关 Anthropic Count Tokens 入口。
 pub const MESSAGES_COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
+/// 网关向量嵌入透传入口。
+pub const EMBEDDINGS_PATH: &str = zenpie_plugins_kit::EMBEDDINGS_PATH;
+/// 网关文档重排透传入口。
+pub const RERANK_PATH: &str = zenpie_plugins_kit::RERANK_PATH;
+/// 网关 TypeSafe Jev `systemone` 结构化判定透传入口。
+pub const SYSTEMONE_PATH: &str = zenpie_plugins_kit::SYSTEMONE_PATH;
 
 /// 客户端未传 `anthropic-version` 时的默认版本。
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -55,6 +61,12 @@ pub enum Endpoint {
     Messages,
     /// `/v1/messages/count_tokens`
     MessagesCountTokens,
+    /// `/v1/embeddings`
+    Embeddings,
+    /// `/v1/rerank`
+    Rerank,
+    /// `/v1/systemone`
+    SystemOne,
 }
 
 impl Endpoint {
@@ -65,6 +77,9 @@ impl Endpoint {
             Self::Responses => "/responses",
             Self::Messages => "/messages",
             Self::MessagesCountTokens => "/messages/count_tokens",
+            Self::Embeddings => "/embeddings",
+            Self::Rerank => "/rerank",
+            Self::SystemOne => "/systemone",
         }
     }
 
@@ -80,6 +95,9 @@ impl Endpoint {
             RESPONSES_PATH => Some(Self::Responses),
             MESSAGES_PATH => Some(Self::Messages),
             MESSAGES_COUNT_TOKENS_PATH => Some(Self::MessagesCountTokens),
+            EMBEDDINGS_PATH => Some(Self::Embeddings),
+            RERANK_PATH => Some(Self::Rerank),
+            SYSTEMONE_PATH => Some(Self::SystemOne),
             _ => None,
         }
     }

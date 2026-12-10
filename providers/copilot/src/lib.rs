@@ -10,7 +10,45 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::str_of;
+use zenpie_plugins_kit::{
+    canonical_supported_api, extract_model_protocols_and_apis, header, is_passthrough_protocol,
+    join_url, str_of, without_headers,
+};
+
+/// 不透传给上游的请求头：客户端自带凭据与宿主保留/逐跳头（保留 `User-Agent` 等原生头）。
+pub const STRIPPED_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "x-goog-api-key",
+    "proxy-authorization",
+    "cookie",
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "te",
+    "trailer",
+    "keep-alive",
+];
+
+/// 网关路径 → Copilot API 上游地址（剥离前导 `/v1`，如 `/v1/embeddings` → `{copilot_base}/embeddings`）。
+pub fn upstream_url(copilot_base: &str, gateway_path: &str) -> String {
+    let suffix = gateway_path.strip_prefix("/v1").unwrap_or(gateway_path);
+    join_url(copilot_base, suffix)
+}
+
+/// 组装发往 Copilot API 的鉴权与标识请求头。
+pub fn auth_headers(client_headers: &Value, token: &str) -> Vec<Value> {
+    let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
+    headers.push(header("authorization", &format!("Bearer {token}")));
+    headers.push(header(
+        "editor-version",
+        concat!("ZenPie/", env!("CARGO_PKG_VERSION")),
+    ));
+    headers.push(header("copilot-integration-id", "zenpie"));
+    headers
+}
 
 /// 设置（纯函数解析）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,10 +119,10 @@ pub fn interpret_token_response(v: &Value) -> Result<Value, PluginError> {
     }
 }
 
-/// 解析 Copilot `GET /models` 响应并归一化对话模型目录（纯函数）。
+/// 解析 Copilot `GET /models` 响应并归一化对话与透传模型目录（纯函数）。
 ///
-/// 过滤非对话类模型（如 `capabilities.type == "embeddings"` 或 embedding ID），
-/// 保留未知未来对话模型，避免新上线模型被误过滤。
+/// 保留对话模型与透传模型（如 `capabilities.type == "embeddings"` / `rerank` / `systemone`），
+/// 过滤其它非对话非透传类型，避免新上线模型被误过滤。
 pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
     let items = body
         .get("data")
@@ -105,16 +143,15 @@ pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
         else {
             continue;
         };
+        let (extracted_protos, extracted_apis) = extract_model_protocols_and_apis(id, obj);
+        let has_passthrough = extracted_protos.iter().any(|p| is_passthrough_protocol(p));
         if let Some(kind) = obj
             .get("capabilities")
             .and_then(|c| c.get("type"))
             .and_then(Value::as_str)
             && !kind.eq_ignore_ascii_case("chat")
+            && !has_passthrough
         {
-            continue;
-        }
-        let lower = id.to_ascii_lowercase();
-        if lower.starts_with("text-embedding-") || lower.starts_with("embedding-") {
             continue;
         }
         if !seen.insert(id.to_string()) {
@@ -139,9 +176,18 @@ pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
                     .unwrap_or("github-copilot")
             ),
         );
-        entry.insert("protocols".into(), json!(["openai"]));
-        entry.insert("supported_apis".into(), json!(["chat.completions"]));
-        entry.insert("preferred_api".into(), json!("chat.completions"));
+        let pure_passthrough = !extracted_protos.is_empty()
+            && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
+        if pure_passthrough {
+            let pref_api = canonical_supported_api(&extracted_protos[0]).unwrap_or("embeddings");
+            entry.insert("protocols".into(), json!(extracted_protos));
+            entry.insert("supported_apis".into(), json!(extracted_apis));
+            entry.insert("preferred_api".into(), json!(pref_api));
+        } else {
+            entry.insert("protocols".into(), json!(["openai"]));
+            entry.insert("supported_apis".into(), json!(["chat.completions"]));
+            entry.insert("preferred_api".into(), json!("chat.completions"));
+        }
         if let Some(picker) = obj.get("model_picker_enabled").and_then(Value::as_bool) {
             entry.insert("model_picker_enabled".into(), json!(picker));
         }
@@ -165,10 +211,11 @@ pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
                 entry.insert("limit".into(), Value::Object(limit));
             }
         }
-        if let Some(supports) = obj
-            .get("capabilities")
-            .and_then(|c| c.get("supports"))
-            .and_then(Value::as_object)
+        if !pure_passthrough
+            && let Some(supports) = obj
+                .get("capabilities")
+                .and_then(|c| c.get("supports"))
+                .and_then(Value::as_object)
         {
             let tool_call = supports
                 .get("tool_calls")
@@ -453,25 +500,14 @@ mod wasm {
                 Some(h) => host::body_read_all(h as u32)?,
                 None => Vec::new(),
             };
-            let path = str_of(req, "url")
-                .strip_prefix("/v1")
-                .unwrap_or(str_of(req, "url"))
-                .to_string();
+            let gateway_path = str_of(req, "url");
+            let url = upstream_url(&s.copilot_base, gateway_path);
             let mut force = false;
             loop {
                 let token = copilot_token(&s, &pool, &key_id, &github_token, force)?;
-                let mut headers = zenpie_plugins_kit::without_headers(
-                    &req["headers"],
-                    &["authorization", "host"],
-                );
-                headers.push(header("authorization", &format!("Bearer {token}")));
-                headers.push(header(
-                    "editor-version",
-                    concat!("ZenPie/", env!("CARGO_PKG_VERSION")),
-                ));
-                headers.push(header("copilot-integration-id", "zenpie"));
+                let headers = auth_headers(&req["headers"], &token);
                 let resp = host::http_send(&json!({
-                    "method": "POST", "url": format!("{}{}", s.copilot_base, path), "headers": headers,
+                    "method": "POST", "url": url, "headers": headers,
                     "body": host::body_from_bytes(&body), "timeout-ms": 600_000,
                 }))?;
                 let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
@@ -511,6 +547,7 @@ fn call(_: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zenpie_plugins_kit::{EMBEDDINGS_PATH, RERANK_PATH, SYSTEMONE_PATH};
 
     #[test]
     fn settings_defaults_and_overrides() {
@@ -582,6 +619,10 @@ mod tests {
                     "capabilities": { "type": "embeddings" }
                 },
                 {
+                    "id": "legacy-code-edits",
+                    "capabilities": { "type": "edits" }
+                },
+                {
                     "id": "gpt-4.1",
                     "name": "Duplicate"
                 },
@@ -596,7 +637,15 @@ mod tests {
             .iter()
             .filter_map(|m| m.get("id").and_then(Value::as_str))
             .collect();
-        assert_eq!(ids, ["gpt-4.1", "claude-sonnet-4.5", "future-copilot-next"]);
+        assert_eq!(
+            ids,
+            [
+                "gpt-4.1",
+                "claude-sonnet-4.5",
+                "text-embedding-3-small",
+                "future-copilot-next"
+            ]
+        );
         assert_eq!(
             models[0]["limit"],
             json!({"context": 128000, "output": 16384})
@@ -608,7 +657,10 @@ mod tests {
             models[1]["reasoning_efforts"],
             json!(["low", "medium", "high"])
         );
-        assert_eq!(models[2]["protocols"], json!(["openai"]));
+        assert_eq!(models[2]["protocols"], json!(["embeddings"]));
+        assert_eq!(models[2]["supported_apis"], json!(["embeddings"]));
+        assert!(models[2].get("reasoning_efforts").is_none());
+        assert_eq!(models[3]["protocols"], json!(["openai"]));
     }
 
     #[test]
@@ -668,5 +720,39 @@ mod tests {
 
         assert_eq!(models[2]["capabilities"]["reasoning"], json!(false));
         assert!(models[2].get("reasoning_efforts").is_none());
+    }
+
+    #[test]
+    fn passthrough_paths_and_headers_forward_cleanly() {
+        let base = "https://api.githubcopilot.com";
+        assert_eq!(
+            upstream_url(base, EMBEDDINGS_PATH),
+            "https://api.githubcopilot.com/embeddings"
+        );
+        assert_eq!(
+            upstream_url(base, RERANK_PATH),
+            "https://api.githubcopilot.com/rerank"
+        );
+        assert_eq!(
+            upstream_url(base, SYSTEMONE_PATH),
+            "https://api.githubcopilot.com/systemone"
+        );
+        let hdrs = Value::Array(auth_headers(
+            &json!([
+                header("x-api-key", "zpk_gateway_key"),
+                header("authorization", "Bearer zpk_gateway_key"),
+                header("content-type", "application/json")
+            ]),
+            "cp-tok-1",
+        ));
+        assert_eq!(
+            zenpie_plugins_kit::header_value(&hdrs, "authorization").as_deref(),
+            Some("Bearer cp-tok-1")
+        );
+        assert!(zenpie_plugins_kit::header_value(&hdrs, "x-api-key").is_none());
+        assert_eq!(
+            zenpie_plugins_kit::header_value(&hdrs, "copilot-integration-id").as_deref(),
+            Some("zenpie")
+        );
     }
 }

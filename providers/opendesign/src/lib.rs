@@ -44,9 +44,10 @@ pub use quota::{
     parse_reset_cards, parse_workspace, quota_view, window_name,
 };
 pub use routing::{
-    ANTHROPIC_VERSION, CHAT_PATH, Endpoint, MESSAGES_COUNT_TOKENS_PATH, MESSAGES_PATH,
-    RESPONSES_PATH, STRIPPED_HEADERS, ThinkingSseRewriter, auth_headers,
-    is_allowed_inference_method, key_outcome, rewritten_sse_headers, should_rewrite_messages_sse,
+    ANTHROPIC_VERSION, CHAT_PATH, EMBEDDINGS_PATH, Endpoint, MESSAGES_COUNT_TOKENS_PATH,
+    MESSAGES_PATH, RERANK_PATH, RESPONSES_PATH, STRIPPED_HEADERS, SYSTEMONE_PATH,
+    ThinkingSseRewriter, auth_headers, is_allowed_inference_method, key_outcome,
+    rewritten_sse_headers, should_rewrite_messages_sse,
 };
 
 /// 导出的 provider id，也是缺省 KeyPool 名称。
@@ -446,7 +447,7 @@ mod wasm {
             let gateway_path = str_of(req, "url");
             let endpoint = Endpoint::from_gateway_path(gateway_path).ok_or_else(|| {
                 PluginError::invalid_input(format!(
-                    "provider-opendesign 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH} 与 {MESSAGES_COUNT_TOKENS_PATH}）"
+                    "provider-opendesign 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{MESSAGES_COUNT_TOKENS_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH} 与 {SYSTEMONE_PATH}）"
                 ))
             })?;
             let cfg = Settings::from_value(&settings("default"));
@@ -1220,5 +1221,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn passthrough_endpoints_and_catalog_metadata_are_preserved() {
+        for (path, endpoint, expected) in [
+            (
+                EMBEDDINGS_PATH,
+                Endpoint::Embeddings,
+                "https://amr-link.open-design.ai/v1/embeddings",
+            ),
+            (
+                RERANK_PATH,
+                Endpoint::Rerank,
+                "https://amr-link.open-design.ai/v1/rerank",
+            ),
+            (
+                SYSTEMONE_PATH,
+                Endpoint::SystemOne,
+                "https://amr-link.open-design.ai/v1/systemone",
+            ),
+        ] {
+            assert_eq!(Endpoint::from_gateway_path(path), Some(endpoint));
+            assert_eq!(endpoint.upstream_url(DEFAULT_API_BASE), expected);
+            assert!(!endpoint.is_anthropic_messages());
+            let hdrs = Value::Array(auth_headers(
+                &json!([header("x-api-key", "zpk_gateway_key")]),
+                "sk-amr-rt1",
+                endpoint,
+            ));
+            assert_eq!(
+                header_value(&hdrs, "authorization").as_deref(),
+                Some("Bearer sk-amr-rt1")
+            );
+            assert!(header_value(&hdrs, "x-api-key").is_none());
+        }
+
+        let live = json!({
+            "data": [
+                {
+                    "id": "text-embedding-3-large",
+                    "architecture": {"output_modalities": ["embeddings"]}
+                },
+                {
+                    "id": "od-rerank-1",
+                    "supported_apis": ["rerank"]
+                },
+                {
+                    "id": "od-systemone-1",
+                    "supported_apis": ["systemone"]
+                }
+            ]
+        });
+        let models = catalog_models(&live, None);
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0]["protocols"], json!(["embeddings"]));
+        assert_eq!(models[0]["supported_apis"], json!(["embeddings"]));
+        assert_eq!(models[0]["capabilities"]["reasoning"], false);
+        assert_eq!(models[1]["protocols"], json!(["rerank"]));
+        assert_eq!(models[2]["protocols"], json!(["systemone"]));
     }
 }

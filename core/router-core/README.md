@@ -30,13 +30,15 @@ A route group may optionally enable a lightweight decision backend (`kind = "sys
   - Opens a unified `30s` cooldown breaker on `3` consecutive timeouts/5xx/connect errors, `p50 > timeout_ms / 2`, or `> 30%` failure ratio; after cooldown, allows a single half-open probe at `timeout_ms` and clears the old window upon healthy fast recovery (`<= timeout_ms / 2`).
 - **Permissions**: Reuses existing `storage = true` and keeps `http_allow_hosts = []`; external decision domains are authorized explicitly at runtime via host `granted_hosts`.
 
-### Protocol Filtering (`openai` / `anthropic` / `gemini`)
+### Protocol Filtering & Non-Chat Passthrough (`CHAT_PROTOCOLS` / `PASSTHROUGH_PROTOCOLS`)
 
-`router-core` routes requests by matching the gateway's inbound `protocol` (`"openai"`, `"anthropic"`, or `"gemini"`) against each candidate:
+`router-core` normalizes inbound and candidate protocol aliases (`passthrough-protocols-scope.md` §2.1):
 
-- Local `provider` candidates may declare `"protocol": "gemini"` (single protocol) or `"protocols": ["gemini", "openai"]` (multi-protocol, avoiding duplicate entries for providers such as `provider-zenmux` or `provider-std`'s `gemini` adapter). Omitting both defaults to `"openai"`.
-- `target = "peer"` candidates match all standard protocols (`openai`, `anthropic`, `gemini`) unless `protocol` / `protocols` is explicitly specified.
-- `select-candidates({"op": "list-models"})` returns `[{"id": "<name>", "protocols": [...]}]` so `zenpied`'s `/v1/federation/catalog` and `/v1beta/models` accurately reflect which models support Gemini, OpenAI, and Anthropic.
+- **Chat protocols (`CHAT_PROTOCOLS`)**: `openai_chat` (`openai`, `chat`), `openai_responses` (`responses`), `anthropic` (`claude`, `messages`), and `gemini` (`google`). Eligible for two-tier same-protocol-first + cross-protocol Tier-2 fallback when `translatable_protocols` is supplied.
+- **Passthrough protocols (`PASSTHROUGH_PROTOCOLS`)**: `embeddings` (`embedding`, `openai_embeddings`, `openai-embeddings`), `rerank` (`reranking`, `openai_rerank`, `cohere_rerank`), and `systemone` (`system_one`, `system-one`, `decisions`, `decision`, `jev`). Restricted strictly to Tier-1 same-protocol candidates, never matched by untagged chat routes or `default_route`, never used as Tier-2 fallback targets for chat requests, and always skip external decision calls and `need_prompt_digest`.
+- Local `provider` candidates omitting `protocol` / `protocols` default strictly to `openai_chat`.
+- `target = "peer"` candidates match all protocols unless `protocol` / `protocols` is explicitly specified.
+- `select-candidates({"op": "list-models"})` returns `[{"id": "<name>", "protocols": [...]}]` (setting `allow_protocol_translation: false` on pure passthrough routes).
 
 ### Federation: Peer Candidates, Aliases and Zone Safety
 
@@ -74,7 +76,7 @@ Since `0.2.0` a route group may mix local providers with **single-hop peer candi
 | --- | --- |
 | Slot / Cardinality | `router` / `exclusive` |
 | Runtime Host | `zenpied` |
-| Version | `1.2.0` |
+| Version | `1.2.1` |
 | Minimum Host | `0.3.0` (bumped to the host release containing Slice 1 upon release) |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
 | UI Layout | `form_settings` (6-column route group table + alias table, mounted inside **Models & Routing**) |

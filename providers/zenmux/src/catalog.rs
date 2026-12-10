@@ -12,12 +12,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::{
+    canonical_supported_api, extract_model_protocols_and_apis, is_passthrough_protocol,
+    normalize_catalog_protocol,
+};
 
 use crate::pricing::{FlatPrices, model_cost, parse_flat_price};
 use crate::{BUILDER, PAYG, Plan};
 
-/// 本插件支持的 ZenMux 推理 API 标识（按 `suitable_api` 字段值）。
-const SERVED_APIS: &[&str] = &["chat.completions", "responses", "messages", "gemini"];
+/// 本插件支持的规范协议顺序（对话协议 + 透传协议）。
+const SERVED_PROTOCOL_ORDER: &[&str] = &[
+    "openai",
+    "openai_responses",
+    "anthropic",
+    "gemini",
+    "embeddings",
+    "rerank",
+    "systemone",
+];
 
 const INPUT_MODALITIES: &[&str] = &["text", "image", "audio", "video", "file"];
 const DEFAULT_CONTEXT_LIMIT: u64 = 32_768;
@@ -140,15 +152,13 @@ fn is_openai_responses_family(lower: &str) -> bool {
     false
 }
 
-/// ZenMux `suitable_api` 标识 → ZenPie 网关协议名。
+/// ZenMux `suitable_api` 标识 → ZenPie 网关协议名（兼容对话与透传协议别名）。
 pub fn api_to_protocol(api: &str) -> Option<&'static str> {
-    match api {
-        "chat.completions" => Some("openai"),
-        "responses" => Some("openai_responses"),
-        "messages" => Some("anthropic"),
-        "gemini" => Some("gemini"),
-        _ => None,
-    }
+    normalize_catalog_protocol(api)
+}
+
+fn is_served_api(api: &str) -> bool {
+    api_to_protocol(api).is_some()
 }
 
 /// 在模型声明支持的 `supported_apis` 中按家族偏好挑选最终推荐的 ZenMux API。
@@ -169,24 +179,23 @@ pub fn select_preferred_api(
         "responses",
         "messages",
         "gemini",
+        "embeddings",
+        "rerank",
+        "systemone",
     ];
-    candidates
-        .into_iter()
-        .find(|cand| apis.iter().any(|a| a == cand))
+    candidates.into_iter().find(|&cand| {
+        apis.iter()
+            .any(|a| canonical_supported_api(a) == Some(cand))
+    })
 }
 
 /// 从 `supported_apis` 推导去重、固定顺序的 ZenPie 协议列表。
 pub fn protocols_for_apis(supported_apis: &[String]) -> Vec<&'static str> {
     let mut out = Vec::new();
-    for (api_match, proto) in [
-        (&["chat.completions"][..], "openai"),
-        (&["responses"][..], "openai_responses"),
-        (&["messages"][..], "anthropic"),
-        (&["gemini"][..], "gemini"),
-    ] {
+    for &proto in SERVED_PROTOCOL_ORDER {
         if supported_apis
             .iter()
-            .any(|a| api_match.contains(&a.as_str()))
+            .any(|a| api_to_protocol(a) == Some(proto))
         {
             out.push(proto);
         }
@@ -415,19 +424,92 @@ pub fn catalog_models(
             (None, None) => continue,
         };
 
-        // 只保留输出含 text 的对话/多模态对话模型（纯视频、纯生图、Embedding、Decision 不列出）
-        if !has_modality(merged.get("output_modalities"), "text") {
-            continue;
-        }
+        let detail_apis = detail
+            .as_ref()
+            .filter(|d| !d.supported_apis.is_empty())
+            .map(|d| d.supported_apis.clone());
+        let base_apis: Option<Vec<String>> = merged
+            .get("supported_apis")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            });
+        let explicit_apis = detail_apis.or(base_apis);
 
-        let supported_apis = detail.as_ref().map(|d| d.supported_apis.as_slice());
-        // 详情接口明确给了端点列表时，仅保留至少支持一种本插件已接入 API 的模型
-        if let Some(apis) = supported_apis
-            && !apis.iter().any(|a| SERVED_APIS.contains(&a.as_str()))
+        // 详情或目录明确给了端点列表时，仅保留至少支持一种本插件已接入 API 的模型
+        if let Some(apis) = explicit_apis.as_deref()
+            && !apis.is_empty()
+            && !apis.iter().any(|a| is_served_api(a))
         {
             continue;
         }
-        let Some(preferred) = select_preferred_api(&id, supported_apis) else {
+
+        let text_output = has_modality(merged.get("output_modalities"), "text");
+        let output_mods = merged.get("output_modalities").and_then(Value::as_array);
+        let has_explicit_non_passthrough_media_only = output_mods.is_some_and(|arr| {
+            !arr.is_empty()
+                && !text_output
+                && !arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(is_passthrough_protocol)
+        });
+
+        let (mut extracted_protos, extracted_apis) = extract_model_protocols_and_apis(&id, &merged);
+        if let Some(apis) = explicit_apis.as_deref() {
+            let from_apis: Vec<String> = protocols_for_apis(apis)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            if !from_apis.is_empty() {
+                if from_apis.iter().all(|p| is_passthrough_protocol(p)) {
+                    extracted_protos = from_apis;
+                } else {
+                    for p in from_apis {
+                        if !extracted_protos.iter().any(|x| x == &p) {
+                            extracted_protos.push(p);
+                        }
+                    }
+                }
+            }
+        }
+
+        let has_passthrough = extracted_protos.iter().any(|p| is_passthrough_protocol(p));
+        let explicit_passthrough_api = explicit_apis
+            .as_deref()
+            .is_some_and(|apis| apis.iter().any(|a| is_passthrough_protocol(a)));
+        // 纯视频 / 纯生图等既无 text 输出也无透传协议声明的媒体模型不列出
+        if !text_output
+            && (!has_passthrough
+                || (has_explicit_non_passthrough_media_only && !explicit_passthrough_api))
+        {
+            continue;
+        }
+
+        let pure_passthrough = !extracted_protos.is_empty()
+            && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
+
+        let served_apis: Option<Vec<String>> = match explicit_apis.as_deref() {
+            Some(apis) if !apis.is_empty() => {
+                let kept: Vec<String> = apis.iter().filter(|a| is_served_api(a)).cloned().collect();
+                (!kept.is_empty()).then_some(kept)
+            }
+            _ if pure_passthrough && !extracted_apis.is_empty() => Some(extracted_apis),
+            _ => None,
+        };
+
+        let Some(preferred) = (if pure_passthrough {
+            extracted_protos
+                .first()
+                .and_then(|p| canonical_supported_api(p))
+        } else {
+            select_preferred_api(&id, served_apis.as_deref())
+        }) else {
             continue;
         };
         let Some(preferred_proto) = api_to_protocol(preferred) else {
@@ -457,41 +539,50 @@ pub fn catalog_models(
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let explicit_efforts = normalize_efforts(
-            merged
-                .get("reasoning_efforts")
-                .or_else(|| merged.get("supported_reasoning_efforts"))
-                .or_else(|| existing_caps.get("reasoning_efforts")),
-        );
-        let reasoning = existing_caps
-            .get("reasoning")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || !explicit_efforts.is_empty();
-        if !explicit_efforts.is_empty() {
-            merged.insert("reasoning_efforts".into(), json!(explicit_efforts));
-        } else if reasoning {
-            merged.insert(
-                "reasoning_efforts".into(),
-                json!(family_reasoning_efforts(&id)),
-            );
-        }
-        if let Some(default_effort) = merged
-            .get("default_reasoning_effort")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-        {
-            merged.insert("default_reasoning_effort".into(), json!(default_effort));
-        }
-        let tool_call = if image_output {
-            false
+
+        let (reasoning, tool_call) = if pure_passthrough {
+            merged.remove("reasoning_efforts");
+            merged.remove("default_reasoning_effort");
+            (false, false)
         } else {
-            existing_caps
-                .get("tool_call")
+            let explicit_efforts = normalize_efforts(
+                merged
+                    .get("reasoning_efforts")
+                    .or_else(|| merged.get("supported_reasoning_efforts"))
+                    .or_else(|| existing_caps.get("reasoning_efforts")),
+            );
+            let reasoning = existing_caps
+                .get("reasoning")
                 .and_then(Value::as_bool)
-                .unwrap_or(true)
+                .unwrap_or(false)
+                || !explicit_efforts.is_empty();
+            if !explicit_efforts.is_empty() {
+                merged.insert("reasoning_efforts".into(), json!(explicit_efforts));
+            } else if reasoning {
+                merged.insert(
+                    "reasoning_efforts".into(),
+                    json!(family_reasoning_efforts(&id)),
+                );
+            }
+            if let Some(default_effort) = merged
+                .get("default_reasoning_effort")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+            {
+                merged.insert("default_reasoning_effort".into(), json!(default_effort));
+            }
+            let tool_call = if image_output {
+                false
+            } else {
+                existing_caps
+                    .get("tool_call")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+            };
+            (reasoning, tool_call)
         };
+
         let input_arr = merged.get("input_modalities").and_then(Value::as_array);
         let mut input_map = Map::new();
         for &modality in INPUT_MODALITIES {
@@ -510,21 +601,18 @@ pub fn catalog_models(
         caps.insert("input".into(), Value::Object(input_map));
         caps.insert(
             "output".into(),
-            json!({"text": true, "image": image_output, "video": video_output}),
+            json!({"text": text_output, "image": image_output, "video": video_output}),
         );
         merged.insert("capabilities".into(), Value::Object(caps));
 
         merged.insert("preferred_api".into(), json!(preferred));
         merged.insert("preferred_protocol".into(), json!(preferred_proto));
-        if let Some(apis) = supported_apis {
-            let served: Vec<&str> = apis
-                .iter()
-                .map(String::as_str)
-                .filter(|a| SERVED_APIS.contains(a))
-                .collect();
+        if let Some(apis) = &served_apis {
             let protocols = protocols_for_apis(apis);
-            merged.insert("supported_apis".into(), json!(served));
+            merged.insert("supported_apis".into(), json!(apis));
             merged.insert("protocols".into(), json!(protocols));
+        } else if !extracted_protos.is_empty() {
+            merged.insert("protocols".into(), json!(extracted_protos));
         }
 
         // Builder Plan 按 Flows 计费不列 token 单价；PAYG 输出归一化单价
@@ -545,9 +633,23 @@ pub fn catalog_models(
     out
 }
 
-/// 仅从 `/api/v1/models` 提取可对话模型（兼容旧单参调用与单元测试）。
+/// 仅从 `/api/v1/models` 提取可对话模型（过滤纯透传模型，兼容旧单参调用与单元测试）。
 pub fn chat_models(body: &Value) -> Vec<Value> {
     catalog_models(body, None, &BUILDER, None)
+        .into_iter()
+        .filter(|m| {
+            has_modality(m.get("output_modalities"), "text")
+                && !m
+                    .get("protocols")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        !arr.is_empty()
+                            && arr
+                                .iter()
+                                .all(|p| p.as_str().is_some_and(is_passthrough_protocol))
+                    })
+        })
+        .collect()
 }
 
 #[cfg(test)]
