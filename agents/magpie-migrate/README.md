@@ -10,27 +10,30 @@ The plugin reads magpie's `providers.json` and `library.json` and merges what Ze
 | --- | --- |
 | Providers that have an upstream address and are not switched off (`providers.json` → `providers[]`) | `plugin_settings["provider-std"]["default"]["instances"]`, one instance per upstream endpoint |
 | Hosts of those instances | `granted_hosts["provider-std"]` |
-| Remote (Streamable HTTP) MCP servers that are assigned to at least one agent (`library.json` → `mcp[]`) | `mcp.servers` and `mcp.assignments` of the built-in MCP hub |
+| Remote (Streamable HTTP) MCP servers that are assigned to at least one agent (`library.json` → `mcp[]`) | `mcp.servers` and `mcp.assignments` of the built-in MCP hub, plus the legacy mirror `plugin_settings["mcp-hub"]["default"]` that the host's MCP admin API reads and writes |
 | Hosts of those servers | `granted_hosts["mcp-hub"]` |
 
-**Providers.** A ZenPie instance speaks exactly one protocol, while magpie presets usually list several endpoints (OpenAI-compatible, Anthropic-compatible, Gemini native). Each distinct endpoint becomes its own `provider-std` instance: the first one keeps magpie's id, the others get the endpoint appended (`deepseek`, `deepseek-anthropic`). Addresses are rewritten the way `provider-std` expects (it appends the gateway path itself): `…/v1` is trimmed from OpenAI-compatible bases, Anthropic-compatible bases are reduced to their root, and a Gemini native base `…/v1beta` becomes the built-in `…/v1beta/openai` form.
+**Providers.** A ZenPie instance speaks exactly one protocol, while magpie presets usually list several endpoints (OpenAI-compatible, Anthropic-compatible, Gemini native). Each distinct endpoint becomes its own `provider-std` instance: the first one keeps magpie's id, the others get the endpoint appended (`deepseek`, `deepseek-anthropic`). Addresses are rewritten the way `provider-std` expects (it appends the gateway path itself): `…/v1` is trimmed from OpenAI-compatible bases, Anthropic-compatible bases are reduced to their root, and a Gemini native base `…/v1beta` becomes the built-in `…/v1beta/openai` form. Endpoints the host would refuse (anything but `http`/`https`, addresses carrying a username and password, loopback) are left out.
 
 **MCP servers.** Each server is written the same way the Desktop writes a manually added one (`source: {"kind": "manual"}`), with an assignment that keeps magpie's agent targeting. magpie and the official `agent-*` adapters use the same agent ids (`claude`, `codex`, `dsh`, `opencode`, `pi`, `zed`); agents ZenPie has no adapter for are dropped from the target list.
 
+Both representations are written on purpose. `zenpied`'s MCP admin API (add / edit / delete a server) reads and writes only the legacy mirror and then overwrites the first-class `mcp` section from it, while config load migrates in the other direction only when the first-class section is empty. Writing just one of the two would leave imported servers uneditable on the MCP page and drop them the next time any server is added. Ids stay inside the host's 64-character limit, labels are cleaned the way the host cleans them, and the reserved built-in ids (`web_search`, `fetch`) are never taken.
+
 **Merging is additive.** Nothing the user already has is replaced:
 
-- An endpoint that an existing instance already points at is not imported again (while `instances` is unset, the three built-in providers count as existing and are written out explicitly, because `provider-std` stops providing them once `instances` is non-empty).
+- An endpoint that an existing instance already points at is not imported again (while `instances` is unset, the three built-in providers count as existing and are written out explicitly, because `provider-std` stops providing them once `instances` is non-empty). The same holds across magpie providers: two of them pointing at one endpoint yield one instance.
 - An id that is taken by a different endpoint gets `-2`, `-3`, … appended.
-- An MCP server whose URL already exists is skipped; existing servers and assignment records are kept.
+- An MCP server whose URL already exists is skipped, compared the way the host normalizes URLs (lower-cased scheme and host, default port and `#` fragment dropped, trailing `/` ignored); existing servers and assignment records are kept, including the ones that only the legacy mirror still has.
 - Host grants are only ever appended.
 - Importing a second time produces no change.
 - `active_plugins` is never touched: `provider-std` stays enabled or disabled as the user set it.
 
 ## What Is Not Imported
 
-- **Secrets of any kind**: provider API keys (including multi-key lists), MCP authentication headers, and OAuth apps. `gateway.json` stores KeyPool secrets as `enc:v1:` ciphertext that the host decrypts on load (fail-closed), and the plugin has no access to the master key, so writing plaintext would stop `zenpied` from starting. Add them after importing in **Models & Routing** and on the **MCP** page; the plugin lists every entry that needs one in the host log.
-- **MCP servers that ZenPie cannot reach or that magpie owns**: `stdio` commands and `sse` endpoints (ZenPie speaks Streamable HTTP only), magpie's own tool servers and servers bridged from a remote magpie, servers switched off or not assigned to any agent, and non-public or non-HTTPS URLs.
-- **Subscriptions**: providers without an upstream address are the model picks of an OAuth sign-in (ChatGPT, Claude, …) and have no `provider-std` counterpart.
+- **Secrets of any kind**: provider API keys (including multi-key lists), cloud access keys (`accessKeyID` / `secretAccessKey` / `sessionToken` / `keyAccessKeys`), custom provider request headers, MCP authentication headers, OAuth apps, and magpie's own MCP sign-ins (`mcp-signins.json`, which holds tokens and is never read). `gateway.json` stores KeyPool secrets as `enc:v1:` ciphertext that the host decrypts on load (fail-closed), and the plugin has no access to the master key, so writing plaintext would stop `zenpied` from starting. Add them after importing in **Models & Routing** and on the **MCP** page; the plugin lists every entry it can tell needs one in the host log.
+- **One exception, URLs**: an MCP endpoint is copied verbatim, so a token sitting in its query string is carried over. The plugin cannot tell a secret from an ordinary parameter, so it warns about every imported URL that has a query string; move such tokens into an auth header after importing.
+- **MCP servers that ZenPie cannot reach or that magpie owns**: `stdio` commands and `sse` endpoints (ZenPie speaks Streamable HTTP only), magpie's own tool servers and servers bridged from a remote magpie, servers switched off or not assigned to any agent, and non-public, non-HTTPS or credential-carrying URLs.
+- **Subscriptions**: providers without an upstream address are the model picks of an OAuth sign-in (ChatGPT, Claude, …) and have no `provider-std` counterpart. Accounts the user removed from magpie (`hidden`) are left out as well.
 - **Model picks, routing groups, web search APIs, profiles, and app preferences.**
 
 ## How to Run It
@@ -58,7 +61,9 @@ Things to know about the entry:
 | `$CONFIG_DIR/magpie/library.json`, `~/.config/magpie/library.json` | Read | magpie's MCP servers |
 | `~/.zenpie/data/gateway.json` | Read and write (`EditStructured`, `jsonc`) | Providers, host grants, and MCP servers |
 
-A magpie file that is missing means there is nothing to import from it. A file that does not parse (damaged, or larger than the 8 MiB read limit and therefore truncated by the host) is reported as an error instead of being imported as empty.
+A magpie file that is missing means there is nothing to import from it; when both are missing the host log says so, because a portable magpie keeps its config beside the executable and the plugin cannot reach it. A file that does not parse (damaged, or larger than the 8 MiB read limit and therefore truncated by the host) is reported as an error instead of being imported as empty.
+
+Known limits: a Gemini-native base on a host other than Google is rewritten to the OpenAI-compatible `…/v1beta/openai` form, which only works if that relay serves both; the host log names every such provider.
 
 ## Capabilities & Safety
 
@@ -66,3 +71,4 @@ A magpie file that is missing means there is nothing to import from it. A file t
 - **`agent_paths` is broader than that of an agent adapter**: besides the two magpie files it names `~/.zenpie/data/gateway.json`, which is the only file the plugin writes and the one place a plugin can hand config to the gateway. The write goes through the host like any other `SyncPlan`: `zenpie-agent` re-checks the path against the whitelist, takes a snapshot, shows the Diff, and applies the edit format-preservingly. The plugin refuses to run unless the file already exists with `schema_version: 1`, so it can never produce a `gateway.json` that `zenpied` would reject.
 - **Additive only**: see the merging rules above. The Diff only ever adds entries.
 - **Detection** is read-only through `host-local-probe`.
+- **Not built on `zenpie_plugins_kit::agent_plugin!`**: that macro generates the 4D config-sync adapter shape (detect / plan-sync / plan-unsync over a `Profile` of structured configs, rules and skills). This plugin is a one-shot importer into `gateway.json`, so it exports the same ABI entry points by hand; the whitelist self-check the macro generates is covered by `tests/wasm.rs` against the host's real `resolve_for_write`.

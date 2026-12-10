@@ -247,6 +247,15 @@ async fn plan_sync_adds_to_gateway_json_and_leaves_the_rest_alone() {
         after["granted_hosts"]["mcp-hub"],
         json!(["mcp.context7.com", "mcp.example.com"])
     );
+    // 宿主管理 API 实际读写的 legacy 镜像与一等段一致，否则导入的服务在 MCP 页面改不动、还会被下一次新增清掉
+    assert_eq!(
+        after["plugin_settings"]["mcp-hub"]["default"]["servers"],
+        after["mcp"]["servers"]
+    );
+    assert_eq!(
+        after["plugin_settings"]["mcp-hub"]["default"]["assignments"],
+        after["mcp"]["assignments"]
+    );
     // 插件自己不写盘：文件原样
     assert_eq!(fx.read(GATEWAY).as_deref(), Some(ZENPIE_GATEWAY));
 
@@ -255,14 +264,15 @@ async fn plan_sync_adds_to_gateway_json_and_leaves_the_rest_alone() {
     for expected in [
         "1 个条目没有上游地址（订阅登录留下的模型勾选），不需要导入",
         "1 个供应商未导入（在 magpie 里已停用）：Spare relay",
-        "1 个供应商端点未导入（指向本机回环地址或没有主机名，provider-std 连不上）：ollama",
+        "1 个供应商端点未导入（不是 http(s) 地址、带用户名密码、指向本机回环地址或没有主机名，provider-std 连不上）：ollama",
         "3 个供应商端点未导入（ZenPie 里已有指向同一端点的实例）：openai、anthropic、google",
-        "供应商 OpenAI、Anthropic、Google Gemini、DeepSeek 的 API Key 没有迁移：导入后请在「模型与路由」里重新填写",
-        "2 个MCP 服务未导入（是 stdio 或 SSE 服务，ZenPie 只支持 Streamable HTTP）：filesystem、legacy",
-        "1 个MCP 服务未导入（是 magpie 自带的工具或由远程 magpie 转发）：magpie-browser",
-        "3 个MCP 服务未导入（已停用，或没有分给 ZenPie 有适配器的 Agent）：shared、off、goose only",
-        "2 个MCP 服务未导入（不是公网 HTTPS 地址）：intranet、plain",
+        "供应商 OpenAI、Anthropic、Google Gemini、DeepSeek 的 API Key 或其它凭据没有迁移：导入后请在「模型与路由」里重新填写",
+        "2 个 MCP 服务未导入（是 stdio 或 SSE 服务，ZenPie 只支持 Streamable HTTP）：filesystem、legacy",
+        "1 个 MCP 服务未导入（是 magpie 自带的工具或由远程 magpie 转发）：magpie-browser",
+        "3 个 MCP 服务未导入（已停用，或没有分给 ZenPie 有适配器的 Agent）：shared、off、goose only",
+        "2 个 MCP 服务未导入（不是公网 HTTPS 地址）：intranet、plain",
         "MCP 服务 Design Docs 的鉴权头或 OAuth 登录没有迁移：导入后请在 MCP 页面重新填写",
+        "magpie 自带的 MCP OAuth 登录（mcp-signins.json）没有迁移：导入后请在 MCP 页面逐个检查是否需要重新登录",
         "导入 2 个供应商端点、2 个 MCP 服务；确认后请重启 ZenPie",
     ] {
         assert!(

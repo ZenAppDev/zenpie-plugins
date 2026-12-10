@@ -74,6 +74,7 @@ zenpied plugins enable provider-std
 | [`agent-pi`](agents/pi) | `agent` | `lazy` | `zenpie-agent` | Pi Agent — 模型路由、原生 `mcp.json`、静态/动态 Skills 与 `AGENTS.md` 托管区块。 |
 | [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Dsh — 模型路由、MCP、静态/动态 Skills 与 `AGENTS.md` 托管区块。 |
 | [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | Zed Editor — 模型路由、MCP、静态/动态 Skills/Prompts 与 `.rules` / `AGENTS.md` 托管区块。 |
+| [`agent-magpie-migrate`](agents/magpie-migrate) | `agent` | `lazy` | `zenpie-agent` | 从 magpie 导入 API Key 供应商（落成 `provider-std` 实例）与远程 MCP 服务到 `gateway.json`；不迁移任何密钥。 |
 
 ### 中间件与观察者（`middleware/`、`observers/`）
 
@@ -171,7 +172,7 @@ cargo xtask build --config 'patch."https://github.com/ZenAppDev/zenpie".zenpie-p
 | --- | --- |
 | 独占中枢 | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) |
 | 模型供应商 | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) |
-| Agent 适配器 | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
+| Agent 适配器 | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) · [`agents/magpie-migrate`](agents/magpie-migrate) |
 | 中间件与观察者 | [`middleware/redact`](middleware/redact) · [`observers/`](observers) |
 | 共享工具、构建脚本与 CI | [`kit`](kit) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |
 

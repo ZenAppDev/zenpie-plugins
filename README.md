@@ -74,6 +74,7 @@ All official agent adapters are **Plan-Only**: they inspect configuration read-o
 | [`agent-pi`](agents/pi) | `agent` | `lazy` | `zenpie-agent` | Pi Agent — model routing, native `mcp.json`, static/dynamic skills, and `AGENTS.md` managed blocks. |
 | [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Dsh — model routing, MCP, static/dynamic skills, and `AGENTS.md` managed blocks. |
 | [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | Zed Editor — model routing, MCP, static/dynamic skills/prompts, and `.rules` / `AGENTS.md` managed blocks. |
+| [`agent-magpie-migrate`](agents/magpie-migrate) | `agent` | `lazy` | `zenpie-agent` | Plan-only import of API-key providers (as `provider-std` instances) and remote MCP servers from magpie into `gateway.json`; never migrates secrets. |
 
 ### Middleware and observers (`middleware/`, `observers/`)
 
@@ -171,7 +172,7 @@ For agent-assisted scaffolding, this repository ships the [`create-zenpie-plugin
 | --- | --- |
 | Exclusive hubs | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) |
 | Model providers | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) |
-| Agent adapters | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
+| Agent adapters | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) · [`agents/magpie-migrate`](agents/magpie-migrate) |
 | Middleware and observers | [`middleware/redact`](middleware/redact) · [`observers/`](observers) |
 | Shared kit, tooling, and CI | [`kit`](kit) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |
 
