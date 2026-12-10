@@ -36,6 +36,9 @@ Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`sl
 | `/v1/responses` | `openai_responses` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/responses` |
 | `/v1/messages` | `anthropic` | `x-api-key: <runtime_key>` | `https://amr-link.open-design.ai/v1/messages` |
 | `/v1/messages/count_tokens` | `anthropic` | `x-api-key: <runtime_key>` | `https://amr-link.open-design.ai/v1/messages/count_tokens` |
+| `/v1/embeddings` | `embeddings` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/embeddings` |
+| `/v1/rerank` | `rerank` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/rerank` |
+| `/v1/systemone` | `systemone` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/systemone` |
 
 - **请求头与原生 UA 透传**：转发前仅剥离客户端自带凭据头（`authorization`、`x-api-key`、`x-goog-api-key`、`proxy-authorization`、`cookie`）与宿主保留/逐跳头（`host`、`content-length`、`transfer-encoding`、`connection`、`upgrade`、`te`、`trailer`、`keep-alive`）。客户端自带的 `User-Agent` 及 `anthropic-beta`、`openai-beta`、`x-stainless-*` 等原生 Agent 头**原样透传**，插件从不改写或私自注入 `User-Agent`。
 - Messages 请求未带 `anthropic-version` 时补 `2023-06-01`；客户端自带时原样保留。

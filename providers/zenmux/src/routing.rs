@@ -14,8 +14,9 @@ use serde_json::Value;
 use zenpie_plugins_kit::{header, header_value, without_headers};
 
 use crate::{
-    ANTHROPIC_VERSION, CHAT_PATH, CHAT_URL, GEMINI_BASE, MESSAGES_PATH, MESSAGES_URL,
-    RATE_LIMIT_RETRY_MS, RESPONSES_PATH, RESPONSES_URL, STRIPPED_HEADERS,
+    ANTHROPIC_VERSION, CHAT_PATH, CHAT_URL, EMBEDDINGS_PATH, EMBEDDINGS_URL, GEMINI_BASE,
+    MESSAGES_PATH, MESSAGES_URL, RATE_LIMIT_RETRY_MS, RERANK_PATH, RERANK_URL, RESPONSES_PATH,
+    RESPONSES_URL, STRIPPED_HEADERS, SYSTEMONE_PATH, SYSTEMONE_URL,
 };
 
 /// 校验单个路径段（publisher 或 model name）：非空、非 `.`/`..`、仅含 `[A-Za-z0-9._-]`。
@@ -83,6 +84,9 @@ pub fn upstream_url(gateway_path: &str) -> Option<String> {
         CHAT_PATH if query.is_none() => return Some(CHAT_URL.to_string()),
         RESPONSES_PATH if query.is_none() => return Some(RESPONSES_URL.to_string()),
         MESSAGES_PATH if query.is_none() => return Some(MESSAGES_URL.to_string()),
+        EMBEDDINGS_PATH if query.is_none() => return Some(EMBEDDINGS_URL.to_string()),
+        RERANK_PATH if query.is_none() => return Some(RERANK_URL.to_string()),
+        SYSTEMONE_PATH if query.is_none() => return Some(SYSTEMONE_URL.to_string()),
         _ => {}
     }
 

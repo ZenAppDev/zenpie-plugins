@@ -57,12 +57,24 @@ pub const CHAT_PATH: &str = "/v1/chat/completions";
 pub const RESPONSES_PATH: &str = "/v1/responses";
 /// 网关的 Anthropic Messages 入口。
 pub const MESSAGES_PATH: &str = "/v1/messages";
+/// 网关的向量嵌入透传入口。
+pub const EMBEDDINGS_PATH: &str = zenpie_plugins_kit::EMBEDDINGS_PATH;
+/// 网关的文档重排透传入口。
+pub const RERANK_PATH: &str = zenpie_plugins_kit::RERANK_PATH;
+/// 网关的 TypeSafe Jev `systemone` 结构化判定透传入口。
+pub const SYSTEMONE_PATH: &str = zenpie_plugins_kit::SYSTEMONE_PATH;
 /// `/v1/chat/completions` 对应的 ZenMux 上游。
 pub const CHAT_URL: &str = "https://zenmux.ai/api/v1/chat/completions";
 /// `/v1/responses` 对应的 ZenMux 上游。
 pub const RESPONSES_URL: &str = "https://zenmux.ai/api/v1/responses";
 /// `/v1/messages` 对应的 ZenMux 上游。
 pub const MESSAGES_URL: &str = "https://zenmux.ai/api/anthropic/v1/messages";
+/// `/v1/embeddings` 对应的 ZenMux 上游。
+pub const EMBEDDINGS_URL: &str = "https://zenmux.ai/api/v1/embeddings";
+/// `/v1/rerank` 对应的 ZenMux 上游。
+pub const RERANK_URL: &str = "https://zenmux.ai/api/v1/rerank";
+/// `/v1/systemone` 对应的 ZenMux 上游。
+pub const SYSTEMONE_URL: &str = "https://zenmux.ai/api/v1/systemone";
 /// 推理模型列表接口。
 pub const MODELS_URL: &str = "https://zenmux.ai/api/v1/models";
 /// 前端模型详情接口（公开只读，不发 API Key；提供各端点 `suitable_api` 与单价元数据）。
@@ -271,6 +283,9 @@ pub fn describe() -> Value {
                     [CHAT_PATH, "openai", CHAT_URL],
                     [RESPONSES_PATH, "openai_responses", RESPONSES_URL],
                     [MESSAGES_PATH, "anthropic", MESSAGES_URL],
+                    [EMBEDDINGS_PATH, "embeddings", EMBEDDINGS_URL],
+                    [RERANK_PATH, "rerank", RERANK_URL],
+                    [SYSTEMONE_PATH, "systemone", SYSTEMONE_URL],
                     ["/v1beta/models/{vendor}/{model}:{action}", "gemini", format!("{GEMINI_BASE}/publishers/{{vendor}}/models/{{model}}:{{action}}")]
                 ]}
             ]},
@@ -523,7 +538,7 @@ mod wasm {
             let gateway_path = str_of(req, "url");
             let url = upstream_url(gateway_path).ok_or_else(|| {
                 PluginError::invalid_input(format!(
-                    "provider-zenmux 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH} 与 /v1beta/models/{{vendor}}/{{model}}:{{generateContent|streamGenerateContent}}）"
+                    "provider-zenmux 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH}、{SYSTEMONE_PATH} 与 /v1beta/models/{{vendor}}/{{model}}:{{generateContent|streamGenerateContent}}）"
                 ))
             })?;
             let pool = pool_of(&args);
@@ -1638,5 +1653,92 @@ mod tests {
         assert!(raw.contains("purpose = \"quota\""));
         assert!(raw.contains("optional = true"));
         assert!(raw.contains("sk-mg-v1-"));
+    }
+
+    #[test]
+    fn passthrough_paths_and_catalog_metadata_are_preserved() {
+        assert_eq!(
+            upstream_url(EMBEDDINGS_PATH).as_deref(),
+            Some(EMBEDDINGS_URL)
+        );
+        assert_eq!(upstream_url(RERANK_PATH).as_deref(), Some(RERANK_URL));
+        assert_eq!(upstream_url(SYSTEMONE_PATH).as_deref(), Some(SYSTEMONE_URL));
+        assert_eq!(upstream_url("/v1/embeddings?foo=1"), None);
+
+        let client = json!([
+            header("x-api-key", "zpk_gateway_key"),
+            header("content-type", "application/json"),
+            header("User-Agent", "zenpie-rag/1.0"),
+        ]);
+        for path in [EMBEDDINGS_PATH, RERANK_PATH, SYSTEMONE_PATH] {
+            let hdrs = Value::Array(auth_headers(&client, "sk-ai-v1-up", path));
+            assert_eq!(
+                header_value(&hdrs, "authorization").as_deref(),
+                Some("Bearer sk-ai-v1-up")
+            );
+            assert!(header_value(&hdrs, "x-api-key").is_none());
+            assert!(header_value(&hdrs, "anthropic-version").is_none());
+            assert_eq!(
+                header_value(&hdrs, "user-agent").as_deref(),
+                Some("zenpie-rag/1.0")
+            );
+        }
+
+        let models_body = json!({
+            "object": "list",
+            "data": [
+                {"id": "openai/text-embedding-3-large", "output_modalities": ["embeddings"]},
+                {"id": "baai/bge-reranker-v2-m3", "output_modalities": ["rerank"]},
+                {"id": "typesafe/jev-router-v1", "output_modalities": ["decision"]},
+                {"id": "alibaba/happywan", "output_modalities": ["video"]}
+            ]
+        });
+        let details_body = json!({
+            "success": true,
+            "data": [
+                {
+                    "slug": "openai/text-embedding-3-large",
+                    "name": "OpenAI: Text Embedding 3 Large",
+                    "output_modalities": ["embeddings"],
+                    "supports_reasoning": 1,
+                    "endpoints": [{"suitable_api": "embeddings"}]
+                },
+                {
+                    "slug": "baai/bge-reranker-v2-m3",
+                    "name": "BAAI: BGE Reranker v2 M3",
+                    "endpoints": [{"suitable_api": "rerank"}]
+                },
+                {
+                    "slug": "typesafe/jev-router-v1",
+                    "name": "TypeSafe: Jev Router v1",
+                    "output_modalities": ["decision"],
+                    "endpoints": [{"suitable_api": "decisions"}]
+                }
+            ]
+        });
+
+        let out = catalog_models(&models_body, Some(&details_body), &PAYG, None);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0]["id"], "openai/text-embedding-3-large");
+        assert_eq!(out[0]["protocols"], json!(["embeddings"]));
+        assert_eq!(out[0]["supported_apis"], json!(["embeddings"]));
+        assert_eq!(out[0]["preferred_protocol"], "embeddings");
+        assert_eq!(out[0]["capabilities"]["reasoning"], false);
+        assert!(out[0].get("reasoning_efforts").is_none());
+
+        assert_eq!(out[1]["id"], "baai/bge-reranker-v2-m3");
+        assert_eq!(out[1]["protocols"], json!(["rerank"]));
+        assert_eq!(out[1]["supported_apis"], json!(["rerank"]));
+
+        assert_eq!(out[2]["id"], "typesafe/jev-router-v1");
+        assert_eq!(out[2]["protocols"], json!(["systemone"]));
+        assert_eq!(out[2]["supported_apis"], json!(["decisions"]));
+
+        // 详情接口离线时仍保留 `/api/v1/models` 中的透传模型
+        let offline = catalog_models(&models_body, None, &BUILDER, None);
+        assert_eq!(offline.len(), 3);
+        assert_eq!(offline[0]["protocols"], json!(["embeddings"]));
+        assert_eq!(offline[1]["protocols"], json!(["rerank"]));
+        assert_eq!(offline[2]["protocols"], json!(["systemone"]));
     }
 }

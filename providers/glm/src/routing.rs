@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use zenpie_plugins_kit::{header, header_value, without_headers};
 
 use crate::{
-    ANTHROPIC_VERSION, CHAT_PATH, MESSAGES_PATH, ProviderSpec, RATE_LIMIT_RETRY_MS, RESPONSES_PATH,
-    STRIPPED_HEADERS,
+    ANTHROPIC_VERSION, CHAT_PATH, EMBEDDINGS_PATH, MESSAGES_PATH, ProviderSpec,
+    RATE_LIMIT_RETRY_MS, RERANK_PATH, RESPONSES_PATH, STRIPPED_HEADERS, SYSTEMONE_PATH,
 };
 
 /// 网关路径 → GLM / Z.ai 上游完整地址。
@@ -29,6 +29,9 @@ pub fn upstream_url(spec: &ProviderSpec, gateway_path: &str) -> Option<String> {
             .responses_base()
             .map(|base| format!("{base}/responses")),
         MESSAGES_PATH => Some(format!("{}/v1/messages", spec.anthropic_base())),
+        EMBEDDINGS_PATH => Some(format!("{}/embeddings", spec.openai_base())),
+        RERANK_PATH => Some(format!("{}/rerank", spec.openai_base())),
+        SYSTEMONE_PATH => Some(format!("{}/systemone", spec.openai_base())),
         _ => None,
     }
 }

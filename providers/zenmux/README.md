@@ -17,7 +17,7 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 | --- | --- |
 | `list-providers` | 列出上表两个 provider，协议 `openai` + `openai_responses` + `anthropic` + `gemini`，鉴权 `api_key`，并通用声明 `quota_supported: true`、`quota_pool: "zenmux-management"` 及 `extra_pools`（独立 Management Key 池元数据），供宿主与桌面端无硬编码渲染第二把密钥入口 |
 | `call` | 网关同协议直通（见下表，仅接受 `POST`）。请求体与响应体句柄原样交回，字节不进 Wasm 线性内存，流式 SSE 与工具调用不受影响 |
-| `models` | 合并 `GET https://zenmux.ai/api/v1/models`（带推理 Key）与 `GET https://zenmux.ai/api/frontend/model/available/list`（公开接口，**不发 Key**），只保留输出模态含 `text` 且支持本插件已接入协议的模型，附带 `supported_apis`、`protocols`、`preferred_api`、`preferred_protocol`、`limit`、归一化 `capabilities`，PAYG 额外附带统一 USD/M token `cost`；前端详情不可用时自动降级到 `/api/v1/models` |
+| `models` | 合并 `GET https://zenmux.ai/api/v1/models`（带推理 Key）与 `GET https://zenmux.ai/api/frontend/model/available/list`（公开接口，**不发 Key**），保留对话模型与同协议透传模型（`embeddings`、`rerank`、`systemone`），附带 `supported_apis`、`protocols`、`preferred_api`、`preferred_protocol`、`limit`、归一化 `capabilities`，PAYG 额外附带统一 USD/M token `cost`；前端详情不可用时自动降级到 `/api/v1/models` |
 | `quota` | 用独立管理 Key（`sk-mg-v1-` 或 `sk-mgmt-`，存放在 KeyPool `zenmux-management`）查 Builder 订阅额度（`GET /api/v1/management/subscription/detail`）或 PAYG 余额（`GET /api/v1/management/payg/balance`），输出 ZenPie 归一化视图；未配置管理 Key 时返回可操作提示（宿主归类为 `unconfigured`），不影响推理 |
 | `authorize` / `finish` / `refresh` | 不支持（`unsupported`）：纯 API Key，凭据由宿主 KeyPool 管理 |
 | `ui-decl` | `form_settings` 说明页 + `zenpie-decl 1.1` 增量 `config_schema`（通过 `FieldKind::Secret` 声明 `zenmux-builder`、`zenmux-payg`、`zenmux-management` 三个加密 KeyPool） |
@@ -29,6 +29,9 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 | `/v1/chat/completions` | `openai` | `https://zenmux.ai/api/v1/chat/completions` |
 | `/v1/responses` | `openai_responses` | `https://zenmux.ai/api/v1/responses` |
 | `/v1/messages` | `anthropic` | `https://zenmux.ai/api/anthropic/v1/messages` |
+| `/v1/embeddings` | `embeddings` | `https://zenmux.ai/api/v1/embeddings` |
+| `/v1/rerank` | `rerank` | `https://zenmux.ai/api/v1/rerank` |
+| `/v1/systemone` | `systemone` | `https://zenmux.ai/api/v1/systemone` |
 | `/v1beta/models/{vendor}/{model}:generateContent` | `gemini` | `https://zenmux.ai/api/vertex-ai/v1/publishers/{vendor}/models/{model}:generateContent` |
 | `/v1beta/models/{vendor}/{model}:streamGenerateContent[?alt=sse]` | `gemini` | `https://zenmux.ai/api/vertex-ai/v1/publishers/{vendor}/models/{model}:streamGenerateContent[?alt=sse]` |
 
@@ -129,7 +132,7 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 - 插件做同协议零拷贝直通，不做跨协议转换；只支持某种协议的模型（如仅支持 `gemini` 的图像对话模型）请使用对应协议入口。
 - `list-providers`、`models` 与 `quota` 已与 ZenPie 管理面和桌面端完整对接；未配置 `zenmux-management` 管理 Key 时 `quota` 返回 `invalid-input` / `needs-reauth`（宿主归类为 `unconfigured`），不阻断推理。
 - 没有「每池并发上限」：Builder Plan 的上游限速为 10–15 RPM，超限表现为 `429` 冷却 5 秒；需要更平稳时在池里多放几把 Key。
-- 纯视频（`veo` / `videos`）、纯生图（`imagen`）、Embedding、Decision（`systemone`）模型网关没有对应入口，`models` 不列出它们。
+- 纯视频（`veo` / `videos`）与纯生图（`imagen`）模型网关没有对应入口，`models` 不列出它们。
 
 ## 构建与测试
 

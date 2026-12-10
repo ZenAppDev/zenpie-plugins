@@ -13,8 +13,8 @@ use serde_json::Value;
 use zenpie_plugins_kit::{header, header_value, without_headers};
 
 use crate::{
-    ANTHROPIC_VERSION, CHAT_PATH, COUNT_TOKENS_PATH, MESSAGES_PATH, RATE_LIMIT_RETRY_MS,
-    RESPONSES_PATH, STRIPPED_HEADERS,
+    ANTHROPIC_VERSION, CHAT_PATH, COUNT_TOKENS_PATH, EMBEDDINGS_PATH, MESSAGES_PATH,
+    RATE_LIMIT_RETRY_MS, RERANK_PATH, RESPONSES_PATH, STRIPPED_HEADERS, SYSTEMONE_PATH,
 };
 
 /// MiniMax `base_resp` 错误码：鉴权失败 / 缺少鉴权头。
@@ -59,6 +59,9 @@ pub fn upstream_url(host: &str, gateway_path: &str) -> Option<String> {
         RESPONSES_PATH => "/v1/responses",
         MESSAGES_PATH => "/anthropic/v1/messages",
         COUNT_TOKENS_PATH => "/anthropic/v1/messages/count_tokens",
+        EMBEDDINGS_PATH => "/v1/embeddings",
+        RERANK_PATH => "/v1/rerank",
+        SYSTEMONE_PATH => "/v1/systemone",
         _ => return None,
     };
     Some(format!("https://{host}{suffix}"))

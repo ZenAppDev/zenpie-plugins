@@ -49,6 +49,9 @@
 | `/v1/chat/completions` | `https://open.bigmodel.cn/api/coding/paas/v4/chat/completions` | `https://open.bigmodel.cn/api/paas/v4/chat/completions` | `https://api.z.ai/api/coding/paas/v4/chat/completions` | `https://api.z.ai/api/paas/v4/chat/completions` |
 | `/v1/responses` | `https://open.bigmodel.cn/api/v1/responses` | 不支持（返回 `invalid-input`） | `https://api.z.ai/api/v1/responses` | 不支持（返回 `invalid-input`） |
 | `/v1/messages` | `https://open.bigmodel.cn/api/anthropic/v1/messages` | `https://open.bigmodel.cn/api/anthropic/v1/messages` | `https://api.z.ai/api/anthropic/v1/messages` | `https://api.z.ai/api/anthropic/v1/messages` |
+| `/v1/embeddings` | `https://open.bigmodel.cn/api/coding/paas/v4/embeddings` | `https://open.bigmodel.cn/api/paas/v4/embeddings` | `https://api.z.ai/api/coding/paas/v4/embeddings` | `https://api.z.ai/api/paas/v4/embeddings` |
+| `/v1/rerank` | `https://open.bigmodel.cn/api/coding/paas/v4/rerank` | `https://open.bigmodel.cn/api/paas/v4/rerank` | `https://api.z.ai/api/coding/paas/v4/rerank` | `https://api.z.ai/api/paas/v4/rerank` |
+| `/v1/systemone` | `https://open.bigmodel.cn/api/coding/paas/v4/systemone` | `https://open.bigmodel.cn/api/paas/v4/systemone` | `https://api.z.ai/api/coding/paas/v4/systemone` | `https://api.z.ai/api/paas/v4/systemone` |
 
 > **Anthropic 协议头**：调用 `/v1/messages` 时会同时写入 `x-api-key: <key>` 与 `Authorization: Bearer <key>`；若客户端未提供 `anthropic-version`，自动补 `2023-06-01`。
 

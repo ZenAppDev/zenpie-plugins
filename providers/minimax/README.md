@@ -19,7 +19,7 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
 | --- | --- |
 | `list-providers` | 按模块设置里的 `region` 列出当前启用的站点（默认同时导出 `minimax` 与 `minimax-cn`），协议 `openai` + `openai_responses` + `anthropic`，鉴权 `api_key`，声明 `quota_supported: true` |
 | `call` | 网关同协议零拷贝直通（仅接受 `POST`）。请求体与响应体句柄原样交回，字节不进 Wasm 线性内存，流式 SSE 与工具调用不受影响 |
-| `models` | 实时调用 `GET https://{host}/v1/models`，过滤纯语音 / 视频 / 向量等非对话模型，补全 `MiniMax-M4` / `M3.1-Flash` / `M3` / `M2.7` / `M2.5` / `M2.1` / `M2` 的上下文上限、多模态能力与推荐协议，支持按站点白名单 |
+| `models` | 实时调用 `GET https://{host}/v1/models`，过滤纯语音 / 视频等非推理媒体模型，保留透传模型（如 `embo-01`）并补全 `MiniMax-M4` / `M3.1-Flash` / `M3` / `M2.7` / `M2.5` / `M2.1` / `M2` 的上下文上限、多模态能力与推荐协议，支持按站点白名单 |
 | `quota` | 直接使用站点 KeyPool 里的推理 Key 查询 `GET https://{host}/v1/token_plan/remains`（无需额外管理 Key），输出 ZenPie 统一配额视图（5 小时滚动窗口、7 天窗口、视频等独立计数桶）；按量付费 Key 被该端点拒绝时保持 Key 健康并返回 `unsupported` |
 | `authorize` / `finish` / `refresh` | 不支持（`unsupported`）：纯 API Key，凭据由宿主 KeyPool 管理 |
 | `ui-decl` | `form_settings` 声明式设置页，展示当前区域模式、国内站主机、各站点 KeyPool 与网关端点映射 |
@@ -32,6 +32,9 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
 | `/v1/responses` | `openai_responses` | `https://{host}/v1/responses` |
 | `/v1/messages` | `anthropic` | `https://{host}/anthropic/v1/messages` |
 | `/v1/messages/count_tokens` | `anthropic` | `https://{host}/anthropic/v1/messages/count_tokens` |
+| `/v1/embeddings` | `embeddings` | `https://{host}/v1/embeddings` |
+| `/v1/rerank` | `rerank` | `https://{host}/v1/rerank` |
+| `/v1/systemone` | `systemone` | `https://{host}/v1/systemone` |
 
 - 其它路径、含未知查询串 / `#` 片段的路径或非 `POST` 方法一律返回 `invalid-input`，不向未知地址发请求。
 - **请求头与原生 UA 透传**：转发前仅剥离客户端自带凭据头（`authorization`、`x-api-key`、`x-goog-api-key`、`api-key`、`proxy-authorization`、`cookie`）与宿主保留 / 逐跳头（`host`、`content-length`、`transfer-encoding`、`connection`、`upgrade`、`te`、`trailer`、`keep-alive`），再挂上 `Authorization: Bearer <key>`。客户端自带的 `User-Agent` 及 `anthropic-beta`、`openai-beta`、`x-stainless-*` 等原生 Agent 头**原样透传**，插件从不改写或私自注入 `User-Agent`。Anthropic 路径缺 `anthropic-version` 时补 `2023-06-01`。
