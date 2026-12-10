@@ -183,6 +183,11 @@ fn run_lint_gate() -> Result<(), String> {
     println!(
         "ok    lint-gate             Rust 静态门禁通过（检查 {rs_count} 个 .rs 文件，0 mod.rs，0 allow/dead_code）"
     );
+    let (file_count, max_lines) = lint_gate::check_file_line_limits(&repo)?;
+    println!(
+        "ok    line-limit            单文件行数门禁通过（检查 {file_count} 个文件，最大 {max_lines} / {} 行）",
+        lint_gate::MAX_FILE_LINES
+    );
     let catalog_count = lint_gate::check_mcp_curated_catalog(&repo)?;
     println!("ok    mcp-curated.json      校验通过（{catalog_count} 个精选 MCP 服务）");
     Ok(())

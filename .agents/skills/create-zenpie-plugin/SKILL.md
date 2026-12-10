@@ -100,7 +100,7 @@ handler 约定：
 *会被工具拦截*（clippy / lint-gate / build / `xtask check` 报错）：
 
 - `unsafe_code = "forbid"`、`dead_code = "deny"`、`clippy::mod_module_files = "deny"`；crate 必须写 `[lints] workspace = true`。
-- **源码质量门禁（`cargo xtask lint-gate`）**：禁止任何 `mod.rs` 文件（统一使用 Rust 2018+ 同名 `.rs` 模块文件），禁止任何 `#[allow(...)]` / `#![allow(...)]` / `dead_code` 压制（遇到参数过多请拆成具名参数结构体，不要压制警告）。
+- **源码质量门禁（`cargo xtask lint-gate`）**：禁止任何 `mod.rs` 文件（统一使用 Rust 2018+ 同名 `.rs` 模块文件），禁止任何 `#[allow(...)]` / `#![allow(...)]` / `dead_code` 压制（遇到参数过多请拆成具名参数结构体，不要压制警告），且任意受检源码/文档/脚本单文件不得超过 **1100 行**。
 - **零 C 依赖**：禁止 `ring`、`openssl-sys`、`aws-lc-sys`、`*-sys` 等需要 `cc`/`cmake` 的 crate；TLS/代理/打码由宿主 `http-send` 提供。
 - **无 WASI / wasm-bindgen**：Stage 4 只允许对应 ABI 代的 `zenpie:plugin/*` 与 `zenpie:abi@1.0` / `zenpie:abi@1.1` 导入，出现 `env`、`wasi_snapshot_preview1`、
   `__wbindgen_placeholder__` 即报 `abi_import_unknown`。因此不要引入带 `js` / `wasmbind` 特性的 `getrandom`、`chrono` 等。

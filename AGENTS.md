@@ -14,7 +14,7 @@
 | --- | --- |
 | 代码格式与 Clippy 零告警 | `.github/workflows/validate.yml`（`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`） |
 | 禁止 `unsafe`、禁止死代码、禁止 `mod.rs` | 根 [Cargo.toml](Cargo.toml)（`unsafe_code = "forbid"`、`dead_code = "deny"`、`clippy::mod_module_files = "deny"`，各插件须写 `[lints] workspace = true`） |
-| 源码零 `mod.rs` / 零 `#[allow(...)]` / 零 `dead_code` 压制、精选 MCP 目录校验 | `cargo xtask lint-gate`（并内置于 `cargo xtask check` 与 `validate.yml`） |
+| 源码零 `mod.rs` / 零 `#[allow(...)]` / 零 `dead_code` 压制、单文件 ≤ 1100 行红线、精选 MCP 目录校验 | `cargo xtask lint-gate`（并内置于 `cargo xtask check` 与 `validate.yml`） |
 | 原生层与真实 `wasmi` 端到端测试 | `cargo test --workspace`（含 `agent_plugin!` 生成的 `agent_paths` 覆盖自检，以及共享 [test-support](test-support) 夹具） |
 | Stage 0 清单（含 `license`）、Stage 4 `wasmi` ABI、导入白名单、`id` 去重、目录/槽位匹配、Wasm 体积预算、SVG 图标安全 | `cargo xtask check`（直接复用主仓 `zenpie-host`） |
 | 确定性打包与 SHA-256 一致性 | `.github/workflows/validate.yml`（双次 `cargo xtask pack` 比对 `.sha256`） |

@@ -1,11 +1,15 @@
 //! 仓库级静态门禁：
 //! 1. Rust 代码卫生门禁：严禁任何 `mod.rs`、严禁 `#[allow(...)]` / `#![allow(...)]` / `dead_code` 豁免；
-//! 2. `catalogs/mcp-curated.json` 精选 MCP 黄页清单 Schema 与 HTTPS 域名一致性校验。
+//! 2. 单文件行数红线门禁：受检源码/文档/脚本/清单文件一律不得超过 1100 行；
+//! 3. `catalogs/mcp-curated.json` 精选 MCP 黄页清单 Schema 与 HTTPS 域名一致性校验。
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde_json::Value;
+
+/// 单文件最大允许行数红线。
+pub const MAX_FILE_LINES: usize = 1100;
 
 /// 检查全部受跟踪/源码目录中的 `.rs` 文件是否违反仓库 Rust 门禁。
 pub fn check_rust_gate(root: &Path) -> Result<usize, String> {
@@ -134,6 +138,128 @@ fn strip_line_comment(line: &str) -> &str {
         i += 1;
     }
     line
+}
+
+/// 扫描仓库内所有文本文件（排除锁文件、生成索引、目录 JSON 与二进制/图标资源），断言每文件不超过 [`MAX_FILE_LINES`] 行。
+pub fn check_file_line_limits(root: &Path) -> Result<(usize, usize), String> {
+    let mut violations = Vec::new();
+    let mut checked = 0usize;
+    let mut max_lines = 0usize;
+    scan_line_limits(root, root, &mut checked, &mut max_lines, &mut violations)?;
+    if violations.is_empty() {
+        Ok((checked, max_lines))
+    } else {
+        Err(format!(
+            "单文件行数门禁发现 {} 处超限（上限 {} 行）：\n{}",
+            violations.len(),
+            MAX_FILE_LINES,
+            violations.join("\n")
+        ))
+    }
+}
+
+fn scan_line_limits(
+    root: &Path,
+    dir: &Path,
+    checked: &mut usize,
+    max_lines: &mut usize,
+    violations: &mut Vec<String>,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("读取目录 {}：{e}", dir.display()))?;
+    let mut paths = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        paths.push(entry.path());
+    }
+    paths.sort();
+
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if path.is_dir() {
+            if matches!(
+                name,
+                "target" | ".git" | ".zenpie-src" | "dist" | "dist2" | "node_modules"
+            ) {
+                continue;
+            }
+            scan_line_limits(root, &path, checked, max_lines, violations)?;
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        if is_line_limit_excluded(&rel) {
+            continue;
+        }
+        let raw = std::fs::read(&path).map_err(|e| format!("读取 {rel}：{e}"))?;
+        let Ok(text) = std::str::from_utf8(&raw) else {
+            continue;
+        };
+        *checked += 1;
+        let lines = text.lines().count();
+        if lines > *max_lines {
+            *max_lines = lines;
+        }
+        check_file_line_count(&rel, lines, violations);
+    }
+    Ok(())
+}
+
+/// 判断某相对路径是否属于行数红线的白名单排除项（锁文件、生成索引/目录或二进制/图像资产）。
+pub fn is_line_limit_excluded(rel: &str) -> bool {
+    if rel == "Cargo.lock"
+        || rel == "registry.json"
+        || (rel.starts_with("catalogs/") && rel.ends_with(".json"))
+    {
+        return true;
+    }
+    let ext = Path::new(rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    matches!(
+        ext.as_deref(),
+        Some(
+            "wasm"
+                | "zenpie-plugin"
+                | "sha256"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "ico"
+                | "icns"
+                | "webp"
+                | "gif"
+                | "svg"
+                | "pdf"
+                | "zip"
+                | "gz"
+                | "tar"
+                | "bin"
+                | "exe"
+                | "dll"
+                | "so"
+                | "dylib"
+                | "ttf"
+                | "otf"
+                | "woff"
+                | "woff2"
+        )
+    )
+}
+
+/// 校验单个文件行数是否超过 [`MAX_FILE_LINES`]。
+pub fn check_file_line_count(rel: &str, lines: usize, violations: &mut Vec<String>) {
+    if lines > MAX_FILE_LINES {
+        violations.push(format!(
+            "{rel}: {lines} 行超过单文件上限 {MAX_FILE_LINES} 行，请拆分为内聚子模块"
+        ));
+    }
 }
 
 /// 校验 `catalogs/mcp-curated.json` 的结构完整性、唯一性与 HTTPS 域名一致性。
@@ -287,5 +413,22 @@ mod tests {
             }]
         });
         assert!(validate_curated_catalog_value(&bad).is_err());
+    }
+
+    #[test]
+    fn file_line_limit_gate_rejects_oversized_and_skips_excluded() {
+        assert!(is_line_limit_excluded("Cargo.lock"));
+        assert!(is_line_limit_excluded("registry.json"));
+        assert!(is_line_limit_excluded("catalogs/mcp-curated.json"));
+        assert!(is_line_limit_excluded("providers/std/icon.svg"));
+        assert!(is_line_limit_excluded("providers/std/plugin.wasm"));
+        assert!(!is_line_limit_excluded("providers/std/src/lib.rs"));
+        assert!(!is_line_limit_excluded("README.md"));
+
+        let mut violations = Vec::new();
+        check_file_line_count("ok.rs", MAX_FILE_LINES, &mut violations);
+        assert!(violations.is_empty());
+        check_file_line_count("too_big.rs", MAX_FILE_LINES + 1, &mut violations);
+        assert_eq!(violations.len(), 1);
     }
 }
