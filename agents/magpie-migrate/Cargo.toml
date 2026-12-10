@@ -1,0 +1,26 @@
+[package]
+name = "agent-magpie-migrate"
+description = "ZenPie agent 插件：从 magpie 导入供应商与 MCP 配置"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json.workspace = true
+zenpie-plugin.workspace = true
+
+[dev-dependencies]
+# tests/wasm.rs：把真实 plugin.wasm 放进宿主的 wasmi 运行时，接上真实的本地探测与路径白名单复核。
+# provider-std 用来核对映射出的实例最终请求的上游地址与 magpie 一致。
+provider-std = { path = "../../providers/std" }
+tempfile = "3"
+zenpie-decl.workspace = true
+zenpie-host.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

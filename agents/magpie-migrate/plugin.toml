@@ -1,0 +1,40 @@
+schema_version = 1
+id = "agent-magpie-migrate"
+name = "Magpie Migration"
+version = "1.0.0"
+abi_version = "1.0"
+decl_version = "1.0"
+# MCP 服务写进 gateway.json 的一等 `mcp` 段；该段自 ZenPie v0.4.4 起才有（之前由已下线的 mcp-hub 插件保存）。
+min_host_version = "0.4.4"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "Import API-key providers and remote MCP servers from magpie into ZenPie."
+
+[[modules]]
+slot = "agent"
+name = "magpie-migrate"
+cardinality = "multi"
+
+[ui]
+# 多例插件：聚合进「Agent 接入」工作区，不挂侧边栏
+nav_slot = "none"
+layout = "form_settings"
+label = "Import from magpie"
+icon = "icon.svg"
+
+[capabilities]
+# 不联网、不调总线、不持久化状态：只读 magpie 的两份配置，并经 SyncPlan 写 ZenPie 自己的 gateway.json。
+http_allow_hosts = []
+allow_private_network = false
+use_slots = []
+storage = false
+agent_paths = [
+  "~/.config/magpie/providers.json",
+  "~/.config/magpie/library.json",
+  "$CONFIG_DIR/magpie/providers.json",
+  "$CONFIG_DIR/magpie/library.json",
+  "~/.zenpie/data/gateway.json",
+]
+probe_binaries = ["magpie"]

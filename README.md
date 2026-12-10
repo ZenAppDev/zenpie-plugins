@@ -43,7 +43,8 @@ zenpie-plugins/
 │   ├── codex/             # id = "agent-codex"
 │   ├── pi/                # id = "agent-pi"
 │   ├── dsh/               # id = "agent-dsh"
-│   └── zed/               # id = "agent-zed"
+│   ├── zed/               # id = "agent-zed"
+│   └── magpie-migrate/    # id = "agent-magpie-migrate" (imports providers and MCP servers from magpie)
 ├── middleware/            # Multi-instance request/response middleware
 │   └── redact/            # id = "middleware-redact"
 ├── observers/             # Multi-instance read-only ledgers & metrics (empty, .keep only)
@@ -89,6 +90,7 @@ All released plugins are indexed in [`registry.json`](./registry.json):
 | `agent-pi` | [`agents/pi`](./agents/pi) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`) for Pi (models, settings, native `mcp.json`, skills, `AGENTS.md`) |
 | `agent-dsh` | [`agents/dsh`](./agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`) for Dsh |
 | `agent-zed` | [`agents/zed`](./agents/zed) | `agent` | `lazy` | `zenpie-agent` | Plan-only read-only detection and 4D config sync adapter (`merge` / `full_takeover`, global `AGENTS.md`, `agent.default_model`, capabilities) for Zed |
+| `agent-magpie-migrate` | [`agents/magpie-migrate`](./agents/magpie-migrate) | `agent` | `lazy` | `zenpie-agent` | Plan-only import of API-key providers (as `provider-std` instances) and remote MCP servers from magpie into `gateway.json`; never migrates secrets |
 
 ### Multi-Instance Middleware (`middleware/`) / 多例中间件插件
 

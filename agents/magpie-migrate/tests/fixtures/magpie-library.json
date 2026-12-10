@@ -1,0 +1,74 @@
+{
+  "instructions": {
+    "agents": ["claude"]
+  },
+  "mcp": [
+    {
+      "name": "Context7",
+      "transport": "http",
+      "url": "https://mcp.context7.com/mcp",
+      "agents": ["claude", "codex", "gemini"]
+    },
+    {
+      "name": "Design Docs",
+      "transport": "http",
+      "url": "https://mcp.example.com/docs",
+      "agents": ["claude"],
+      "headers": {
+        "Authorization": "Bearer test-token"
+      }
+    },
+    {
+      "name": "filesystem",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@mcp/fs"],
+      "agents": ["claude"]
+    },
+    {
+      "name": "legacy",
+      "transport": "sse",
+      "url": "https://legacy.example/sse",
+      "agents": ["claude"]
+    },
+    {
+      "name": "magpie-browser",
+      "transport": "http",
+      "url": "http://127.0.0.1:3425/mcp/magpie/hub/claude",
+      "plugin": "magpie-browser",
+      "agents": ["claude"]
+    },
+    {
+      "name": "intranet",
+      "transport": "http",
+      "url": "https://192.168.1.5/mcp",
+      "agents": ["claude"]
+    },
+    {
+      "name": "plain",
+      "transport": "http",
+      "url": "http://mcp.example.com/mcp",
+      "agents": ["claude"]
+    },
+    {
+      "name": "shared",
+      "transport": "http",
+      "url": "https://shared.example/mcp",
+      "agents": []
+    },
+    {
+      "name": "off",
+      "transport": "http",
+      "url": "https://off.example/mcp",
+      "agents": ["claude"],
+      "hidden": true
+    },
+    {
+      "name": "goose only",
+      "transport": "http",
+      "url": "https://goose.example/mcp",
+      "agents": ["goose"]
+    }
+  ],
+  "skills": []
+}

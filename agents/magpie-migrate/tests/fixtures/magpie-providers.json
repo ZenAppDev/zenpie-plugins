@@ -1,0 +1,63 @@
+{
+  "providers": [
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "preset": "openai",
+      "key": "sk-test-1",
+      "chat": "https://api.openai.com/v1",
+      "responses": "https://api.openai.com/v1",
+      "models": ["gpt-test"]
+    },
+    {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "preset": "anthropic",
+      "key": "sk-ant-test",
+      "anthropic": "https://api.anthropic.com"
+    },
+    {
+      "id": "google",
+      "name": "Google Gemini",
+      "preset": "google",
+      "key": "test-key",
+      "chat": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "gemini": "https://generativelanguage.googleapis.com/v1beta"
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "preset": "deepseek",
+      "key": "sk-test-ds",
+      "chat": "https://api.deepseek.com/v1",
+      "responses": "https://api.deepseek.com/v1",
+      "anthropic": "https://api.deepseek.com/anthropic"
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "key": "",
+      "chat": "http://localhost:11434/v1"
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "models": ["claude-test"],
+      "routing": "smart"
+    },
+    {
+      "id": "spare",
+      "name": "Spare relay",
+      "key": "sk-test-spare",
+      "chat": "https://spare.example/v1",
+      "off": true
+    }
+  ],
+  "groups": [
+    {
+      "id": "group/auto-test",
+      "name": "test"
+    }
+  ],
+  "order": ["openai", "deepseek"]
+}

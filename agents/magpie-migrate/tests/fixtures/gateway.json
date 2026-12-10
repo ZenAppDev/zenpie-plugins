@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "instance_id": "inst_test",
+  "zone": "local",
+  "active_plugins": ["protocol-hub", "router-core", "provider-std", "agent-claude", "agent-codex"],
+  "plugin_settings": {
+    "router-core": {"default": {"strategy": "failover"}},
+    "provider-std": {"default": {"notes": "keep me"}}
+  },
+  "keypools": {"provider-std": {"openai": {"keys": [{"id": "k1", "secret": "enc:v1:not-real"}]}}},
+  "granted_hosts": {"provider-std": ["mcp.my-company.example"]},
+  "mcp": {
+    "enabled": true,
+    "servers": [
+      {"id": "existing", "label": "Existing", "url": "https://existing.example/mcp", "source": {"kind": "manual"}}
+    ],
+    "assignments": [{"id": "existing", "targets": {"mode": "global"}}],
+    "custom": 7
+  }
+}
