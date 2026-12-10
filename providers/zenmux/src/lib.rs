@@ -269,7 +269,7 @@ zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 
 fn api_key_only(_: Value) -> Option<Value> {
     result(Err(PluginError::unsupported(
-        "provider-zenmux 使用 API Key，经 KeyPool 管理凭据",
+        "ZenMux 仅支持通过 API 密钥接入，请在设置页中配置密钥",
     )))
 }
 

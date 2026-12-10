@@ -1,6 +1,6 @@
 schema_version = 1
 id = "provider-std"
-name = "Standard Model Providers"
+name = "OpenAI / Anthropic / Gemini 与自定义接口"
 version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Multi-instance standard LLM provider bundle exporting OpenAI, Anthropic, and Gemini protocol adapters with multi-key KeyPool scheduling."
+description = "接入 OpenAI、Anthropic、Google Gemini 官方密钥，以及任意兼容这三种格式的第三方或局域网模型接口。"
 
 [[modules]]
 slot = "provider"
@@ -19,7 +19,7 @@ cardinality = "multi"
 [ui]
 nav_slot = "none"
 layout = "master_detail"
-label = "Standard Providers"
+label = "主流与自定义接口"
 
 [capabilities]
 http_allow_hosts = [

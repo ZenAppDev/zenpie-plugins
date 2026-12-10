@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "DeepSeek API Key provider supporting OpenAI Chat and Anthropic Messages zero-copy passthrough, live models catalog, and account balance quota."
+description = "接入 DeepSeek 官方模型（deepseek-chat / deepseek-reasoner），支持实时模型列表与账户余额查询。"
 
 [[modules]]
 slot = "provider"

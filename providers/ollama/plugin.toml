@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Self-hosted LAN/intranet and Ollama Cloud provider preset with zero-auth inference, /api/tags model discovery, private-network access, and OpenAI/Anthropic compatible endpoints."
+description = "接入局域网自建 Ollama 服务或 Ollama Cloud 云端模型，自动发现已拉取模型并支持免密调用。"
 
 [[modules]]
 slot = "provider"

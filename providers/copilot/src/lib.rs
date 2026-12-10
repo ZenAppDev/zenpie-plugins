@@ -320,57 +320,55 @@ pub fn describe_ui(settings: &Value) -> Value {
     let configured = !s.client_id.is_empty();
     let mut notices: Vec<String> = Vec::new();
     if !configured {
-        notices.push(
-            "Configure a GitHub OAuth App `client_id` before running device-code sign-in.".into(),
-        );
+        notices.push("请先在下方填写 GitHub OAuth 应用的 Client ID，再发起设备码登录。".into());
     }
     json!({
         "layout": "form_settings",
         "nodes": [
-            {"type": "key_value", "label": "登录方式", "value": "GitHub 设备码（OAuth）"},
-            {"type": "key_value", "label": "凭据", "value": "加密存于 KeyPool「copilot」"}
+            {"type": "key_value", "label": "登录方式", "value": "GitHub 浏览器设备码登录"},
+            {"type": "key_value", "label": "凭据保存", "value": "加密保存在本机密钥库（copilot）"}
         ],
         "config_schema": {
-            "title": "GitHub Copilot Settings",
-            "description": "Configure OAuth App client_id and optional endpoint overrides for GitHub Copilot.",
+            "title": "GitHub Copilot 设置",
+            "description": "配置 GitHub OAuth 应用的 Client ID，以及可选的自定义接口地址。",
             "module": "default",
             "fields": [
                 {
                     "key": "client_id",
-                    "label": "GitHub OAuth App Client ID",
-                    "description": "Required to start GitHub OAuth device-code sign-in.",
-                    "group": "Authentication",
+                    "label": "GitHub OAuth 应用 Client ID",
+                    "description": "发起 GitHub 浏览器设备码登录必填项。",
+                    "group": "账号登录",
                     "kind": { "type": "text" },
                     "required": true,
                     "placeholder": "Iv1...."
                 },
                 {
                     "key": "copilot_token",
-                    "label": "Copilot OAuth Credential",
-                    "description": "Stored encrypted in KeyPool `copilot` after device-code authorization.",
-                    "group": "Authentication",
+                    "label": "Copilot 登录凭据",
+                    "description": "完成设备码登录后自动加密保存在本机密钥库中。",
+                    "group": "账号登录",
                     "kind": { "type": "secret", "pool": "copilot" }
                 },
                 {
                     "key": "github_base",
-                    "label": "GitHub Base URL",
-                    "group": "Endpoints",
+                    "label": "GitHub 站点地址",
+                    "group": "高级地址设置",
                     "kind": { "type": "text" },
                     "default": "https://github.com",
                     "advanced": true
                 },
                 {
                     "key": "api_base",
-                    "label": "GitHub API Base URL",
-                    "group": "Endpoints",
+                    "label": "GitHub API 地址",
+                    "group": "高级地址设置",
                     "kind": { "type": "text" },
                     "default": "https://api.github.com",
                     "advanced": true
                 },
                 {
                     "key": "copilot_base",
-                    "label": "Copilot API Base URL",
-                    "group": "Endpoints",
+                    "label": "Copilot 接口地址",
+                    "group": "高级地址设置",
                     "kind": { "type": "text" },
                     "default": "https://api.githubcopilot.com",
                     "advanced": true
@@ -380,29 +378,29 @@ pub fn describe_ui(settings: &Value) -> Value {
         "actions": [
             {
                 "id": "test_connection",
-                "label": "Test Connection",
-                "description": "Exchange token and query Copilot `/models` endpoint.",
+                "label": "测试连接",
+                "description": "使用当前登录凭据获取 Copilot 可用模型列表。",
                 "style": "default"
             }
         ],
         "status": {
-            "summary": if configured { "OAuth client configured · ready for Copilot" } else { "GitHub OAuth client_id not configured" },
+            "summary": if configured { "已配置 OAuth 应用 · 可开始登录与对话" } else { "尚未填写 GitHub OAuth Client ID" },
             "tone": if configured { "ok" } else { "warn" },
             "items": [
                 {
-                    "label": "OAuth Client ID",
-                    "value": if configured { "Configured" } else { "Missing" },
+                    "label": "OAuth 应用配置",
+                    "value": if configured { "已填写" } else { "未填写" },
                     "tone": if configured { "ok" } else { "warn" },
                     "mono": false
                 },
                 {
-                    "label": "Copilot API Base",
+                    "label": "Copilot 接口地址",
                     "value": s.copilot_base,
                     "tone": "neutral",
                     "mono": true
                 },
                 {
-                    "label": "KeyPool",
+                    "label": "密钥标识",
                     "value": "provider-copilot/copilot",
                     "tone": "neutral",
                     "mono": true
@@ -630,7 +628,7 @@ mod wasm {
                     "ok": true,
                     "provider_id": "copilot",
                     "models_count": count,
-                    "message": format!("Connected to GitHub Copilot ({count} models available)."),
+                    "message": format!("已连接到 GitHub Copilot（获取到 {count} 个可用模型）。"),
                 })))
             }
             Err(e) => result(Err(e)),

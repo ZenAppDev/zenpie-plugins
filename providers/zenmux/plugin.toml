@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "ZenMux Builder Plan and Pay As You Go provider with per-plan KeyPool isolation, OpenAI, Anthropic, and Gemini protocol routing, catalog metadata, and management API quota."
+description = "接入 ZenMux Builder Plan 订阅与按量付费（Pay As You Go），自动同步模型目录、价格与账户额度。"
 
 [[modules]]
 slot = "provider"

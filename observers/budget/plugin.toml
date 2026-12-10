@@ -1,6 +1,6 @@
 schema_version = 1
 id = "observer-budget"
-name = "Budget & Spend Ledger"
+name = "费用统计与预算提醒"
 version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Local per-model and per-agent token & spend ledger in isolated storage with configurable daily/monthly budget thresholds and optional webhook alerts."
+description = "在本地按模型与 AI 工具统计 Token 用量和预估花费，支持设置每日/每月预算上限与 Webhook 提醒。"
 
 [[modules]]
 slot = "observer"
@@ -19,7 +19,7 @@ cardinality = "multi"
 [ui]
 nav_slot = "none"
 layout = "form_settings"
-label = "Budget Ledger"
+label = "费用与预算"
 icon = "icon.svg"
 
 [capabilities]

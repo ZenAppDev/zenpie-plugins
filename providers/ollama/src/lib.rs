@@ -161,22 +161,22 @@ pub fn describe(cfg: &Value) -> Value {
             url,
             "warn",
             vec![
-                "ZenPie's Wasm sandbox blocks loopback (127.0.0.1 / ::1) for SSRF protection. Bind Ollama to your LAN interface (OLLAMA_HOST=0.0.0.0:11434), set Base URL to http://<lan-ip>:11434, and add that IP under Additional Allowed Hosts.".to_string(),
+                "出于安全限制，插件无法直接访问本机回环地址（127.0.0.1 / localhost）。请以 OLLAMA_HOST=0.0.0.0:11434 启动 Ollama，把服务地址改为局域网 IP（如 http://192.168.1.50:11434），并在下方「允许访问的局域网地址」里添加该 IP。".to_string(),
             ],
         ),
         Ok(url) => (url, "ok", Vec::<String>::new()),
         Err(err) => (
             DEFAULT_BASE_URL.to_string(),
             "warn",
-            vec![format!("Invalid base_url `{raw_base}`: {}", err.message)],
+            vec![format!("服务地址 `{raw_base}` 格式不正确：{}", err.message)],
         ),
     };
 
     json!({
         "layout": "form_settings",
         "nodes": [
-            {"type": "section", "title": "Ollama 兼容端点", "children": [
-                {"type": "table", "columns": ["网关路径", "协议", "Ollama 上游"], "rows": [
+            {"type": "section", "title": "Ollama 接口与上游地址", "children": [
+                {"type": "table", "columns": ["网关路径", "格式", "Ollama 地址"], "rows": [
                     ["/v1/chat/completions", "openai", format!("{base_display}/v1/chat/completions")],
                     ["/v1/responses", "openai", format!("{base_display}/v1/responses")],
                     ["/v1/messages", "anthropic", format!("{base_display}/v1/messages")],
@@ -185,40 +185,40 @@ pub fn describe(cfg: &Value) -> Value {
             ]}
         ],
         "config_schema": {
-            "title": "Ollama Connection & Private-Network Options",
-            "description": "Connect to a self-hosted LAN/intranet Ollama server (zero-auth) or Ollama Cloud. For LAN servers, add the server IP or hostname to Additional Allowed Hosts.",
+            "title": "Ollama 连接与局域网设置",
+            "description": "连接局域网/内网自建的 Ollama（免密钥）或 Ollama Cloud。连局域网服务时，请把对应 IP 或内网域名加入下方白名单。",
             "module": "default",
             "fields": [
                 {
                     "key": "base_url",
-                    "label": "Ollama Base URL",
-                    "description": "Base URL of your Ollama server (e.g. http://192.168.1.50:11434 for LAN or https://ollama.com for Cloud).",
-                    "group": "Connection",
+                    "label": "Ollama 服务地址",
+                    "description": "填写局域网 Ollama 地址（如 http://192.168.1.50:11434）或云端地址（https://ollama.com）。",
+                    "group": "连接设置",
                     "kind": { "type": "text" },
                     "default": DEFAULT_BASE_URL,
                     "placeholder": "http://192.168.1.50:11434"
                 },
                 {
                     "key": "granted_hosts",
-                    "label": "Additional Allowed Hosts",
-                    "description": "Grant LAN/RFC1918 IPs or internal hostnames (e.g. 192.168.1.50 or ollama.lan) for self-hosted Ollama.",
-                    "group": "Connection",
+                    "label": "允许访问的局域网地址",
+                    "description": "放行局域网 IP 或内网域名（如 192.168.1.50、ollama.lan），用于连接自建 Ollama。",
+                    "group": "连接设置",
                     "kind": { "type": "allow_hosts" }
                 },
                 {
                     "key": "api_key",
-                    "label": "Optional API Key",
-                    "description": "Leave empty for unauthenticated LAN Ollama; set for Ollama Cloud or an authenticated reverse proxy.",
-                    "group": "Authentication",
+                    "label": "可选 API 密钥",
+                    "description": "局域网自建 Ollama 留空即可；连接 Ollama Cloud 或带鉴权的反向代理时再填写。",
+                    "group": "密钥配置",
                     "kind": { "type": "secret", "pool": PROVIDER_ID },
-                    "placeholder": "optional-bearer-token",
+                    "placeholder": "可选访问令牌",
                     "advanced": true
                 },
                 {
                     "key": "models",
-                    "label": "Model Allowlist",
-                    "description": "Optional list of Ollama model tags to expose (leave empty for all available models).",
-                    "group": "Options",
+                    "label": "模型白名单",
+                    "description": "可选：仅展示列表中的 Ollama 模型名称（留空则展示全部可用模型）。",
+                    "group": "可选设置",
                     "kind": { "type": "string_list" },
                     "advanced": true
                 }
@@ -227,18 +227,18 @@ pub fn describe(cfg: &Value) -> Value {
         "actions": [
             {
                 "id": "test_connection",
-                "label": "Test Connection",
-                "description": "Query Ollama `/api/tags` (or `/v1/models`) to verify connectivity and count installed models.",
+                "label": "测试连接",
+                "description": "请求 Ollama /api/tags（或 /v1/models）验证连通性并统计可用模型数量。",
                 "style": "default"
             }
         ],
         "status": {
-            "summary": format!("Ollama preset · {base_display}"),
+            "summary": format!("Ollama 已配置 · {base_display}"),
             "tone": tone,
             "items": [
-                { "label": "Base URL", "value": base_display, "tone": tone, "mono": true },
-                { "label": "Private Network", "value": "enabled (RFC1918 / IPv6 ULA)", "tone": "ok", "mono": false },
-                { "label": "Auth Mode", "value": "zero-auth (optional key)", "tone": "neutral", "mono": false }
+                { "label": "服务地址", "value": base_display, "tone": tone, "mono": true },
+                { "label": "局域网访问", "value": "已允许（支持局域网 / 内网地址）", "tone": "ok", "mono": false },
+                { "label": "登录方式", "value": "免密钥（可按需填写密钥）", "tone": "neutral", "mono": false }
             ],
             "notices": notices
         }
@@ -469,7 +469,7 @@ mod wasm {
                     "ok": true,
                     "provider_id": PROVIDER_ID,
                     "models_count": count,
-                    "message": format!("Connected to Ollama ({count} models discovered)."),
+                    "message": format!("已连接到 Ollama（发现 {count} 个可用模型）。"),
                 })))
             }
             Err(e) => result(Err(e)),

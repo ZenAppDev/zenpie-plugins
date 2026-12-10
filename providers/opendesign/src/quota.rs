@@ -56,7 +56,7 @@ pub fn parse_workspace(status: u16, body: &Value) -> Result<WorkspaceInfo, Plugi
     }
     if !(200..300).contains(&status) {
         return Err(PluginError::internal(format!(
-            "读取 Open Design 工作区失败：控制面返回 {status}（{}）",
+            "读取 Open Design 工作区失败：账号服务返回 {status}（{}）",
             said(body, "无响应内容")
         )));
     }

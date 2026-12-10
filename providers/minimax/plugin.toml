@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "MiniMax Global and China API Key provider supporting OpenAI Chat/Responses, Anthropic Messages, model catalog, and Coding/Token Plan quota windows."
+description = "接入 MiniMax 国内站与国际站模型（支持按量 API Key 与 Coding / Token Plan 套餐额度查询）。"
 
 [[modules]]
 slot = "provider"

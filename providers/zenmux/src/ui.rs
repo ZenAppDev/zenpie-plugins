@@ -15,16 +15,16 @@ pub fn describe() -> Value {
     json!({
         "layout": "form_settings",
         "nodes": [
-            {"type": "section", "title": "计费方式与 KeyPool", "children": [
+            {"type": "section", "title": "计费方式与密钥标识", "children": [
                 {"type": "table",
-                 "columns": ["Provider", "计费方式", "推理 Key 前缀", "KeyPool"],
+                 "columns": ["供应商", "计费方式", "密钥前缀", "密钥标识"],
                  "rows": [
                     [BUILDER.id, "Builder Plan（订阅额度，按 Flows 计）", BUILDER.key_prefixes.join(" / "), key_pool(BUILDER.id)],
-                    [PAYG.id, "Pay As You Go（按 token 计费）", PAYG.key_prefixes.join(" / "), key_pool(PAYG.id)]
+                    [PAYG.id, "Pay As You Go（按 Token 计费）", PAYG.key_prefixes.join(" / "), key_pool(PAYG.id)]
                  ]}
             ]},
-            {"type": "section", "title": "网关入口与上游", "children": [
-                {"type": "table", "columns": ["网关路径", "协议", "ZenMux 上游"], "rows": [
+            {"type": "section", "title": "接口与上游地址", "children": [
+                {"type": "table", "columns": ["网关路径", "格式", "ZenMux 地址"], "rows": [
                     [CHAT_PATH, "openai", CHAT_URL],
                     [RESPONSES_PATH, "openai_responses", RESPONSES_URL],
                     [MESSAGES_PATH, "anthropic", MESSAGES_URL],
@@ -35,44 +35,44 @@ pub fn describe() -> Value {
                 ]}
             ]},
             {"type": "section", "title": "额度查询（可选）", "children": [
-                {"type": "key_value", "label": "管理 Key（Management API Key）",
-                 "value": format!("{mgmt_prefixes} 开头，加进 KeyPool {}；仅用于查询订阅额度与 PAYG 余额，不参与推理调用", key_pool(MANAGEMENT_POOL))},
+                {"type": "key_value", "label": "管理密钥（Management API Key）",
+                 "value": format!("{mgmt_prefixes} 开头，保存在密钥分组 {} 中；仅用于查询订阅额度与按量余额，不参与对话请求", key_pool(MANAGEMENT_POOL))},
                 {"type": "link", "label": "ZenMux Management API Key 控制台", "url": MANAGEMENT_CONSOLE_URL},
                 {"type": "link", "label": "ZenMux Builder Plan 控制台", "url": SUBSCRIPTION_CONSOLE_URL},
                 {"type": "link", "label": "ZenMux Pay As You Go 控制台", "url": PAYG_CONSOLE_URL}
             ]}
         ],
         "config_schema": {
-            "title": "ZenMux 凭据与额度配置",
-            "description": "推理 Key 按计费方式隔离，Management Key 仅用于查询订阅额度与 PAYG 余额，不参与推理调用。",
+            "title": "ZenMux 密钥与额度配置",
+            "description": "对话密钥按计费方式分别管理，管理密钥仅用于查询订阅额度与按量余额，不参与对话请求。",
             "module": "default",
             "fields": [
                 {
                     "key": "builder_api_key",
-                    "label": "Builder Plan API Key",
-                    "description": format!("订阅制推理密钥（{} 开头），按 Flows 计费。", BUILDER.key_prefixes.join(" 或 ")),
-                    "group": "推理凭据（按计费隔离）",
+                    "label": "Builder Plan API 密钥",
+                    "description": format!("订阅制对话密钥（{} 开头），按 Flows 计费。", BUILDER.key_prefixes.join(" 或 ")),
+                    "group": "对话密钥（按计费区分）",
                     "kind": { "type": "secret", "pool": BUILDER.id },
                     "required": false,
                     "placeholder": "sk-ss-v1-..."
                 },
                 {
                     "key": "payg_api_key",
-                    "label": "Pay As You Go API Key",
-                    "description": format!("按量付费推理密钥（{} 开头），按 token 计费。", PAYG.key_prefixes.join(" 或 ")),
-                    "group": "推理凭据（按计费隔离）",
+                    "label": "Pay As You Go API 密钥",
+                    "description": format!("按量付费对话密钥（{} 开头），按 Token 计费。", PAYG.key_prefixes.join(" 或 ")),
+                    "group": "对话密钥（按计费区分）",
                     "kind": { "type": "secret", "pool": PAYG.id },
                     "required": false,
                     "placeholder": "sk-ai-v1-..."
                 },
                 {
                     "key": "management_key",
-                    "label": "Management Key（用量/配额查询）",
+                    "label": "管理密钥（查询额度与余额）",
                     "description": format!(
-                        "ZenMux 独立管理密钥（{} 开头），仅用于查询 Builder 订阅额度与 PAYG 余额，不参与推理调用；不配置不影响推理。",
+                        "ZenMux 独立管理密钥（{} 开头），仅用于查询 Builder 订阅额度与按量余额，不参与对话请求；不配置不影响正常对话。",
                         MANAGEMENT_KEY_PREFIXES.join(" 或 ")
                     ),
-                    "group": "用量与配额（可选）",
+                    "group": "额度查询（可选）",
                     "kind": { "type": "secret", "pool": MANAGEMENT_POOL },
                     "required": false,
                     "placeholder": "sk-mg-v1-..."
@@ -82,32 +82,32 @@ pub fn describe() -> Value {
         "actions": [
             {
                 "id": "test_connection",
-                "label": "Test Connection",
-                "description": "Verify ZenMux API credentials by querying `/api/v1/models`.",
+                "label": "测试连接",
+                "description": "请求 /api/v1/models 验证 ZenMux 密钥是否可用。",
                 "style": "default"
             }
         ],
         "status": {
-            "summary": "ZenMux Builder & PAYG ready · 4 chat + 3 passthrough protocols",
+            "summary": "ZenMux 已就绪 · 支持订阅与按量计费",
             "tone": "ok",
             "items": [
                 {
-                    "label": "Plans / KeyPools",
+                    "label": "计费通道",
                     "value": format!("{}, {}", BUILDER.id, PAYG.id),
                     "tone": "ok",
                     "mono": true
                 },
                 {
-                    "label": "Quota Pool (Optional)",
+                    "label": "额度查询密钥（可选）",
                     "value": MANAGEMENT_POOL,
                     "tone": "neutral",
                     "mono": true
                 },
                 {
-                    "label": "Protocols",
-                    "value": "openai · responses · anthropic · gemini · embeddings · rerank · systemone",
+                    "label": "支持格式",
+                    "value": "OpenAI · Responses · Anthropic · Gemini · Embeddings · Rerank · SystemOne",
                     "tone": "neutral",
-                    "mono": true
+                    "mono": false
                 }
             ],
             "notices": []

@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "OpenRouter unified model gateway provider supporting OpenAI Chat/Responses, Anthropic Messages, Embeddings, live pricing catalog, and credit quota."
+description = "通过一个 OpenRouter 密钥调用数百家模型，自动同步实时价格、免费模型筛选与账户余额。"
 
 [[modules]]
 slot = "provider"

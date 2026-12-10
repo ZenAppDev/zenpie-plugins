@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Open Design Cloud (Design Plan) provider with OAuth device auth and API Key, OpenAI/Anthropic routing, live catalog, and quota."
+description = "接入 Open Design Cloud（Design Plan），支持网页设备码登录或 API Key，并显示套餐余额与窗口额度。"
 
 [[modules]]
 slot = "provider"

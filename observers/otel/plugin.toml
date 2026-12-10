@@ -1,6 +1,6 @@
 schema_version = 1
 id = "observer-otel"
-name = "OpenTelemetry Exporter"
+name = "OpenTelemetry 监控导出"
 version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Batched OTLP/HTTP JSON trace and metric exporter for Grafana, Jaeger, Tempo, and Langfuse via host http_send."
+description = "将模型调用耗时、Token 指标与链路追踪批量导出到 Grafana、Jaeger、Tempo 或 Langfuse 等 OTLP 服务。"
 
 [[modules]]
 slot = "observer"

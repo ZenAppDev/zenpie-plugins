@@ -1,6 +1,6 @@
 schema_version = 1
 id = "protocol-bridge"
-name = "Protocol Bridge"
+name = "接口格式转换"
 version = "0.0.1"
 abi_version = "1.1"
 decl_version = "1.0"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Official exclusive MxN protocol translator for OpenAI Chat, OpenAI Responses, Anthropic, and Gemini (non-streaming and streaming SSE)."
+description = "在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。"
 
 [[modules]]
 slot = "protocol"
@@ -19,7 +19,7 @@ cardinality = "exclusive"
 [ui]
 nav_slot = "none"
 layout = "form_settings"
-label = "Protocol Bridge"
+label = "接口格式转换"
 
 [capabilities]
 http_allow_hosts = []

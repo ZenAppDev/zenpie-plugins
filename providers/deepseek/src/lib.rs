@@ -138,7 +138,7 @@ pub fn parse_balance_quota(body: &Value) -> Result<Value, PluginError> {
             "granted": granted,
             "topped_up": topped_up,
         },
-        "summary": format!("{currency} {total:.2} remaining"),
+        "summary": format!("剩余 {currency} {total:.2}"),
     }))
 }
 
@@ -147,31 +147,31 @@ pub fn describe() -> Value {
     json!({
         "layout": "form_settings",
         "nodes": [
-            {"type": "section", "title": "DeepSeek 上游端点", "children": [
-                {"type": "table", "columns": ["网关路径", "协议", "DeepSeek 上游"], "rows": [
+            {"type": "section", "title": "DeepSeek 接口与上游地址", "children": [
+                {"type": "table", "columns": ["网关路径", "格式", "DeepSeek 地址"], "rows": [
                     ["/v1/chat/completions", "openai", CHAT_URL],
                     ["/v1/messages", "anthropic", MESSAGES_URL]
                 ]}
             ]}
         ],
         "config_schema": {
-            "title": "DeepSeek Credentials & Options",
-            "description": "Configure your DeepSeek API Key (stored encrypted in KeyPool `provider-deepseek/deepseek`).",
+            "title": "DeepSeek 密钥与选项",
+            "description": "配置你的 DeepSeek API 密钥（将加密保存在本机密钥库中）。",
             "module": "default",
             "fields": [
                 {
                     "key": "api_key",
-                    "label": "DeepSeek API Key",
-                    "description": "API Key from platform.deepseek.com.",
-                    "group": "Credentials",
+                    "label": "DeepSeek API 密钥",
+                    "description": "可在 platform.deepseek.com 创建 API 密钥。",
+                    "group": "密钥配置",
                     "kind": { "type": "secret", "pool": PROVIDER_ID },
                     "placeholder": "sk-..."
                 },
                 {
                     "key": "models",
-                    "label": "Model Allowlist",
-                    "description": "Optional list of model IDs to expose (leave empty for all models).",
-                    "group": "Options",
+                    "label": "模型白名单",
+                    "description": "可选：仅展示列表中的模型（留空则展示全部可用模型）。",
+                    "group": "可选设置",
                     "kind": { "type": "string_list" },
                     "advanced": true
                 }
@@ -180,18 +180,18 @@ pub fn describe() -> Value {
         "actions": [
             {
                 "id": "test_connection",
-                "label": "Test Connection",
-                "description": "Query DeepSeek `/models` using the configured API Key.",
+                "label": "测试连接",
+                "description": "使用已保存的 API 密钥请求 DeepSeek 模型列表。",
                 "style": "default"
             }
         ],
         "status": {
-            "summary": "DeepSeek ready · OpenAI Chat & Anthropic Messages",
+            "summary": "DeepSeek 已就绪 · 支持 OpenAI 与 Anthropic 格式",
             "tone": "ok",
             "items": [
-                { "label": "Upstream Host", "value": "api.deepseek.com", "tone": "ok", "mono": true },
-                { "label": "Protocols", "value": "openai · anthropic", "tone": "neutral", "mono": true },
-                { "label": "KeyPool", "value": "provider-deepseek/deepseek", "tone": "neutral", "mono": true }
+                { "label": "上游域名", "value": "api.deepseek.com", "tone": "ok", "mono": true },
+                { "label": "支持格式", "value": "OpenAI · Anthropic", "tone": "neutral", "mono": false },
+                { "label": "密钥标识", "value": "provider-deepseek/deepseek", "tone": "neutral", "mono": true }
             ],
             "notices": []
         }
@@ -212,7 +212,7 @@ zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 
 fn api_key_only(_: Value) -> Option<Value> {
     result(Err(PluginError::unsupported(
-        "provider-deepseek 使用 API Key，经 KeyPool 管理凭据",
+        "DeepSeek 仅支持通过 API 密钥接入，请在设置页中配置密钥",
     )))
 }
 
@@ -390,7 +390,7 @@ mod wasm {
                     "ok": true,
                     "provider_id": PROVIDER_ID,
                     "models_count": count,
-                    "message": format!("Connected to DeepSeek ({count} models available)."),
+                    "message": format!("已连接到 DeepSeek（获取到 {count} 个可用模型）。"),
                 })))
             }
             Err(e) => result(Err(e)),

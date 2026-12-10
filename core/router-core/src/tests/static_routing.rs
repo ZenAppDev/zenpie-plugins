@@ -209,8 +209,8 @@ fn peer_breaker_keys_by_peer_and_model() {
     );
     let d = describe(&federated());
     let text = d.to_string();
-    assert!(text.contains("节点 corp-gpu/corp-code"));
-    assert!(text.contains("逻辑别名"));
+    assert!(text.contains("远程服务器 corp-gpu/corp-code"));
+    assert!(text.contains("模型别名"));
 }
 
 #[test]
@@ -409,11 +409,11 @@ fn describe_includes_decision_and_affinity_columns() {
         table["columns"],
         json!([
             "模型别名",
-            "策略",
-            "候选链",
-            "跨安全域回退",
-            "动态决策",
-            "会话亲和"
+            "分配方式",
+            "备用顺序",
+            "切换到远程服务器备用",
+            "智能选路",
+            "连续对话保持"
         ])
     );
     let rows = table["rows"].as_array().expect("rows");

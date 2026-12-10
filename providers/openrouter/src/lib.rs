@@ -242,7 +242,7 @@ pub fn parse_credits_quota(body: &Value) -> Result<Value, PluginError> {
             "used": used,
             "remaining": remaining,
         },
-        "summary": format!("USD {remaining:.2} remaining (used {used:.2} / {total:.2})"),
+        "summary": format!("剩余 ${remaining:.2}（已用 ${used:.2} / 总额 ${total:.2}）"),
     }))
 }
 
@@ -252,8 +252,8 @@ pub fn describe(settings_val: &Value) -> Value {
     json!({
         "layout": "form_settings",
         "nodes": [
-            {"type": "section", "title": "OpenRouter 上游端点", "children": [
-                {"type": "table", "columns": ["网关路径", "协议", "OpenRouter 上游"], "rows": [
+            {"type": "section", "title": "OpenRouter 接口与上游地址", "children": [
+                {"type": "table", "columns": ["网关路径", "格式", "OpenRouter 地址"], "rows": [
                     ["/v1/chat/completions", "openai", CHAT_URL],
                     ["/v1/responses", "openai_responses", RESPONSES_URL],
                     ["/v1/messages", "anthropic", MESSAGES_URL],
@@ -262,48 +262,48 @@ pub fn describe(settings_val: &Value) -> Value {
             ]}
         ],
         "config_schema": {
-            "title": "OpenRouter Settings & Credentials",
-            "description": "Access hundreds of models via one encrypted OpenRouter API Key.",
+            "title": "OpenRouter 密钥与设置",
+            "description": "只需一把加密保存的 OpenRouter API 密钥，即可使用上百款主流模型。",
             "module": "default",
             "fields": [
                 {
                     "key": "api_key",
-                    "label": "OpenRouter API Key",
-                    "description": "API Key (`sk-or-v1-...`) stored encrypted in KeyPool `provider-openrouter/openrouter`.",
-                    "group": "Credentials",
+                    "label": "OpenRouter API 密钥",
+                    "description": "粘贴 sk-or-v1-... 密钥，将加密保存在本机密钥库中。",
+                    "group": "密钥配置",
                     "kind": { "type": "secret", "pool": PROVIDER_ID },
                     "placeholder": "sk-or-v1-..."
                 },
                 {
                     "key": "free_only",
-                    "label": "Only Expose `:free` Models",
-                    "description": "Filter catalog to zero-cost `:free` OpenRouter models.",
-                    "group": "Catalog",
+                    "label": "仅显示免费模型（:free）",
+                    "description": "开启后仅列出 OpenRouter 提供的零费用免费模型。",
+                    "group": "模型筛选",
                     "kind": { "type": "bool" },
                     "default": false
                 },
                 {
                     "key": "models",
-                    "label": "Model Allowlist",
-                    "description": "Optional list of OpenRouter model IDs (e.g. `anthropic/claude-sonnet-4`).",
-                    "group": "Catalog",
+                    "label": "模型白名单",
+                    "description": "可选：仅展示指定的 OpenRouter 模型（如 anthropic/claude-sonnet-4）。",
+                    "group": "模型筛选",
                     "kind": { "type": "string_list" },
                     "advanced": true
                 },
                 {
                     "key": "app_name",
-                    "label": "App Title (`X-Title`)",
-                    "group": "Attribution",
+                    "label": "应用标识（X-Title）",
+                    "group": "来源标识",
                     "kind": { "type": "text" },
                     "default": "ZenPie",
                     "advanced": true
                 },
                 {
                     "key": "site_url",
-                    "label": "Site URL (`HTTP-Referer`)",
-                    "group": "Attribution",
+                    "label": "站点地址（HTTP-Referer）",
+                    "group": "来源标识",
                     "kind": { "type": "text" },
-                    "placeholder": "https://github.com/ZenAppDev/zenpie",
+                    "placeholder": "https://zenappdev.com/",
                     "advanced": true
                 }
             ]
@@ -311,18 +311,18 @@ pub fn describe(settings_val: &Value) -> Value {
         "actions": [
             {
                 "id": "test_connection",
-                "label": "Test Connection",
-                "description": "Query OpenRouter `/api/v1/models` with your configured KeyPool.",
+                "label": "测试连接",
+                "description": "使用已保存的 API 密钥请求 OpenRouter 模型列表。",
                 "style": "default"
             }
         ],
         "status": {
-            "summary": format!("OpenRouter ready · {} filter", if cfg.free_only { ":free only" } else { "full catalog" }),
+            "summary": format!("OpenRouter 已就绪 · {}", if cfg.free_only { "仅免费模型" } else { "全部模型" }),
             "tone": "ok",
             "items": [
-                { "label": "Upstream Host", "value": "openrouter.ai", "tone": "ok", "mono": true },
-                { "label": "Protocols", "value": "openai · responses · anthropic · embeddings", "tone": "neutral", "mono": true },
-                { "label": "App Attribution", "value": cfg.app_name, "tone": "neutral", "mono": true }
+                { "label": "上游域名", "value": "openrouter.ai", "tone": "ok", "mono": true },
+                { "label": "支持格式", "value": "OpenAI · Responses · Anthropic · Embeddings", "tone": "neutral", "mono": false },
+                { "label": "应用标识", "value": cfg.app_name, "tone": "neutral", "mono": true }
             ],
             "notices": []
         }
@@ -343,7 +343,7 @@ zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 
 fn api_key_only(_: Value) -> Option<Value> {
     result(Err(PluginError::unsupported(
-        "provider-openrouter 使用 API Key，经 KeyPool 管理凭据",
+        "OpenRouter 仅支持通过 API 密钥接入，请在设置页中配置密钥",
     )))
 }
 
@@ -514,7 +514,7 @@ mod wasm {
                     "ok": true,
                     "provider_id": PROVIDER_ID,
                     "models_count": count,
-                    "message": format!("Connected to OpenRouter ({count} models available)."),
+                    "message": format!("已连接到 OpenRouter（获取到 {count} 个可用模型）。"),
                 })))
             }
             Err(e) => result(Err(e)),

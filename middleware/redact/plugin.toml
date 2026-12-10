@@ -1,6 +1,6 @@
 schema_version = 1
 id = "middleware-redact"
-name = "Request Redaction"
+name = "隐私信息脱敏"
 version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Replaces secrets, emails, phone and ID numbers, user names, host names, IP/MAC addresses, custom words and patterns in inference requests with placeholders and restores them in responses."
+description = "发送请求前自动将密钥、邮箱、手机号、身份证号、IP、用户名与自定义敏感词替换为占位符，并在模型回复中自动还原。"
 
 [[modules]]
 slot = "middleware"
@@ -20,7 +20,7 @@ cardinality = "multi"
 # 多例插件：归入「模型与路由」的请求管线子区，不挂侧边栏
 nav_slot = "none"
 layout = "form_settings"
-label = "Request Redaction"
+label = "隐私脱敏"
 icon = "icon.svg"
 
 [capabilities]

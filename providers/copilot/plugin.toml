@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Subscription provider for GitHub Copilot via OAuth device flow with short-lived token exchange."
+description = "通过 GitHub 设备码登录复用你的 GitHub Copilot 订阅模型，自动刷新登录令牌并同步可用模型列表。"
 
 [[modules]]
 slot = "provider"

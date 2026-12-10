@@ -210,12 +210,12 @@ pub fn quota(args: Value) -> Option<Value> {
         let prefixes = MANAGEMENT_KEY_PREFIXES.join(" 或 ");
         let (key_id, secret) = acquire(&pool).map_err(|e| match e.code.as_str() {
             "invalid-input" => PluginError::invalid_input(format!(
-                "查看额度需要 ZenMux 管理 Key（{prefixes} 开头）：请把它加进 KeyPool `{pool}`（可在 {MANAGEMENT_CONSOLE_URL} 创建）；它不参与推理，可以不配"
+                "查看额度需要 ZenMux 管理密钥（{prefixes} 开头）：请在设置页「管理密钥」中填入（分组 `{pool}`，可在 {MANAGEMENT_CONSOLE_URL} 创建）；不填不影响对话"
             )),
             "needs-reauth" => PluginError::new(
                 "needs-reauth",
                 format!(
-                    "KeyPool `{pool}` 当前没有可用的 ZenMux 管理 Key（{prefixes} 开头）：请前往 {MANAGEMENT_CONSOLE_URL} 创建或更新管理 Key；它不参与推理，不影响模型调用"
+                    "密钥分组 `{pool}` 当前没有可用的 ZenMux 管理密钥（{prefixes} 开头）：请前往 {MANAGEMENT_CONSOLE_URL} 创建或更新管理密钥；不填不影响正常对话"
                 ),
             ),
             _ => e,
@@ -295,7 +295,7 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
                 "ok": true,
                 "provider_id": target_id,
                 "models_count": count,
-                "message": format!("Connected to {target_id} ({count} models available)."),
+                "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
             })))
         }
         Err(e) => result(Err(e)),

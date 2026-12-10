@@ -16,47 +16,47 @@ pub fn describe(settings: &Value) -> Value {
     json!({
         "layout": "master_detail",
         "nodes": [
-            {"type": "table", "columns": ["Provider", "协议", "地址"], "rows": rows}
+            {"type": "table", "columns": ["供应商", "格式", "接口地址"], "rows": rows}
         ],
         "config_schema": {
-            "title": "Standard Model Providers",
-            "description": "Configure built-in OpenAI / Anthropic / Gemini API Keys or add custom OpenAI/Anthropic/Gemini-compatible endpoints (including local LAN/vLLM).",
+            "title": "标准模型供应商",
+            "description": "配置内置的 OpenAI / Anthropic / Gemini 密钥，或添加自定义兼容接口（如局域网内的 vLLM 服务）。",
             "module": "default",
             "fields": [
                 {
                     "key": "openai_api_key",
-                    "label": "OpenAI API Key",
-                    "group": "Built-in Credentials",
+                    "label": "OpenAI API 密钥",
+                    "group": "内置密钥",
                     "kind": { "type": "secret", "pool": "openai" },
                     "placeholder": "sk-..."
                 },
                 {
                     "key": "anthropic_api_key",
-                    "label": "Anthropic API Key",
-                    "group": "Built-in Credentials",
+                    "label": "Anthropic API 密钥",
+                    "group": "内置密钥",
                     "kind": { "type": "secret", "pool": "anthropic" },
                     "placeholder": "sk-ant-..."
                 },
                 {
                     "key": "gemini_api_key",
-                    "label": "Google Gemini API Key",
-                    "group": "Built-in Credentials",
+                    "label": "Google Gemini API 密钥",
+                    "group": "内置密钥",
                     "kind": { "type": "secret", "pool": "gemini" },
                     "placeholder": "AIza..."
                 },
                 {
                     "key": "instances",
-                    "label": "Custom Provider Instances",
-                    "description": "JSON object mapping custom provider IDs to {\"kind\": \"openai\"|\"anthropic\"|\"gemini\", \"base_url\": \"...\"}.",
-                    "group": "Custom Endpoints",
+                    "label": "自定义模型服务",
+                    "description": "JSON 对象，按服务名称填写 {\"kind\": \"openai\"|\"anthropic\"|\"gemini\", \"base_url\": \"...\"}。",
+                    "group": "自定义服务",
                     "kind": { "type": "json_object" },
                     "advanced": true
                 },
                 {
                     "key": "granted_hosts",
-                    "label": "Allowed Custom Hosts",
-                    "description": "Grant outbound HTTP/HTTPS access for custom endpoints.",
-                    "group": "Custom Endpoints",
+                    "label": "允许访问的自定义域名",
+                    "description": "放行自定义模型服务所在的域名或内网地址。",
+                    "group": "自定义服务",
                     "kind": { "type": "allow_hosts" }
                 }
             ]
@@ -64,13 +64,13 @@ pub fn describe(settings: &Value) -> Value {
         "actions": [
             {
                 "id": "test_connection",
-                "label": "Test Provider Connection",
-                "description": "Query `/models` on a configured provider instance (defaults to `openai`).",
+                "label": "测试连接",
+                "description": "请求指定供应商的 /models 接口以验证连通性（默认测试 openai）。",
                 "style": "default",
                 "inputs": [
                     {
                         "key": "provider_id",
-                        "label": "Provider ID",
+                        "label": "供应商标识",
                         "kind": { "type": "text" },
                         "default": "openai",
                         "placeholder": "openai"
@@ -79,26 +79,26 @@ pub fn describe(settings: &Value) -> Value {
             }
         ],
         "status": {
-            "summary": format!("{} provider instances ({} custom)", list.len(), custom_count),
+            "summary": format!("共 {} 个供应商实例（{} 个自定义）", list.len(), custom_count),
             "tone": "ok",
             "items": [
                 {
-                    "label": "Active Instances",
+                    "label": "已启用实例",
                     "value": list.iter().map(|i| i.id.as_str()).collect::<Vec<_>>().join(", "),
                     "tone": "ok",
                     "mono": true
                 },
                 {
-                    "label": "Custom Instances",
+                    "label": "自定义实例数",
                     "value": custom_count.to_string(),
                     "tone": "neutral",
                     "mono": true
                 },
                 {
-                    "label": "Private Network",
-                    "value": "Allowed (RFC1918 / localhost)",
+                    "label": "局域网访问",
+                    "value": "已允许（支持内网兼容接口）",
                     "tone": "neutral",
-                    "mono": true
+                    "mono": false
                 }
             ],
             "notices": []

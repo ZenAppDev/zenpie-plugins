@@ -58,7 +58,7 @@ fn unconfigured_pool_err(spec: &ProviderSpec, pool: &str, e: PluginError) -> Plu
             ""
         };
         PluginError::invalid_input(format!(
-            "尚未配置 `{}` 凭据：请向 KeyPool `{pool}` 添加 API Key{extra}",
+            "尚未配置 `{}` 凭据：请在设置页添加 API 密钥（分组 `{pool}`）{extra}",
             spec.id
         ))
     } else {
@@ -407,7 +407,7 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
     let call = args.get("call").unwrap_or(&args);
     if str_of(call, "action") != "test_connection" {
         return result(Err(PluginError::unsupported(
-            "provider-glm 通过模块设置（region / default_plan）、KeyPool 与 OAuth 接口管理",
+            "智谱 GLM 请在设置页调整区域与密钥，或使用浏览器授权登录",
         )));
     }
     let cfg = match current_settings() {
@@ -431,7 +431,7 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
                 "ok": true,
                 "provider_id": target_id,
                 "models_count": count,
-                "message": format!("Connected to {target_id} ({count} models available)."),
+                "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
             })))
         }
         Err(e) => result(Err(e)),

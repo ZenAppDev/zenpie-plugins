@@ -126,7 +126,7 @@ impl SourceFilter {
             SOURCE_OFFICIAL => Ok(Self::Official),
             SOURCE_GLAMA => Ok(Self::Glama),
             SOURCE_SMITHERY => Ok(Self::Smithery),
-            other => Err(format!("不支持的 MCP 黄页来源 `{other}`")),
+            other => Err(format!("不支持的 MCP 目录来源 `{other}`")),
         }
     }
 }
@@ -304,7 +304,7 @@ pub fn sources_json(glama_configured: bool, smithery_configured: bool) -> Value 
         },
         {
             "id": SOURCE_OFFICIAL,
-            "label": "Official",
+            "label": "官方目录",
             "enabled": true,
             "auth_configured": false,
             "attribution": Value::Null,

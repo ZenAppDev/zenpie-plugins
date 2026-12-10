@@ -28,7 +28,7 @@
 pub mod discovery;
 
 use serde_json::{Map, Value, json};
-use zenpie_decl::{Assignment, LoadMode, assignments_of};
+use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 use zenpie_plugin::{PluginError, result};
 
 /// 只读技能库虚拟根（由 `zenpie-agent` 的 `FsLocalProbe` 映射至 `<data>/skills/`）。
@@ -381,20 +381,29 @@ pub fn describe(settings: &Value) -> Value {
     let rows: Vec<Value> = skills(settings)
         .iter()
         .map(|s| {
-            let (targets, mode) = match assignment(&assigned, &s.id) {
-                Some(a) => (
-                    serde_json::to_value(&a.targets).unwrap_or(Value::Null),
-                    a.load_mode,
-                ),
-                None => (json!({"mode": "global"}), LoadMode::Static),
+            let (who, mode) = match assignment(&assigned, &s.id) {
+                Some(a) => {
+                    let who = match &a.targets {
+                        Targets::Global => "全局默认".to_string(),
+                        Targets::Specific { agents } => format!("{} 款工具", agents.len()),
+                        _ => "—".to_string(),
+                    };
+                    (who, a.load_mode)
+                }
+                None => ("全局默认".to_string(), LoadMode::Static),
             };
-            json!([s.name, s.summary, targets, mode])
+            let mode_label = if mode == LoadMode::Dynamic {
+                "按需加载"
+            } else {
+                "常驻加载"
+            };
+            json!([s.name, s.summary, who, mode_label])
         })
         .collect();
     json!({
         "layout": "master_detail",
-        "nodes": [{"type": "section", "title": "Skills", "children": [
-            {"type": "table", "columns": ["名称", "说明", "给谁", "静/动态"], "rows": rows}
+        "nodes": [{"type": "section", "title": "已添加技能", "children": [
+            {"type": "table", "columns": ["技能名称", "简介", "可用工具", "加载方式"], "rows": rows}
         ]}]
     })
 }

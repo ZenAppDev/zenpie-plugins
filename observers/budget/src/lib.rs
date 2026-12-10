@@ -159,7 +159,7 @@ impl BudgetSettings {
             return Ok(None);
         };
         if !url.starts_with("https://") || url.len() <= "https://".len() {
-            return Err("webhook_url 必须是以 https:// 开头的完整地址".into());
+            return Err("通知地址必须是以 https:// 开头的完整网址".into());
         }
         Ok(Some(url))
     }
@@ -544,7 +544,7 @@ mod wasm {
 
     fn send_webhook(cfg: &BudgetSettings, payload: &Value) -> Result<u16, String> {
         let Some(url) = cfg.valid_webhook_url()? else {
-            return Err("未配置 webhook_url".into());
+            return Err("未配置告警通知地址".into());
         };
         let mut headers = Vec::new();
         if let Ok((key_id, token)) = host::keypool_acquire(WEBHOOK_SECRET_POOL) {
@@ -591,20 +591,28 @@ mod wasm {
             if let Some(alert) = alert {
                 ledger.last_alert_key = alert.dedup_key.clone();
                 if cfg.webhook_url.is_some() {
+                    let sev = if alert.severity == "exceeded" {
+                        "超限"
+                    } else {
+                        "预警"
+                    };
                     match send_webhook(&cfg, &alert.to_webhook_payload(&ledger)) {
                         Ok(status) => {
-                            ledger.last_alert_status =
-                                format!("Sent {} alert (HTTP {status})", alert.severity);
+                            ledger.last_alert_status = format!("已发送{sev}告警（HTTP {status}）");
                             ledger.last_alert_error = None;
                         }
                         Err(err) => {
-                            ledger.last_alert_status = "Alert delivery failed".into();
+                            ledger.last_alert_status = "告警推送失败".into();
                             ledger.last_alert_error = Some(err);
                         }
                     }
                 } else {
-                    ledger.last_alert_status =
-                        format!("Threshold {} crossed (no webhook)", alert.severity);
+                    let sev = if alert.severity == "exceeded" {
+                        "超限"
+                    } else {
+                        "预警"
+                    };
+                    ledger.last_alert_status = format!("已触发{sev}（未配置通知地址）");
                 }
             }
             save_json(LEDGER_STORAGE_KEY, &ledger.to_json())?;
@@ -638,7 +646,7 @@ mod wasm {
                 let _ = host::storage_delete(LEDGER_STORAGE_KEY);
                 Ok(json!({
                     "ok": true,
-                    "message": "Budget ledger cleared.",
+                    "message": "已清空本地费用与用量账单。",
                 }))
             }
             "export_ledger" => {
@@ -660,27 +668,25 @@ mod wasm {
                 });
                 match send_webhook(&cfg, &sample) {
                     Ok(status) => {
-                        ledger.last_alert_status = format!("Test alert OK (HTTP {status})");
+                        ledger.last_alert_status = format!("测试告警已送达（HTTP {status}）");
                         ledger.last_alert_error = None;
                         let _ = save_json(LEDGER_STORAGE_KEY, &ledger.to_json());
                         Ok(json!({
                             "ok": true,
                             "status": status,
-                            "message": format!("Test alert delivered (HTTP {status})."),
+                            "message": format!("测试告警已成功发送（HTTP {status}）。"),
                         }))
                     }
                     Err(err) => {
-                        ledger.last_alert_status = "Test alert failed".into();
+                        ledger.last_alert_status = "测试告警失败".into();
                         ledger.last_alert_error = Some(err.clone());
                         let _ = save_json(LEDGER_STORAGE_KEY, &ledger.to_json());
-                        Err(PluginError::internal(format!(
-                            "Webhook 测试告警失败：{err}"
-                        )))
+                        Err(PluginError::internal(format!("测试告警发送失败：{err}")))
                     }
                 }
             }
             other => Err(PluginError::invalid_input(format!(
-                "observer-budget 不支持操作 `{other}`"
+                "费用预算插件不支持操作 `{other}`"
             ))),
         })
     }

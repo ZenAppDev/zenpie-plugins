@@ -98,7 +98,7 @@ pub fn build_request(
             }
             criteria.insert(
                 NONE_SENTINEL.to_string(),
-                Value::String("以上都不明确匹配，使用路由组默认顺序".to_string()),
+                Value::String("以上都不明确匹配，按模型路线的默认备用顺序执行".to_string()),
             );
             let body = json!({
                 "model": cfg.model,

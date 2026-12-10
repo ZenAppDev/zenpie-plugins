@@ -1,6 +1,6 @@
 schema_version = 1
 id = "agent-dsh"
-name = "Dsh Agent Adapter"
+name = "Dsh"
 version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Plan-Only agent adapter for Dsh supporting model routing, MCP, static/dynamic skills, and AGENTS.md managed blocks"
+description = "为 Dsh 同步模型、MCP 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。"
 
 [[modules]]
 slot = "agent"

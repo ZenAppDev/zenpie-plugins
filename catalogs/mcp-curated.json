@@ -12,7 +12,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "GitHub Personal Access Token (PAT，粘贴原始 Token 即可，自动附带 Bearer 前缀)",
+          "description": "GitHub Personal Access Token （PAT，直接粘贴即可，无需手写 Bearer）",
           "required": true,
           "bearer": true,
           "console_url": "https://github.com/settings/personal-access-tokens"
@@ -48,7 +48,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Linear API Key（选填，自动附带 Bearer 前缀）",
+          "description": "Linear API Key（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://linear.app/settings/api"
@@ -66,7 +66,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Notion Integration Token（选填，自动附带 Bearer 前缀）",
+          "description": "Notion Integration Token（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://www.notion.so/profile/integrations"
@@ -84,7 +84,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Figma Personal Access Token（选填，自动附带 Bearer 前缀）",
+          "description": "Figma Personal Access Token（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://www.figma.com/developers/api#access-tokens"
@@ -112,7 +112,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Supabase Personal Access Token（选填，自动附带 Bearer 前缀）",
+          "description": "Supabase Personal Access Token（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://supabase.com/dashboard/account/tokens"
@@ -130,7 +130,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Stripe Restricted API Key（选填，自动附带 Bearer 前缀）",
+          "description": "Stripe Restricted API Key（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://dashboard.stripe.com/apikeys"
@@ -148,7 +148,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Vercel Access Token（选填，自动附带 Bearer 前缀）",
+          "description": "Vercel Access Token（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://vercel.com/account/tokens"
@@ -166,7 +166,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Exa API Key（选填，自动附带 Bearer 前缀）",
+          "description": "Exa API Key（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://dashboard.exa.ai/api-keys"
@@ -184,7 +184,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Sentry User Auth Token（选填，自动附带 Bearer 前缀）",
+          "description": "Sentry User Auth Token（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://sentry.io/settings/account/api/auth-tokens/"
@@ -212,7 +212,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Atlassian API Token（选填，自动附带 Bearer 前缀）",
+          "description": "Atlassian API Token（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://id.atlassian.com/manage-profile/security/api-tokens"
@@ -230,7 +230,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Neon API Key（必填，自动附带 Bearer 前缀）",
+          "description": "Neon API Key（必填，直接粘贴即可，无需手写 Bearer）",
           "required": true,
           "bearer": true,
           "console_url": "https://console.neon.tech/app/settings/api-keys"
@@ -248,7 +248,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Tavily API Key（必填，自动附带 Bearer 前缀）",
+          "description": "Tavily API Key（必填，直接粘贴即可，无需手写 Bearer）",
           "required": true,
           "bearer": true,
           "console_url": "https://app.tavily.com/home"
@@ -266,7 +266,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Firecrawl API Key（必填，自动附带 Bearer 前缀）",
+          "description": "Firecrawl API Key（必填，直接粘贴即可，无需手写 Bearer）",
           "required": true,
           "bearer": true,
           "console_url": "https://www.firecrawl.dev/app/api-keys"
@@ -284,7 +284,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "PostHog Personal API Key（必填，自动附带 Bearer 前缀）",
+          "description": "PostHog Personal API Key（必填，直接粘贴即可，无需手写 Bearer）",
           "required": true,
           "bearer": true,
           "console_url": "https://app.posthog.com/settings/user-api-keys"
@@ -302,7 +302,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Netlify Personal Access Token（选填，自动附带 Bearer 前缀）",
+          "description": "Netlify Personal Access Token（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://app.netlify.com/user/applications"
@@ -320,7 +320,7 @@
       "headers": [
         {
           "name": "authorization",
-          "description": "Canva Access Token（选填，自动附带 Bearer 前缀）",
+          "description": "Canva Access Token（选填，直接粘贴即可，无需手写 Bearer）",
           "required": false,
           "bearer": true,
           "console_url": "https://www.canva.com/developers/"

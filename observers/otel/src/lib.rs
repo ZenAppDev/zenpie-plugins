@@ -128,7 +128,7 @@ impl OtelSettings {
             return Ok(None);
         };
         if !ep.starts_with("https://") || ep.len() <= "https://".len() {
-            return Err("endpoint 必须是以 https:// 开头的 OTLP/HTTP Collector 根地址".into());
+            return Err("接收端地址必须是以 https:// 开头的完整网址".into());
         }
         Ok(Some(ep))
     }
@@ -580,7 +580,7 @@ mod wasm {
             return Ok(0);
         }
         let Some(_) = cfg.valid_endpoint()? else {
-            return Err("未配置 OTLP Collector 地址".into());
+            return Err("未配置监控接收端地址".into());
         };
         if cfg.export_traces
             && let Some(url) = cfg.traces_url()
@@ -596,7 +596,7 @@ mod wasm {
         }
         stats.exported_spans = stats.exported_spans.saturating_add(batch.len() as u64);
         stats.exported_batches = stats.exported_batches.saturating_add(1);
-        stats.last_export_status = format!("Exported {} spans", batch.len());
+        stats.last_export_status = format!("已上报 {} 条", batch.len());
         stats.last_error = None;
         Ok(batch.len())
     }
@@ -618,7 +618,7 @@ mod wasm {
                     Ok(_) => queue.clear(),
                     Err(err) => {
                         stats.export_errors = stats.export_errors.saturating_add(1);
-                        stats.last_export_status = "Export failed".into();
+                        stats.last_export_status = "上报失败".into();
                         stats.last_error = Some(err);
                     }
                 }
@@ -646,10 +646,10 @@ mod wasm {
                 }
                 Err(err) => {
                     stats.export_errors = stats.export_errors.saturating_add(1);
-                    stats.last_export_status = "Flush failed".into();
+                    stats.last_export_status = "上报失败".into();
                     stats.last_error = Some(err.clone());
                     save_stats(&stats);
-                    Err(PluginError::internal(format!("OTLP flush 失败：{err}")))
+                    Err(PluginError::internal(format!("监控数据上报失败：{err}")))
                 }
             }
         })())
@@ -681,7 +681,7 @@ mod wasm {
                     return Ok(json!({
                         "ok": true,
                         "exported": 0,
-                        "message": "Queue is empty.",
+                        "message": "当前没有待上报的缓存事件。",
                     }));
                 }
                 match export_batch(&cfg, &queue, &mut stats) {
@@ -692,15 +692,15 @@ mod wasm {
                         Ok(json!({
                             "ok": true,
                             "exported": count,
-                            "message": format!("Exported {count} buffered spans."),
+                            "message": format!("已成功上报 {count} 条缓存事件。"),
                         }))
                     }
                     Err(err) => {
                         stats.export_errors = stats.export_errors.saturating_add(1);
-                        stats.last_export_status = "Flush failed".into();
+                        stats.last_export_status = "上报失败".into();
                         stats.last_error = Some(err.clone());
                         save_stats(&stats);
-                        Err(PluginError::internal(format!("OTLP flush 失败：{err}")))
+                        Err(PluginError::internal(format!("监控数据上报失败：{err}")))
                     }
                 }
             }
@@ -708,7 +708,7 @@ mod wasm {
                 let cfg = current_settings();
                 let mut stats = load_stats();
                 let url = cfg.traces_url().ok_or_else(|| {
-                    PluginError::invalid_input("请先配置合法的 HTTPS OTLP endpoint")
+                    PluginError::invalid_input("请先填写合法的 HTTPS 监控接收端地址")
                 })?;
                 let sample = QueuedEvent {
                     event_type: "otel.healthcheck".into(),
@@ -722,21 +722,21 @@ mod wasm {
                 let traces = build_otlp_traces(&cfg, &[sample]);
                 match post_otlp(&cfg, &url, &traces) {
                     Ok(status) => {
-                        stats.last_export_status = format!("Test span OK (HTTP {status})");
+                        stats.last_export_status = format!("测试数据已接收（HTTP {status}）");
                         stats.last_error = None;
                         save_stats(&stats);
                         Ok(json!({
                             "ok": true,
                             "status": status,
-                            "message": format!("Test span accepted (HTTP {status})."),
+                            "message": format!("测试链路已成功送达（HTTP {status}）。"),
                         }))
                     }
                     Err(err) => {
                         stats.export_errors = stats.export_errors.saturating_add(1);
-                        stats.last_export_status = "Test span failed".into();
+                        stats.last_export_status = "测试上报失败".into();
                         stats.last_error = Some(err.clone());
                         save_stats(&stats);
-                        Err(PluginError::internal(format!("OTLP 测试上报失败：{err}")))
+                        Err(PluginError::internal(format!("测试上报失败：{err}")))
                     }
                 }
             }
@@ -744,11 +744,11 @@ mod wasm {
                 let _ = host::storage_delete(QUEUE_STORAGE_KEY);
                 Ok(json!({
                     "ok": true,
-                    "message": "Buffered telemetry queue cleared.",
+                    "message": "已清空待上报的监控缓存队列。",
                 }))
             }
             other => Err(PluginError::invalid_input(format!(
-                "observer-otel 不支持操作 `{other}`"
+                "监控上报插件不支持操作 `{other}`"
             ))),
         })())
     }

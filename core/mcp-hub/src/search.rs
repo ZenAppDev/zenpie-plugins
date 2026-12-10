@@ -423,10 +423,10 @@ pub fn describe_rows(settings: &Value) -> Vec<Value> {
         .iter()
         .map(|s| {
             let cap = match (s.supports_extract(), s.mix) {
-                (true, true) => "search + fetch (mix)",
-                (true, false) => "search + fetch",
-                (false, true) => "search (mix)",
-                (false, false) => "search",
+                (true, true) => "网页搜索 + 正文抓取（多源合并）",
+                (true, false) => "网页搜索 + 正文抓取",
+                (false, true) => "网页搜索（多源合并）",
+                (false, false) => "网页搜索",
             };
             json!([
                 s.id,

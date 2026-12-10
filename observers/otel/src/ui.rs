@@ -14,42 +14,39 @@ use crate::{
 /// 构造 `zenpie-decl 1.1` 配置表单 Schema。
 pub fn config_schema() -> ConfigSchema {
     ConfigSchema {
-        title: Some("OpenTelemetry (OTLP/HTTP JSON)".into()),
+        title: Some("OpenTelemetry 监控上报".into()),
         description: Some(
-            "Batch and export ZenPie gateway traces and metrics to any OTLP/HTTP collector."
-                .into(),
+            "批量汇总对话链路与性能指标，按 OTLP/HTTP JSON 格式推送到监控平台。".into(),
         ),
         module: Some("default".into()),
         fields: vec![
             FieldSpec {
                 key: "endpoint".into(),
-                label: "OTLP Endpoint Base URL".into(),
+                label: "接收端根地址".into(),
                 description: Some(
-                    "HTTPS base URL of your OTLP/HTTP collector (plugin appends /v1/traces and /v1/metrics)."
-                        .into(),
+                    "监控服务的 HTTPS 根地址（插件会自动拼接 /v1/traces 与 /v1/metrics）。".into(),
                 ),
-                group: Some("Collector".into()),
+                group: Some("接收端设置".into()),
                 kind: FieldKind::Text,
                 placeholder: Some("https://otlp.example.com".into()),
                 ..FieldSpec::default()
             },
             FieldSpec {
                 key: "service_name".into(),
-                label: "Service Name".into(),
-                description: Some("Value for OTLP resource attribute `service.name`.".into()),
-                group: Some("Collector".into()),
+                label: "服务名称".into(),
+                description: Some("上报到监控平台时用于标识本服务的名称（service.name）。".into()),
+                group: Some("接收端设置".into()),
                 kind: FieldKind::Text,
                 default: Some(json!("zenpie-gateway")),
                 ..FieldSpec::default()
             },
             FieldSpec {
                 key: "auth_token".into(),
-                label: "Collector Auth Token".into(),
+                label: "鉴权令牌".into(),
                 description: Some(
-                    "Optional API key or bearer token stored encrypted in KeyPool `observer-otel-auth`."
-                        .into(),
+                    "可选的接口密钥或 Bearer 令牌，将加密保存在本机密钥库中。".into(),
                 ),
-                group: Some("Collector".into()),
+                group: Some("接收端设置".into()),
                 kind: FieldKind::Secret {
                     pool: AUTH_SECRET_POOL.into(),
                 },
@@ -57,18 +54,16 @@ pub fn config_schema() -> ConfigSchema {
             },
             FieldSpec {
                 key: "granted_hosts".into(),
-                label: "Allowed Collector Hosts".into(),
-                description: Some(
-                    "Grant outbound HTTPS access to your OTLP collector hostname.".into(),
-                ),
-                group: Some("Collector".into()),
+                label: "允许访问的接收域名".into(),
+                description: Some("放行监控接收地址所在的域名（仅支持 HTTPS）。".into()),
+                group: Some("接收端设置".into()),
                 kind: FieldKind::AllowHosts,
                 ..FieldSpec::default()
             },
             FieldSpec {
                 key: "auth_header".into(),
-                label: "Auth Header Name".into(),
-                group: Some("Collector".into()),
+                label: "鉴权请求头名称".into(),
+                group: Some("接收端设置".into()),
                 kind: FieldKind::Text,
                 default: Some(json!("authorization")),
                 advanced: true,
@@ -76,8 +71,8 @@ pub fn config_schema() -> ConfigSchema {
             },
             FieldSpec {
                 key: "auth_bearer_prefix".into(),
-                label: "Prefix Token with `Bearer `".into(),
-                group: Some("Collector".into()),
+                label: "自动附加 Bearer 前缀".into(),
+                group: Some("接收端设置".into()),
                 kind: FieldKind::Bool,
                 default: Some(json!(true)),
                 advanced: true,
@@ -85,25 +80,25 @@ pub fn config_schema() -> ConfigSchema {
             },
             FieldSpec {
                 key: "export_traces".into(),
-                label: "Export Traces (/v1/traces)".into(),
-                group: Some("Pipelines".into()),
+                label: "上报调用链路（/v1/traces）".into(),
+                group: Some("上报内容".into()),
                 kind: FieldKind::Bool,
                 default: Some(json!(true)),
                 ..FieldSpec::default()
             },
             FieldSpec {
                 key: "export_metrics".into(),
-                label: "Export Metrics (/v1/metrics)".into(),
-                group: Some("Pipelines".into()),
+                label: "上报统计指标（/v1/metrics）".into(),
+                group: Some("上报内容".into()),
                 kind: FieldKind::Bool,
                 default: Some(json!(true)),
                 ..FieldSpec::default()
             },
             FieldSpec {
                 key: "batch_size".into(),
-                label: "Batch Size".into(),
-                description: Some("Auto-export once buffered events reach this count (1–200).".into()),
-                group: Some("Batching".into()),
+                label: "批量发送条数".into(),
+                description: Some("本地缓存达到该条数时自动上报（1 至 200）。".into()),
+                group: Some("批量与缓存".into()),
                 kind: FieldKind::Integer {
                     min: Some(1),
                     max: Some(200),
@@ -113,12 +108,11 @@ pub fn config_schema() -> ConfigSchema {
             },
             FieldSpec {
                 key: "max_queue_size".into(),
-                label: "Max Queue Size".into(),
+                label: "最大缓存条数".into(),
                 description: Some(
-                    "Maximum buffered events in local storage before oldest entries are dropped."
-                        .into(),
+                    "本地最多缓存的事件数，超出后自动丢弃最早的记录（16 至 2048）。".into(),
                 ),
-                group: Some("Batching".into()),
+                group: Some("批量与缓存".into()),
                 kind: FieldKind::Integer {
                     min: Some(16),
                     max: Some(2048),
@@ -129,8 +123,8 @@ pub fn config_schema() -> ConfigSchema {
             },
             FieldSpec {
                 key: "timeout_ms".into(),
-                label: "Export Timeout (ms)".into(),
-                group: Some("Batching".into()),
+                label: "上报超时（毫秒）".into(),
+                group: Some("批量与缓存".into()),
                 kind: FieldKind::Integer {
                     min: Some(500),
                     max: Some(30_000),
@@ -141,11 +135,9 @@ pub fn config_schema() -> ConfigSchema {
             },
             FieldSpec {
                 key: "resource_attributes".into(),
-                label: "Extra Resource Attributes".into(),
-                description: Some(
-                    "Optional JSON key-value pairs attached to OTLP resource.attributes.".into(),
-                ),
-                group: Some("Batching".into()),
+                label: "附加资源属性".into(),
+                description: Some("可选的 JSON 键值对，将附加到上报数据的资源属性中。".into()),
+                group: Some("批量与缓存".into()),
                 kind: FieldKind::JsonObject,
                 advanced: true,
                 ..FieldSpec::default()
@@ -160,29 +152,24 @@ pub fn actions() -> Vec<ActionSpec> {
     vec![
         ActionSpec {
             id: "flush_now".into(),
-            label: "Flush Queue Now".into(),
-            description: Some(
-                "Export all currently buffered spans and metrics immediately.".into(),
-            ),
+            label: "立即上报缓存".into(),
+            description: Some("马上把当前缓存在本地的链路和指标全部发送出去。".into()),
             style: ActionStyle::Primary,
             ..ActionSpec::default()
         },
         ActionSpec {
             id: "test_export".into(),
-            label: "Send Test Span".into(),
-            description: Some(
-                "Send a synthetic `zenpie.otel.healthcheck` span to verify collector connectivity."
-                    .into(),
-            ),
+            label: "发送测试数据".into(),
+            description: Some("发送一条健康检查链路记录，验证接收端是否连通。".into()),
             style: ActionStyle::Default,
             ..ActionSpec::default()
         },
         ActionSpec {
             id: "clear_queue".into(),
-            label: "Clear Buffered Queue".into(),
-            description: Some("Discard buffered events that have not yet been exported.".into()),
+            label: "清空待上报队列".into(),
+            description: Some("丢弃当前尚未上报的本地缓存事件。".into()),
             style: ActionStyle::Danger,
-            confirm: Some("Discard all buffered telemetry events waiting in local storage?".into()),
+            confirm: Some("确定要清空本地等待上报的所有监控事件吗？".into()),
             inputs: Vec::new(),
         },
     ]
@@ -196,10 +183,7 @@ pub fn build_status_view(cfg: &OtelSettings, queued_len: usize, stats: &ExportSt
     match cfg.valid_endpoint() {
         Ok(None) => {
             tone = StatusTone::Neutral;
-            notices.push(
-                "Configure an HTTPS OTLP collector endpoint and grant its host to enable exports."
-                    .into(),
-            );
+            notices.push("请先填写 HTTPS 接收端地址并放行对应域名，以开启监控上报。".into());
         }
         Err(err) => {
             tone = StatusTone::Warn;
@@ -210,21 +194,21 @@ pub fn build_status_view(cfg: &OtelSettings, queued_len: usize, stats: &ExportSt
 
     if let Some(err) = &stats.last_error {
         tone = StatusTone::Warn;
-        notices.push(format!("Last export error: {err}"));
+        notices.push(format!("上次上报出错：{err}"));
     }
     if stats.dropped_events > 0 {
         notices.push(format!(
-            "{} buffered events were dropped due to queue overflow.",
+            "缓存队列已满，共丢弃了 {} 条较早的事件。",
             stats.dropped_events
         ));
     }
 
     let summary = if cfg.endpoint.is_none() {
-        format!("Collector not configured · {queued_len} queued")
+        format!("未配置接收端 · 待上报 {queued_len} 条")
     } else {
         format!(
-            "Exported {} spans ({} batches) · {} queued",
-            stats.exported_spans, stats.exported_batches, queued_len
+            "已上报 {} 条链路（{} 批）· 待上报 {queued_len} 条",
+            stats.exported_spans, stats.exported_batches
         )
     };
 
@@ -233,11 +217,8 @@ pub fn build_status_view(cfg: &OtelSettings, queued_len: usize, stats: &ExportSt
         tone,
         items: vec![
             StatusItem {
-                label: "Collector Endpoint".into(),
-                value: cfg
-                    .endpoint
-                    .clone()
-                    .unwrap_or_else(|| "Not configured".into()),
+                label: "接收端地址".into(),
+                value: cfg.endpoint.clone().unwrap_or_else(|| "未配置".into()),
                 tone: if cfg.endpoint.is_some() {
                     StatusTone::Ok
                 } else {
@@ -246,13 +227,13 @@ pub fn build_status_view(cfg: &OtelSettings, queued_len: usize, stats: &ExportSt
                 mono: true,
             },
             StatusItem {
-                label: "Service Name".into(),
+                label: "服务名称".into(),
                 value: cfg.service_name.clone(),
                 tone: StatusTone::Neutral,
                 mono: true,
             },
             StatusItem {
-                label: "Queued Events".into(),
+                label: "待上报缓存".into(),
                 value: format!("{queued_len} / {}", cfg.max_queue_size),
                 tone: if queued_len >= cfg.batch_size {
                     StatusTone::Warn
@@ -262,13 +243,13 @@ pub fn build_status_view(cfg: &OtelSettings, queued_len: usize, stats: &ExportSt
                 mono: true,
             },
             StatusItem {
-                label: "Exported (Spans / Batches)".into(),
+                label: "已上报（条数 / 批次）".into(),
                 value: format!("{} / {}", stats.exported_spans, stats.exported_batches),
                 tone: StatusTone::Neutral,
                 mono: true,
             },
             StatusItem {
-                label: "Errors / Dropped".into(),
+                label: "失败 / 丢弃".into(),
                 value: format!("{} / {}", stats.export_errors, stats.dropped_events),
                 tone: if stats.export_errors > 0 || stats.dropped_events > 0 {
                     StatusTone::Warn
@@ -278,9 +259,9 @@ pub fn build_status_view(cfg: &OtelSettings, queued_len: usize, stats: &ExportSt
                 mono: true,
             },
             StatusItem {
-                label: "Last Export".into(),
+                label: "最近一次上报".into(),
                 value: if stats.last_export_status.is_empty() {
-                    "Idle".into()
+                    "空闲".into()
                 } else {
                     stats.last_export_status.clone()
                 },

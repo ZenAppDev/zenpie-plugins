@@ -1,16 +1,16 @@
 <div align="center">
   <h1>ZenPie Plugins</h1>
   <p><strong>Official and community plugin catalog for ZenPie</strong></p>
-  <p>Pure-Rust Core Wasm plugins for model providers, agent adapters, middleware, observers, and exclusive hubs.<br>
-  ZenPie ships zero hardcoded providers or agent adapters — install only what you need with explicit permission review.</p>
+  <p>Pure-Rust WebAssembly plugins for core routing &amp; hubs, model providers, AI tool integrations, request processing, and usage tracking.<br>
+  ZenPie ships zero hardcoded providers or AI tool adapters — install only what you need after reviewing every permission.</p>
   <p>
     <a href="https://github.com/ZenAppDev/zenpie-plugins/releases"><img alt="Plugin Releases" src="https://img.shields.io/badge/Plugin%20Releases-2563EB?style=for-the-badge"></a>
-    <br><sub>Core Wasm (wasmi) · Zero-C Rust · SHA-256 verified</sub>
+    <br><sub>Windows · macOS · Docker (Linux) · Pure-Rust Wasm (wasmi) · SHA-256 verified</sub>
   </p>
   <p>
     <a href="#install-plugins">Install plugins</a> ·
     <a href="#plugin-catalog">Plugin catalog</a> ·
-    <a href="#slot-model">Slot model</a> ·
+    <a href="#how-plugin-slots-work">How plugins work</a> ·
     <a href="#development-guide">Development guide</a> ·
     <a href="#publish-a-plugin">Publish a plugin</a> ·
     <a href="https://zenappdev.com/">Website</a> ·
@@ -21,13 +21,13 @@
 
 ## Install plugins
 
-### From ZenPie Desktop
+### From the ZenPie desktop app (Windows / macOS)
 
-Open **Plugin Marketplace** in [ZenPie](https://github.com/ZenAppDev/zenpie) to browse plugins indexed in [`registry.json`](registry.json), review requested capabilities and SHA-256 digests, and install them. Manage installed plugins, updates, and declarative settings in **Installed Plugins**.
+Open **Plugins → Marketplace** in [ZenPie](https://github.com/ZenAppDev/zenpie) to browse official plugins indexed in [`registry.json`](registry.json), review requested permissions and SHA-256 checksums, and install with one click. Manage enabled plugins, updates, and settings under **Plugins → Installed**.
 
-### From the `zenpie` CLI
+### From the `zenpie` CLI or Docker server (`ghcr.io/zenappdev/zenpie`)
 
-Use the standalone gateway CLI to discover, preview permission diffs, confirm the combined SHA-256 digest, and enable a plugin:
+Use the `zenpie` CLI (locally or inside your Linux Docker container) to discover plugins, preview permission changes, confirm the SHA-256 checksum, and enable them:
 
 ```bash
 zenpie plugins discover
@@ -36,92 +36,90 @@ zenpie plugins install provider-std --sha256 <new_combined_sha256>
 zenpie plugins enable provider-std
 ```
 
-The first `install` command prints the permission diff and `new_combined_sha256` without writing to disk. Re-run with `--sha256` to confirm and install. To test a local checkout during development, pass `--dev <plugin-dir>` instead of a plugin ID.
+The first `install` call prints the requested permissions and `new_combined_sha256` without modifying disk. Re-run with `--sha256` to confirm and install. To test a local checkout during development, pass `--dev <plugin-dir>` instead of a plugin ID.
 
 ## Plugin catalog
 
 Released packages are published to [GitHub Releases](https://github.com/ZenAppDev/zenpie-plugins/releases) and indexed in [`registry.json`](registry.json).
 
-### Exclusive hubs (`core/`)
+### Core components (`core/`)
 
 | Plugin ID | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- |
-| [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | Exclusive routing engine with `random`, `round_robin`, and `failover` scheduling, two-tier cross-protocol fallback, peer candidates, aliases, dynamic decision routing, session affinity, and `StatusView`. |
-| [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | Exclusive MxN protocol translator for OpenAI Chat, OpenAI Responses, Anthropic, and Gemini (non-streaming and streaming SSE) with `StatusView`. |
-| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | Exclusive MCP hub aggregating remote Streamable HTTP MCP servers, built-in `web_search` / `fetch` (AnySearch, Tavily, Exa, Brave, SearXNG), and federated peer tools with per-agent targeting. |
-| [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Exclusive skills hub with per-agent assignment, static sync, and dynamic L1/L2/L3 progressive disclosure backed by read-only `$ZENPIE_SKILLS/**` lazy reads. |
+| [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | Manages multi-provider model routes, automatic failover, model aliases, smart routing, and remote-server fallback models. |
+| [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | Automatically converts requests and streaming replies across OpenAI Chat, OpenAI Responses, Anthropic Claude, and Google Gemini formats. |
+| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | Connects remote MCP tool servers, provides built-in web search and page fetch, and controls tool access per AI tool. |
+| [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Browses, reviews, and manages reusable AI skill instructions (`SKILL.md`), syncing them on demand to each AI coding tool. |
 
 > [!NOTE]
-> ZenPie Core ships built-in router and four-protocol fallback out of the box, while keeping thin OS/security primitives for MCP and Skills (`KeyPool`, `HostGrants`, `SyncExecutor`, `<data>/skills/` store). Installing and activating `mcp-hub` / `skills-hub` (or any community plugin in an exclusive slot) provides standalone hub logic that updates independently via [`registry.json`](registry.json); curated MCP yellow-pages listings are published in [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json).
+> ZenPie ships built-in fallback routing and four-format conversion out of the box, while keeping security primitives (encrypted API keys, host allowlists, safe config sync, local skills store) inside the core app. Installing `mcp-hub`, `skills-hub`, or any community core component lets those features update independently through [`registry.json`](registry.json). Curated directories live in [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) and [`catalogs/skills-curated.json`](catalogs/skills-curated.json).
 
 ### Model providers (`providers/`)
 
 | Plugin ID | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- |
-| [`provider-std`](providers/std) | `provider` | `lazy` | `zenpie` | Standard OpenAI, Anthropic, and Gemini protocol adapters (plus custom instances) with multi-key `KeyPool` scheduling, live `/models` discovery, and `zenpie-decl 1.1` settings/actions. |
-| [`provider-copilot`](providers/copilot) | `provider` | `lazy` | `zenpie` | GitHub Copilot subscription provider via OAuth device flow with short-lived token exchange, live `/models` discovery, and `zenpie-decl 1.1` status/test action. |
-| [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | ZenMux Builder Plan (`zenmux-builder`) and Pay As You Go (`zenmux-payg`) with isolated per-plan `KeyPool`s, OpenAI/Anthropic/Gemini routing, catalog metadata, and management API quota. |
-| [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | MiniMax Global (`api.minimax.io`) and China (`api.minimaxi.com` / `api.minimax.cn`) API Key provider over OpenAI Chat/Responses and Anthropic Messages, live model catalog, and Coding/Token Plan quota windows. |
-| [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | Open Design Cloud (Design Plan) provider supporting OAuth device authorization and API Key, OpenAI Chat/Responses and Anthropic Messages routing, live catalog, and quota/balance reporting. |
-| [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | Zhipu GLM (BigModel) and Z.ai selectable-region provider supporting Coding Plan and Pay As You Go via API Key or ZCode OAuth, OpenAI/Responses/Anthropic routing, and quota/balance reporting. |
-| [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | DeepSeek API Key provider supporting OpenAI Chat Completions and Anthropic Messages zero-copy passthrough, live `/models` discovery, and `/user/balance` quota reporting. |
-| [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | OpenRouter unified model gateway supporting OpenAI Chat/Responses, Anthropic Messages, Embeddings, attribution headers, live pricing metadata, and `/api/v1/credits` quota reporting. |
-| [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | Self-hosted LAN/intranet (RFC1918 / IPv6 ULA) and Ollama Cloud provider preset with zero-auth inference, optional proxy API key, `/api/tags` model discovery, and OpenAI/Anthropic compatible routing. |
+| [`provider-std`](providers/std) | `provider` | `lazy` | `zenpie` | Connects official OpenAI, Anthropic, and Google Gemini API keys, plus any third-party or LAN service compatible with those three formats. |
+| [`provider-copilot`](providers/copilot) | `provider` | `lazy` | `zenpie` | Uses your GitHub Copilot subscription via GitHub device-code sign-in, with automatic token refresh and live model list sync. |
+| [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | Connects ZenMux Builder Plan subscriptions and Pay As You Go keys, syncing models, pricing, and account quota. |
+| [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | Connects MiniMax Global and China endpoints with pay-as-you-go API keys and Coding/Token Plan quota tracking. |
+| [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | Connects Open Design Cloud (Design Plan) via browser device-code login or API key, with balance and quota windows. |
+| [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | Connects Zhipu BigModel (China) and Z.ai (Global) Coding Plan and pay-as-you-go models via API key or browser sign-in. |
+| [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | Connects official DeepSeek models (`deepseek-chat` / `deepseek-reasoner`) with live model listing and balance lookup. |
+| [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | Accesses hundreds of models with a single OpenRouter key, including live pricing, `:free` model filtering, and credit balance. |
+| [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | Connects self-hosted LAN Ollama servers or Ollama Cloud, auto-discovering installed models with optional authentication. |
 
-### Agent adapters (`agents/`)
+### AI tool integrations (`agents/`)
 
-All official agent adapters are **Plan-Only**: they inspect configuration read-only and emit a `SyncPlan` so ZenPie Desktop can preview the diff, back up native files, and apply approved edits (`merge` or `full_takeover`).
-
-| Plugin ID | Slot | Activation | Runtime | Summary |
-| --- | --- | --- | --- | --- |
-| [`agent-claude`](agents/claude) | `agent` | `lazy` | `zenpie-agent` | Claude Code — model routing, MCP, static/dynamic skills, and `CLAUDE.md` managed blocks. |
-| [`agent-codex`](agents/codex) | `agent` | `lazy` | `zenpie-agent` | Codex CLI — model routing, MCP, static/dynamic skills, and `AGENTS.md` managed blocks. |
-| [`agent-opencode`](agents/opencode) | `agent` | `lazy` | `zenpie-agent` | OpenCode V2 — model routing, MCP, static/dynamic skills, and `AGENTS.md` managed blocks. |
-| [`agent-pi`](agents/pi) | `agent` | `lazy` | `zenpie-agent` | Pi Agent — model routing, native `mcp.json`, static/dynamic skills, and `AGENTS.md` managed blocks. |
-| [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Dsh — model routing, MCP, static/dynamic skills, and `AGENTS.md` managed blocks. |
-| [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | Zed Editor — model routing, MCP, static/dynamic skills/prompts, and `.rules` / `AGENTS.md` managed blocks. |
-
-### Middleware, observers, and tools (`middleware/`, `observers/`, `tools/`)
+Official AI tool plugins never edit your files directly: they read existing settings and generate a change preview so ZenPie can show every diff, create an automatic backup, and apply only approved changes (either merging with your existing setup or taking over selected sections).
 
 | Plugin ID | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- |
-| [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | Replaces secrets, emails, phone and mainland China ID numbers, user/host names, IP/MAC addresses, custom words, and custom regex patterns in inference requests with stable placeholders, then restores them in JSON and SSE responses; includes `zenpie-decl 1.1` dry-run testing and `StatusView`. |
-| [`observer-budget`](observers/budget) | `observer` | `lazy` | `zenpie` | Local per-model and per-agent token/spend ledger in isolated `storage` with configurable monthly/daily thresholds, optional webhook alerts, `StatusView`, and reset/test actions. |
-| [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | Batched OTLP/HTTP JSON trace and metric exporter for inference events via `http-send`, with configurable endpoint/headers/batching, `StatusView`, and manual flush/test actions. |
+| [`agent-claude`](agents/claude) | `agent` | `lazy` | `zenpie-agent` | Syncs models, MCP tools, skills, and `CLAUDE.md` rules for Claude Code with diff preview and automatic backup. |
+| [`agent-codex`](agents/codex) | `agent` | `lazy` | `zenpie-agent` | Syncs models, MCP tools, skills, and `AGENTS.md` rules for OpenAI Codex CLI with diff preview and automatic backup. |
+| [`agent-opencode`](agents/opencode) | `agent` | `lazy` | `zenpie-agent` | Syncs model lists, MCP tools, skills, and `AGENTS.md` rules for OpenCode with diff preview and automatic backup. |
+| [`agent-pi`](agents/pi) | `agent` | `lazy` | `zenpie-agent` | Syncs models, native `mcp.json` tools, skills, and `AGENTS.md` rules for Pi with diff preview and automatic backup. |
+| [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Syncs models, MCP tools, skills, and `AGENTS.md` rules for Dsh with diff preview and automatic backup. |
+| [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | Syncs models, OS keychain credentials, MCP tools, skills, and rules for Zed Editor with diff preview and automatic backup. |
 
-The [`tools/`](tools) directory is reserved for standalone multi-instance utility plugins (cleanup, migration, diagnostics, maintenance — independent of MCP).
+### Request processing, usage & monitoring, and utility tools (`middleware/`, `observers/`, `tools/`)
 
-## Slot model
+| Plugin ID | Slot | Activation | Runtime | Summary |
+| --- | --- | --- | --- | --- |
+| [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | Automatically masks keys, emails, phone numbers, ID numbers, IPs, usernames, and custom terms before sending prompts, then restores them in replies. |
+| [`observer-budget`](observers/budget) | `observer` | `lazy` | `zenpie` | Tracks local token usage and estimated spend by model and AI tool, with daily/monthly budget thresholds and optional webhook alerts. |
+| [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | Exports request traces, latency, and token metrics in batches to Grafana, Jaeger, Tempo, Langfuse, or any OTLP/HTTP collector. |
 
-ZenPie enforces **slot cardinality** natively in `zenpie-host` and `zenpie-agent`:
+The [`tools/`](tools) directory is reserved for standalone utility plugins (cleanup, migration, diagnostics, maintenance — separate from MCP tools).
 
-| Cardinality | Behavior | Slots | UI placement |
+## How plugin slots work
+
+ZenPie organizes plugins into two simple categories:
+
+| Category | How it works | Slots | Where it appears |
 | --- | --- | --- | --- |
-| **`exclusive`** | Multiple packages may be installed, but **at most one plugin is active per slot** globally. Switching swaps atomically. | `router`, `protocol`, `mcp`, `skills` | `router` and `protocol` mount under **Models & Routing**; `mcp` and `skills` mount one entry each in the sidebar when installed and enabled. |
-| **`multi`** | **0..N plugins** run concurrently in the same slot. | `provider`, `agent`, `middleware`, `observer`, `tools` *(reserved)* | Aggregated into dedicated workspaces (**Models & Routing**, **Agent Integration**, **Installed Plugins**) without cluttering the sidebar. |
+| **Core components (`exclusive`)** | You can install multiple options, but **only one is active at a time**; switching swaps seamlessly. | `router`, `protocol`, `mcp`, `skills` | `router` and `protocol` appear under **Models & Routing**; `mcp` and `skills` each add a sidebar section once enabled. |
+| **Extensions (`multi`)** | **Zero or more plugins** run side by side at the same time. | `provider`, `agent`, `middleware`, `observer`, `tools` *(reserved)* | Grouped into **Models & Routing**, **AI Tools**, and **Plugins → Installed** without cluttering the sidebar. |
 
-Plugins never call each other directly. Cross-plugin calls go through the host **Capability Slot Bus**, gated by `[capabilities].use_slots` in `plugin.toml`.
+Plugins are isolated from each other and from your system. Every cross-plugin action and network request goes through ZenPie after passing three transparent checks:
 
-Trust and safety do not depend on cryptographic plugin signing. Instead, ZenPie enforces:
-
-1. **Source provenance** — explicit GitHub repository URL for every registry source.
-2. **SHA-256 digest verification** — deterministic content checksums for every `.zenpie-plugin` archive and module binary.
-3. **Explicit capability confirmation** — users review `plugin.toml` `[capabilities]` (`http_allow_hosts`, `allow_private_network`, `use_slots`, `storage`, `agent_paths`, `probe_binaries`) before activation, and re-confirm whenever capabilities expand or the digest changes.
+1. **Source provenance** — every plugin source points directly to a public GitHub repository.
+2. **SHA-256 verification** — every `.zenpie-plugin` package and Wasm binary is locked to a deterministic checksum.
+3. **Explicit permission review** — before activation (and whenever a new version requests extra access), ZenPie shows every permission declared in `plugin.toml` (`http_allow_hosts`, `allow_private_network`, `use_slots`, `storage`, `agent_paths`, `probe_binaries`) for your approval.
 
 ## Development guide
 
-### Execution backends and zero-C rule
+### Pure-Rust Wasm runtime and zero-C rule
 
-Write a single pure-Rust codebase against the `zenpie-plugin` SDK — no C/C++ compiler toolchain required:
+Write one pure-Rust crate against the `zenpie-plugin` SDK — no C/C++ toolchain required:
 
-- **Core WebAssembly (`kind = "wasm"`, recommended default)** — compiles to `wasm32-unknown-unknown` (no WASI, no `wasm-bindgen`) and runs in pure-Rust `wasmi` with memory limits, fuel slicing, wall-clock timeouts, and zero implicit I/O. One cross-platform binary covers macOS, Windows, and Linux.
-- **Declarative bundle (`kind = "declarative"`)** — static manifest, declarative UI schemas, templates, or assets with no executable code.
+- **WebAssembly (`kind = "wasm"`, recommended default)** — compiles to `wasm32-unknown-unknown` (no WASI, no `wasm-bindgen`) and runs inside pure-Rust `wasmi` with memory caps, execution budgets, timeouts, and zero implicit I/O. One binary runs on Windows, macOS, and Linux Docker.
+- **Declarative bundle (`kind = "declarative"`)** — static manifest, declarative UI schemas, templates, or assets without executable code.
 
-All workspace plugins keep a strict zero-C dependency rule: avoid crates requiring `cc`, `cmake`, or native C libraries (such as `openssl-sys`, `ring`, `aws-lc-sys`, `zstd-sys`, `libz-sys`, or `libsqlite3-sys`). Network requests, TLS, proxy handling, and credential redaction go through the host `http-send` ABI.
+Workspace plugins follow a strict zero-C rule: avoid crates requiring `cc`, `cmake`, or native C libraries (such as `openssl-sys`, `ring`, `aws-lc-sys`, `zstd-sys`, `libz-sys`, or `libsqlite3-sys`). HTTP calls, TLS, proxy routing, and encrypted key storage are handled by ZenPie through the host ABI.
 
 ### Build and verify locally
 
-Install Rust through `rustup`. [`rust-toolchain.toml`](rust-toolchain.toml) pins Rust `1.100.1` with `rustfmt`, `clippy`, and the `wasm32-unknown-unknown` target.
+Install Rust via `rustup`. [`rust-toolchain.toml`](rust-toolchain.toml) pins Rust `1.100.1` with `rustfmt`, `clippy`, and `wasm32-unknown-unknown`.
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie-plugins.git
@@ -135,9 +133,9 @@ cargo xtask pack --out dist
 cargo xtask verify-registry
 ```
 
-`cargo xtask check` reuses `zenpie-host` directly and runs the workspace lint gate (`cargo xtask lint-gate`), so local Stage 0 manifest validation, Stage 4 `wasmi` ABI checks, Wasm size budgets, `catalogs/mcp-curated.json` validation, Rust style gates (zero `mod.rs`, zero `#[allow(...)]`, zero `dead_code`), and SVG icon hygiene match CI identically.
+`cargo xtask check` reuses `zenpie-host` directly and runs `cargo xtask lint-gate`, checking manifests, `wasmi` ABI exports, Wasm size budgets, `catalogs/mcp-curated.json` and `catalogs/skills-curated.json`, Rust quality gates (zero `mod.rs`, zero `#[allow(...)]`, zero `dead_code`, max 1100 lines/file), and SVG icons — identical to CI.
 
-To scaffold a new plugin crate in seconds:
+Scaffold a new plugin crate in seconds:
 
 ```bash
 cargo xtask new provider example
@@ -163,14 +161,14 @@ Until `zenpie-plugin` is published on crates.io, `Cargo.toml` tracks `ZenAppDev/
 
 ```text
 <category>/<name>/     # core/, providers/, agents/, middleware/, observers/, or tools/
-├── plugin.toml        # Stage 0 static manifest (parsed with zero code execution)
+├── plugin.toml        # Static manifest (parsed with zero code execution)
 ├── Cargo.toml         # crate-type = ["cdylib", "rlib"], workspace dependencies & lints
 ├── src/lib.rs         # Pure-Rust logic + wasm32 exports + native unit tests
 ├── icon.svg           # Monochrome geometric icon (<= 32 KB, stroke="currentColor")
-└── README.md          # Capabilities, configuration, and security notes
+└── README.md          # Permissions, configuration, and security notes
 ```
 
-For agent-assisted scaffolding, this repository ships the [`create-zenpie-plugin`](.agents/skills/create-zenpie-plugin/SKILL.md) skill with manifest, slot, and template references.
+For AI-assisted scaffolding, this repository includes the [`create-zenpie-plugin`](.agents/skills/create-zenpie-plugin/SKILL.md) skill with manifest, slot, and template references.
 
 ### Automated releases
 
@@ -182,11 +180,11 @@ For agent-assisted scaffolding, this repository ships the [`create-zenpie-plugin
 
 | Area | Start here |
 | --- | --- |
-| Exclusive hubs | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) · [`core/mcp-hub`](core/mcp-hub) · [`core/skills-hub`](core/skills-hub) |
-| Curated yellow pages | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) · [`catalogs/skills-curated.json`](catalogs/skills-curated.json) |
+| Core components | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) · [`core/mcp-hub`](core/mcp-hub) · [`core/skills-hub`](core/skills-hub) |
+| Curated catalogs | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) · [`catalogs/skills-curated.json`](catalogs/skills-curated.json) |
 | Model providers | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) |
-| Agent adapters | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
-| Middleware, observers & tools | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/`](tools) |
+| AI tool integrations | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
+| Request processing, usage & tools | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/`](tools) |
 | Shared kit, test harness, tooling & CI | [`kit`](kit) · [`test-support`](test-support) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |
 
 ## Publish a plugin
@@ -195,11 +193,11 @@ For agent-assisted scaffolding, this repository ships the [`create-zenpie-plugin
 
 1. Run `cargo xtask new <slot> <name>` (or add your plugin under `core/`, `providers/`, `agents/`, `middleware/`, `observers/`, or `tools/` with `plugin.toml`, `icon.svg`, and `README.md`) and register the crate in root [`Cargo.toml`](Cargo.toml).
 2. Set or bump `version` in `plugin.toml`; do not hand-edit `registry.json`.
-3. Open a pull request. [`.github/workflows/validate.yml`](.github/workflows/validate.yml) runs formatting, clippy, the Rust lint gate, unit and `wasmi` tests, Core Wasm builds, Stage 0/4 validation, Wasm size budgets, deterministic packing, and registry checks.
+3. Open a pull request. [`.github/workflows/validate.yml`](.github/workflows/validate.yml) runs formatting, clippy, the Rust lint gate, unit and `wasmi` tests, Wasm builds, manifest/ABI checks, Wasm size budgets, deterministic packing, and registry verification.
 
 ### Publish from a standalone GitHub repository
 
-You do not need approval in this repository to distribute a ZenPie plugin. Publish a public GitHub repository with `registry.json` and `.zenpie-plugin` release assets (you can pack any single plugin directory with `zenpie plugins pack <dir>`), then subscribe to your source from ZenPie Desktop or the CLI:
+You do not need approval in this repository to distribute a ZenPie plugin. Publish a public GitHub repository with `registry.json` and `.zenpie-plugin` release assets (pack any plugin directory with `zenpie plugins pack <dir>`), then add your source in ZenPie Desktop or the CLI:
 
 ```bash
 zenpie plugins sources add my-plugins https://github.com/<owner>/<repo>

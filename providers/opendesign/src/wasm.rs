@@ -44,7 +44,7 @@ fn acquire_runtime_key(pool: &str) -> Result<(String, String), PluginError> {
     let (key_id, cred) = acquire_credential(pool).map_err(|e| {
         if e.code == "invalid-input" {
             PluginError::invalid_input(format!(
-                "尚未配置 Open Design 凭据：请通过 OAuth 设备码登录，或在 KeyPool `provider-opendesign/{pool}` 添加 API Key（sk-amr-…）"
+                "尚未配置 Open Design 凭据：请通过浏览器设备码登录，或在设置页添加 API 密钥（分组 `provider-opendesign/{pool}`，sk-amr-…）"
             ))
         } else {
             e
@@ -196,13 +196,13 @@ pub fn refresh(args: Value) -> Option<Value> {
         }
         if status == 429 {
             return Err(PluginError::quota_exhausted(
-                "Open Design 控制面限流，请稍后再试",
+                "Open Design 账号服务限流，请稍后再试",
                 retry,
             ));
         }
         if status >= 400 {
             return Err(PluginError::internal(format!(
-                "核验 Open Design 账号状态失败：控制面返回 {status}（{}）",
+                "核验 Open Design 账号状态失败：账号服务返回 {status}（{}）",
                 said(&body, "上游异常")
             )));
         }
@@ -352,7 +352,7 @@ pub fn quota(args: Value) -> Option<Value> {
         let (key_id, cred) = acquire_credential(&pool).map_err(|e| {
             if e.code == "invalid-input" {
                 PluginError::invalid_input(
-                    "尚未配置 Open Design 凭据：请先通过 OAuth 设备码登录以查看 Design Plan 额度（API Key 仅用于推理，不支持控制面额度查询）",
+                    "尚未配置 Open Design 凭据：请先通过浏览器设备码登录以查看 Design Plan 额度（仅填写 API 密钥不支持查询套餐额度）",
                 )
             } else {
                 e
@@ -386,7 +386,7 @@ pub fn quota(args: Value) -> Option<Value> {
             host::keypool_report(&pool, &key_id, outcome, retry);
             if ws_status == 429 {
                 return Err(PluginError::quota_exhausted(
-                    "Open Design 控制面限流，请稍后再试",
+                    "Open Design 账号服务限流，请稍后再试",
                     retry,
                 ));
             }
@@ -427,7 +427,7 @@ pub fn quota(args: Value) -> Option<Value> {
         }
         if !(200..300).contains(&pf_status) {
             return Err(PluginError::internal(format!(
-                "读取 Open Design Design Plan 额度失败：控制面返回 {pf_status}（{}）",
+                "读取 Open Design Design Plan 额度失败：账号服务返回 {pf_status}（{}）",
                 said(&pf_body, "无响应内容")
             )));
         }
@@ -473,7 +473,7 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
     let call = args.get("call").unwrap_or(&args);
     if str_of(call, "action") != "test_connection" {
         return result(Err(PluginError::unsupported(
-            "provider-opendesign 设置页仅支持 test_connection，OAuth 登录请调用 provider.authorize / finish",
+            "Open Design 设置页仅支持测试连接，账号登录请使用授权登录入口",
         )));
     }
     let Some(reply) = models(json!({ "provider-id": PROVIDER_ID, "cred": {} })) else {
@@ -486,7 +486,7 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
                 "ok": true,
                 "provider_id": PROVIDER_ID,
                 "models_count": count,
-                "message": format!("Connected to Open Design ({count} models available)."),
+                "message": format!("已连接到 Open Design（获取到 {count} 个可用模型）。"),
             })))
         }
         Err(e) => result(Err(e)),

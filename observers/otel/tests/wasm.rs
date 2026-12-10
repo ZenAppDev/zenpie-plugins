@@ -132,6 +132,6 @@ async fn stage4_batches_events_and_exports_otlp_traces_and_metrics() {
         view["status"]["summary"]
             .as_str()
             .unwrap()
-            .contains("Exported 3 spans")
+            .contains("已上报 3 条链路")
     );
 }

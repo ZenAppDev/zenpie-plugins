@@ -536,7 +536,7 @@ pub fn parse_stored_credential(
 ) -> Result<StoredCredential, PluginError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(PluginError::new("unauthorized", "KeyPool 中的凭据为空"));
+        return Err(PluginError::new("unauthorized", "已保存的密钥凭据为空"));
     }
     if trimmed.starts_with('{')
         && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed)

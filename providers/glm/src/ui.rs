@@ -81,28 +81,28 @@ pub fn describe(settings: &Value) -> Value {
     let mut schema_fields = vec![
         json!({
             "key": "region",
-            "label": "Region",
-            "description": "Expose China (BigModel), Global (Z.ai), or both regional providers.",
-            "group": "Region & Defaults",
+            "label": "服务区域",
+            "description": "选择启用国内站（BigModel）、国际站（Z.ai）或同时启用。",
+            "group": "区域与默认套餐",
             "kind": {
                 "type": "select",
                 "options": [
-                    { "value": "both", "label": "Both (CN + Global)" },
-                    { "value": "cn", "label": "China (open.bigmodel.cn)" },
-                    { "value": "global", "label": "Global (api.z.ai)" }
+                    { "value": "both", "label": "同时启用（国内 + 国际）" },
+                    { "value": "cn", "label": "仅国内站（open.bigmodel.cn）" },
+                    { "value": "global", "label": "仅国际站（api.z.ai）" }
                 ]
             },
             "default": "both"
         }),
         json!({
             "key": "default_plan",
-            "label": "Default Plan (for `glm` alias)",
-            "group": "Region & Defaults",
+            "label": "默认套餐（用于 glm 简写）",
+            "group": "区域与默认套餐",
             "kind": {
                 "type": "select",
                 "options": [
-                    { "value": "coding", "label": "Coding Plan" },
-                    { "value": "payg", "label": "Pay As You Go" }
+                    { "value": "coding", "label": "Coding Plan（编程套餐）" },
+                    { "value": "payg", "label": "Pay As You Go（按量付费）" }
                 ]
             },
             "default": "coding"
@@ -111,92 +111,98 @@ pub fn describe(settings: &Value) -> Value {
     if cfg.region.includes(Site::BigModel) {
         schema_fields.push(json!({
             "key": "bigmodel_coding_key",
-            "label": "BigModel Coding Plan Key (CN)",
-            "group": "Credentials",
+            "label": "智谱国内 Coding Plan 密钥",
+            "group": "密钥配置",
             "kind": { "type": "secret", "pool": BIGMODEL_CODING.id }
         }));
         schema_fields.push(json!({
             "key": "bigmodel_payg_key",
-            "label": "BigModel PAYG Key (CN)",
-            "group": "Credentials",
+            "label": "智谱国内按量付费密钥",
+            "group": "密钥配置",
             "kind": { "type": "secret", "pool": BIGMODEL_PAYG.id }
         }));
     }
     if cfg.region.includes(Site::Zai) {
         schema_fields.push(json!({
             "key": "zai_coding_key",
-            "label": "Z.ai Coding Plan Key (Global)",
-            "group": "Credentials",
+            "label": "Z.ai 国际 Coding Plan 密钥",
+            "group": "密钥配置",
             "kind": { "type": "secret", "pool": ZAI_CODING.id }
         }));
         schema_fields.push(json!({
             "key": "zai_payg_key",
-            "label": "Z.ai PAYG Key (Global)",
-            "group": "Credentials",
+            "label": "Z.ai 国际按量付费密钥",
+            "group": "密钥配置",
             "kind": { "type": "secret", "pool": ZAI_PAYG.id }
         }));
     }
 
+    let plan_label = if cfg.default_plan == PlanKind::Coding {
+        "Coding Plan"
+    } else {
+        "按量付费"
+    };
+
     json!({
         "layout": "form_settings",
         "nodes": [
-            {"type": "section", "title": "区域与端点选择（国内 / 国际）", "children": [
+            {"type": "section", "title": "区域与站点选择（国内 / 国际）", "children": [
                 {"type": "form", "children": [
                     {"type": "key_value", "label": "当前区域（region）", "value": cfg.region.label()},
                     {"type": "key_value", "label": "可选值", "value": "cn（国内 open.bigmodel.cn） / global（国际 api.z.ai） / both（全部）"},
                     {"type": "key_value", "label": "默认套餐（default_plan）", "value": format!("{}（可选 coding / payg，作用于别名 `glm`）", cfg.default_plan.as_str())},
-                    {"type": "link", "label": "国内 BigModel API Keys 控制台", "url": "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys"},
-                    {"type": "link", "label": "国际 Z.ai API Keys 控制台", "url": "https://z.ai/manage-apikey/apikey-list"}
+                    {"type": "link", "label": "国内 BigModel API 密钥控制台", "url": "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys"},
+                    {"type": "link", "label": "国际 Z.ai API 密钥控制台", "url": "https://z.ai/manage-apikey/apikey-list"}
                 ]}
             ]},
-            {"type": "section", "title": "当前生效 Provider 与 KeyPool", "children": [
+            {"type": "section", "title": "当前生效渠道与密钥标识", "children": [
                 {"type": "table",
-                 "columns": ["Provider", "区域", "计费方式", "鉴权方式", "KeyPool"],
+                 "columns": ["供应商", "区域", "计费方式", "登录方式", "密钥标识"],
                  "rows": provider_rows}
             ]},
-            {"type": "section", "title": "网关入口与上游", "children": [
+            {"type": "section", "title": "接口与上游地址", "children": [
                 {"type": "table",
-                 "columns": ["Provider", "网关路径", "上游地址"],
+                 "columns": ["供应商", "网关路径", "上游地址"],
                  "rows": endpoint_rows}
             ]},
-            {"type": "section", "title": "OAuth 浏览器登录（Coding Plan）", "children": [
+            {"type": "section", "title": "浏览器授权登录（Coding Plan）", "children": [
                 {"type": "table",
-                 "columns": ["Provider", "authorize method", "登录站点"],
+                 "columns": ["供应商", "登录方式", "登录站点"],
                  "rows": oauth_rows}
             ]}
         ],
         "config_schema": {
-            "title": "GLM / Z.ai Settings & Credentials",
-            "description": "Select regional endpoints (BigModel CN / Z.ai Global) and configure isolated API Key / OAuth pools.",
+            "title": "智谱 GLM / Z.ai 设置与密钥",
+            "description": "选择国内（BigModel）或国际（Z.ai）站点，按套餐分别保存 API 密钥或浏览器登录凭据。",
             "module": "default",
             "fields": schema_fields
         },
         "actions": [
             {
                 "id": "test_connection",
-                "label": "Test Connection",
-                "description": "Verify credentials by querying the active GLM/Z.ai models endpoint.",
+                "label": "测试连接",
+                "description": "请求当前已启用站点的模型列表接口，验证凭据是否可用。",
                 "style": "default"
             }
         ],
         "status": {
-            "summary": format!("{} active providers ({}) · default plan {}", active.len(), cfg.region.as_str(), cfg.default_plan.as_str()),
+            "summary": format!("已启用 {} 个渠道（{}）· 默认套餐 {plan_label}", active.len(), cfg.region.label()),
             "tone": "ok",
             "items": [
                 {
-                    "label": "Region / Default Plan",
-                    "value": format!("{} / {}", cfg.region.as_str(), cfg.default_plan.as_str()),
+                    "label": "区域 / 默认套餐",
+                    "value": format!("{} / {plan_label}", cfg.region.label()),
                     "tone": "ok",
-                    "mono": true
+                    "mono": false
                 },
                 {
-                    "label": "Upstream Hosts",
+                    "label": "上游域名",
                     "value": uniq_hosts.join(", "),
                     "tone": "neutral",
                     "mono": true
                 },
                 {
-                    "label": "Active Providers",
+                    "label": "已启用渠道",
                     "value": active.iter().map(|p| p.id).collect::<Vec<_>>().join(", "),
                     "tone": "neutral",
                     "mono": true

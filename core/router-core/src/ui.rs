@@ -15,7 +15,10 @@ pub(crate) fn describe_candidate(c: &Value) -> String {
         format!(" [{}]", protos.join(", "))
     };
     if is_peer(c) {
-        return format!("节点 {}/{model}{suffix}", peer_id_of(c).unwrap_or("?"));
+        return format!(
+            "远程服务器 {}/{model}{suffix}",
+            peer_id_of(c).unwrap_or("?")
+        );
     }
     format!(
         "{}/{}:{model}{suffix}",
@@ -119,20 +122,20 @@ pub fn describe_with_status(
             let entries = a.get("entries").and_then(Value::as_u64).unwrap_or(0);
             let cap = a.get("capacity").and_then(Value::as_u64).unwrap_or(0);
             let hits = a.get("hits").and_then(Value::as_u64).unwrap_or(0);
-            format!("{entries} / {cap} entries ({hits} hits)")
+            format!("{entries} / {cap} 条会话（命中 {hits} 次）")
         })
-        .unwrap_or_else(|| format!("{} max capacity", effective_global_capacity(settings)));
+        .unwrap_or_else(|| format!("上限 {} 条会话", effective_global_capacity(settings)));
 
     let mut notices = Vec::new();
     if !open_breakers.is_empty() {
         notices.push(format!(
-            "Decision circuit breaker open for route(s): {}",
-            open_breakers.join(", ")
+            "以下模型路线的智能选路因连续异常暂时暂停：{}",
+            open_breakers.join("、")
         ));
     }
     if demoted_candidates > 0 {
         notices.push(format!(
-            "{demoted_candidates} candidate(s) currently demoted by consecutive failures."
+            "当前有 {demoted_candidates} 个备用模型因连续失败已自动靠后排序。"
         ));
     }
     let tone = if !open_breakers.is_empty() || demoted_candidates > 0 {
@@ -148,45 +151,51 @@ pub fn describe_with_status(
         .filter(|s| !s.is_empty())
         .unwrap_or("—");
 
+    let status_prefix = if !open_breakers.is_empty() || demoted_candidates > 0 {
+        "部分路线降级中"
+    } else {
+        "运行正常"
+    };
+
     json!({
         "layout": "form_settings",
         "nodes": [
-            {"type": "section", "title": "路由组", "children": [
-                {"type": "table", "columns": ["模型别名", "策略", "候选链", "跨安全域回退", "动态决策", "会话亲和"], "rows": rows}
+            {"type": "section", "title": "模型路线", "children": [
+                {"type": "table", "columns": ["模型别名", "分配方式", "备用顺序", "切换到远程服务器备用", "智能选路", "连续对话保持"], "rows": rows}
             ]},
-            {"type": "section", "title": "逻辑别名", "children": [
-                {"type": "table", "columns": ["逻辑名", "指向"], "rows": alias_rows}
+            {"type": "section", "title": "模型别名", "children": [
+                {"type": "table", "columns": ["别名", "指向"], "rows": alias_rows}
             ]},
-            {"type": "key_value", "label": "默认路由", "value": default_route}
+            {"type": "key_value", "label": "默认路线", "value": default_route}
         ],
         "status": {
             "summary": format!(
-                "{} routes · {} aliases · {decision_groups} decision-enabled",
+                "{status_prefix} · {} 条路线 · {} 个别名 · {decision_groups} 条已开智能选路",
                 all_routes.len(),
                 alias_rows.len()
             ),
             "tone": tone,
             "items": [
                 {
-                    "label": "Route Groups / Aliases",
+                    "label": "模型路线 / 别名",
                     "value": format!("{} / {}", all_routes.len(), alias_rows.len()),
                     "tone": if all_routes.is_empty() { "neutral" } else { "ok" },
                     "mono": true
                 },
                 {
-                    "label": "Default Route",
+                    "label": "默认路线",
                     "value": default_route,
                     "tone": "neutral",
                     "mono": true
                 },
                 {
-                    "label": "Decision Breakers Open",
+                    "label": "暂停中的智能选路",
                     "value": format!("{} / {decision_groups}", open_breakers.len()),
                     "tone": if open_breakers.is_empty() { "ok" } else { "warn" },
                     "mono": true
                 },
                 {
-                    "label": "Session Affinity",
+                    "label": "已保持的连续会话",
                     "value": affinity_summary,
                     "tone": "neutral",
                     "mono": true

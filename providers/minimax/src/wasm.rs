@@ -211,7 +211,7 @@ pub fn quota(args: Value) -> Option<Value> {
         let (key_id, secret) = acquire(&pool).map_err(|e| {
             if e.code == "invalid-input" {
                 PluginError::invalid_input(format!(
-                    "尚未配置 {} API Key：请把它加进 KeyPool `{pool}`（编程套餐 Key 以 {CODING_PLAN_KEY_PREFIX} 开头）",
+                    "尚未配置 {} API 密钥：请在设置页填入密钥（分组 `{pool}`，编程套餐密钥以 {CODING_PLAN_KEY_PREFIX} 开头）",
                     site.label
                 ))
             } else {
@@ -322,7 +322,7 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
                 "ok": true,
                 "provider_id": target_id,
                 "models_count": count,
-                "message": format!("Connected to {target_id} ({count} models available)."),
+                "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
             })))
         }
         Err(e) => result(Err(e)),

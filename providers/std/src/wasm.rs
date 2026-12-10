@@ -119,7 +119,7 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
                 "ok": true,
                 "provider_id": target_id,
                 "models_count": count,
-                "message": format!("Connected to {target_id} ({count} models available)."),
+                "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
             })))
         }
         Err(e) => result(Err(e)),

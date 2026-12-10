@@ -195,37 +195,37 @@ pub fn describe() -> Value {
     json!({
         "layout": "form_settings",
         "nodes": [
-            {"type": "section", "title": "协议转换矩阵", "children": [
-                {"type": "key_value", "label": "支持协议", "value": "OpenAI Chat · OpenAI Responses · Anthropic · Gemini"},
-                {"type": "key_value", "label": "双向路径数", "value": "12（4 × 4 全量互转，含流式 SSE）"},
-                {"type": "key_value", "label": "网络权限", "value": "无（纯本地内存转换）"}
+            {"type": "section", "title": "格式转换支持", "children": [
+                {"type": "key_value", "label": "支持格式", "value": "OpenAI Chat · OpenAI Responses · Anthropic · Gemini"},
+                {"type": "key_value", "label": "互转方向", "value": "12 个方向（4 种格式两两互转，含流式回复）"},
+                {"type": "key_value", "label": "网络权限", "value": "纯本地转换（不联网）"}
             ]}
         ],
         "status": {
-            "summary": "4x4 protocol matrix active · 12 streaming translation paths",
+            "summary": "4 种对话格式 · 12 个方向实时互转",
             "tone": "ok",
             "items": [
                 {
-                    "label": "Protocols",
-                    "value": "openai_chat · openai_responses · anthropic · gemini",
+                    "label": "支持格式",
+                    "value": "OpenAI Chat · OpenAI Responses · Anthropic · Gemini",
                     "tone": "ok",
-                    "mono": true
+                    "mono": false
                 },
                 {
-                    "label": "Translation Matrix",
-                    "value": "12 bidirectional paths (SSE + JSON)",
+                    "label": "互转方向",
+                    "value": "12 个双向路径（流式与普通回复）",
                     "tone": "ok",
-                    "mono": true
+                    "mono": false
                 },
                 {
-                    "label": "ABI / Strict Mode",
-                    "value": "ABI 1.1 · supports_strict = true",
+                    "label": "不兼容参数处理",
+                    "value": "支持严格拦截与自动降级",
                     "tone": "neutral",
-                    "mono": true
+                    "mono": false
                 },
                 {
-                    "label": "Network Sandbox",
-                    "value": "Zero outbound access (pure in-memory)",
+                    "label": "网络权限",
+                    "value": "纯本地转换（不联网）",
                     "tone": "ok",
                     "mono": false
                 }
@@ -283,7 +283,7 @@ fn wasm_describe(_: Value) -> Option<Value> {
 
 fn wasm_unsupported(_: Value) -> Option<Value> {
     result(Err(PluginError::unsupported(
-        "protocol-bridge 没有独立界面动作；请在「模型与路由」中调整降级模式",
+        "协议转换插件无需单独操作；请在「模型与路由」中调整相关设置",
     )))
 }
 
