@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::{
+    canonical_supported_api, extract_model_protocols_and_apis, is_passthrough_protocol,
+};
 
 use crate::{Region, Site};
 
@@ -97,7 +100,7 @@ pub fn is_model_id(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// 过滤明显不是文本对话模型的媒体 / 向量 / 语音 / 视频生成模型。
+/// 过滤明显不是文本对话或透传推理的媒体 / 语音 / 视频生成模型。
 fn is_non_chat_model(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
     for prefix in [
@@ -105,8 +108,6 @@ fn is_non_chat_model(id: &str) -> bool {
         "music-",
         "image-",
         "video-",
-        "embo-",
-        "embedding-",
         "minimax-hailuo",
         "hailuo-",
         "t2a-",
@@ -264,6 +265,49 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
             obj.insert("display_name".into(), json!(id));
         }
 
+        let (extracted_protos, extracted_apis) = extract_model_protocols_and_apis(&id, &obj);
+        let pure_passthrough = !extracted_protos.is_empty()
+            && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
+        if pure_passthrough {
+            let pref_proto = extracted_protos[0].clone();
+            let pref_api = canonical_supported_api(&pref_proto).unwrap_or("embeddings");
+            obj.insert(
+                "limit".into(),
+                json!({"context": context, "output": output}),
+            );
+            obj.insert(
+                "capabilities".into(),
+                json!({
+                    "reasoning": false,
+                    "tool_call": false,
+                    "attachment": false,
+                    "input": {
+                        "text": true,
+                        "image": false,
+                        "audio": false,
+                        "video": false,
+                        "file": false,
+                    },
+                    "output": {
+                        "text": false,
+                        "image": false,
+                        "video": false,
+                    },
+                }),
+            );
+            if !obj.get("supported_apis").is_some_and(Value::is_array) && !extracted_apis.is_empty()
+            {
+                obj.insert("supported_apis".into(), json!(extracted_apis));
+            }
+            obj.insert("protocols".into(), json!(extracted_protos));
+            obj.insert("preferred_api".into(), json!(pref_api));
+            obj.insert("preferred_protocol".into(), json!(pref_proto));
+            obj.remove("reasoning_efforts");
+            obj.remove("default_reasoning_effort");
+            out.push(Value::Object(obj));
+            continue;
+        }
+
         let image_in = meta.is_some_and(|m| m.image_input);
         let video_in = meta.is_some_and(|m| m.video_input);
         let reasoning = meta.is_none_or(|m| m.reasoning);
@@ -299,11 +343,23 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
                 },
             }),
         );
-        obj.insert("supported_apis".into(), json!(SUPPORTED_APIS));
-        obj.insert(
-            "protocols".into(),
-            json!(protocols_for_apis(&SUPPORTED_APIS)),
-        );
+        let mut apis: Vec<String> = SUPPORTED_APIS.iter().map(|s| (*s).to_string()).collect();
+        for api in extracted_apis {
+            if !apis.iter().any(|x| x == &api) {
+                apis.push(api);
+            }
+        }
+        let mut protos: Vec<String> = protocols_for_apis(&SUPPORTED_APIS)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        for p in extracted_protos {
+            if !protos.iter().any(|x| x == &p) {
+                protos.push(p);
+            }
+        }
+        obj.insert("supported_apis".into(), json!(apis));
+        obj.insert("protocols".into(), json!(protos));
         obj.insert("preferred_api".into(), json!(preferred_api));
         obj.insert("preferred_protocol".into(), json!(preferred_protocol));
 

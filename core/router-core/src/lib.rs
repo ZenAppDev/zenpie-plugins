@@ -32,20 +32,45 @@ use crate::protocol::ParsedDecision;
 /// 连续失败多少次后降级到队尾。
 pub const BREAKER_THRESHOLD: u64 = 3;
 
-/// 网关原生支持的推理协议集合（未显式限制协议的 Peer 候选默认覆盖全部标准协议）。
+/// 对话生成协议集合（允许经独占 `protocol` 槽位做跨协议互转）。
+pub const CHAT_PROTOCOLS: &[&str] = &["openai_chat", "openai_responses", "anthropic", "gemini"];
+
+/// 非对话透传协议集合（严格限制 Tier-1 同协议直通，禁止跨协议转换与外部决策重入）。
+pub const PASSTHROUGH_PROTOCOLS: &[&str] = &["embeddings", "rerank", "systemone"];
+
+/// 网关原生支持的推理协议集合（未显式限制协议的 Peer 候选在 `list-models` 中保持向后兼容默认协议集）。
 pub const STANDARD_PROTOCOLS: &[&str] = &["openai", "anthropic", "gemini"];
 
-/// 将协议别名归一化为规范协议 ID（与 14-protocol-translation.md §2.1 对齐）。
+/// 将协议别名归一化为规范协议 ID（大小写不敏感、去除首尾空白，与 `passthrough-protocols-scope.md` §2.1 对齐）。
 pub fn normalize_protocol(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "openai" | "openai_chat" | "openai-chat" | "chat_completions" => "openai_chat".into(),
+        "openai" | "openai_chat" | "openai-chat" | "chat" | "chat_completions" => {
+            "openai_chat".into()
+        }
         "responses" | "openai_responses" | "openai-responses" => "openai_responses".into(),
-        "anthropic" | "anthropic_messages" | "anthropic-messages" | "messages" => {
+        "anthropic" | "claude" | "anthropic_messages" | "anthropic-messages" | "messages" => {
             "anthropic".into()
         }
         "gemini" | "google" | "google_gemini" => "gemini".into(),
+        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
+            "embeddings".into()
+        }
+        "rerank" | "reranking" | "openai_rerank" | "cohere_rerank" => "rerank".into(),
+        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
+            "systemone".into()
+        }
         other => other.to_string(),
     }
+}
+
+/// 判断协议名是否归一化为非对话透传协议（`embeddings`、`rerank`、`systemone`）。
+pub fn is_passthrough_only_protocol(raw: &str) -> bool {
+    PASSTHROUGH_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
+}
+
+/// 判断协议名是否归一化为对话生成协议（`CHAT_PROTOCOLS`）。
+pub fn is_chat_protocol(raw: &str) -> bool {
+    CHAT_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
 }
 
 /// 两个协议名在归一化语义下是否等价（例如 `"openai"` 与 `"openai_chat"`）。
@@ -276,15 +301,25 @@ fn protocol_matches(c: &Value, protocol: &str) -> bool {
 }
 
 /// 若候选不支持入站 `inbound` 协议，但支持 `translatable` 列表中的某个目标协议，按偏好顺序返回首个可转换目标协议。
+///
+/// 非对话透传协议（`PASSTHROUGH_PROTOCOLS`）双向隔离：
+/// - 入站为透传协议时永不进入 Tier 2；
+/// - 仅声明透传协议的纯透传候选永不作为对话请求的 Tier 2 跨协议目标。
 fn pick_translatable_protocol(c: &Value, inbound: &str, translatable: &[String]) -> Option<String> {
-    if translatable.is_empty() {
+    if translatable.is_empty() || is_passthrough_only_protocol(inbound) {
         return None;
     }
     let protos = effective_canonical_protocols(c)?;
+    if !protos.iter().any(|p| !is_passthrough_only_protocol(p)) {
+        return None;
+    }
     if protos.iter().any(|p| same_protocol(p, inbound)) {
         return None;
     }
     for target in translatable {
+        if is_passthrough_only_protocol(target) {
+            continue;
+        }
         if protos.iter().any(|p| same_protocol(p, target)) {
             return Some(normalize_protocol(target));
         }
@@ -523,8 +558,13 @@ pub fn select_with_env<E: DecisionEnv>(
                     continue;
                 };
                 seen.push(name.to_string());
-                let mut item = json!({"id": name, "protocols": route_protocols(r)});
-                if r.get("allow_protocol_translation").and_then(Value::as_bool) == Some(false) {
+                let protos = route_protocols(r);
+                let pure_passthrough =
+                    !protos.is_empty() && protos.iter().all(|p| is_passthrough_only_protocol(p));
+                let mut item = json!({"id": name, "protocols": protos});
+                if pure_passthrough
+                    || r.get("allow_protocol_translation").and_then(Value::as_bool) == Some(false)
+                {
                     item["allow_protocol_translation"] = Value::Bool(false);
                 }
                 items.push(item);
@@ -538,11 +578,14 @@ pub fn select_with_env<E: DecisionEnv>(
                 let protocols: Vec<String> = match target_val.as_str() {
                     Some(target) => {
                         if let Some(r) = find_route(&all, target) {
-                            allow_tx = r
-                                .get("allow_protocol_translation")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(true);
-                            route_protocols(r)
+                            let protos = route_protocols(r);
+                            let pure_passthrough = !protos.is_empty()
+                                && protos.iter().all(|p| is_passthrough_only_protocol(p));
+                            allow_tx = !pure_passthrough
+                                && r.get("allow_protocol_translation")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(true);
+                            protos
                         } else if let Some((peer, remote)) = target.split_once('/')
                             && !peer.is_empty()
                             && !remote.is_empty()
@@ -591,22 +634,30 @@ pub fn select_with_env<E: DecisionEnv>(
         .or_else(|| ctx.get("protocol").and_then(Value::as_str))
         .unwrap_or("openai_chat");
     let inbound_protocol = normalize_protocol(raw_protocol);
-    let translatable: Vec<String> = ctx
-        .get("translatable_protocols")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            let mut out = Vec::new();
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    let norm = normalize_protocol(s);
-                    if !norm.is_empty() && norm != inbound_protocol && !out.contains(&norm) {
-                        out.push(norm);
+    let passthrough_inbound = is_passthrough_only_protocol(&inbound_protocol);
+    let translatable: Vec<String> = if passthrough_inbound {
+        Vec::new()
+    } else {
+        ctx.get("translatable_protocols")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                let mut out = Vec::new();
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        let norm = normalize_protocol(s);
+                        if !norm.is_empty()
+                            && norm != inbound_protocol
+                            && !is_passthrough_only_protocol(&norm)
+                            && !out.contains(&norm)
+                        {
+                            out.push(norm);
+                        }
                     }
                 }
-            }
-            out
-        })
-        .unwrap_or_default();
+                out
+            })
+            .unwrap_or_default()
+    };
     let Some(route) = resolve_route(settings, &all, model) else {
         return json!([]);
     };
@@ -619,10 +670,11 @@ pub fn select_with_env<E: DecisionEnv>(
         .get("allow_cross_zone_fallback")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let route_allows_translation = route
-        .get("allow_protocol_translation")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let route_allows_translation = !passthrough_inbound
+        && route
+            .get("allow_protocol_translation")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
     let raw_cands: Vec<Value> = route
         .get("candidates")
         .and_then(Value::as_array)
@@ -634,8 +686,15 @@ pub fn select_with_env<E: DecisionEnv>(
         .and_then(Value::as_str)
         .unwrap_or("failover");
 
-    // 1. 未开启决策的静态路由组：零 mem.* 读写、零摘要触发，保持两档跨协议与数组返回形态
-    let Some(dec_cfg) = DecisionConfig::from_route(&route, settings) else {
+    // 1. 未开启决策的静态路由组，或入站为非对话透传协议（`embeddings` / `rerank` / `systemone`）：
+    //    强制跳过外部决策与 `need_prompt_digest`（防止 `/v1/systemone` 递归外呼或把重排文档当聊天历史），
+    //    零 mem.* 读写、仅做 Tier-1 同协议选路（对话协议保持两档跨协议与数组返回形态）。
+    let dec_cfg = if passthrough_inbound {
+        None
+    } else {
+        DecisionConfig::from_route(&route, settings)
+    };
+    let Some(dec_cfg) = dec_cfg else {
         let cands = partition_and_order_candidates(
             &all_resolved,
             &inbound_protocol,
@@ -3453,5 +3512,253 @@ mod tests {
         assert_eq!(rows[0][5], "滑动 3600s");
         assert_eq!(rows[1][4], "未开启");
         assert_eq!(rows[1][5], "—");
+    }
+
+    // -------------------------------------------------------- 非对话透传协议不变量单测（§2.1 & §5.2）
+
+    #[test]
+    fn normalizes_all_passthrough_and_chat_protocol_aliases() {
+        for (raw, expected) in [
+            ("openai", "openai_chat"),
+            (" chat ", "openai_chat"),
+            ("OpenAI-Chat", "openai_chat"),
+            ("responses", "openai_responses"),
+            ("OpenAI_Responses", "openai_responses"),
+            ("anthropic", "anthropic"),
+            (" CLAUDE ", "anthropic"),
+            ("gemini", "gemini"),
+            ("Google", "gemini"),
+            ("embeddings", "embeddings"),
+            (" EMBEDDING ", "embeddings"),
+            ("openai_embeddings", "embeddings"),
+            ("OpenAI-Embeddings", "embeddings"),
+            ("rerank", "rerank"),
+            (" Reranking ", "rerank"),
+            ("openai_rerank", "rerank"),
+            ("Cohere_Rerank", "rerank"),
+            ("systemone", "systemone"),
+            (" system_one ", "systemone"),
+            ("System-One", "systemone"),
+            ("decisions", "systemone"),
+            ("DECISION", "systemone"),
+            ("jev", "systemone"),
+        ] {
+            assert_eq!(normalize_protocol(raw), expected, "alias `{raw}`");
+        }
+
+        for p in [
+            "embeddings",
+            "embedding",
+            "rerank",
+            "cohere_rerank",
+            "systemone",
+            "jev",
+        ] {
+            assert!(is_passthrough_only_protocol(p), "{p}");
+            assert!(!is_chat_protocol(p), "{p}");
+        }
+        for p in ["openai", "chat", "responses", "claude", "google"] {
+            assert!(is_chat_protocol(p), "{p}");
+            assert!(!is_passthrough_only_protocol(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn passthrough_protocols_enforce_tier1_isolation_and_default_route_anti_crosstalk() {
+        let cfg = json!({
+            "routes": [
+                {
+                    "name": "chat-default",
+                    "allow_protocol_translation": true,
+                    "candidates": [
+                        {"plugin": "provider-std", "provider": "openai", "model": "gpt-4o"},
+                        {"plugin": "provider-std", "provider": "anthropic", "model": "claude-sonnet-4-5", "protocol": "anthropic"}
+                    ]
+                },
+                {
+                    "name": "mixed-embed",
+                    "allow_protocol_translation": true,
+                    "candidates": [
+                        {"plugin": "provider-std", "provider": "openai", "model": "gpt-4o", "protocol": "openai_chat"},
+                        {"plugin": "provider-zenmux", "provider": "zenmux-payg", "model": "openai/text-embedding-3-large", "protocol": "openai-embeddings"},
+                        {"target": "peer", "peer_id": "lan-gpu", "model": "bge-m3"}
+                    ]
+                },
+                {
+                    "name": "pure-rerank",
+                    "allow_protocol_translation": true,
+                    "candidates": [
+                        {"plugin": "provider-zenmux", "provider": "zenmux-payg", "model": "baai/bge-reranker-v2-m3", "protocol": "cohere_rerank"}
+                    ]
+                },
+                {
+                    "name": "pure-systemone",
+                    "allow_protocol_translation": true,
+                    "candidates": [
+                        {"plugin": "provider-zenmux", "provider": "zenmux-payg", "model": "typesafe/jev-1", "protocols": ["decisions"]}
+                    ]
+                }
+            ],
+            "default_route": "chat-default"
+        });
+        let mut st = State::default();
+
+        // 1. 未知模型回退到聊天 default_route（含无标签默认 openai_chat 候选）时，三类透传协议绝不误命中
+        for proto in ["embeddings", "rerank", "systemone"] {
+            let missed = select(
+                &cfg,
+                &mut st,
+                &json!({
+                    "op": "route",
+                    "model": "unregistered-model",
+                    "protocol": proto,
+                    "canonical_protocol": proto,
+                    "translatable_protocols": ["openai_chat", "anthropic", "gemini", "openai_responses"]
+                }),
+            );
+            assert_eq!(missed, json!([]), "default_route 绝不可串台接管 {proto}");
+        }
+
+        // 2. 混合路由组对 embeddings 请求仅返回同协议 Tier-1 候选与未限协议 Peer，忽略 openai_chat 候选与 translatable_protocols
+        let embed_out = select(
+            &cfg,
+            &mut st,
+            &json!({
+                "op": "route",
+                "model": "mixed-embed",
+                "protocol": "embedding",
+                "translatable_protocols": ["openai_chat", "anthropic"]
+            }),
+        );
+        assert_eq!(providers(&embed_out), ["zenmux-payg", "lan-gpu"]);
+        assert_eq!(embed_out[0]["protocol"], "embeddings");
+        assert_eq!(embed_out[0]["allow_protocol_translation"], false);
+        assert_eq!(embed_out[1]["target"], "peer");
+        assert_eq!(embed_out[1]["allow_protocol_translation"], false);
+
+        // 3. 兼容别名匹配 rerank / systemone 纯透传路由
+        let rerank_out = select(
+            &cfg,
+            &mut st,
+            &json!({"op": "route", "model": "pure-rerank", "protocol": "reranking"}),
+        );
+        assert_eq!(providers(&rerank_out), ["zenmux-payg"]);
+        assert_eq!(rerank_out[0]["protocol"], "rerank");
+        assert_eq!(rerank_out[0]["allow_protocol_translation"], false);
+
+        let sys1_out = select(
+            &cfg,
+            &mut st,
+            &json!({"op": "route", "model": "pure-systemone", "protocol": "jev"}),
+        );
+        assert_eq!(providers(&sys1_out), ["zenmux-payg"]);
+        assert_eq!(sys1_out[0]["protocol"], "systemone");
+        assert_eq!(sys1_out[0]["allow_protocol_translation"], false);
+
+        // 4. 反向隔离：向纯透传路由发送对话请求（即使 translatable_protocols 误传了透传协议名）也绝不命中 Tier-2
+        for pure_route in ["pure-rerank", "pure-systemone"] {
+            let chat_to_pass = select(
+                &cfg,
+                &mut st,
+                &json!({
+                    "op": "route",
+                    "model": pure_route,
+                    "protocol": "openai_chat",
+                    "translatable_protocols": ["anthropic", "rerank", "systemone", "embeddings"]
+                }),
+            );
+            assert_eq!(
+                chat_to_pass,
+                json!([]),
+                "对话请求绝不可跨协议命中 {pure_route}"
+            );
+        }
+
+        // 5. list-models 对纯透传路由强制标记 allow_protocol_translation = false
+        let listed = select(&cfg, &mut st, &json!({"op": "list-models"}));
+        let arr = listed.as_array().expect("list-models array");
+        let by_id = |id: &str| arr.iter().find(|m| m["id"] == id).expect(id);
+        assert_eq!(by_id("pure-rerank")["allow_protocol_translation"], false);
+        assert_eq!(by_id("pure-systemone")["allow_protocol_translation"], false);
+    }
+
+    #[test]
+    fn passthrough_protocols_skip_external_decision_and_never_request_prompt_digest() {
+        let cfg = json!({
+            "routes": [
+                {
+                    "name": "passthrough-group",
+                    "strategy": "round_robin",
+                    "decision": {
+                        "enabled": true,
+                        "kind": "systemone",
+                        "base_url": "https://zenmux.ai/api/v1",
+                        "model": "typesafe/jev-1",
+                        "pool": "zenmux-payg",
+                        "timeout_ms": 800,
+                        "min_confidence": 0.6
+                    },
+                    "candidates": [
+                        {"id": "c1", "plugin": "provider-zenmux", "provider": "zenmux-payg", "model": "m-a", "protocols": ["embeddings", "rerank", "systemone"], "supports_images": false},
+                        {"id": "c2", "plugin": "provider-std", "provider": "openai", "model": "m-b", "protocols": ["embeddings", "rerank", "systemone"], "supports_images": false}
+                    ]
+                }
+            ]
+        });
+
+        for proto in [
+            "embeddings",
+            "rerank",
+            "systemone",
+            "jev",
+            "cohere_rerank",
+            "openai-embeddings",
+        ] {
+            let env = MockEnv::new();
+            env.push_jev_choice("c2", 0.99, 10);
+            let mut st = State::default();
+
+            // Step 1（prompt_digest = null）：即使开启了 decision 且有 2 个候选、has_images = true，也绝不返回 need_prompt_digest、不筛掉无图候选、不读写 mem.*
+            let step1 = select_with_env(
+                &cfg,
+                &mut st,
+                &json!({
+                    "op": "route",
+                    "model": "passthrough-group",
+                    "protocol": proto,
+                    "now_ms": 5_000,
+                    "session_key": "sk_passthrough",
+                    "first_user_hash": "abc",
+                    "has_images": true,
+                    "prompt_digest": null
+                }),
+                &env,
+            );
+            assert!(
+                step1.get("need_prompt_digest").is_none(),
+                "{proto} 不得请求 prompt_digest: {step1}"
+            );
+            assert_eq!(providers(&step1), ["zenmux-payg", "openai"]);
+            assert_eq!(env.http_count(), 0, "{proto} 不得触发外部决策 HTTP 请求");
+            assert_eq!(env.mem_io_counts(), (0, 0), "{proto} 不得读写亲和/熔断存储");
+
+            // 即便调用方直接塞入 prompt_digest 对象，也仍然跳过外部决策调用，防止 /v1/systemone 递归外呼
+            let with_digest = select_with_env(
+                &cfg,
+                &mut st,
+                &json!({
+                    "op": "route",
+                    "model": "passthrough-group",
+                    "protocol": proto,
+                    "now_ms": 5_100,
+                    "session_key": "sk_passthrough",
+                    "prompt_digest": {"last_user": "query", "input_chars": 5, "truncated": false}
+                }),
+                &env,
+            );
+            assert_eq!(providers(&with_digest), ["openai", "zenmux-payg"]);
+            assert_eq!(env.http_count(), 0, "{proto} 带摘要时同样不得外呼决策模型");
+            assert_eq!(env.mem_io_counts(), (0, 0));
+        }
     }
 }

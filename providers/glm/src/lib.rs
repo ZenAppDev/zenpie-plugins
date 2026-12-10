@@ -62,6 +62,12 @@ pub const CHAT_PATH: &str = "/v1/chat/completions";
 pub const RESPONSES_PATH: &str = "/v1/responses";
 /// 网关 Anthropic Messages 入口。
 pub const MESSAGES_PATH: &str = "/v1/messages";
+/// 网关向量嵌入透传入口。
+pub const EMBEDDINGS_PATH: &str = zenpie_plugins_kit::EMBEDDINGS_PATH;
+/// 网关文档重排透传入口。
+pub const RERANK_PATH: &str = zenpie_plugins_kit::RERANK_PATH;
+/// 网关 TypeSafe Jev `systemone` 结构化判定透传入口。
+pub const SYSTEMONE_PATH: &str = zenpie_plugins_kit::SYSTEMONE_PATH;
 
 /// 客户端未带 `anthropic-version` 时使用的默认版本。
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -2151,5 +2157,76 @@ mod tests {
         let global_text = describe(&json!({"region": "global"})).to_string();
         assert!(global_text.contains("api.z.ai"));
         assert!(!global_text.contains("glm-bigmodel-coding"));
+    }
+
+    #[test]
+    fn passthrough_paths_and_upstream_models_preserve_metadata() {
+        assert_eq!(
+            upstream_url(&BIGMODEL_PAYG, EMBEDDINGS_PATH).as_deref(),
+            Some("https://open.bigmodel.cn/api/paas/v4/embeddings")
+        );
+        assert_eq!(
+            upstream_url(&BIGMODEL_PAYG, RERANK_PATH).as_deref(),
+            Some("https://open.bigmodel.cn/api/paas/v4/rerank")
+        );
+        assert_eq!(
+            upstream_url(&BIGMODEL_PAYG, SYSTEMONE_PATH).as_deref(),
+            Some("https://open.bigmodel.cn/api/paas/v4/systemone")
+        );
+        assert_eq!(
+            upstream_url(&ZAI_CODING, EMBEDDINGS_PATH).as_deref(),
+            Some("https://api.z.ai/api/coding/paas/v4/embeddings")
+        );
+        assert_eq!(
+            upstream_url(&ZAI_CODING, RERANK_PATH).as_deref(),
+            Some("https://api.z.ai/api/coding/paas/v4/rerank")
+        );
+        assert_eq!(
+            upstream_url(&ZAI_CODING, SYSTEMONE_PATH).as_deref(),
+            Some("https://api.z.ai/api/coding/paas/v4/systemone")
+        );
+
+        for path in [EMBEDDINGS_PATH, RERANK_PATH, SYSTEMONE_PATH] {
+            let hdrs = Value::Array(auth_headers(
+                &json!([
+                    header("x-api-key", "zpk_gateway_key"),
+                    header("content-type", "application/json")
+                ]),
+                "id.secret",
+                path,
+            ));
+            assert_eq!(
+                header_value(&hdrs, "authorization").as_deref(),
+                Some("Bearer id.secret")
+            );
+            assert!(header_value(&hdrs, "x-api-key").is_none());
+            assert!(header_value(&hdrs, "anthropic-version").is_none());
+        }
+
+        let merged = merge_upstream_models(
+            &BIGMODEL_PAYG,
+            &json!({
+                "data": [
+                    {"id": "glm-5.3"},
+                    {"id": "embedding-3"},
+                    {"id": "rerank", "supported_apis": ["rerank"]},
+                    {"id": "glm-judge", "supported_apis": ["systemone"]}
+                ]
+            }),
+        );
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0]["protocols"], json!(["openai", "anthropic"]));
+        assert_eq!(merged[1]["id"], "embedding-3");
+        assert_eq!(merged[1]["protocols"], json!(["embeddings"]));
+        assert_eq!(merged[1]["supported_apis"], json!(["embeddings"]));
+        assert!(merged[1].get("reasoning_efforts").is_none());
+
+        assert_eq!(merged[2]["id"], "rerank");
+        assert_eq!(merged[2]["protocols"], json!(["rerank"]));
+        assert_eq!(merged[2]["supported_apis"], json!(["rerank"]));
+
+        assert_eq!(merged[3]["id"], "glm-judge");
+        assert_eq!(merged[3]["protocols"], json!(["systemone"]));
+        assert_eq!(merged[3]["supported_apis"], json!(["systemone"]));
     }
 }

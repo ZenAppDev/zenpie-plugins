@@ -62,6 +62,12 @@ pub const RESPONSES_PATH: &str = "/v1/responses";
 pub const MESSAGES_PATH: &str = "/v1/messages";
 /// 网关的 Anthropic Token 计数入口。
 pub const COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
+/// 网关的向量嵌入透传入口。
+pub const EMBEDDINGS_PATH: &str = zenpie_plugins_kit::EMBEDDINGS_PATH;
+/// 网关的文档重排透传入口。
+pub const RERANK_PATH: &str = zenpie_plugins_kit::RERANK_PATH;
+/// 网关的 TypeSafe Jev `systemone` 结构化判定透传入口。
+pub const SYSTEMONE_PATH: &str = zenpie_plugins_kit::SYSTEMONE_PATH;
 
 /// 编程 / Token 套餐 Key 前缀。
 pub const CODING_PLAN_KEY_PREFIX: &str = "sk-cp-";
@@ -592,7 +598,7 @@ mod wasm {
             let gateway_path = str_of(req, "url");
             let url = site.upstream_url(gateway_path).ok_or_else(|| {
                 PluginError::invalid_input(format!(
-                    "provider-minimax 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH} 与 {COUNT_TOKENS_PATH}）"
+                    "provider-minimax 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{COUNT_TOKENS_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH} 与 {SYSTEMONE_PATH}）"
                 ))
             })?;
             let pool = pool_of(&args, &site);
@@ -1081,9 +1087,13 @@ mod tests {
                 "MiniMax-M4",
                 "MiniMax-M3.1-Flash",
                 "MiniMax-M2.7",
-                "MiniMax-M9-Future"
+                "MiniMax-M9-Future",
+                "embo-01"
             ]
         );
+        assert_eq!(models[4]["protocols"], json!(["embeddings"]));
+        assert_eq!(models[4]["supported_apis"], json!(["embeddings"]));
+        assert_eq!(models[4]["capabilities"]["reasoning"], false);
         assert_eq!(
             models[0]["limit"],
             json!({"context": 1_048_536, "output": 262_144})
@@ -1254,5 +1264,47 @@ mod tests {
                 validate_tree(node).expect("decl tree valid");
             }
         }
+    }
+
+    #[test]
+    fn passthrough_paths_and_metadata_are_preserved() {
+        for (path, expected) in [
+            (EMBEDDINGS_PATH, "https://api.minimax.io/v1/embeddings"),
+            (RERANK_PATH, "https://api.minimax.io/v1/rerank"),
+            (SYSTEMONE_PATH, "https://api.minimax.io/v1/systemone"),
+        ] {
+            assert_eq!(
+                upstream_url("api.minimax.io", path).as_deref(),
+                Some(expected)
+            );
+            let hdrs = Value::Array(auth_headers(
+                &json!([header("x-api-key", "zpk_gateway_key")]),
+                "sk-cp-live",
+                path,
+            ));
+            assert_eq!(
+                header_value(&hdrs, "authorization").as_deref(),
+                Some("Bearer sk-cp-live")
+            );
+            assert!(header_value(&hdrs, "x-api-key").is_none());
+            assert!(header_value(&hdrs, "anthropic-version").is_none());
+        }
+
+        let models = catalog_models(
+            &json!({
+                "data": [
+                    {"id": "embo-01"},
+                    {"id": "minimax-rerank-1", "supported_apis": ["rerank"]},
+                    {"id": "minimax-judge-1", "supported_apis": ["decisions"]}
+                ]
+            }),
+            None,
+        );
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0]["protocols"], json!(["embeddings"]));
+        assert_eq!(models[1]["protocols"], json!(["rerank"]));
+        assert_eq!(models[1]["supported_apis"], json!(["rerank"]));
+        assert_eq!(models[2]["protocols"], json!(["systemone"]));
+        assert_eq!(models[2]["supported_apis"], json!(["decisions"]));
     }
 }

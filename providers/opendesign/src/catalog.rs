@@ -13,6 +13,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::{
+    canonical_supported_api, extract_model_protocols_and_apis, is_passthrough_protocol,
+};
 
 const DEFAULT_CONTEXT_LIMIT: u64 = 200_000;
 const DEFAULT_OUTPUT_LIMIT: u64 = 32_000;
@@ -322,10 +325,37 @@ fn positive_u64(v: Option<&Value>) -> Option<u64> {
     .filter(|&n| n > 0)
 }
 
-/// 若条目显式声明了 `output_modalities` 且不含 `"text"`，或属于已知媒体专用模型，则跳过。
+/// 若条目属于已知媒体专用模型，或显式声明了既不含 `"text"` 也不含透传协议的 `output_modalities`，则跳过。
 fn is_non_chat_model(id: &str, item: &Value) -> bool {
     if KNOWN_MEDIA_IDS.contains(&id) {
         return true;
+    }
+    if let Some(obj) = item.as_object() {
+        let (protos, _) = extract_model_protocols_and_apis(id, obj);
+        if protos.iter().any(|p| is_passthrough_protocol(p)) {
+            let outputs = item
+                .pointer("/architecture/output_modalities")
+                .or_else(|| item.get("output_modalities"))
+                .and_then(Value::as_array);
+            let explicit_media_only = outputs.is_some_and(|arr| {
+                !arr.is_empty()
+                    && !arr.iter().any(|m| {
+                        m.as_str()
+                            .is_some_and(|s| s == "text" || is_passthrough_protocol(s))
+                    })
+            });
+            let explicit_passthrough_api = item
+                .get("supported_apis")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .any(is_passthrough_protocol)
+                });
+            if !explicit_media_only || explicit_passthrough_api {
+                return false;
+            }
+        }
     }
     if let Some(outputs) = item
         .pointer("/architecture/output_modalities")
@@ -455,19 +485,82 @@ fn normalize_model(id: &str, item: Option<&Value>) -> Value {
         capability_word == Some("advanced")
     };
 
+    let (extracted_protos, extracted_apis) = item
+        .and_then(Value::as_object)
+        .map(|obj| extract_model_protocols_and_apis(id, obj))
+        .unwrap_or_default();
+    let pure_passthrough =
+        !extracted_protos.is_empty() && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
+
     let display_name = seed.map_or(id, |s| s.name);
-    let pref_api = preferred_api(id);
-    let pref_proto = api_to_protocol(pref_api);
     let attachment = input_map["image"].as_bool().unwrap_or(false)
         || input_map["file"].as_bool().unwrap_or(false);
+
+    if pure_passthrough {
+        let pref_proto = extracted_protos[0].clone();
+        let pref_api = canonical_supported_api(&pref_proto).unwrap_or("embeddings");
+        let output_mods = item
+            .and_then(|v| {
+                v.pointer("/architecture/output_modalities")
+                    .or_else(|| v.get("output_modalities"))
+            })
+            .filter(|v| v.is_array())
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let mut out = json!({
+            "id": id,
+            "display_name": display_name,
+            "preferred_api": pref_api,
+            "preferred_protocol": pref_proto,
+            "supported_apis": extracted_apis,
+            "protocols": extracted_protos,
+            "limit": {
+                "context": context,
+                "output": output,
+            },
+            "input_modalities": input_list,
+            "output_modalities": output_mods,
+            "capabilities": {
+                "reasoning": false,
+                "tool_call": false,
+                "attachment": attachment,
+                "input": Value::Object(input_map),
+                "output": {"text": false, "image": false, "video": false},
+            },
+            "reasoning_efforts": [],
+        });
+        if let Some(mult) = rate_multiplier(id, cost_word) {
+            out["rate"] = json!(format_rate(mult));
+            out["rate_multiplier"] = json!(mult);
+        }
+        return out;
+    }
+
+    let pref_api = preferred_api(id);
+    let pref_proto = api_to_protocol(pref_api);
+    let mut apis: Vec<String> = SERVED_APIS.iter().map(|s| (*s).to_string()).collect();
+    for api in extracted_apis {
+        if !apis.iter().any(|x| x == &api) {
+            apis.push(api);
+        }
+    }
+    let mut protos: Vec<String> = protocols_for_apis(&SERVED_APIS)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    for p in extracted_protos {
+        if !protos.iter().any(|x| x == &p) {
+            protos.push(p);
+        }
+    }
 
     let mut out = json!({
         "id": id,
         "display_name": display_name,
         "preferred_api": pref_api,
         "preferred_protocol": pref_proto,
-        "supported_apis": SERVED_APIS,
-        "protocols": protocols_for_apis(&SERVED_APIS),
+        "supported_apis": apis,
+        "protocols": protos,
         "limit": {
             "context": context,
             "output": output,

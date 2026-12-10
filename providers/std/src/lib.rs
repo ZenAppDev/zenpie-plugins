@@ -25,7 +25,10 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::{header, join_url, without_headers};
+use zenpie_plugins_kit::{
+    extract_model_protocols_and_apis, header, infer_passthrough_protocol_from_id,
+    is_passthrough_protocol, join_url, without_headers,
+};
 
 /// 不透传给上游的请求头：客户端自带凭据与宿主保留头（其余如 `User-Agent` 一律原样保留）。
 pub const STRIPPED_HEADERS: &[&str] = &[
@@ -373,13 +376,10 @@ fn attach_reasoning_metadata(
     }
 }
 
-/// 过滤明显不是对话补全的模型（向量 / 语音 / 生图 / 审核 / 旧补全基座），保留所有未知未来模型。
-fn is_non_chat_model(id: &str) -> bool {
+/// 过滤网关不支持的媒体 / 审核 / 旧补全基座模型（语音 / 生图 / 视频 / 审核），保留对话模型与透传模型（向量 / 重排 / 判定）。
+fn is_unsupported_media_model(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
     for prefix in [
-        "text-embedding-",
-        "embedding-",
-        "gemini-embedding",
         "whisper-",
         "tts-",
         "dall-e-",
@@ -428,7 +428,7 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
             } else {
                 raw_id
             };
-            if id.is_empty() || is_non_chat_model(id) || !seen.insert(id.to_string()) {
+            if id.is_empty() || is_unsupported_media_model(id) || !seen.insert(id.to_string()) {
                 continue;
             }
             let mut entry = obj.clone();
@@ -444,8 +444,39 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
                 entry.insert("name".into(), json!(name));
             }
             entry.entry("object").or_insert_with(|| json!("model"));
-            entry.insert("protocols".into(), protocols.clone());
-            attach_reasoning_metadata(id, obj, &mut entry);
+            let (extracted_protos, extracted_apis) = extract_model_protocols_and_apis(id, obj);
+            let pure_passthrough = !extracted_protos.is_empty()
+                && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
+            if pure_passthrough {
+                entry.insert("protocols".into(), json!(extracted_protos));
+                if !entry.get("supported_apis").is_some_and(Value::is_array)
+                    && !extracted_apis.is_empty()
+                {
+                    entry.insert("supported_apis".into(), json!(extracted_apis));
+                }
+                entry.remove("reasoning_efforts");
+                entry.remove("default_reasoning_effort");
+            } else {
+                let merged_protos: Vec<String> = if obj
+                    .get("protocols")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                    && !extracted_protos.is_empty()
+                {
+                    extracted_protos
+                } else {
+                    let mut base: Vec<String> =
+                        inst.protocols().iter().map(|s| (*s).to_string()).collect();
+                    for p in extracted_protos {
+                        if !base.iter().any(|x| x == &p) {
+                            base.push(p);
+                        }
+                    }
+                    base
+                };
+                entry.insert("protocols".into(), json!(merged_protos));
+                attach_reasoning_metadata(id, obj, &mut entry);
+            }
             out.push(Value::Object(entry));
         }
         return Ok(out);
@@ -479,7 +510,11 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
                 continue;
             };
             let id = raw_id.strip_prefix("models/").unwrap_or(raw_id);
-            if id.is_empty() || is_non_chat_model(id) || !seen.insert(id.to_string()) {
+            if id.is_empty()
+                || is_unsupported_media_model(id)
+                || infer_passthrough_protocol_from_id(id).is_some()
+                || !seen.insert(id.to_string())
+            {
                 continue;
             }
             let name = obj
@@ -722,7 +757,7 @@ fn ui_describe(_: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zenpie_plugins_kit::header_value;
+    use zenpie_plugins_kit::{EMBEDDINGS_PATH, RERANK_PATH, SYSTEMONE_PATH, header_value};
 
     #[test]
     fn builtin_and_custom_instances() {
@@ -868,9 +903,12 @@ mod tests {
             }),
         )
         .expect("openai models");
-        assert_eq!(oa_models.len(), 1);
+        assert_eq!(oa_models.len(), 2);
         assert_eq!(oa_models[0]["id"], "gpt-5.2");
         assert_eq!(oa_models[0]["protocols"], json!(["openai"]));
+        assert_eq!(oa_models[1]["id"], "text-embedding-3-large");
+        assert_eq!(oa_models[1]["protocols"], json!(["embeddings"]));
+        assert_eq!(oa_models[1]["supported_apis"], json!(["embeddings"]));
 
         let an = builtin("anthropic").expect("anthropic");
         let an_models = parse_models_response(
@@ -885,7 +923,7 @@ mod tests {
         assert_eq!(an_models[0]["name"], "Claude Sonnet 4.6");
         assert_eq!(an_models[0]["protocols"], json!(["anthropic"]));
 
-        // Gemini OpenAI-compat strips leading models/
+        // Gemini OpenAI-compat strips leading models/ and preserves embedding models as passthrough
         let gm = builtin("gemini").expect("gemini");
         assert_eq!(gm.models_request_path(), "/v1/models");
         let gm_oa_models = parse_models_response(
@@ -898,9 +936,11 @@ mod tests {
             }),
         )
         .expect("gemini openai-compat");
-        assert_eq!(gm_oa_models.len(), 1);
+        assert_eq!(gm_oa_models.len(), 2);
         assert_eq!(gm_oa_models[0]["id"], "gemini-2.5-pro");
         assert_eq!(gm_oa_models[0]["protocols"], json!(["gemini", "openai"]));
+        assert_eq!(gm_oa_models[1]["id"], "text-embedding-004");
+        assert_eq!(gm_oa_models[1]["protocols"], json!(["embeddings"]));
 
         // Gemini native base_url uses /v1beta/models + x-goog-api-key and parses {"models": [...]}
         let gm_native = Instance {
@@ -1045,6 +1085,110 @@ mod tests {
         assert_eq!(
             inferred_ant[1]["reasoning_efforts"],
             json!(["low", "medium", "high", "max"])
+        );
+    }
+
+    #[test]
+    fn passthrough_paths_and_model_metadata_are_preserved() {
+        let oa = builtin("openai").expect("openai");
+        let gm = builtin("gemini").expect("gemini");
+        let custom = Instance {
+            id: "vllm".into(),
+            kind: "openai".into(),
+            base_url: "http://127.0.0.1:8000/".into(),
+        };
+        for path in [EMBEDDINGS_PATH, RERANK_PATH, SYSTEMONE_PATH] {
+            assert_eq!(
+                oa.upstream_url(path),
+                format!("https://api.openai.com{path}")
+            );
+            assert_eq!(
+                custom.upstream_url(path),
+                format!("http://127.0.0.1:8000{path}")
+            );
+            let hdrs = Value::Array(oa.auth_headers_for_path(
+                &json!([
+                    header("x-api-key", "zpk_gateway_key"),
+                    header("content-type", "application/json")
+                ]),
+                "sk-upstream",
+                path,
+            ));
+            assert_eq!(
+                header_value(&hdrs, "authorization").as_deref(),
+                Some("Bearer sk-upstream")
+            );
+            assert!(header_value(&hdrs, "x-api-key").is_none());
+        }
+        assert_eq!(
+            gm.upstream_url(EMBEDDINGS_PATH),
+            "https://generativelanguage.googleapis.com/v1beta/openai/embeddings"
+        );
+        assert_eq!(
+            gm.upstream_url(RERANK_PATH),
+            "https://generativelanguage.googleapis.com/v1beta/openai/rerank"
+        );
+        assert_eq!(
+            gm.upstream_url(SYSTEMONE_PATH),
+            "https://generativelanguage.googleapis.com/v1beta/openai/systemone"
+        );
+
+        let models = parse_models_response(
+            &custom,
+            &json!({
+                "data": [
+                    {
+                        "id": "jina-embeddings-v3",
+                        "supported_apis": ["embeddings"]
+                    },
+                    {
+                        "id": "bge-reranker-v2-m3",
+                        "supported_apis": ["rerank"],
+                        "thinking": true
+                    },
+                    {
+                        "id": "typesafe-judge-1",
+                        "supported_apis": ["decisions"]
+                    },
+                    {
+                        "id": "explicit-systemone",
+                        "protocols": ["systemone"]
+                    },
+                    {
+                        "id": "hybrid-chat-embed",
+                        "supported_apis": ["chat.completions", "responses", "embeddings"]
+                    }
+                ]
+            }),
+        )
+        .expect("custom models");
+
+        assert_eq!(models.len(), 5);
+        assert_eq!(models[0]["id"], "jina-embeddings-v3");
+        assert_eq!(models[0]["protocols"], json!(["embeddings"]));
+        assert_eq!(models[0]["supported_apis"], json!(["embeddings"]));
+
+        assert_eq!(models[1]["id"], "bge-reranker-v2-m3");
+        assert_eq!(models[1]["protocols"], json!(["rerank"]));
+        assert_eq!(models[1]["supported_apis"], json!(["rerank"]));
+        assert!(models[1].get("reasoning_efforts").is_none());
+
+        assert_eq!(models[2]["id"], "typesafe-judge-1");
+        assert_eq!(models[2]["protocols"], json!(["systemone"]));
+        assert_eq!(models[2]["supported_apis"], json!(["decisions"]));
+
+        assert_eq!(models[3]["id"], "explicit-systemone");
+        assert_eq!(models[3]["protocols"], json!(["systemone"]));
+        assert_eq!(models[3]["supported_apis"], json!(["systemone"]));
+
+        assert_eq!(models[4]["id"], "hybrid-chat-embed");
+        assert_eq!(
+            models[4]["protocols"],
+            json!(["openai", "openai_responses", "embeddings"])
+        );
+        assert_eq!(
+            models[4]["supported_apis"],
+            json!(["chat.completions", "responses", "embeddings"])
         );
     }
 }
