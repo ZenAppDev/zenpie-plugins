@@ -376,6 +376,96 @@ fn attach_reasoning_metadata(
     }
 }
 
+fn url_host_lower(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = rest.split('/').next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    host_port
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// Infer structured `web_search` capability metadata for known upstream hosts & models.
+fn infer_web_search_capability(inst: &Instance, model_id: &str) -> Option<Value> {
+    let host = url_host_lower(&inst.base_url);
+    let lower = model_id.trim().to_ascii_lowercase();
+    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
+    let is_image = bare.contains("-image")
+        || bare.contains("imagen")
+        || bare.contains("dall-e")
+        || bare.contains("-tts");
+
+    match host.as_str() {
+        "api.anthropic.com" => Some(json!({
+            "protocols": ["anthropic"],
+            "with_function_tools": true,
+            "quirks": [],
+        })),
+        "api.openai.com" => {
+            let mut protos = vec!["openai_responses"];
+            if bare.contains("search-preview") || bare.contains("-search") {
+                protos.push("openai_chat");
+            }
+            Some(json!({
+                "protocols": protos,
+                "with_function_tools": true,
+                "quirks": [],
+            }))
+        }
+        "generativelanguage.googleapis.com" => {
+            if bare.contains("gemini") && !is_image {
+                Some(json!({
+                    "protocols": ["gemini"],
+                    "with_function_tools": false,
+                    "quirks": [],
+                }))
+            } else {
+                Some(json!({
+                    "protocols": [],
+                    "with_function_tools": false,
+                    "quirks": [],
+                }))
+            }
+        }
+        "api.deepseek.com" => Some(json!({
+            "protocols": ["anthropic", "openai_responses"],
+            "with_function_tools": true,
+            "quirks": ["deepseek_native_web_tools"],
+        })),
+        "api.x.ai" => Some(json!({
+            "protocols": ["openai_responses"],
+            "with_function_tools": true,
+            "quirks": ["omit_include_sources"],
+        })),
+        h if h == "ark.cn-beijing.volces.com"
+            || (h.starts_with("ark.") && h.ends_with(".volces.com")) =>
+        {
+            Some(json!({
+                "protocols": ["openai_responses"],
+                "with_function_tools": true,
+                "quirks": ["ark_minimal_tool"],
+            }))
+        }
+        "open.bigmodel.cn" | "api.z.ai" => Some(json!({
+            "protocols": ["openai_responses"],
+            "with_function_tools": true,
+            "quirks": [],
+        })),
+        "openrouter.ai" => Some(json!({
+            "protocols": ["openai_chat"],
+            "with_function_tools": true,
+            "quirks": ["openrouter_web_plugin"],
+        })),
+        _ => None,
+    }
+}
+
 /// 过滤网关不支持的媒体 / 审核 / 旧补全基座模型（语音 / 生图 / 视频 / 审核），保留对话模型与透传模型（向量 / 重排 / 判定）。
 fn is_unsupported_media_model(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
@@ -476,6 +566,11 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
                 };
                 entry.insert("protocols".into(), json!(merged_protos));
                 attach_reasoning_metadata(id, obj, &mut entry);
+                if !entry.contains_key("web_search")
+                    && let Some(ws) = infer_web_search_capability(inst, id)
+                {
+                    entry.insert("web_search".into(), ws);
+                }
             }
             out.push(Value::Object(entry));
         }
@@ -540,6 +635,9 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
                 entry.insert("limit".into(), Value::Object(limit));
             }
             attach_reasoning_metadata(id, obj, &mut entry);
+            if let Some(ws) = infer_web_search_capability(inst, id) {
+                entry.insert("web_search".into(), ws);
+            }
             out.push(Value::Object(entry));
         }
         return Ok(out);
@@ -1190,5 +1288,80 @@ mod tests {
             models[4]["supported_apis"],
             json!(["chat.completions", "responses", "embeddings"])
         );
+    }
+
+    #[test]
+    fn infer_web_search_capabilities_per_host_and_quirks() {
+        let mk = |id: &str, kind: &str, base_url: &str| Instance {
+            id: id.into(),
+            kind: kind.into(),
+            base_url: base_url.into(),
+        };
+        let ds = parse_models_response(
+            &mk("deepseek", "openai", "https://api.deepseek.com"),
+            &json!({"data": [{"id": "deepseek-v4.1-flash"}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            ds[0]["web_search"],
+            json!({
+                "protocols": ["anthropic", "openai_responses"],
+                "with_function_tools": true,
+                "quirks": ["deepseek_native_web_tools"]
+            })
+        );
+
+        let xai = parse_models_response(
+            &mk("xai", "openai", "https://api.x.ai/v1"),
+            &json!({"data": [{"id": "grok-4"}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            xai[0]["web_search"]["quirks"],
+            json!(["omit_include_sources"])
+        );
+
+        let ark = parse_models_response(
+            &mk("ark", "openai", "https://ark.cn-beijing.volces.com/api/v3"),
+            &json!({"data": [{"id": "doubao-seed-2.0"}]}),
+        )
+        .unwrap();
+        assert_eq!(ark[0]["web_search"]["quirks"], json!(["ark_minimal_tool"]));
+
+        let or = parse_models_response(
+            &mk("openrouter", "openai", "https://openrouter.ai/api/v1"),
+            &json!({"data": [{"id": "openai/gpt-4o"}]}),
+        )
+        .unwrap();
+        assert_eq!(or[0]["web_search"]["protocols"], json!(["openai_chat"]));
+        assert_eq!(
+            or[0]["web_search"]["quirks"],
+            json!(["openrouter_web_plugin"])
+        );
+
+        let gm = parse_models_response(
+            &mk(
+                "gemini",
+                "gemini",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            ),
+            &json!({
+                "models": [
+                    {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-2.5-flash-image", "supportedGenerationMethods": ["generateContent"]}
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(gm[0]["web_search"]["protocols"], json!(["gemini"]));
+        assert_eq!(gm[0]["web_search"]["with_function_tools"], json!(false));
+        assert_eq!(gm[1]["web_search"]["protocols"], json!([]));
+
+        let relay = parse_models_response(
+            &mk("relay", "openai", "https://custom-relay.example.com/v1"),
+            &json!({"data": [{"id": "claude-sonnet-4-6"}]}),
+        )
+        .unwrap();
+        assert!(relay[0].get("web_search").is_none());
     }
 }

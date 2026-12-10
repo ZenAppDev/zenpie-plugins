@@ -7,13 +7,15 @@ use zenpie_plugin::PluginError;
 
 use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
-    CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse, CanonicalResponseFormat,
-    CanonicalStreamEvent, CanonicalThinking, CanonicalTool, CanonicalToolChoice, CanonicalUsage,
-    FileSource, FinishReason, INTERRUPTED_TOOL_NOTE, ImageSource, ProtocolKind, RequestMeta,
-    ResponsesToolShape, Role, SealedThinking, WarningSink, arguments_to_string, bound_call_id,
-    ensure_id_prefix, ensure_object_root_schema, get_non_empty_str_val, merge_consecutive_turns,
-    parse_arguments_object, parse_data_url,
+    CanonicalCitation, CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse,
+    CanonicalResponseFormat, CanonicalSearchHit, CanonicalStreamEvent, CanonicalThinking,
+    CanonicalTool, CanonicalToolChoice, CanonicalUsage, CanonicalUserLocation, CanonicalWebSearch,
+    FileSource, FinishReason, INTERRUPTED_TOOL_NOTE, ImageSource, LineCiter, ProtocolKind,
+    RequestMeta, ResponsesToolShape, Role, SealedThinking, WarningSink, WebSearchQuirks,
+    arguments_to_string, bound_call_id, ensure_id_prefix, ensure_object_root_schema,
+    get_non_empty_str_val, merge_consecutive_turns, parse_arguments_object, parse_data_url,
 };
+use crate::web_search::{is_responses_web_search_type, match_text_citations, parse_string_list};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResponsesReasoningTier {
@@ -402,6 +404,9 @@ pub fn decode_request(
                             });
                         }
                     }
+                    "web_search_call" => {
+                        // Responses 服务端搜索调用不转成客户端 function_call，防止跨协议桥接产生未配对 tool_calls
+                    }
                     _ => {
                         let role_str = item.get("role").and_then(Value::as_str).unwrap_or("user");
                         match role_str {
@@ -453,6 +458,7 @@ pub fn decode_request(
     let messages = merge_consecutive_turns(messages);
 
     let mut tools = Vec::new();
+    let mut web_search: Option<CanonicalWebSearch> = None;
     if let Some(arr) = obj.get("tools").and_then(Value::as_array) {
         for t in arr {
             let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
@@ -483,6 +489,9 @@ pub fn decode_request(
                                         tools.push(tool);
                                     }
                                 }
+                                other if is_responses_web_search_type(other) => {
+                                    web_search = Some(decode_responses_web_search(nt, other));
+                                }
                                 other => {
                                     warnings.warn_or_reject(
                                         &format!("dropped:hosted_tool:{other}"),
@@ -494,6 +503,9 @@ pub fn decode_request(
                             }
                         }
                     }
+                }
+                other if is_responses_web_search_type(other) => {
+                    web_search = Some(decode_responses_web_search(t, other));
                 }
                 _ => {
                     warnings.warn_or_reject(
@@ -625,7 +637,36 @@ pub fn decode_request(
         stop: Vec::new(),
         thinking,
         response_format,
+        web_search,
+        web_search_quirks: WebSearchQuirks::default(),
     })
+}
+
+fn decode_responses_web_search(t: &Value, ty: &str) -> CanonicalWebSearch {
+    let allowed_domains = t
+        .get("filters")
+        .and_then(|f| f.get("allowed_domains"))
+        .map(|v| parse_string_list(Some(v)))
+        .unwrap_or_default();
+    let search_context_size = t
+        .get("search_context_size")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let external_web_access = t.get("external_web_access").and_then(Value::as_bool);
+    let user_location = t
+        .get("user_location")
+        .and_then(CanonicalUserLocation::from_json);
+    CanonicalWebSearch {
+        raw_version: Some(ty.to_string()),
+        max_uses: None,
+        allowed_domains,
+        blocked_domains: Vec::new(),
+        search_context_size,
+        external_web_access,
+        user_location,
+    }
 }
 
 fn strip_encrypted_schema_marks(val: &mut Value) {
@@ -1233,8 +1274,18 @@ pub fn encode_request(
     let reasoning_active = reasoning_tier == ResponsesReasoningTier::Fixed
         || (reasoning_tier == ResponsesReasoningTier::Adaptive
             && req.thinking.as_ref().is_some_and(|th| th.enabled));
+    let mut include_fields: Vec<Value> = Vec::new();
     if reasoning_active || has_sealed_reasoning {
-        body.insert("include".into(), json!(["reasoning.encrypted_content"]));
+        include_fields.push(json!("reasoning.encrypted_content"));
+    }
+    if req.web_search.is_some()
+        && !req.web_search_quirks.omit_include_sources
+        && !req.web_search_quirks.ark_minimal_tool
+    {
+        include_fields.push(json!("web_search_call.action.sources"));
+    }
+    if !include_fields.is_empty() {
+        body.insert("include".into(), Value::Array(include_fields));
     }
     if !reasoning_active {
         if let Some(t) = req.temperature {
@@ -1253,27 +1304,56 @@ pub fn encode_request(
             "openai_responses does not support custom stop sequences",
         )?;
     }
-    if !req.tools.is_empty() {
-        let tools: Vec<Value> = req
-            .tools
-            .iter()
-            .map(|t| {
-                let mut o = json!({
-                    "type": "function",
-                    "name": t.name,
-                    "parameters": ensure_object_root_schema(&t.parameters),
-                    "strict": t.strict.unwrap_or(false),
-                });
-                if let Some(d) = &t.description {
-                    o["description"] = json!(d);
+    let mut out_tools: Vec<Value> = req
+        .tools
+        .iter()
+        .map(|t| {
+            let mut o = json!({
+                "type": "function",
+                "name": t.name,
+                "parameters": ensure_object_root_schema(&t.parameters),
+                "strict": t.strict.unwrap_or(false),
+            });
+            if let Some(d) = &t.description {
+                o["description"] = json!(d);
+            }
+            o
+        })
+        .collect();
+    if let Some(ws) = &req.web_search {
+        let mut ws_obj = json!({"type": "web_search"});
+        if req.web_search_quirks.ark_minimal_tool {
+            if let Some(loc) = &ws.user_location {
+                let flat = loc.to_flat_json(false);
+                if flat.as_object().is_some_and(|m| m.len() > 1) {
+                    ws_obj["user_location"] = flat;
                 }
-                o
-            })
-            .collect();
-        body.insert("tools".into(), Value::Array(tools));
+            }
+        } else {
+            if !ws.allowed_domains.is_empty() {
+                ws_obj["filters"] = json!({"allowed_domains": ws.allowed_domains});
+            }
+            if let Some(sz) = &ws.search_context_size {
+                ws_obj["search_context_size"] = json!(sz);
+            }
+            if let Some(ext) = ws.external_web_access {
+                ws_obj["external_web_access"] = json!(ext);
+            }
+            if let Some(loc) = &ws.user_location
+                && !loc.is_empty()
+            {
+                ws_obj["user_location"] = loc.to_flat_json(true);
+            }
+        }
+        out_tools.push(ws_obj);
+    }
+    if !out_tools.is_empty() {
+        body.insert("tools".into(), Value::Array(out_tools));
     }
     if let Some(tc) = &req.tool_choice
-        && (!req.tools.is_empty() || matches!(tc, CanonicalToolChoice::None))
+        && (!req.tools.is_empty()
+            || req.web_search.is_some()
+            || matches!(tc, CanonicalToolChoice::None))
     {
         body.insert(
             "tool_choice".into(),
@@ -1548,6 +1628,7 @@ pub fn decode_response(
         .to_string();
     let mut parts = Vec::new();
     let mut has_tool_call = false;
+    let mut search_count = 0u64;
 
     if let Some(items) = body.get("output").and_then(Value::as_array) {
         for item in items {
@@ -1566,8 +1647,25 @@ pub fn decode_response(
                             {
                                 parts.push(CanonicalPart::Text(t.to_string()));
                             }
+                            if let Some(anns) = c.get("annotations").and_then(Value::as_array) {
+                                for ann in anns {
+                                    if let Some(cit) = parse_responses_annotation(ann) {
+                                        parts.push(CanonicalPart::Citation(cit));
+                                    }
+                                }
+                            }
                         }
                     }
+                }
+                "web_search_call" => {
+                    search_count += 1;
+                    let (id, query, hits, error_code) = parse_responses_web_search_item(item);
+                    parts.push(CanonicalPart::WebSearch {
+                        id,
+                        query,
+                        hits,
+                        error_code,
+                    });
                 }
                 "reasoning" => {
                     let text = extract_reasoning_text(item);
@@ -1650,7 +1748,14 @@ pub fn decode_response(
     } else {
         FinishReason::Stop
     };
-    let usage = parse_usage(body.get("usage"));
+    let mut usage = parse_usage(body.get("usage"));
+    if search_count > 0 {
+        usage.web_search_requests = Some(
+            usage
+                .web_search_requests
+                .map_or(search_count, |prev| prev.max(search_count)),
+        );
+    }
 
     Ok(CanonicalResponse {
         id,
@@ -1658,6 +1763,127 @@ pub fn decode_response(
         parts,
         finish_reason,
         usage,
+    })
+}
+
+fn parse_responses_web_search_item(
+    item: &Value,
+) -> (String, String, Vec<CanonicalSearchHit>, Option<String>) {
+    let id = get_non_empty_str_val(item, &["id"])
+        .unwrap_or("ws_0")
+        .to_string();
+    let action = item.get("action").unwrap_or(&Value::Null);
+    let query = action
+        .get("query")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            action
+                .get("queries")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+        })
+        .unwrap_or_default()
+        .to_string();
+    let mut hits = Vec::new();
+    if let Some(sources) = action.get("sources").and_then(Value::as_array) {
+        for src in sources {
+            if let Some(url) = src
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let title = src
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                hits.push(CanonicalSearchHit {
+                    title,
+                    url: url.to_string(),
+                    snippet: String::new(),
+                    page_age: None,
+                });
+            }
+        }
+    }
+    let error_code = (item.get("status").and_then(Value::as_str) == Some("failed"))
+        .then(|| "unavailable".to_string());
+    (id, query, hits, error_code)
+}
+
+fn parse_responses_annotation(ann: &Value) -> Option<CanonicalCitation> {
+    if ann.get("type").and_then(Value::as_str) != Some("url_citation") {
+        return None;
+    }
+    let url = ann
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let title = ann
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let start_index = ann
+        .get("start_index")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let end_index = ann
+        .get("end_index")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    Some(CanonicalCitation {
+        url,
+        title,
+        cited_text: String::new(),
+        start_index,
+        end_index,
+    })
+}
+
+fn encode_responses_annotation(c: &CanonicalCitation) -> Value {
+    json!({
+        "type": "url_citation",
+        "url": c.url,
+        "title": c.title.as_deref().unwrap_or(""),
+        "start_index": c.start_index.unwrap_or(0),
+        "end_index": c.end_index.unwrap_or(0),
+    })
+}
+
+fn encode_responses_web_search_item(
+    id: &str,
+    query: &str,
+    hits: &[CanonicalSearchHit],
+    error_code: Option<&str>,
+) -> Value {
+    let ws_id = ensure_id_prefix(id, "ws_", "ws_zp_0");
+    let status = if error_code.is_some() {
+        "failed"
+    } else {
+        "completed"
+    };
+    let sources: Vec<Value> = hits
+        .iter()
+        .filter(|h| !h.url.is_empty())
+        .map(|h| json!({"type": "url", "url": h.url}))
+        .collect();
+    let mut action = json!({
+        "type": "search",
+        "query": query,
+        "queries": if query.is_empty() { json!([]) } else { json!([query]) },
+    });
+    if !sources.is_empty() {
+        action["sources"] = Value::Array(sources);
+    }
+    json!({
+        "id": ws_id,
+        "type": "web_search_call",
+        "status": status,
+        "action": action,
     })
 }
 
@@ -1670,6 +1896,16 @@ pub fn encode_response(
     let mut text_parts = Vec::new();
     let mut full_text = String::new();
     let mut msg_seq = 0usize;
+    let mut all_hits: Vec<CanonicalSearchHit> = Vec::new();
+    let mut explicit_citations: Vec<CanonicalCitation> = Vec::new();
+    for p in &resp.parts {
+        match p {
+            CanonicalPart::WebSearch { hits, .. } => all_hits.extend(hits.iter().cloned()),
+            CanonicalPart::Citation(c) => explicit_citations.push(c.clone()),
+            _ => {}
+        }
+    }
+    let mut citations_attached = false;
 
     let flush_text = |output: &mut Vec<Value>, text_parts: &mut Vec<Value>, msg_seq: &mut usize| {
         if !text_parts.is_empty() {
@@ -1756,9 +1992,34 @@ pub fn encode_response(
                     "summary": [{"type": "summary_text", "text": text}],
                 }));
             }
+            CanonicalPart::WebSearch {
+                id,
+                query,
+                hits,
+                error_code,
+            } => {
+                flush_text(&mut output, &mut text_parts, &mut msg_seq);
+                output.push(encode_responses_web_search_item(
+                    id,
+                    query,
+                    hits,
+                    error_code.as_deref(),
+                ));
+            }
             CanonicalPart::Text(t) => {
                 full_text.push_str(t);
-                text_parts.push(json!({"type": "output_text", "text": t, "annotations": []}));
+                let cits = if !explicit_citations.is_empty() && !citations_attached {
+                    citations_attached = true;
+                    explicit_citations.clone()
+                } else if explicit_citations.is_empty() && !all_hits.is_empty() {
+                    match_text_citations(t, &all_hits)
+                } else {
+                    Vec::new()
+                };
+                let annotations: Vec<Value> =
+                    cits.iter().map(encode_responses_annotation).collect();
+                text_parts
+                    .push(json!({"type": "output_text", "text": t, "annotations": annotations}));
             }
             CanonicalPart::Image(src) => {
                 let md = match src {
@@ -2152,10 +2413,23 @@ impl StreamDecoder {
                     }
                 }
             }
+            "response.output_text.annotation.added" => {
+                if let Some(cit) = v.get("annotation").and_then(parse_responses_annotation) {
+                    events.push(CanonicalStreamEvent::Citation(cit));
+                }
+            }
             "response.output_item.done" => {
                 let item = v.get("item").unwrap_or(&Value::Null);
                 let ity = item.get("type").and_then(Value::as_str).unwrap_or("");
-                if ity == "reasoning" {
+                if ity == "web_search_call" {
+                    let (id, query, hits, error_code) = parse_responses_web_search_item(item);
+                    events.push(CanonicalStreamEvent::WebSearch {
+                        id,
+                        query,
+                        hits,
+                        error_code,
+                    });
+                } else if ity == "reasoning" {
                     if !self.has_reasoning_streamed(&v, item) {
                         let text = extract_reasoning_text(item);
                         if !text.is_empty() {
@@ -2363,6 +2637,7 @@ enum ActiveItem {
         output_index: usize,
         item_id: String,
         text: String,
+        annotations: Vec<Value>,
     },
     ToolCall {
         output_index: usize,
@@ -2398,6 +2673,7 @@ pub struct StreamEncoder {
     completed_output: Vec<Value>,
     all_text: String,
     had_tool: bool,
+    citer: LineCiter,
     usage: CanonicalUsage,
 }
 
@@ -2417,7 +2693,107 @@ impl StreamEncoder {
             completed_output: Vec::new(),
             all_text: String::new(),
             had_tool: false,
+            citer: LineCiter::default(),
             usage: CanonicalUsage::default(),
+        }
+    }
+
+    fn emit_message_text(
+        &mut self,
+        chunk: String,
+        cits: Vec<CanonicalCitation>,
+        out: &mut Vec<Vec<u8>>,
+    ) {
+        if chunk.is_empty() {
+            return;
+        }
+        self.ensure_created(out);
+        if !matches!(self.active, Some(ActiveItem::Message { .. })) {
+            self.close_active(out);
+            self.flush_queued_tools(out);
+            let output_index = self.next_output_index;
+            self.next_output_index += 1;
+            let item_id = format!("msg_{output_index}");
+            self.emit_event(
+                out,
+                "response.output_item.added",
+                json!({
+                    "output_index": output_index,
+                    "item": {
+                        "id": item_id,
+                        "type": "message",
+                        "status": "in_progress",
+                        "role": "assistant",
+                        "content": [],
+                    }
+                }),
+            );
+            self.emit_event(
+                out,
+                "response.content_part.added",
+                json!({
+                    "item_id": item_id,
+                    "output_index": output_index,
+                    "content_index": 0,
+                    "part": {"type": "output_text", "text": "", "annotations": [], "logprobs": []},
+                }),
+            );
+            self.active = Some(ActiveItem::Message {
+                output_index,
+                item_id,
+                text: String::new(),
+                annotations: Vec::new(),
+            });
+        }
+        self.all_text.push_str(&chunk);
+        let (oi, iid, added_anns) = if let Some(ActiveItem::Message {
+            output_index,
+            item_id,
+            text,
+            annotations,
+        }) = self.active.as_mut()
+        {
+            text.push_str(&chunk);
+            let mut added = Vec::new();
+            for c in &cits {
+                let idx = annotations.len();
+                let ann = encode_responses_annotation(c);
+                annotations.push(ann.clone());
+                added.push((idx, ann));
+            }
+            (*output_index, item_id.clone(), added)
+        } else {
+            return;
+        };
+        self.emit_event(
+            out,
+            "response.output_text.delta",
+            json!({
+                "item_id": iid,
+                "output_index": oi,
+                "content_index": 0,
+                "delta": chunk,
+                "logprobs": [],
+            }),
+        );
+        for (ann_idx, ann) in added_anns {
+            self.emit_event(
+                out,
+                "response.output_text.annotation.added",
+                json!({
+                    "item_id": iid,
+                    "output_index": oi,
+                    "content_index": 0,
+                    "annotation_index": ann_idx,
+                    "annotation": ann,
+                }),
+            );
+        }
+    }
+
+    fn flush_citer(&mut self, out: &mut Vec<Vec<u8>>) {
+        if let Some((chunk, cits)) = self.citer.flush() {
+            self.emit_message_text(chunk, cits, out);
         }
     }
 
@@ -2522,6 +2898,7 @@ impl StreamEncoder {
                 output_index,
                 item_id,
                 text,
+                annotations,
             } => {
                 self.emit_event(
                     out,
@@ -2537,7 +2914,7 @@ impl StreamEncoder {
                 let part = json!({
                     "type": "output_text",
                     "text": text,
-                    "annotations": [],
+                    "annotations": annotations,
                     "logprobs": [],
                 });
                 self.emit_event(
@@ -2935,62 +3312,80 @@ impl StreamEncoder {
                 if t.is_empty() {
                     return out;
                 }
-                self.ensure_created(&mut out);
-                if !matches!(self.active, Some(ActiveItem::Message { .. })) {
-                    self.close_active(&mut out);
-                    self.flush_queued_tools(&mut out);
-                    let output_index = self.next_output_index;
-                    self.next_output_index += 1;
-                    let item_id = format!("msg_{output_index}");
-                    self.emit_event(
-                        &mut out,
-                        "response.output_item.added",
-                        json!({
-                            "output_index": output_index,
-                            "item": {
-                                "id": item_id,
-                                "type": "message",
-                                "status": "in_progress",
-                                "role": "assistant",
-                                "content": [],
-                            }
-                        }),
-                    );
-                    self.emit_event(
-                        &mut out,
-                        "response.content_part.added",
-                        json!({
-                            "item_id": item_id,
-                            "output_index": output_index,
-                            "content_index": 0,
-                            "part": {"type": "output_text", "text": "", "annotations": [], "logprobs": []},
-                        }),
-                    );
-                    self.active = Some(ActiveItem::Message {
-                        output_index,
-                        item_id,
-                        text: String::new(),
-                    });
+                for (chunk, cits) in self.citer.feed(&t) {
+                    self.emit_message_text(chunk, cits, &mut out);
                 }
-                self.all_text.push_str(&t);
+            }
+            CanonicalStreamEvent::WebSearch {
+                id,
+                query,
+                hits,
+                error_code,
+            } => {
+                self.flush_citer(&mut out);
+                self.ensure_created(&mut out);
+                self.close_active(&mut out);
+                self.flush_queued_tools(&mut out);
+                self.citer.arm(&hits);
+                let output_index = self.next_output_index;
+                self.next_output_index += 1;
+                let ws_id = ensure_id_prefix(&id, "ws_", &format!("ws_zp_{output_index}"));
+                let in_prog = json!({
+                    "id": ws_id,
+                    "type": "web_search_call",
+                    "status": "in_progress",
+                });
+                self.emit_event(
+                    &mut out,
+                    "response.output_item.added",
+                    json!({"output_index": output_index, "item": in_prog}),
+                );
+                self.emit_event(
+                    &mut out,
+                    "response.web_search_call.in_progress",
+                    json!({"output_index": output_index, "item_id": ws_id}),
+                );
+                self.emit_event(
+                    &mut out,
+                    "response.web_search_call.searching",
+                    json!({"output_index": output_index, "item_id": ws_id}),
+                );
+                self.emit_event(
+                    &mut out,
+                    "response.web_search_call.completed",
+                    json!({"output_index": output_index, "item_id": ws_id}),
+                );
+                let done_item =
+                    encode_responses_web_search_item(&ws_id, &query, &hits, error_code.as_deref());
+                self.emit_event(
+                    &mut out,
+                    "response.output_item.done",
+                    json!({"output_index": output_index, "item": done_item}),
+                );
+                self.completed_output.push(done_item);
+            }
+            CanonicalStreamEvent::Citation(cit) => {
                 if let Some(ActiveItem::Message {
                     output_index,
                     item_id,
-                    text,
+                    annotations,
+                    ..
                 }) = self.active.as_mut()
                 {
-                    text.push_str(&t);
+                    let ann_idx = annotations.len();
+                    let ann = encode_responses_annotation(&cit);
+                    annotations.push(ann.clone());
                     let oi = *output_index;
                     let iid = item_id.clone();
                     self.emit_event(
                         &mut out,
-                        "response.output_text.delta",
+                        "response.output_text.annotation.added",
                         json!({
                             "item_id": iid,
                             "output_index": oi,
                             "content_index": 0,
-                            "delta": t,
-                            "logprobs": [],
+                            "annotation_index": ann_idx,
+                            "annotation": ann,
                         }),
                     );
                 }
@@ -3089,6 +3484,7 @@ impl StreamEncoder {
                     self.usage.merge_from(u);
                 }
                 if !self.finished {
+                    self.flush_citer(&mut out);
                     self.finished = true;
                     self.ensure_created(&mut out);
                     self.close_active(&mut out);

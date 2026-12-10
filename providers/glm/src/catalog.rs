@@ -168,6 +168,18 @@ fn enrich_entry(spec: &ProviderSpec, mut base: Map<String, Value>) -> Value {
     }
     base.insert("protocols".into(), json!(protocols));
     base.insert("supported_apis".into(), json!(supported_apis));
+    let ws_protocols: Vec<&str> = if default_apis.contains(&"responses") {
+        vec!["openai_responses"]
+    } else {
+        Vec::new()
+    };
+    base.entry("web_search".to_string()).or_insert_with(|| {
+        json!({
+            "protocols": ws_protocols,
+            "with_function_tools": !ws_protocols.is_empty(),
+            "quirks": [],
+        })
+    });
     if let Some(k) = known {
         base.entry("limit".to_string())
             .or_insert_with(|| json!({"context": k.context, "output": k.output}));

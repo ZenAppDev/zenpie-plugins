@@ -7,12 +7,17 @@ use zenpie_plugin::PluginError;
 
 use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
-    CanonicalError, CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse,
-    CanonicalResponseFormat, CanonicalStreamEvent, CanonicalThinking, CanonicalTool,
-    CanonicalToolChoice, CanonicalUsage, FileSource, FinishReason, INTERRUPTED_TOOL_NOTE,
-    ImageSource, ProtocolKind, RequestMeta, Role, SealedThinking, WarningSink, arguments_to_string,
-    decode_safe_anthropic_id, encode_safe_anthropic_id, ensure_id_prefix,
+    CanonicalCitation, CanonicalError, CanonicalMessage, CanonicalPart, CanonicalRequest,
+    CanonicalResponse, CanonicalResponseFormat, CanonicalSearchHit, CanonicalStreamEvent,
+    CanonicalThinking, CanonicalTool, CanonicalToolChoice, CanonicalUsage, CanonicalUserLocation,
+    CanonicalWebSearch, FileSource, FinishReason, INTERRUPTED_TOOL_NOTE, ImageSource, LineCiter,
+    ProtocolKind, RequestMeta, Role, SealedThinking, WarningSink, WebSearchQuirks,
+    arguments_to_string, decode_safe_anthropic_id, encode_safe_anthropic_id, ensure_id_prefix,
     ensure_object_root_schema, get_non_empty_str_val, parse_arguments_object,
+};
+use crate::web_search::{
+    MAX_CITED_TEXT_CHARS, clip_chars, is_anthropic_web_search_type, is_deepseek_flash_model,
+    match_text_citations, parse_string_list,
 };
 
 /// Anthropic 规范要求 `max_tokens` 为必填正整数；源请求缺省时使用的安全默认值。
@@ -734,6 +739,7 @@ pub fn decode_request(
 
     let mut tools = Vec::new();
     let mut seen_tools = BTreeSet::new();
+    let mut web_search: Option<CanonicalWebSearch> = None;
     if let Some(arr) = obj.get("tools").and_then(Value::as_array) {
         for t in arr {
             if t.get("name")
@@ -748,7 +754,24 @@ pub fn decode_request(
                     "anthropic tool cache_control cannot be mapped losslessly",
                 )?;
             }
-            // Anthropic 内置工具（如 web_search_20250305、computer_*、bash_*）无 input_schema，不应伪装成函数工具
+            // Anthropic 原生 WebSearch 工具（web_search_20250305 / 20260209 / 20260318 / deepseek_web_search）解码为一等 IR
+            if let Some(ty) = t.get("type").and_then(Value::as_str)
+                && is_anthropic_web_search_type(ty)
+            {
+                web_search = Some(CanonicalWebSearch {
+                    raw_version: Some(ty.to_string()),
+                    max_uses: t.get("max_uses").and_then(Value::as_u64),
+                    allowed_domains: parse_string_list(t.get("allowed_domains")),
+                    blocked_domains: parse_string_list(t.get("blocked_domains")),
+                    search_context_size: None,
+                    external_web_access: None,
+                    user_location: t
+                        .get("user_location")
+                        .and_then(CanonicalUserLocation::from_json),
+                });
+                continue;
+            }
+            // 其余 Anthropic 内置工具（computer_*、bash_*、code_execution_*）无 input_schema，不应伪装成函数工具
             if let Some(ty) = t.get("type").and_then(Value::as_str)
                 && !ty.is_empty()
                 && ty != "custom"
@@ -888,6 +911,8 @@ pub fn decode_request(
         stop,
         thinking,
         response_format,
+        web_search,
+        web_search_quirks: WebSearchQuirks::default(),
     })
 }
 
@@ -1146,6 +1171,7 @@ pub fn encode_request(
                     }
                     results.push(b);
                 }
+                CanonicalPart::WebSearch { .. } | CanonicalPart::Citation(_) => {}
             }
         }
         // tool_result 必须置于该 user 回合的 content 最前面
@@ -1395,6 +1421,18 @@ pub fn encode_request(
         }
     }
 
+    let use_deepseek_flash_web_tools = req.web_search.as_ref().is_some_and(|ws| {
+        req.web_search_quirks.deepseek_native_web_tools
+            && is_deepseek_flash_model(&req.model)
+            && ws.allowed_domains.is_empty()
+            && ws.blocked_domains.is_empty()
+            && matches!(req.tool_choice, None | Some(CanonicalToolChoice::Auto))
+    });
+    if use_deepseek_flash_web_tools {
+        // DeepSeek flash 切换原生 deepseek_web_search 时需剥离 output_config.effort，避免搜索触发率骤降
+        output_config.remove("effort");
+    }
+
     if !output_config.is_empty() {
         body.insert("output_config".into(), Value::Object(output_config));
     }
@@ -1403,23 +1441,65 @@ pub fn encode_request(
         body.insert("stop_sequences".into(), json!(req.stop));
     }
 
-    if !effective_tools.is_empty() {
-        let tools: Vec<Value> = effective_tools
-            .iter()
-            .map(|t| {
-                let mut o = json!({
-                    "name": t.name,
-                    "input_schema": ensure_object_root_schema(&t.parameters),
-                });
-                if let Some(d) = &t.description {
-                    o["description"] = json!(d);
-                }
-                o
-            })
-            .collect();
-        body.insert("tools".into(), Value::Array(tools));
+    let mut out_tools: Vec<Value> = effective_tools
+        .iter()
+        .map(|t| {
+            let mut o = json!({
+                "name": t.name,
+                "input_schema": ensure_object_root_schema(&t.parameters),
+            });
+            if let Some(d) = &t.description {
+                o["description"] = json!(d);
+            }
+            o
+        })
+        .collect();
+    if let Some(ws) = &req.web_search {
+        if use_deepseek_flash_web_tools {
+            out_tools.push(json!({
+                "type": "deepseek_web_search",
+                "name": "web_search",
+            }));
+            out_tools.push(json!({
+                "type": "deepseek_read_url",
+                "name": "read_url",
+            }));
+        } else {
+            let ws_type = ws
+                .raw_version
+                .as_deref()
+                .filter(|v| {
+                    matches!(
+                        *v,
+                        "web_search_20250305" | "web_search_20260209" | "web_search_20260318"
+                    )
+                })
+                .unwrap_or("web_search_20250305");
+            let mut ws_obj = json!({
+                "type": ws_type,
+                "name": "web_search",
+            });
+            if let Some(m) = ws.max_uses {
+                ws_obj["max_uses"] = json!(m);
+            }
+            if !ws.allowed_domains.is_empty() {
+                ws_obj["allowed_domains"] = json!(ws.allowed_domains);
+            } else if !ws.blocked_domains.is_empty() {
+                ws_obj["blocked_domains"] = json!(ws.blocked_domains);
+            }
+            if let Some(loc) = &ws.user_location
+                && !loc.is_empty()
+            {
+                ws_obj["user_location"] = loc.to_flat_json(true);
+            }
+            out_tools.push(ws_obj);
+        }
+    }
 
-        let mut tc_obj = if stubbed {
+    if !out_tools.is_empty() {
+        body.insert("tools".into(), Value::Array(out_tools));
+
+        let mut tc_obj = if stubbed && req.web_search.is_none() {
             Some(json!({"type": "none"}))
         } else {
             req.tool_choice.as_ref().map(|tc| match tc {
@@ -1667,6 +1747,7 @@ pub fn decode_response(
         .to_string();
     let mut parts = Vec::new();
     let mut has_tool_use = false;
+    let mut search_queries: BTreeMap<String, String> = BTreeMap::new();
     if let Some(blocks) = body.get("content").and_then(Value::as_array) {
         for b in blocks {
             let ty = b.get("type").and_then(Value::as_str).unwrap_or("text");
@@ -1677,6 +1758,44 @@ pub fn decode_response(
                     {
                         parts.push(CanonicalPart::Text(t.to_string()));
                     }
+                    if let Some(cits) = b.get("citations").and_then(Value::as_array) {
+                        for c in cits {
+                            if let Some(cit) = parse_anthropic_citation(c) {
+                                parts.push(CanonicalPart::Citation(cit));
+                            }
+                        }
+                    }
+                }
+                "server_tool_use" => {
+                    let name = b.get("name").and_then(Value::as_str).unwrap_or("");
+                    if matches!(name, "web_search" | "deepseek_web_search") {
+                        let id = b
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("srvtoolu_0")
+                            .to_string();
+                        let query = b
+                            .pointer("/input/query")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        search_queries.insert(id, query);
+                    }
+                }
+                "web_search_tool_result" => {
+                    let tid = b
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("srvtoolu_0")
+                        .to_string();
+                    let query = search_queries.remove(&tid).unwrap_or_default();
+                    let (hits, error_code) = parse_web_search_result_content(b.get("content"));
+                    parts.push(CanonicalPart::WebSearch {
+                        id: tid,
+                        query,
+                        hits,
+                        error_code,
+                    });
                 }
                 "thinking" => {
                     let text = b
@@ -1751,6 +1870,20 @@ pub fn encode_response(
     _warnings: &mut WarningSink,
 ) -> Value {
     let mut content = Vec::new();
+    let mut all_hits: Vec<CanonicalSearchHit> = Vec::new();
+    let mut explicit_citations: Vec<CanonicalCitation> = Vec::new();
+    let mut search_count = 0u64;
+    for p in &resp.parts {
+        match p {
+            CanonicalPart::WebSearch { hits, .. } => {
+                search_count += 1;
+                all_hits.extend(hits.iter().cloned());
+            }
+            CanonicalPart::Citation(c) => explicit_citations.push(c.clone()),
+            _ => {}
+        }
+    }
+    let mut citations_attached = false;
     for p in &resp.parts {
         match p {
             CanonicalPart::Thinking {
@@ -1780,9 +1913,41 @@ pub fn encode_response(
                     "signature": sig,
                 }));
             }
+            CanonicalPart::WebSearch {
+                id,
+                query,
+                hits,
+                error_code,
+            } => {
+                let sid = ensure_id_prefix(id, "srvtoolu_", "srvtoolu_zp_0");
+                content.push(json!({
+                    "type": "server_tool_use",
+                    "id": sid,
+                    "name": "web_search",
+                    "input": {"query": query},
+                }));
+                content.push(json!({
+                    "type": "web_search_tool_result",
+                    "tool_use_id": sid,
+                    "content": encode_web_search_result_content(hits, error_code.as_deref()),
+                }));
+            }
             CanonicalPart::Text(t) => {
                 if !t.is_empty() {
-                    content.push(json!({"type": "text", "text": t}));
+                    let mut blk = json!({"type": "text", "text": t});
+                    let cits = if !explicit_citations.is_empty() && !citations_attached {
+                        citations_attached = true;
+                        explicit_citations.clone()
+                    } else if explicit_citations.is_empty() && !all_hits.is_empty() {
+                        match_text_citations(t, &all_hits)
+                    } else {
+                        Vec::new()
+                    };
+                    if !cits.is_empty() {
+                        blk["citations"] =
+                            Value::Array(cits.iter().map(encode_anthropic_citation).collect());
+                    }
+                    content.push(blk);
                 }
             }
             CanonicalPart::Image(src) => {
@@ -1815,6 +1980,14 @@ pub fn encode_response(
     } else {
         meta.inbound_model.as_str()
     };
+    let mut final_usage = resp.usage;
+    if search_count > 0 {
+        final_usage.web_search_requests = Some(
+            final_usage
+                .web_search_requests
+                .map_or(search_count, |prev| prev.max(search_count)),
+        );
+    }
     json!({
         "id": ensure_id_prefix(&resp.id, "msg_", &meta.response_id),
         "type": "message",
@@ -1823,8 +1996,127 @@ pub fn encode_response(
         "content": content,
         "stop_reason": encode_stop_reason(resp.finish_reason),
         "stop_sequence": Value::Null,
-        "usage": encode_usage(resp.usage),
+        "usage": encode_usage(final_usage),
     })
+}
+
+fn parse_anthropic_citation(c: &Value) -> Option<CanonicalCitation> {
+    if c.get("type").and_then(Value::as_str) != Some("web_search_result_location") {
+        return None;
+    }
+    let url = c
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let title = c
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let cited_text = c
+        .get("cited_text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    Some(CanonicalCitation {
+        url,
+        title,
+        cited_text,
+        start_index: None,
+        end_index: None,
+    })
+}
+
+fn encode_anthropic_citation(c: &CanonicalCitation) -> Value {
+    json!({
+        "type": "web_search_result_location",
+        "url": c.url,
+        "title": c.title.as_deref(),
+        "encrypted_index": "",
+        "cited_text": clip_chars(&c.cited_text, MAX_CITED_TEXT_CHARS),
+    })
+}
+
+fn parse_web_search_result_content(
+    val: Option<&Value>,
+) -> (Vec<CanonicalSearchHit>, Option<String>) {
+    let Some(v) = val else {
+        return (Vec::new(), None);
+    };
+    if let Some(obj) = v.as_object()
+        && obj.get("type").and_then(Value::as_str) == Some("web_search_tool_result_error")
+    {
+        let code = obj
+            .get("error_code")
+            .and_then(Value::as_str)
+            .unwrap_or("unavailable")
+            .to_string();
+        return (Vec::new(), Some(code));
+    }
+    let mut hits = Vec::new();
+    if let Some(arr) = v.as_array() {
+        for item in arr {
+            if item.get("type").and_then(Value::as_str) == Some("web_search_tool_result_error") {
+                let code = item
+                    .get("error_code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unavailable")
+                    .to_string();
+                return (Vec::new(), Some(code));
+            }
+            let url = item
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if url.is_empty() {
+                continue;
+            }
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let page_age = item
+                .get("page_age")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            hits.push(CanonicalSearchHit {
+                title,
+                url,
+                snippet: String::new(),
+                page_age,
+            });
+        }
+    }
+    (hits, None)
+}
+
+fn encode_web_search_result_content(
+    hits: &[CanonicalSearchHit],
+    error_code: Option<&str>,
+) -> Value {
+    if let Some(code) = error_code {
+        return json!({
+            "type": "web_search_tool_result_error",
+            "error_code": code,
+        });
+    }
+    Value::Array(
+        hits.iter()
+            .map(|h| {
+                json!({
+                    "type": "web_search_result",
+                    "url": h.url,
+                    "title": h.title,
+                    "encrypted_content": "",
+                    "page_age": h.page_age.as_deref(),
+                })
+            })
+            .collect(),
+    )
 }
 
 pub fn decode_error(status: u16, parsed: Option<&Value>, raw: &[u8]) -> CanonicalError {
@@ -1911,6 +2203,11 @@ fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
         .get("output_tokens_details")
         .and_then(|d| d.get("thinking_tokens"))
         .and_then(Value::as_u64);
+    let web_search_requests = u
+        .get("server_tool_use")
+        .and_then(|s| s.get("web_search_requests"))
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0);
     CanonicalUsage {
         input_tokens,
         output_tokens,
@@ -1918,6 +2215,7 @@ fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
         cached_tokens,
         cache_write_tokens,
         reasoning_tokens,
+        web_search_requests,
     }
 }
 
@@ -1935,6 +2233,11 @@ fn encode_usage(u: CanonicalUsage) -> Value {
     if let Some(r) = u.reasoning_tokens {
         obj["output_tokens_details"] = json!({"thinking_tokens": r});
     }
+    if let Some(ws) = u.web_search_requests
+        && ws > 0
+    {
+        obj["server_tool_use"] = json!({"web_search_requests": ws});
+    }
     obj
 }
 
@@ -1948,6 +2251,10 @@ pub struct StreamDecoder {
     block_had_full_input: BTreeSet<usize>,
     block_sent_args: BTreeSet<usize>,
     server_blocks: BTreeSet<usize>,
+    /// 正在流式接收 query JSON 的 `server_tool_use`（`web_search` / `deepseek_web_search`）块。
+    server_search_blocks: BTreeMap<usize, (String, String)>,
+    /// 已闭合 `server_tool_use` 的 `id -> query` 映射，等待紧随其后的 `web_search_tool_result`。
+    search_queries: BTreeMap<String, String>,
     next_tool_index: usize,
     stop_reason: FinishReason,
 }
@@ -2059,8 +2366,44 @@ impl StreamDecoder {
                             });
                         }
                     }
+                    "server_tool_use" => {
+                        let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                        if matches!(name, "web_search" | "deepseek_web_search") {
+                            let id = block
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("srvtoolu_0")
+                                .to_string();
+                            let initial_json = block
+                                .get("input")
+                                .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+                                .map(Value::to_string)
+                                .unwrap_or_default();
+                            self.server_search_blocks
+                                .insert(block_idx, (id, initial_json));
+                        } else {
+                            self.server_blocks.insert(block_idx);
+                        }
+                    }
+                    "web_search_tool_result" => {
+                        let tid = block
+                            .get("tool_use_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("srvtoolu_0")
+                            .to_string();
+                        let query = self.search_queries.remove(&tid).unwrap_or_default();
+                        let (hits, error_code) =
+                            parse_web_search_result_content(block.get("content"));
+                        events.push(CanonicalStreamEvent::WebSearch {
+                            id: tid,
+                            query,
+                            hits,
+                            error_code,
+                        });
+                        self.server_blocks.insert(block_idx);
+                    }
                     other => {
-                        // 所有服务端内置块（server_tool_use / mcp_tool_use / code_execution_tool_use 等）统一隔离
+                        // 其余服务端内置块（mcp_tool_use / code_execution_tool_use 等）统一隔离
                         if other.ends_with("_tool_use") || other.ends_with("_tool_result") {
                             self.server_blocks.insert(block_idx);
                         }
@@ -2074,12 +2417,26 @@ impl StreamDecoder {
                 }
                 let delta = v.get("delta").unwrap_or(&Value::Null);
                 let dty = delta.get("type").and_then(Value::as_str).unwrap_or("");
+                if let Some((_, buf)) = self.server_search_blocks.get_mut(&block_idx) {
+                    if dty == "input_json_delta"
+                        && let Some(pj) = delta.get("partial_json").and_then(Value::as_str)
+                    {
+                        buf.push_str(pj);
+                    }
+                    return events;
+                }
                 match dty {
                     "text_delta" => {
                         if let Some(t) = delta.get("text").and_then(Value::as_str)
                             && !t.is_empty()
                         {
                             events.push(CanonicalStreamEvent::TextDelta(t.to_string()));
+                        }
+                    }
+                    "citations_delta" => {
+                        if let Some(cit) = delta.get("citation").and_then(parse_anthropic_citation)
+                        {
+                            events.push(CanonicalStreamEvent::Citation(cit));
                         }
                     }
                     "thinking_delta" => {
@@ -2118,6 +2475,14 @@ impl StreamDecoder {
             }
             "content_block_stop" => {
                 let block_idx = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some((id, raw_json)) = self.server_search_blocks.remove(&block_idx) {
+                    let query = serde_json::from_str::<Value>(&raw_json)
+                        .ok()
+                        .and_then(|v| v.get("query").and_then(Value::as_str).map(str::to_string))
+                        .unwrap_or_default();
+                    self.search_queries.insert(id, query);
+                    return events;
+                }
                 self.server_blocks.remove(&block_idx);
                 self.block_had_full_input.remove(&block_idx);
                 let had_args = self.block_sent_args.remove(&block_idx);
@@ -2239,6 +2604,9 @@ pub struct StreamEncoder {
     active_block: Option<ActiveBlock>,
     /// 交错并行工具调用等待队列（防止向已关闭的 block 发送 delta）
     queued_tools: BTreeMap<usize, QueuedTool>,
+    citer: LineCiter,
+    pending_citations: Vec<CanonicalCitation>,
+    search_count: u64,
     usage: CanonicalUsage,
 }
 
@@ -2253,7 +2621,85 @@ impl StreamEncoder {
             next_block_idx: 0,
             active_block: None,
             queued_tools: BTreeMap::new(),
+            citer: LineCiter::default(),
+            pending_citations: Vec::new(),
+            search_count: 0,
             usage: CanonicalUsage::default(),
+        }
+    }
+
+    fn emit_text_chunk_with_citations(
+        &mut self,
+        chunk: String,
+        cits: Vec<CanonicalCitation>,
+        out: &mut Vec<Vec<u8>>,
+    ) {
+        if chunk.is_empty() {
+            return;
+        }
+        self.ensure_started(out);
+        let mut all_cits = std::mem::take(&mut self.pending_citations);
+        all_cits.extend(cits);
+        if !all_cits.is_empty() && !chunk.trim().is_empty() {
+            self.close_active_block(out);
+            self.flush_queued_tools(out);
+            let i = self.next_block_idx;
+            self.next_block_idx += 1;
+            let start = json!({
+                "type": "content_block_start",
+                "index": i,
+                "content_block": {"type": "text", "text": ""},
+            });
+            out.push(format_sse(Some("content_block_start"), &start.to_string()));
+            for cit in &all_cits {
+                let cdelta = json!({
+                    "type": "content_block_delta",
+                    "index": i,
+                    "delta": {
+                        "type": "citations_delta",
+                        "citation": encode_anthropic_citation(cit),
+                    },
+                });
+                out.push(format_sse(Some("content_block_delta"), &cdelta.to_string()));
+            }
+            let tdelta = json!({
+                "type": "content_block_delta",
+                "index": i,
+                "delta": {"type": "text_delta", "text": chunk},
+            });
+            out.push(format_sse(Some("content_block_delta"), &tdelta.to_string()));
+            let stop = json!({"type": "content_block_stop", "index": i});
+            out.push(format_sse(Some("content_block_stop"), &stop.to_string()));
+            return;
+        }
+        let idx = match self.active_block {
+            Some(ActiveBlock::Text(i)) => i,
+            _ => {
+                self.close_active_block(out);
+                self.flush_queued_tools(out);
+                let i = self.next_block_idx;
+                self.next_block_idx += 1;
+                self.active_block = Some(ActiveBlock::Text(i));
+                let start = json!({
+                    "type": "content_block_start",
+                    "index": i,
+                    "content_block": {"type": "text", "text": ""},
+                });
+                out.push(format_sse(Some("content_block_start"), &start.to_string()));
+                i
+            }
+        };
+        let delta = json!({
+            "type": "content_block_delta",
+            "index": idx,
+            "delta": {"type": "text_delta", "text": chunk},
+        });
+        out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
+    }
+
+    fn flush_citer(&mut self, out: &mut Vec<Vec<u8>>) {
+        if let Some((chunk, cits)) = self.citer.flush() {
+            self.emit_text_chunk_with_citations(chunk, cits, out);
         }
     }
 
@@ -2439,30 +2885,80 @@ impl StreamEncoder {
                 if t.is_empty() {
                     return out;
                 }
+                for (chunk, cits) in self.citer.feed(&t) {
+                    self.emit_text_chunk_with_citations(chunk, cits, &mut out);
+                }
+            }
+            CanonicalStreamEvent::WebSearch {
+                id,
+                query,
+                hits,
+                error_code,
+            } => {
+                self.flush_citer(&mut out);
                 self.ensure_started(&mut out);
-                let idx = match self.active_block {
-                    Some(ActiveBlock::Text(i)) => i,
-                    _ => {
-                        self.close_active_block(&mut out);
-                        self.flush_queued_tools(&mut out);
-                        let i = self.next_block_idx;
-                        self.next_block_idx += 1;
-                        self.active_block = Some(ActiveBlock::Text(i));
-                        let start = json!({
-                            "type": "content_block_start",
-                            "index": i,
-                            "content_block": {"type": "text", "text": ""},
-                        });
-                        out.push(format_sse(Some("content_block_start"), &start.to_string()));
-                        i
-                    }
-                };
-                let delta = json!({
-                    "type": "content_block_delta",
-                    "index": idx,
-                    "delta": {"type": "text_delta", "text": t},
+                self.close_active_block(&mut out);
+                self.flush_queued_tools(&mut out);
+                self.search_count += 1;
+                self.citer.arm(&hits);
+                let sid = ensure_id_prefix(&id, "srvtoolu_", "srvtoolu_zp_0");
+                let use_idx = self.next_block_idx;
+                self.next_block_idx += 1;
+                let use_start = json!({
+                    "type": "content_block_start",
+                    "index": use_idx,
+                    "content_block": {
+                        "type": "server_tool_use",
+                        "id": sid,
+                        "name": "web_search",
+                        "input": {},
+                    },
                 });
-                out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
+                out.push(format_sse(
+                    Some("content_block_start"),
+                    &use_start.to_string(),
+                ));
+                let use_delta = json!({
+                    "type": "content_block_delta",
+                    "index": use_idx,
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": json!({"query": query}).to_string(),
+                    },
+                });
+                out.push(format_sse(
+                    Some("content_block_delta"),
+                    &use_delta.to_string(),
+                ));
+                let use_stop = json!({"type": "content_block_stop", "index": use_idx});
+                out.push(format_sse(
+                    Some("content_block_stop"),
+                    &use_stop.to_string(),
+                ));
+
+                let res_idx = self.next_block_idx;
+                self.next_block_idx += 1;
+                let res_start = json!({
+                    "type": "content_block_start",
+                    "index": res_idx,
+                    "content_block": {
+                        "type": "web_search_tool_result",
+                        "tool_use_id": sid,
+                        "content": encode_web_search_result_content(&hits, error_code.as_deref()),
+                    },
+                });
+                out.push(format_sse(
+                    Some("content_block_start"),
+                    &res_start.to_string(),
+                ));
+                let res_stop = json!({"type": "content_block_stop", "index": res_idx});
+                out.push(format_sse(
+                    Some("content_block_stop"),
+                    &res_stop.to_string(),
+                ));
+            }
+            CanonicalStreamEvent::Citation(cit) => {
+                self.pending_citations.push(cit);
             }
             CanonicalStreamEvent::ToolCallStart {
                 index, id, name, ..
@@ -2557,6 +3053,14 @@ impl StreamEncoder {
                 if let Some(u) = usage {
                     self.usage.merge_from(u);
                 }
+                if self.search_count > 0 {
+                    self.usage.web_search_requests = Some(
+                        self.usage
+                            .web_search_requests
+                            .map_or(self.search_count, |prev| prev.max(self.search_count)),
+                    );
+                }
+                self.flush_citer(&mut out);
                 self.finished = true;
                 self.ensure_started(&mut out);
                 self.close_active_block(&mut out);

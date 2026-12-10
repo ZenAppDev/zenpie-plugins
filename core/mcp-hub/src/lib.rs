@@ -41,6 +41,8 @@ use serde_json::{Value, json};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 use zenpie_plugins_kit::str_of;
 
+pub mod net;
+pub mod registry;
 pub mod search;
 
 /// 上游 MCP 服务的一条鉴权请求头声明（引用的 KeyPool 由宿主加密保管）。
@@ -637,8 +639,13 @@ mod wasm {
             return result(Err(peer_forwarded_by_host()));
         }
         if search::is_builtin(id) {
+            let now_unix_secs = args
+                .pointer("/ctx/now_unix_secs")
+                .or_else(|| args.pointer("/args/now_unix_secs"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             return result(builtin_visible(&args, id).and_then(|s| match id {
-                search::WEB_SEARCH => search::wasm::run_search(&s, &args["args"]),
+                search::WEB_SEARCH => search::wasm::run_search(&s, &args["args"], now_unix_secs),
                 _ => search::wasm::run_fetch(&s, &args["args"]),
             }));
         }
@@ -659,7 +666,10 @@ mod wasm {
     pub fn invoke_action(args: Value) -> Option<Value> {
         let action = str_of(&args, "action");
         match action {
-            "registry-capabilities" => result(Ok(json!({"registry_http": true}))),
+            "registry-capabilities" => result(Ok(registry::capabilities_json())),
+            "registry-sources" => result(registry::wasm::sources_info()),
+            "registry-search" => result(registry::wasm::search(&args)),
+            "registry-preview" => result(registry::wasm::preview(&args)),
             "test-server" => {
                 let server_id = str_of(&args, "server_id");
                 let s = settings("default");

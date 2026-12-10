@@ -8,11 +8,12 @@ use zenpie_plugin::PluginError;
 use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
     CanonicalError, CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse,
-    CanonicalResponseFormat, CanonicalStreamEvent, CanonicalThinking, CanonicalTool,
-    CanonicalToolChoice, CanonicalUsage, FileSource, FinishReason, GEMINI_SKIP_THOUGHT_SIGNATURE,
-    INTERRUPTED_TOOL_NOTE, ImageSource, PromptUsageTracker, ProtocolKind, RequestMeta, Role,
-    WarningSink, arguments_to_string, ensure_object_root_schema, get_non_empty_str_val,
-    get_u64_any, parse_arguments_object,
+    CanonicalResponseFormat, CanonicalSearchHit, CanonicalStreamEvent, CanonicalThinking,
+    CanonicalTool, CanonicalToolChoice, CanonicalUsage, CanonicalWebSearch, FileSource,
+    FinishReason, GEMINI_SKIP_THOUGHT_SIGNATURE, INTERRUPTED_TOOL_NOTE, ImageSource,
+    PromptUsageTracker, ProtocolKind, RequestMeta, Role, WarningSink, WebSearchQuirks,
+    arguments_to_string, ensure_object_root_schema, get_non_empty_str_val, get_u64_any,
+    parse_arguments_object,
 };
 
 const GEMINI_NAME_LEAD: &str = "_x_";
@@ -385,11 +386,17 @@ pub fn decode_request(
     }
 
     let mut tools = Vec::new();
+    let mut web_search: Option<CanonicalWebSearch> = None;
     if let Some(arr) = obj.get("tools").and_then(Value::as_array) {
         for group in arr {
             if let Some(g_obj) = group.as_object() {
                 for key in g_obj.keys() {
-                    if key != "functionDeclarations" && key != "function_declarations" {
+                    if key == "googleSearch" || key == "google_search" {
+                        web_search = Some(CanonicalWebSearch {
+                            raw_version: Some("google_search".into()),
+                            ..CanonicalWebSearch::default()
+                        });
+                    } else if key != "functionDeclarations" && key != "function_declarations" {
                         warnings.warn_or_reject(
                             &format!("dropped:hosted_tool:{key}"),
                             &format!("gemini built-in tool `{key}` is not portable"),
@@ -584,6 +591,8 @@ pub fn decode_request(
         stop,
         thinking,
         response_format,
+        web_search,
+        web_search_quirks: WebSearchQuirks::default(),
     })
 }
 
@@ -1563,6 +1572,7 @@ pub fn encode_request(
                     }
                     response_parts.push(json!({ "functionResponse": fr }));
                 }
+                CanonicalPart::WebSearch { .. } | CanonicalPart::Citation(_) => {}
             }
         }
 
@@ -1727,7 +1737,15 @@ pub fn encode_request(
         body.insert("generationConfig".into(), Value::Object(gen_cfg));
     }
 
-    if !req.tools.is_empty() {
+    let suppress_functions_for_search =
+        req.web_search.is_some() && matches!(req.tool_choice, Some(CanonicalToolChoice::None));
+    if !req.tools.is_empty() && !suppress_functions_for_search {
+        if req.web_search.is_some() {
+            warnings.warn_or_reject(
+                "dropped:hosted_tool:google_search_with_functions",
+                "gemini rejects combining googleSearch with functionDeclarations",
+            )?;
+        }
         let decls: Vec<Value> = req
             .tools
             .iter()
@@ -1763,6 +1781,9 @@ pub fn encode_request(
             };
             body.insert("toolConfig".into(), json!({"functionCallingConfig": fcc}));
         }
+    } else if req.web_search.is_some() {
+        // Google Gemini 仅允许在无 functionDeclarations 时附加 googleSearch
+        body.insert("tools".into(), json!([{"googleSearch": {}}]));
     }
 
     Ok(Value::Object(body))
@@ -2111,6 +2132,24 @@ pub fn decode_response(
             }
         }
     }
+    let mut search_count = 0u64;
+    if let Some(gm) = cand
+        .get("groundingMetadata")
+        .or_else(|| cand.get("grounding_metadata"))
+        && let Some((queries, hits)) = parse_gemini_grounding(gm)
+    {
+        search_count = queries.len().max(usize::from(!hits.is_empty())) as u64;
+        let query = queries.first().cloned().unwrap_or_default();
+        parts.insert(
+            0,
+            CanonicalPart::WebSearch {
+                id: format!("srvtoolu_gm_{id}"),
+                query,
+                hits,
+                error_code: None,
+            },
+        );
+    }
     let prompt_blocked = root
         .get("promptFeedback")
         .or_else(|| root.get("prompt_feedback"))
@@ -2125,10 +2164,17 @@ pub fn decode_response(
     if has_tool && finish_reason == FinishReason::Stop {
         finish_reason = FinishReason::ToolCalls;
     }
-    let usage = parse_usage(
+    let mut usage = parse_usage(
         root.get("usageMetadata")
             .or_else(|| root.get("usage_metadata")),
     );
+    if search_count > 0 {
+        usage.web_search_requests = Some(
+            usage
+                .web_search_requests
+                .map_or(search_count, |prev| prev.max(search_count)),
+        );
+    }
 
     Ok(CanonicalResponse {
         id,
@@ -2139,14 +2185,91 @@ pub fn decode_response(
     })
 }
 
+fn parse_gemini_grounding(gm: &Value) -> Option<(Vec<String>, Vec<CanonicalSearchHit>)> {
+    let queries: Vec<String> = gm
+        .get("webSearchQueries")
+        .or_else(|| gm.get("web_search_queries"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut hits = Vec::new();
+    if let Some(chunks) = gm
+        .get("groundingChunks")
+        .or_else(|| gm.get("grounding_chunks"))
+        .and_then(Value::as_array)
+    {
+        for ch in chunks {
+            if let Some(web) = ch.get("web")
+                && let Some(uri) = web
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            {
+                let title = web
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                hits.push(CanonicalSearchHit {
+                    title,
+                    url: uri.to_string(),
+                    snippet: String::new(),
+                    page_age: None,
+                });
+            }
+        }
+    }
+    if queries.is_empty() && hits.is_empty() {
+        None
+    } else {
+        Some((queries, hits))
+    }
+}
+
+fn encode_gemini_grounding(queries: &[String], hits: &[CanonicalSearchHit]) -> Option<Value> {
+    if queries.is_empty() && hits.is_empty() {
+        return None;
+    }
+    let mut gm = Map::new();
+    if !queries.is_empty() {
+        gm.insert("webSearchQueries".into(), json!(queries));
+    }
+    if !hits.is_empty() {
+        let chunks: Vec<Value> = hits
+            .iter()
+            .filter(|h| !h.url.is_empty())
+            .map(|h| json!({"web": {"uri": h.url, "title": h.title}}))
+            .collect();
+        if !chunks.is_empty() {
+            gm.insert("groundingChunks".into(), Value::Array(chunks));
+        }
+    }
+    (!gm.is_empty()).then_some(Value::Object(gm))
+}
+
 pub fn encode_response(
     resp: &CanonicalResponse,
     meta: &RequestMeta,
     warnings: &mut WarningSink,
 ) -> Value {
     let mut parts: Vec<Value> = Vec::new();
+    let mut grounding_queries: Vec<String> = Vec::new();
+    let mut grounding_hits: Vec<CanonicalSearchHit> = Vec::new();
     for p in &resp.parts {
         match p {
+            CanonicalPart::WebSearch { query, hits, .. } => {
+                if !query.is_empty() && !grounding_queries.contains(query) {
+                    grounding_queries.push(query.clone());
+                }
+                grounding_hits.extend(hits.iter().cloned());
+            }
             CanonicalPart::Thinking {
                 text,
                 signature,
@@ -2229,15 +2352,19 @@ pub fn encode_response(
     } else {
         resp.id.as_str()
     };
+    let mut cand_obj = json!({
+        "index": 0,
+        "content": {
+            "role": "model",
+            "parts": parts,
+        },
+        "finishReason": encode_finish_reason(resp.finish_reason),
+    });
+    if let Some(gm) = encode_gemini_grounding(&grounding_queries, &grounding_hits) {
+        cand_obj["groundingMetadata"] = gm;
+    }
     let mut out = json!({
-        "candidates": [{
-            "index": 0,
-            "content": {
-                "role": "model",
-                "parts": parts,
-            },
-            "finishReason": encode_finish_reason(resp.finish_reason),
-        }],
+        "candidates": [cand_obj],
         "modelVersion": model,
         "responseId": response_id,
     });
@@ -2394,6 +2521,7 @@ pub struct StreamDecoder {
     started: bool,
     finished: bool,
     had_tool: bool,
+    emitted_grounding: bool,
     resp_id: String,
     next_tool_index: usize,
     pending_finish: Option<FinishReason>,
@@ -2576,6 +2704,28 @@ impl StreamDecoder {
                     }
                 }
             }
+            if !self.emitted_grounding
+                && let Some(gm) = cand
+                    .get("groundingMetadata")
+                    .or_else(|| cand.get("grounding_metadata"))
+                && let Some((queries, hits)) = parse_gemini_grounding(gm)
+            {
+                self.emitted_grounding = true;
+                let query = queries.first().cloned().unwrap_or_default();
+                let count = queries.len().max(usize::from(!hits.is_empty())) as u64;
+                if count > 0 {
+                    let mut u = self.last_usage.unwrap_or_default();
+                    u.web_search_requests =
+                        Some(u.web_search_requests.map_or(count, |p| p.max(count)));
+                    self.last_usage = Some(u);
+                }
+                events.push(CanonicalStreamEvent::WebSearch {
+                    id: format!("srvtoolu_gm_{}", self.resp_id),
+                    query,
+                    hits,
+                    error_code: None,
+                });
+            }
             if let Some(fr) = get_non_empty_str_val(cand, &["finishReason", "finish_reason"]) {
                 // ProtoJSON 尾部 usage 帧常带默认 FINISH_REASON_UNSPECIFIED，不得覆写已捕获的真实结束原因
                 if fr != "FINISH_REASON_UNSPECIFIED" || self.pending_finish.is_none() {
@@ -2619,6 +2769,8 @@ pub struct StreamEncoder {
     model: String,
     finished: bool,
     pending_tools: BTreeMap<usize, PendingGeminiTool>,
+    grounding_queries: Vec<String>,
+    grounding_hits: Vec<CanonicalSearchHit>,
     usage: CanonicalUsage,
 }
 
@@ -2633,6 +2785,8 @@ impl StreamEncoder {
             model: meta.inbound_model,
             finished: false,
             pending_tools: BTreeMap::new(),
+            grounding_queries: Vec::new(),
+            grounding_hits: Vec::new(),
             usage: CanonicalUsage::default(),
         }
     }
@@ -2757,6 +2911,22 @@ impl StreamEncoder {
             CanonicalStreamEvent::ToolCallEnd { index } => {
                 self.flush_tool(index, &mut out);
             }
+            CanonicalStreamEvent::WebSearch { query, hits, .. } => {
+                if !query.is_empty() && !self.grounding_queries.contains(&query) {
+                    self.grounding_queries.push(query);
+                }
+                for h in hits {
+                    if !h.url.is_empty()
+                        && !self
+                            .grounding_hits
+                            .iter()
+                            .any(|existing| existing.url == h.url)
+                    {
+                        self.grounding_hits.push(h);
+                    }
+                }
+            }
+            CanonicalStreamEvent::Citation(_) => {}
             CanonicalStreamEvent::Usage(u) => {
                 self.usage.merge_from(u);
             }
@@ -2769,12 +2939,18 @@ impl StreamEncoder {
                     self.flush_tool(idx, &mut out);
                 }
                 self.finished = true;
+                let mut cand = json!({
+                    "index": 0,
+                    "content": {"role": "model", "parts": []},
+                    "finishReason": encode_finish_reason(reason),
+                });
+                if let Some(gm) =
+                    encode_gemini_grounding(&self.grounding_queries, &self.grounding_hits)
+                {
+                    cand["groundingMetadata"] = gm;
+                }
                 let mut chunk = json!({
-                    "candidates": [{
-                        "index": 0,
-                        "content": {"role": "model", "parts": []},
-                        "finishReason": encode_finish_reason(reason),
-                    }],
+                    "candidates": [cand],
                     "modelVersion": self.model,
                     "responseId": self.id,
                 });

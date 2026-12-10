@@ -343,6 +343,15 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
                 },
             }),
         );
+        // MiniMax 端点不支持原生 WebSearch 工具，显式声明空能力以便网关触发插件模拟
+        obj.insert(
+            "web_search".into(),
+            json!({
+                "protocols": [],
+                "with_function_tools": false,
+                "quirks": [],
+            }),
+        );
         let mut apis: Vec<String> = SUPPORTED_APIS.iter().map(|s| (*s).to_string()).collect();
         for api in extracted_apis {
             if !apis.iter().any(|x| x == &api) {

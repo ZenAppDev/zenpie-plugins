@@ -741,13 +741,15 @@ fn anthropic_hard_constraints_adaptive_thinking_and_safe_ids() {
         .unwrap();
     assert_eq!(restored_id, special_id);
 
-    // 5. Anthropic server tool (web_search_20250305) is NOT turned into an empty function tool
+    // 5. Anthropic web_search_20250305 decodes into first-class CanonicalWebSearch (NOT a fake
+    //    function tool), while non-search server tools (computer_20250124) still drop cleanly.
     let srv_tool_req = json!({
         "model": "claude-sonnet-4-5",
         "max_tokens": 100,
         "messages": [{"role": "user", "content": "search news"}],
         "tools": [
-            {"type": "web_search_20250305", "name": "web_search"},
+            {"type": "web_search_20250305", "name": "web_search", "max_uses": 3},
+            {"type": "computer_20250124", "name": "computer"},
             {"name": "calc", "input_schema": {"type": "object", "properties": {}}}
         ]
     });
@@ -762,10 +764,14 @@ fn anthropic_hard_constraints_adaptive_thinking_and_safe_ids() {
     .unwrap();
     assert_eq!(decoded_srv.tools.len(), 1);
     assert_eq!(decoded_srv.tools[0].name, "calc");
+    assert_eq!(
+        decoded_srv.web_search.as_ref().and_then(|w| w.max_uses),
+        Some(3)
+    );
     assert!(
         ws.into_vec()
             .iter()
-            .any(|w| w == "dropped:hosted_tool:web_search_20250305")
+            .any(|w| w == "dropped:hosted_tool:computer_20250124")
     );
 
     // 6. Anthropic non-stream thinking block always emits "signature": "" even if None

@@ -7,14 +7,16 @@ use zenpie_plugin::PluginError;
 
 use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
-    CanonicalError, CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponse,
-    CanonicalResponseFormat, CanonicalStreamEvent, CanonicalThinking, CanonicalTool,
-    CanonicalToolChoice, CanonicalUsage, FileSource, FinishReason, GEMINI_SKIP_THOUGHT_SIGNATURE,
-    INTERRUPTED_TOOL_NOTE, ImageSource, JsonWholeTracker, PromptUsageTracker, RequestMeta, Role,
-    WarningSink, arguments_to_string, bound_call_id_max, ensure_id_prefix,
-    ensure_object_root_schema, get_non_empty_str_val, get_u64_any, merge_consecutive_turns,
-    parse_arguments_object, parse_data_url, resolve_local_ref,
+    CanonicalCitation, CanonicalError, CanonicalMessage, CanonicalPart, CanonicalRequest,
+    CanonicalResponse, CanonicalResponseFormat, CanonicalSearchHit, CanonicalStreamEvent,
+    CanonicalThinking, CanonicalTool, CanonicalToolChoice, CanonicalUsage, CanonicalUserLocation,
+    CanonicalWebSearch, FileSource, FinishReason, GEMINI_SKIP_THOUGHT_SIGNATURE,
+    INTERRUPTED_TOOL_NOTE, ImageSource, JsonWholeTracker, LineCiter, PromptUsageTracker,
+    RequestMeta, Role, WarningSink, WebSearchQuirks, arguments_to_string, bound_call_id_max,
+    ensure_id_prefix, ensure_object_root_schema, get_non_empty_str_val, get_u64_any,
+    merge_consecutive_turns, parse_arguments_object, parse_data_url, resolve_local_ref,
 };
+use crate::web_search::match_text_citations;
 
 /// OpenAI Chat API 对 `tool_calls[].id` / `tool_call_id` 强制 40 字符上限。
 const OPENAI_CHAT_CALL_ID_MAX: usize = 40;
@@ -897,9 +899,47 @@ pub fn decode_request(
     }
 
     let mut tools = Vec::new();
+    let mut web_search: Option<CanonicalWebSearch> = None;
+    if let Some(wso) = obj.get("web_search_options").and_then(Value::as_object) {
+        web_search = Some(CanonicalWebSearch {
+            raw_version: Some("web_search_options".into()),
+            max_uses: None,
+            allowed_domains: Vec::new(),
+            blocked_domains: Vec::new(),
+            search_context_size: wso
+                .get("search_context_size")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            external_web_access: None,
+            user_location: wso
+                .get("user_location")
+                .and_then(CanonicalUserLocation::from_json),
+        });
+    }
+    if web_search.is_none()
+        && let Some(plugins) = obj.get("plugins").and_then(Value::as_array)
+        && plugins
+            .iter()
+            .any(|p| p.get("id").and_then(Value::as_str) == Some("web"))
+    {
+        web_search = Some(CanonicalWebSearch {
+            raw_version: Some("openrouter_web".into()),
+            ..CanonicalWebSearch::default()
+        });
+    }
     if let Some(arr) = obj.get("tools").and_then(Value::as_array) {
         for t in arr {
             let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
+            if (ty == "web_search" || ty.starts_with("web_search_")) && t.get("function").is_none()
+            {
+                web_search = Some(CanonicalWebSearch {
+                    raw_version: Some(ty.to_string()),
+                    ..CanonicalWebSearch::default()
+                });
+                continue;
+            }
             if ty != "function" && t.get("function").is_none() {
                 warnings.warn_or_reject(
                     &format!("dropped:hosted_tool:{ty}"),
@@ -1000,6 +1040,8 @@ pub fn decode_request(
         stop,
         thinking,
         response_format,
+        web_search,
+        web_search_quirks: WebSearchQuirks::default(),
     })
 }
 
@@ -1895,6 +1937,23 @@ pub fn encode_request(
         );
     }
 
+    if let Some(ws) = &req.web_search {
+        if req.web_search_quirks.openrouter_web_plugin {
+            body.insert("plugins".into(), json!([{"id": "web"}]));
+        } else {
+            let mut opts = Map::new();
+            if let Some(sz) = &ws.search_context_size {
+                opts.insert("search_context_size".into(), json!(sz));
+            }
+            if let Some(loc) = &ws.user_location
+                && !loc.is_empty()
+            {
+                opts.insert("user_location".into(), loc.to_chat_json());
+            }
+            body.insert("web_search_options".into(), Value::Object(opts));
+        }
+    }
+
     Ok(Value::Object(body))
 }
 
@@ -2383,6 +2442,14 @@ pub fn decode_response(
         parts.push(CanonicalPart::Text(refusal.to_string()));
     }
 
+    if let Some(anns) = msg.get("annotations").and_then(Value::as_array) {
+        for ann in anns {
+            if let Some(cit) = parse_chat_annotation(ann) {
+                parts.push(CanonicalPart::Citation(cit));
+            }
+        }
+    }
+
     let mut has_tool = false;
     if let Some(tcs) = msg.get("tool_calls").and_then(Value::as_array) {
         for (idx, tc) in tcs.iter().enumerate() {
@@ -2433,6 +2500,8 @@ pub fn encode_response(
     let mut texts = Vec::new();
     let mut thinking = Vec::new();
     let mut tool_calls = Vec::new();
+    let mut all_hits: Vec<CanonicalSearchHit> = Vec::new();
+    let mut explicit_citations: Vec<CanonicalCitation> = Vec::new();
     for p in &resp.parts {
         match p {
             CanonicalPart::Text(t) => texts.push(t.clone()),
@@ -2445,6 +2514,12 @@ pub fn encode_response(
                 if !text.is_empty() {
                     thinking.push(text.clone());
                 }
+            }
+            CanonicalPart::WebSearch { hits, .. } => {
+                all_hits.extend(hits.iter().cloned());
+            }
+            CanonicalPart::Citation(c) => {
+                explicit_citations.push(c.clone());
             }
             CanonicalPart::ToolCall {
                 id,
@@ -2476,10 +2551,18 @@ pub fn encode_response(
             _ => {}
         }
     }
+    let joined_text = texts.join("");
+    let final_cits = if !explicit_citations.is_empty() {
+        explicit_citations
+    } else if !all_hits.is_empty() && !joined_text.is_empty() {
+        match_text_citations(&joined_text, &all_hits)
+    } else {
+        Vec::new()
+    };
     let mut msg = Map::new();
     msg.insert("role".into(), json!("assistant"));
     if !texts.is_empty() {
-        msg.insert("content".into(), json!(texts.join("")));
+        msg.insert("content".into(), json!(joined_text));
     } else if tool_calls.is_empty() {
         msg.insert("content".into(), json!(""));
     } else {
@@ -2487,6 +2570,12 @@ pub fn encode_response(
     }
     if !thinking.is_empty() {
         msg.insert("reasoning_content".into(), json!(thinking.join("")));
+    }
+    if !final_cits.is_empty() {
+        msg.insert(
+            "annotations".into(),
+            Value::Array(final_cits.iter().map(encode_chat_annotation).collect()),
+        );
     }
     let has_tool_calls = !tool_calls.is_empty();
     if has_tool_calls {
@@ -2518,6 +2607,50 @@ pub fn encode_response(
         out["usage"] = encode_usage(resp.usage);
     }
     out
+}
+
+fn parse_chat_annotation(ann: &Value) -> Option<CanonicalCitation> {
+    if ann.get("type").and_then(Value::as_str) != Some("url_citation") {
+        return None;
+    }
+    let inner = ann.get("url_citation").unwrap_or(ann);
+    let url = inner
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let title = inner
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let start_index = inner
+        .get("start_index")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let end_index = inner
+        .get("end_index")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    Some(CanonicalCitation {
+        url,
+        title,
+        cited_text: String::new(),
+        start_index,
+        end_index,
+    })
+}
+
+fn encode_chat_annotation(c: &CanonicalCitation) -> Value {
+    json!({
+        "type": "url_citation",
+        "url_citation": {
+            "url": c.url,
+            "title": c.title.as_deref().unwrap_or(""),
+            "start_index": c.start_index.unwrap_or(0),
+            "end_index": c.end_index.unwrap_or(0),
+        }
+    })
 }
 
 pub fn decode_error(status: u16, parsed: Option<&Value>, raw: &[u8]) -> CanonicalError {
@@ -2673,6 +2806,7 @@ fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
             cached_tokens: raw.cached_tokens,
             cache_write_tokens: raw.cache_write_tokens,
             reasoning_tokens: raw.reasoning_tokens,
+            web_search_requests: None,
         }
     }
 }
@@ -3109,6 +3243,13 @@ impl StreamDecoder {
                     self.flush_lead_text(&mut events);
                     events.push(CanonicalStreamEvent::TextDelta(refusal.to_string()));
                 }
+                if let Some(anns) = delta.get("annotations").and_then(Value::as_array) {
+                    for ann in anns {
+                        if let Some(cit) = parse_chat_annotation(ann) {
+                            events.push(CanonicalStreamEvent::Citation(cit));
+                        }
+                    }
+                }
                 if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
                     if !tcs.is_empty() {
                         self.flush_lead_text(&mut events);
@@ -3168,6 +3309,8 @@ pub struct StreamEncoder {
     had_tool: bool,
     finished: bool,
     tool_sent_args: BTreeMap<usize, bool>,
+    citer: LineCiter,
+    annotations: Vec<Value>,
     usage: CanonicalUsage,
 }
 
@@ -3180,7 +3323,21 @@ impl StreamEncoder {
             had_tool: false,
             finished: false,
             tool_sent_args: BTreeMap::new(),
+            citer: LineCiter::default(),
+            annotations: Vec::new(),
             usage: CanonicalUsage::default(),
+        }
+    }
+
+    fn flush_citer(&mut self, out: &mut Vec<Vec<u8>>) {
+        if let Some((chunk, cits)) = self.citer.flush() {
+            if !chunk.is_empty() {
+                self.ensure_role(out);
+                out.push(self.chunk_json(json!({"content": chunk}), None));
+            }
+            for c in &cits {
+                self.annotations.push(encode_chat_annotation(c));
+            }
         }
     }
 
@@ -3247,9 +3404,23 @@ impl StreamEncoder {
             }
             CanonicalStreamEvent::TextDelta(t) => {
                 if !t.is_empty() {
-                    self.ensure_role(&mut out);
-                    out.push(self.chunk_json(json!({"content": t}), None));
+                    for (chunk, cits) in self.citer.feed(&t) {
+                        if !chunk.is_empty() {
+                            self.ensure_role(&mut out);
+                            out.push(self.chunk_json(json!({"content": chunk}), None));
+                        }
+                        for c in &cits {
+                            self.annotations.push(encode_chat_annotation(c));
+                        }
+                    }
                 }
+            }
+            CanonicalStreamEvent::WebSearch { hits, .. } => {
+                self.flush_citer(&mut out);
+                self.citer.arm(&hits);
+            }
+            CanonicalStreamEvent::Citation(cit) => {
+                self.annotations.push(encode_chat_annotation(&cit));
             }
             CanonicalStreamEvent::ThinkingDelta(t) => {
                 if !t.is_empty() {
@@ -3317,6 +3488,7 @@ impl StreamEncoder {
                 if let Some(u) = usage {
                     self.usage.merge_from(u);
                 }
+                self.flush_citer(&mut out);
                 self.finished = true;
                 self.ensure_role(&mut out);
                 self.flush_argless_tools(&mut out);
@@ -3325,7 +3497,12 @@ impl StreamEncoder {
                 } else {
                     reason
                 };
-                out.push(self.chunk_json(json!({}), Some(encode_finish_reason(final_reason))));
+                let final_delta = if self.annotations.is_empty() {
+                    json!({})
+                } else {
+                    json!({"annotations": std::mem::take(&mut self.annotations)})
+                };
+                out.push(self.chunk_json(final_delta, Some(encode_finish_reason(final_reason))));
                 if !self.usage.is_empty() {
                     let u_chunk = json!({
                         "id": self.id,

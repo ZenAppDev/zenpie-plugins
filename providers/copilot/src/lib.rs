@@ -187,6 +187,15 @@ pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
             entry.insert("protocols".into(), json!(["openai"]));
             entry.insert("supported_apis".into(), json!(["chat.completions"]));
             entry.insert("preferred_api".into(), json!("chat.completions"));
+            // GitHub Copilot 仅在 Responses 协议支持原生 web_search；Chat 通道走插件模拟
+            entry.insert(
+                "web_search".into(),
+                json!({
+                    "protocols": ["openai_responses"],
+                    "with_function_tools": true,
+                    "quirks": [],
+                }),
+            );
         }
         if let Some(picker) = obj.get("model_picker_enabled").and_then(Value::as_bool) {
             entry.insert("model_picker_enabled".into(), json!(picker));
