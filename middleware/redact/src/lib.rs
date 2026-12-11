@@ -87,12 +87,48 @@ pub struct RedactStats {
     pub values_replaced: u64,
 }
 
+const DRY_RUN_PREVIEW_CHARS: usize = 120;
+const DRY_RUN_NOTE: &str = "（本地模拟试跑，不计入路由真实流量处理次数）";
+
+fn kind_label(key: &str) -> &str {
+    match key {
+        "secret" => "密钥",
+        "email" => "邮箱",
+        "phone" => "电话",
+        "idcard" => "身份证号",
+        "username" => "用户名",
+        "hostname" => "主机名",
+        "ip" => "IP",
+        "mac" => "MAC",
+        "custom" => "自定义词",
+        "custom_pattern" => "自定义正则",
+        other => other,
+    }
+}
+
+fn preview_text(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut truncated = false;
+    for (count, ch) in text.chars().enumerate() {
+        if count >= max_chars {
+            truncated = true;
+            break;
+        }
+        out.push(if ch == '\n' || ch == '\r' { ' ' } else { ch });
+    }
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
 /// 纯函数试运行：对用户输入的样本文本执行「脱敏 → 还原」往返，供 `test_redact` 动作返回。
 pub fn dry_run_text(sample_text: &str, key: &Key, cfg: &Settings, known_users: &[String]) -> Value {
     if let Some(e) = cfg.pattern_error() {
         return json!({
             "ok": false,
             "error": format!("{e}"),
+            "message": format!("自定义正则有误，无法试跑：{e}"),
         });
     }
     let req_body = serde_json::to_vec(&json!({
@@ -112,6 +148,7 @@ pub fn dry_run_text(sample_text: &str, key: &Key, cfg: &Settings, known_users: &
     ) else {
         return json!({
             "ok": true,
+            "message": format!("未命中任何脱敏规则，文本保持原样{DRY_RUN_NOTE}"),
             "redacted_text": sample_text,
             "restored_text": sample_text,
             "replaced_counts": {},
@@ -141,8 +178,29 @@ pub fn dry_run_text(sample_text: &str, key: &Key, cfg: &Settings, known_users: &
         .as_str()
         .unwrap_or(&redacted_text)
         .to_string();
+    let total_hits: u64 = redacted.counts.values().copied().sum();
+    let message = if total_hits == 0 {
+        format!("未命中任何脱敏规则，文本保持原样{DRY_RUN_NOTE}")
+    } else {
+        let breakdown = redacted
+            .counts
+            .iter()
+            .map(|(k, v)| format!("{} {v}", kind_label(k)))
+            .collect::<Vec<_>>()
+            .join("、");
+        let restore_status = if miss == 0 && restored_text == sample_text {
+            "还原校验通过"
+        } else {
+            "还原有差异"
+        };
+        let preview = preview_text(&redacted_text, DRY_RUN_PREVIEW_CHARS);
+        format!(
+            "命中 {total_hits} 处（{breakdown}），{restore_status}。脱敏预览：{preview}{DRY_RUN_NOTE}"
+        )
+    };
     json!({
         "ok": true,
+        "message": message,
         "redacted_text": redacted_text,
         "restored_text": restored_text,
         "replaced_counts": redacted.counts,
@@ -838,5 +896,50 @@ mod tests {
             dry["restored_text"],
             "Key sk-test1234567890abcdef123456 for ProjectNebula"
         );
+        let msg = dry["message"].as_str().expect("dry_run message");
+        assert!(msg.contains("命中 2 处"), "{msg}");
+        assert!(msg.contains("密钥 1"), "{msg}");
+        assert!(msg.contains("自定义词 1"), "{msg}");
+        assert!(msg.contains("还原校验通过"), "{msg}");
+        assert!(
+            msg.contains("（本地模拟试跑，不计入路由真实流量处理次数）"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn dry_run_message_covers_no_hit_and_long_preview_truncation() {
+        let cfg = Settings::parse(&json!({}));
+        let plain = "普通中文与英文文本，不包含任何敏感信息。";
+        let no_hit = dry_run_text(plain, &KEY, &cfg, &[]);
+        assert_eq!(no_hit["ok"], true);
+        assert_eq!(no_hit["redacted_text"], plain);
+        assert_eq!(no_hit["restored_text"], plain);
+        assert_eq!(no_hit["placeholder_count"], 0);
+        assert_eq!(
+            no_hit["message"],
+            "未命中任何脱敏规则，文本保持原样（本地模拟试跑，不计入路由真实流量处理次数）"
+        );
+
+        let long_sample = format!("联系 alice@corp.example 处理 {}", "长文本内容".repeat(40));
+        let hit = dry_run_text(&long_sample, &KEY, &cfg, &[]);
+        assert_eq!(hit["ok"], true);
+        assert_eq!(hit["restored_text"], long_sample);
+        let msg = hit["message"].as_str().expect("hit message");
+        assert!(msg.contains("命中 1 处（邮箱 1）"), "{msg}");
+        assert!(msg.contains("还原校验通过"), "{msg}");
+        assert!(msg.contains("脱敏预览："), "{msg}");
+        assert!(msg.contains('…'), "expected truncated preview: {msg}");
+        assert!(
+            msg.contains("（本地模拟试跑，不计入路由真实流量处理次数）"),
+            "{msg}"
+        );
+
+        let bad_cfg = Settings::parse(&json!({"custom_patterns": ["("]}));
+        let err = dry_run_text("hello", &KEY, &bad_cfg, &[]);
+        assert_eq!(err["ok"], false);
+        assert!(err["error"].as_str().is_some_and(|s| !s.is_empty()));
+        let err_msg = err["message"].as_str().expect("error message");
+        assert!(err_msg.contains("自定义正则有误，无法试跑："), "{err_msg}");
     }
 }

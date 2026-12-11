@@ -329,11 +329,65 @@ pub(super) fn build_gemini_openai_thinking_config(model: &str, th: &CanonicalThi
     }
 }
 
+/// 判断是否为已知受限思考档位家族；未落入已知家族的第三方/未来模型默认透传合法档位，避免静默截断。
+pub(crate) fn is_known_effort_family(bare: &str) -> bool {
+    let is_openai_o_series = matches!(bare.as_bytes().first(), Some(b'o'))
+        && matches!(bare.as_bytes().get(1), Some(b'1'..=b'9'))
+        && matches!(bare.as_bytes().get(2), None | Some(b'-' | b'.' | b'_'));
+    // 仅将已知受限的 Muse 旧型号纳入钳制名单，避免未来 muse-spark-1.4 / muse-nova-* 被误截断
+    let is_restricted_muse = bare.starts_with("muse-spark-1.1")
+        || bare.starts_with("muse-spark-1.2")
+        || (bare.starts_with("muse-spark-1.3") && bare.contains("-contributor"))
+        || bare.starts_with("muse-spark-open")
+        || bare.starts_with("muse-glimmer");
+    bare.starts_with("gpt-")
+        || bare.starts_with("chatgpt-")
+        || bare.starts_with("codex-")
+        || is_openai_o_series
+        || bare.starts_with("claude-")
+        || bare.starts_with("fable-")
+        || bare.starts_with("mythos-")
+        || bare.starts_with("gemini")
+        || bare.contains("deepseek")
+        || bare == "glm"
+        || bare.starts_with("glm-")
+        || bare.starts_with("chatglm")
+        || bare.starts_with("zai-glm-")
+        || bare.starts_with("minimax")
+        || bare == "kimi"
+        || bare.starts_with("kimi-")
+        || bare.starts_with("moonshot-")
+        || bare.starts_with("qwen")
+        || bare.starts_with("qwq")
+        || bare.starts_with("qvq")
+        || bare.starts_with("grok-")
+        || bare.starts_with("doubao-")
+        || bare.starts_with("step-")
+        || bare.starts_with("mimo-")
+        || is_restricted_muse
+        || bare.starts_with("mistral-")
+        || bare.starts_with("ministral-")
+        || bare.starts_with("codestral-")
+        || bare.starts_with("pixtral-")
+        || bare.starts_with("magistral-")
+}
+
 pub(super) fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
     let stripped_glm = bare.strip_prefix("zai-").unwrap_or(bare);
     let norm = effort.trim().to_ascii_lowercase();
+    if !is_known_effort_family(bare) {
+        return match norm.as_str() {
+            "minimal" => "minimal",
+            "low" => "low",
+            "medium" => "medium",
+            "high" => "high",
+            "xhigh" => "xhigh",
+            "max" | "ultra" => "max",
+            _ => "medium",
+        };
+    }
     if bare == "gpt-5-pro" || bare.starts_with("gpt-5-pro-") {
         return "high";
     }
@@ -377,13 +431,27 @@ pub(super) fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
     }
     let fixed = is_fixed_reasoning_model(model);
     let adaptive_openai = is_adaptive_openai_reasoning_model(model);
+    // Meta Muse 受限旧型号档位规范（muse-ember* / muse-wonder* / muse-spark-1.3 非 contributor / 未来型号走上方默认透传）：
+    // - muse-spark-1.1 / muse-spark-1.2* / muse-spark-1.3-contributor：minimal..=xhigh
+    // - muse-spark-open* / muse-glimmer*：low..=xhigh
+    let is_muse_xhigh_with_minimal = bare.starts_with("muse-spark-1.1")
+        || bare.starts_with("muse-spark-1.2")
+        || (bare.starts_with("muse-spark-1.3") && bare.contains("-contributor"));
+    let is_muse_xhigh_no_minimal =
+        bare.starts_with("muse-spark-open") || bare.starts_with("muse-glimmer");
+    let allows_muse_minimal = is_muse_xhigh_with_minimal;
+    let (claude_max, claude_xhigh) = crate::codecs::anthropic::claude_effort_caps(bare);
     let supports_max = bare.starts_with("gpt-5.6")
         || bare.starts_with("gpt-6")
         || bare.starts_with("gpt-daybreak")
         || bare.starts_with("minimax-m3.1")
         || bare.starts_with("minimax-m3-1")
-        || bare.starts_with("minimax-m4");
-    let supports_xhigh = supports_max
+        || bare.starts_with("minimax-m4")
+        || claude_max;
+    let supports_xhigh = (supports_max && !claude_max)
+        || claude_xhigh
+        || is_muse_xhigh_with_minimal
+        || is_muse_xhigh_no_minimal
         || bare.contains("codex-max")
         || bare.starts_with("gpt-5.2")
         || bare.starts_with("gpt-5.3")
@@ -398,7 +466,7 @@ pub(super) fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
         || bare.starts_with("qwen4")
         || (adaptive_openai && !bare.starts_with("gpt-5.1"));
     let rejects_minimal = fixed
-        || !is_openai_family_model(model)
+        || (!is_openai_family_model(model) && !allows_muse_minimal)
         || bare.starts_with("gpt-5.1")
         || bare.starts_with("gpt-5.2")
         || bare.starts_with("gpt-5.3")

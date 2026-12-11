@@ -89,17 +89,17 @@ impl CanonicalUsage {
         if let Some(c) = other.cached_tokens
             && (c > 0 || self.cached_tokens.is_none())
         {
-            self.cached_tokens = Some(c);
+            self.cached_tokens = Some(self.cached_tokens.map_or(c, |prev| prev.max(c)));
         }
         if let Some(w) = other.cache_write_tokens
             && (w > 0 || self.cache_write_tokens.is_none())
         {
-            self.cache_write_tokens = Some(w);
+            self.cache_write_tokens = Some(self.cache_write_tokens.map_or(w, |prev| prev.max(w)));
         }
         if let Some(r) = other.reasoning_tokens
             && (r > 0 || self.reasoning_tokens.is_none())
         {
-            self.reasoning_tokens = Some(r);
+            self.reasoning_tokens = Some(self.reasoning_tokens.map_or(r, |prev| prev.max(r)));
         }
 
         let next_cache = self
@@ -170,17 +170,17 @@ impl PromptUsageTracker {
         if let Some(c) = cache_read
             && (c > 0 || self.cache_read.is_none())
         {
-            self.cache_read = Some(c);
+            self.cache_read = Some(self.cache_read.map_or(c, |prev| prev.max(c)));
         }
         if let Some(w) = cache_write
             && (w > 0 || self.cache_write.is_none())
         {
-            self.cache_write = Some(w);
+            self.cache_write = Some(self.cache_write.map_or(w, |prev| prev.max(w)));
         }
         if let Some(r) = reasoning_tokens
             && (r > 0 || self.reasoning.is_none())
         {
-            self.reasoning = Some(r);
+            self.reasoning = Some(self.reasoning.map_or(r, |prev| prev.max(r)));
         }
         CanonicalUsage::from_total_prompt(
             self.prompt,

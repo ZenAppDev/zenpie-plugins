@@ -336,7 +336,27 @@ fn decode_utf8_base64(data: &str) -> Option<String> {
     String::from_utf8(raw).ok()
 }
 
-fn parse_claude_family_and_version(lower: &str) -> Option<(&'static str, u32, u32)> {
+/// 返回 `(supports_max, supports_xhigh)` 供 OpenAI Chat / Responses 编解码器复用 Claude 家族档位能力。
+pub(crate) fn claude_effort_caps(bare: &str) -> (bool, bool) {
+    if bare.contains("fable") || bare.contains("mythos") {
+        return (true, true);
+    }
+    let Some((family, maj, min)) = parse_claude_family_and_version(bare) else {
+        return (false, false);
+    };
+    if family == "fable" || family == "mythos" || maj >= 5 || (maj == 4 && min >= 7) {
+        (true, true)
+    } else if (maj == 4 && min == 6)
+        || ((maj == 4 && min <= 5) || (maj == 3 && min >= 7))
+            && !(family == "opus" && maj == 4 && min == 5)
+    {
+        (true, false)
+    } else {
+        (false, false)
+    }
+}
+
+pub(crate) fn parse_claude_family_and_version(lower: &str) -> Option<(&'static str, u32, u32)> {
     const FAMILIES: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "mythos"];
     if !lower.contains("claude")
         && !FAMILIES

@@ -12,6 +12,7 @@ pub use response::{decode_response, encode_response};
 pub use stream_decode::StreamDecoder;
 pub use stream_encode::StreamEncoder;
 
+use crate::codecs::openai_chat::is_known_effort_family;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +100,17 @@ fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
     let stripped_glm = bare.strip_prefix("zai-").unwrap_or(bare);
     let norm = effort.trim().to_ascii_lowercase();
+    if !is_known_effort_family(bare) {
+        return match norm.as_str() {
+            "minimal" => "minimal",
+            "low" => "low",
+            "medium" => "medium",
+            "high" => "high",
+            "xhigh" => "xhigh",
+            "max" | "ultra" => "max",
+            _ => "medium",
+        };
+    }
     // gpt-5-pro（初代）仅支持 high；gpt-5.2-pro 等后续 pro 支持 medium / high / xhigh
     if bare == "gpt-5-pro" || bare.starts_with("gpt-5-pro-") {
         return "high";
@@ -142,13 +154,27 @@ fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
         };
     }
     let tier = responses_reasoning_tier(model);
+    // Meta Muse 受限旧型号档位规范（muse-ember* / muse-wonder* / muse-spark-1.3 非 contributor / 未来型号走上方默认透传）：
+    // - muse-spark-1.1 / muse-spark-1.2* / muse-spark-1.3-contributor：minimal..=xhigh
+    // - muse-spark-open* / muse-glimmer*：low..=xhigh
+    let is_muse_xhigh_with_minimal = bare.starts_with("muse-spark-1.1")
+        || bare.starts_with("muse-spark-1.2")
+        || (bare.starts_with("muse-spark-1.3") && bare.contains("-contributor"));
+    let is_muse_xhigh_no_minimal =
+        bare.starts_with("muse-spark-open") || bare.starts_with("muse-glimmer");
+    let allows_muse_minimal = is_muse_xhigh_with_minimal;
+    let (claude_max, claude_xhigh) = crate::codecs::anthropic::claude_effort_caps(bare);
     let supports_max = bare.starts_with("gpt-5.6")
         || bare.starts_with("gpt-6")
         || bare.starts_with("gpt-daybreak")
         || bare.starts_with("minimax-m3.1")
         || bare.starts_with("minimax-m3-1")
-        || bare.starts_with("minimax-m4");
-    let supports_xhigh = supports_max
+        || bare.starts_with("minimax-m4")
+        || claude_max;
+    let supports_xhigh = (supports_max && !claude_max)
+        || claude_xhigh
+        || is_muse_xhigh_with_minimal
+        || is_muse_xhigh_no_minimal
         || bare.contains("codex-max")
         || bare.starts_with("gpt-5.2")
         || bare.starts_with("gpt-5.3")
@@ -163,7 +189,7 @@ fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
         || bare.starts_with("qwen4")
         || (tier == ResponsesReasoningTier::Adaptive && !bare.starts_with("gpt-5.1"));
     let rejects_minimal = tier == ResponsesReasoningTier::Fixed
-        || tier == ResponsesReasoningTier::Compatible
+        || (tier == ResponsesReasoningTier::Compatible && !allows_muse_minimal)
         || bare.starts_with("gpt-5.1")
         || bare.starts_with("gpt-5.2")
         || bare.starts_with("gpt-5.3")
@@ -211,5 +237,211 @@ fn qualify_tool_name(item: &Value) -> String {
     {
         Some(ns) => format!("{ns}__{raw_name}"),
         None => raw_name.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clamp_responses_effort, encode_request};
+    use crate::ir::{
+        CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalThinking, LossyMode, Role,
+        WarningSink,
+    };
+
+    fn encode_effort(model: &str, effort: &str) -> String {
+        let req = CanonicalRequest {
+            model: model.into(),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("hi".into())],
+            }],
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: Some(effort.into()),
+            }),
+            ..Default::default()
+        };
+        let mut w = WarningSink::new(LossyMode::Strict);
+        let out = encode_request(&req, &mut w).expect("encode_request should succeed");
+        out["reasoning"]["effort"]
+            .as_str()
+            .expect("reasoning.effort")
+            .to_string()
+    }
+
+    #[test]
+    fn meta_muse_reasoning_effort_levels() {
+        // minimal..=max
+        for model in [
+            "meta/muse-ember-1.1",
+            "muse-ember-1.1",
+            "muse-ember-1.0",
+            "muse-ember",
+            "muse-wonder-1.0",
+            "meta/muse-wonder-1.0",
+            "muse-spark-1.3",
+            "meta/muse-spark-1.3",
+        ] {
+            for level in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+                assert_eq!(
+                    clamp_responses_effort(model, level),
+                    level,
+                    "model={model}, level={level}"
+                );
+                assert_eq!(
+                    encode_effort(model, level),
+                    level,
+                    "encode model={model}, level={level}"
+                );
+            }
+        }
+
+        // minimal..=xhigh (max -> xhigh)
+        for model in [
+            "muse-spark-1.1",
+            "muse-spark-1.2",
+            "meta/muse-spark-1.2-preview",
+            "muse-spark-1.3-contributor",
+            "meta/muse-spark-1.3-contributor",
+        ] {
+            for level in ["minimal", "low", "medium", "high", "xhigh"] {
+                assert_eq!(
+                    clamp_responses_effort(model, level),
+                    level,
+                    "model={model}, level={level}"
+                );
+            }
+            assert_eq!(
+                clamp_responses_effort(model, "max"),
+                "xhigh",
+                "model={model}"
+            );
+            assert_eq!(encode_effort(model, "max"), "xhigh", "encode model={model}");
+            assert_eq!(
+                encode_effort(model, "minimal"),
+                "minimal",
+                "encode model={model}"
+            );
+        }
+
+        // low..=xhigh (minimal -> low, max -> xhigh)
+        for model in [
+            "muse-spark-open",
+            "meta/muse-spark-open-1.0",
+            "muse-glimmer-1.0",
+        ] {
+            assert_eq!(
+                clamp_responses_effort(model, "minimal"),
+                "low",
+                "model={model}"
+            );
+            assert_eq!(
+                encode_effort(model, "minimal"),
+                "low",
+                "encode model={model}"
+            );
+            for level in ["low", "medium", "high", "xhigh"] {
+                assert_eq!(
+                    clamp_responses_effort(model, level),
+                    level,
+                    "model={model}, level={level}"
+                );
+            }
+            assert_eq!(
+                clamp_responses_effort(model, "max"),
+                "xhigh",
+                "model={model}"
+            );
+            assert_eq!(encode_effort(model, "max"), "xhigh", "encode model={model}");
+        }
+    }
+
+    #[test]
+    fn unknown_models_passthrough_effort_while_known_restricted_models_clamp() {
+        for model in [
+            "upstage/solar-pro4",
+            "acme/future-think-1.0",
+            "allenai/olmo-think-3",
+            "o100-think",
+            "o365-reasoning",
+            "meta/muse-spark-1.4",
+            "muse-nova-1.0",
+        ] {
+            for level in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+                assert_eq!(
+                    clamp_responses_effort(model, level),
+                    level,
+                    "model={model}, level={level}"
+                );
+                assert_eq!(
+                    encode_effort(model, level),
+                    level,
+                    "encode model={model}, level={level}"
+                );
+            }
+            assert_eq!(clamp_responses_effort(model, "ultra"), "max");
+        }
+
+        // Known restricted models still clamp strictly
+        assert_eq!(clamp_responses_effort("o3", "minimal"), "low");
+        assert_eq!(clamp_responses_effort("o3", "xhigh"), "high");
+        assert_eq!(clamp_responses_effort("o3", "max"), "high");
+        assert_eq!(clamp_responses_effort("gpt-5.1", "minimal"), "low");
+        assert_eq!(clamp_responses_effort("gpt-5.1", "xhigh"), "high");
+        assert_eq!(clamp_responses_effort("gpt-5.4", "minimal"), "low");
+        assert_eq!(clamp_responses_effort("gpt-5.4", "xhigh"), "xhigh");
+        assert_eq!(clamp_responses_effort("gpt-5.4", "max"), "xhigh");
+
+        // Claude / Fable / Mythos over OpenAI Responses
+        for model in [
+            "claude-opus-4-7",
+            "anthropic/claude-opus-4.7",
+            "claude-sonnet-5-0",
+            "claude-mythos-preview",
+            "fable-1.0",
+        ] {
+            assert_eq!(clamp_responses_effort(model, "minimal"), "low", "{model}");
+            assert_eq!(clamp_responses_effort(model, "xhigh"), "xhigh", "{model}");
+            assert_eq!(clamp_responses_effort(model, "max"), "max", "{model}");
+        }
+        for model in ["claude-opus-4-6", "claude-sonnet-4-6", "claude-sonnet-4-5"] {
+            assert_eq!(clamp_responses_effort(model, "minimal"), "low", "{model}");
+            assert_eq!(clamp_responses_effort(model, "xhigh"), "high", "{model}");
+            assert_eq!(clamp_responses_effort(model, "max"), "max", "{model}");
+        }
+        assert_eq!(clamp_responses_effort("claude-opus-4-5", "max"), "high");
+        assert_eq!(clamp_responses_effort("claude-opus-4-5", "xhigh"), "high");
+    }
+
+    #[test]
+    fn responses_parse_usage_supports_cache_aliases() {
+        use super::response::parse_usage;
+        use serde_json::json;
+
+        let u1 = parse_usage(Some(&json!({
+            "input_tokens": 1000,
+            "output_tokens": 120,
+            "input_tokens_details": {
+                "cache_read_tokens": 600,
+                "cache_creation_tokens": 150
+            }
+        })));
+        assert_eq!(u1.input_tokens, 250);
+        assert_eq!(u1.cached_tokens, Some(600));
+        assert_eq!(u1.cache_write_tokens, Some(150));
+
+        let u2 = parse_usage(Some(&json!({
+            "prompt_tokens": 200,
+            "completion_tokens": 40,
+            "prompt_tokens_details": {
+                "cached_tokens": 0
+            },
+            "cache_read_input_tokens": 500,
+            "cache_creation_input_tokens": 100
+        })));
+        assert_eq!(u2.input_tokens, 200);
+        assert_eq!(u2.cached_tokens, Some(500));
+        assert_eq!(u2.cache_write_tokens, Some(100));
     }
 }

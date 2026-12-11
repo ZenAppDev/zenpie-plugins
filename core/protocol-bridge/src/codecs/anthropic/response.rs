@@ -476,8 +476,18 @@ pub(super) fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
     };
     let input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
     let output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-    let cached_tokens = u.get("cache_read_input_tokens").and_then(Value::as_u64);
-    let cache_write_tokens = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+    let cached_tokens = crate::ir::get_u64_any_prefer_nonzero(
+        u,
+        &[
+            "cache_read_input_tokens",
+            "cache_read_tokens",
+            "cached_tokens",
+        ],
+    );
+    let cache_write_tokens = crate::ir::pick_u64_prefer_nonzero([
+        u.get("cache_creation_input_tokens").and_then(Value::as_u64),
+        crate::ir::sum_cache_creation_object(u),
+    ]);
     let reasoning_tokens = u
         .get("output_tokens_details")
         .and_then(|d| d.get("thinking_tokens"))

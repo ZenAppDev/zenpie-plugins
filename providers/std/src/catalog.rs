@@ -198,19 +198,24 @@ fn attach_reasoning_metadata(
         == Some(false);
     if !efforts.is_empty() && !explicit_disabled {
         entry.insert("reasoning_efforts".into(), json!(efforts));
-        entry
-            .entry("capabilities")
-            .or_insert_with(|| json!({"reasoning": true}));
+        if let Some(caps) = entry.get_mut("capabilities").and_then(Value::as_object_mut) {
+            caps.entry("reasoning").or_insert_with(|| json!(true));
+        } else {
+            entry.insert("capabilities".into(), json!({"reasoning": true}));
+        }
     } else if !explicit_disabled && src.get("thinking").and_then(Value::as_bool) == Some(true) {
-        let inferred = infer_known_reasoning(model_id)
+        if let Some(inferred) = infer_known_reasoning(model_id)
             .filter(|(r, _)| *r)
             .map(|(_, e)| e)
             .filter(|e| !e.is_empty())
-            .unwrap_or(&["low", "medium", "high"]);
-        entry.insert("reasoning_efforts".into(), json!(inferred));
-        entry
-            .entry("capabilities")
-            .or_insert_with(|| json!({"reasoning": true}));
+        {
+            entry.insert("reasoning_efforts".into(), json!(inferred));
+        }
+        if let Some(caps) = entry.get_mut("capabilities").and_then(Value::as_object_mut) {
+            caps.entry("reasoning").or_insert_with(|| json!(true));
+        } else {
+            entry.insert("capabilities".into(), json!({"reasoning": true}));
+        }
     } else if !explicit_disabled
         && let Some((reasoning, inferred)) = infer_known_reasoning(model_id)
     {
