@@ -9,6 +9,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use models::is_known_effort_family;
 pub use request_decode::decode_request;
 pub use request_encode::encode_request;
 pub use response::{decode_error, decode_response, encode_error, encode_response};

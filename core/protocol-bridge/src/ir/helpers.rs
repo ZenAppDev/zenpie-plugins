@@ -201,6 +201,35 @@ pub fn get_u64_any(v: &Value, keys: &[&str]) -> Option<u64> {
     None
 }
 
+/// 在多个候选 `u64` 中优先返回首个非零值；若所有存在值均为 `0` 则返回 `Some(0)`，全缺失则返回 `None`。
+pub fn pick_u64_prefer_nonzero(candidates: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
+    let mut saw_zero = false;
+    for val in candidates.into_iter().flatten() {
+        if val > 0 {
+            return Some(val);
+        }
+        saw_zero = true;
+    }
+    saw_zero.then_some(0)
+}
+
+/// 依次尝试多个候选键，优先返回首个非零 `u64`；若均存在但为 `0` 则返回 `Some(0)`。
+pub fn get_u64_any_prefer_nonzero(v: &Value, keys: &[&str]) -> Option<u64> {
+    let obj = v.as_object()?;
+    pick_u64_prefer_nonzero(keys.iter().map(|key| obj.get(*key).and_then(Value::as_u64)))
+}
+
+/// 汇总 Anthropic 风格 `cache_creation.{ephemeral_5m_input_tokens, ephemeral_1h_input_tokens}`。
+pub fn sum_cache_creation_object(u: &Value) -> Option<u64> {
+    let cc = u.get("cache_creation")?;
+    let t5 = cc.get("ephemeral_5m_input_tokens").and_then(Value::as_u64);
+    let t1h = cc.get("ephemeral_1h_input_tokens").and_then(Value::as_u64);
+    if t5.is_none() && t1h.is_none() {
+        return None;
+    }
+    Some(t5.unwrap_or(0).saturating_add(t1h.unwrap_or(0)))
+}
+
 /// 依次尝试多个候选键，返回首个合法 `i64`（避免 JSON `null` 短路）。
 pub fn get_i64_any(v: &Value, keys: &[&str]) -> Option<i64> {
     let obj = v.as_object()?;

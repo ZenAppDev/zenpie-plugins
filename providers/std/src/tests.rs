@@ -336,6 +336,37 @@ fn preserves_reasoning_efforts_across_openai_anthropic_and_gemini() {
         inferred_ant[1]["reasoning_efforts"],
         json!(["low", "medium", "high", "max"])
     );
+
+    // Unknown third-party model with thinking=true sets capabilities.reasoning=true
+    // without fabricating a narrow ["low", "medium", "high"] ladder.
+    let unknown_thinking = parse_models_response(
+        &oa,
+        &json!({
+            "data": [
+                {"id": "upstage/solar-pro4", "thinking": true},
+                {
+                    "id": "acme/future-think",
+                    "thinking": true,
+                    "capabilities": {"tool_call": true}
+                }
+            ]
+        }),
+    )
+    .expect("unknown thinking");
+    assert_eq!(
+        unknown_thinking[0]["capabilities"]["reasoning"],
+        json!(true)
+    );
+    assert!(unknown_thinking[0].get("reasoning_efforts").is_none());
+    assert_eq!(
+        unknown_thinking[1]["capabilities"]["tool_call"],
+        json!(true)
+    );
+    assert_eq!(
+        unknown_thinking[1]["capabilities"]["reasoning"],
+        json!(true)
+    );
+    assert!(unknown_thinking[1].get("reasoning_efforts").is_none());
 }
 
 #[test]

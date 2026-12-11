@@ -659,3 +659,92 @@ fn v7_v10_v11_v12_non_claude_anthropic_upstreams() {
     assert_eq!(qwen_out["thinking"]["type"], "enabled");
     assert!(qwen_out["thinking"].get("display").is_none());
 }
+
+#[test]
+fn anthropic_usage_ephemeral_cache_creation_and_stream_zero_clobber() {
+    use super::{StreamDecoder, decode_response};
+    use crate::ir::{CanonicalStreamEvent, RequestMeta};
+
+    let meta = RequestMeta {
+        inbound_model: "claude-sonnet-4-6".into(),
+        response_id: "msg_1".into(),
+        ..Default::default()
+    };
+    let mut w = WarningSink::new(LossyMode::BestEffort);
+    let resp = decode_response(
+        &json!({
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-6",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 120,
+                "output_tokens": 45,
+                "cache_read_input_tokens": 500,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 300,
+                    "ephemeral_1h_input_tokens": 100
+                }
+            }
+        }),
+        &meta,
+        &mut w,
+    )
+    .unwrap();
+    assert_eq!(resp.usage.input_tokens, 120);
+    assert_eq!(resp.usage.cached_tokens, Some(500));
+    assert_eq!(resp.usage.cache_write_tokens, Some(400));
+
+    // Stream: message_start carries cache_read/cache_creation, message_delta carries 0 -> must not clobber
+    let mut dec = StreamDecoder::default();
+    let _ = dec.decode_frame(&crate::codecs::SseFrame {
+        event: Some("message_start".into()),
+        data: json!({
+            "type": "message_start",
+            "message": {
+                "id": "msg_s",
+                "model": "claude-sonnet-4-6",
+                "usage": {
+                    "input_tokens": 120,
+                    "output_tokens": 1,
+                    "cache_read_input_tokens": 500,
+                    "cache_creation": {
+                        "ephemeral_5m_input_tokens": 300,
+                        "ephemeral_1h_input_tokens": 100
+                    }
+                }
+            }
+        })
+        .to_string(),
+    });
+    let _ = dec.decode_frame(&crate::codecs::SseFrame {
+        event: Some("message_delta".into()),
+        data: json!({
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {
+                "output_tokens": 60,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+            }
+        })
+        .to_string(),
+    });
+    let stop_events = dec.decode_frame(&crate::codecs::SseFrame {
+        event: Some("message_stop".into()),
+        data: r#"{"type":"message_stop"}"#.into(),
+    });
+    let fin_usage = stop_events
+        .into_iter()
+        .find_map(|ev| match ev {
+            CanonicalStreamEvent::Finish { usage, .. } => usage,
+            _ => None,
+        })
+        .expect("finish usage");
+    assert_eq!(fin_usage.input_tokens, 120);
+    assert_eq!(fin_usage.output_tokens, 60);
+    assert_eq!(fin_usage.cached_tokens, Some(500));
+    assert_eq!(fin_usage.cache_write_tokens, Some(400));
+}

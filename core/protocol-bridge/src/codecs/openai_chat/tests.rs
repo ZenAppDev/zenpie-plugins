@@ -549,3 +549,269 @@ fn v10_minimax_temperature_clamp_inline_think_and_m2_7_no_disabled() {
     assert!(out_hist.get("thinking").is_none());
     assert!(out_hist.get("reasoning_effort").is_none());
 }
+
+#[test]
+fn meta_muse_reasoning_effort_levels() {
+    let encode_effort = |model: &str, effort: &str| -> String {
+        let req = CanonicalRequest {
+            model: model.into(),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("hi".into())],
+            }],
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: Some(effort.into()),
+            }),
+            ..Default::default()
+        };
+        encode_strict(&req)["reasoning_effort"]
+            .as_str()
+            .expect("reasoning_effort")
+            .to_string()
+    };
+
+    // minimal..=max
+    for model in [
+        "meta/muse-ember-1.1",
+        "muse-ember-1.1",
+        "muse-ember-1.0",
+        "muse-ember",
+        "muse-wonder-1.0",
+        "meta/muse-wonder-1.0",
+        "muse-spark-1.3",
+        "meta/muse-spark-1.3",
+    ] {
+        for level in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+            assert_eq!(
+                encode_effort(model, level),
+                level,
+                "model={model}, level={level}"
+            );
+        }
+    }
+
+    // minimal..=xhigh (max -> xhigh)
+    for model in [
+        "muse-spark-1.1",
+        "muse-spark-1.2",
+        "meta/muse-spark-1.2-preview",
+        "muse-spark-1.3-contributor",
+        "meta/muse-spark-1.3-contributor",
+    ] {
+        for level in ["minimal", "low", "medium", "high", "xhigh"] {
+            assert_eq!(
+                encode_effort(model, level),
+                level,
+                "model={model}, level={level}"
+            );
+        }
+        assert_eq!(encode_effort(model, "max"), "xhigh", "model={model}");
+    }
+
+    // low..=xhigh (minimal -> low, max -> xhigh)
+    for model in [
+        "muse-spark-open",
+        "meta/muse-spark-open-1.0",
+        "muse-glimmer-1.0",
+    ] {
+        assert_eq!(encode_effort(model, "minimal"), "low", "model={model}");
+        for level in ["low", "medium", "high", "xhigh"] {
+            assert_eq!(
+                encode_effort(model, level),
+                level,
+                "model={model}, level={level}"
+            );
+        }
+        assert_eq!(encode_effort(model, "max"), "xhigh", "model={model}");
+    }
+}
+
+#[test]
+fn unknown_models_passthrough_effort_while_known_restricted_models_clamp() {
+    let encode_effort = |model: &str, effort: &str| -> String {
+        let req = CanonicalRequest {
+            model: model.into(),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("hi".into())],
+            }],
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: Some(effort.into()),
+            }),
+            ..Default::default()
+        };
+        encode_strict(&req)["reasoning_effort"]
+            .as_str()
+            .expect("reasoning_effort")
+            .to_string()
+    };
+
+    for model in [
+        "upstage/solar-pro4",
+        "acme/future-think-1.0",
+        "allenai/olmo-think-3",
+        "o100-think",
+        "o365-reasoning",
+        "meta/muse-spark-1.4",
+        "muse-nova-1.0",
+    ] {
+        for level in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+            assert_eq!(
+                encode_effort(model, level),
+                level,
+                "model={model}, level={level}"
+            );
+        }
+        assert_eq!(encode_effort(model, "ultra"), "max", "model={model}");
+    }
+
+    // Known restricted models still clamp strictly
+    assert_eq!(encode_effort("o3", "minimal"), "low");
+    assert_eq!(encode_effort("o3", "xhigh"), "high");
+    assert_eq!(encode_effort("o3", "max"), "high");
+    assert_eq!(encode_effort("gpt-5.1", "minimal"), "low");
+    assert_eq!(encode_effort("gpt-5.1", "xhigh"), "high");
+    assert_eq!(encode_effort("gpt-5.4", "minimal"), "low");
+    assert_eq!(encode_effort("gpt-5.4", "xhigh"), "xhigh");
+    assert_eq!(encode_effort("gpt-5.4", "max"), "xhigh");
+
+    // Claude / Fable / Mythos over OpenAI Chat
+    for model in [
+        "claude-opus-4-7",
+        "anthropic/claude-opus-4.7",
+        "claude-sonnet-5-0",
+        "claude-mythos-preview",
+        "fable-1.0",
+    ] {
+        assert_eq!(encode_effort(model, "minimal"), "low", "{model}");
+        assert_eq!(encode_effort(model, "xhigh"), "xhigh", "{model}");
+        assert_eq!(encode_effort(model, "max"), "max", "{model}");
+    }
+    for model in ["claude-opus-4-6", "claude-sonnet-4-6", "claude-sonnet-4-5"] {
+        assert_eq!(encode_effort(model, "minimal"), "low", "{model}");
+        assert_eq!(encode_effort(model, "xhigh"), "high", "{model}");
+        assert_eq!(encode_effort(model, "max"), "max", "{model}");
+    }
+    assert_eq!(encode_effort("claude-opus-4-5", "max"), "high");
+    assert_eq!(encode_effort("claude-opus-4-5", "xhigh"), "high");
+}
+
+#[test]
+fn chat_usage_cache_aliases_and_stream_zero_clobber_protection() {
+    use super::{StreamDecoder, decode_response};
+    use crate::ir::{CanonicalStreamEvent, RequestMeta};
+
+    let meta = RequestMeta {
+        inbound_model: "test-model".into(),
+        response_id: "resp_1".into(),
+        ..Default::default()
+    };
+    let mut w = WarningSink::new(LossyMode::BestEffort);
+
+    // 1. Nested input_tokens_details + cache_creation ephemeral sum
+    let r1 = decode_response(
+        &json!({
+            "id": "chatcmpl-1",
+            "model": "test-model",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 50,
+                "input_tokens_details": {
+                    "cache_read_input_tokens": 700
+                },
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 120,
+                    "ephemeral_1h_input_tokens": 80
+                }
+            }
+        }),
+        &meta,
+        &mut w,
+    )
+    .unwrap();
+    assert_eq!(r1.usage.input_tokens, 100);
+    assert_eq!(r1.usage.cached_tokens, Some(700));
+    assert_eq!(r1.usage.cache_write_tokens, Some(200));
+
+    // 2. Anthropic-style uncached prompt_tokens (< cr + cw) + details zero does not shadow top-level nonzero
+    let r2 = decode_response(
+        &json!({
+            "id": "chatcmpl-2",
+            "model": "test-model",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 150,
+                "completion_tokens": 30,
+                "prompt_tokens_details": {
+                    "cached_tokens": 0,
+                    "cache_write_tokens": 0
+                },
+                "cache_read_tokens": 600,
+                "cache_write_input_tokens": 250
+            }
+        }),
+        &meta,
+        &mut w,
+    )
+    .unwrap();
+    assert_eq!(r2.usage.input_tokens, 150);
+    assert_eq!(r2.usage.cached_tokens, Some(600));
+    assert_eq!(r2.usage.cache_write_tokens, Some(250));
+
+    // 3. Streaming chunks: later chunk with cached_tokens=0 / cache_write_tokens=0 must not clobber earlier nonzero
+    let mut dec = StreamDecoder::default();
+    let c1 = json!({
+        "id": "chatcmpl-s",
+        "model": "test-model",
+        "choices": [{"index": 0, "delta": {"content": "hi"}}],
+        "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 5,
+            "prompt_tokens_details": {
+                "cached_tokens": 600,
+                "cache_write_tokens": 100
+            }
+        }
+    });
+    let c2 = json!({
+        "id": "chatcmpl-s",
+        "model": "test-model",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 20,
+            "prompt_tokens_details": {
+                "cached_tokens": 0,
+                "cache_write_tokens": 0
+            }
+        }
+    });
+    let _ = dec.decode_frame(&crate::codecs::SseFrame {
+        event: None,
+        data: c1.to_string(),
+    });
+    let _ = dec.decode_frame(&crate::codecs::SseFrame {
+        event: None,
+        data: c2.to_string(),
+    });
+    let end_events = dec.decode_frame(&crate::codecs::SseFrame {
+        event: None,
+        data: "[DONE]".into(),
+    });
+    let fin_usage = end_events
+        .into_iter()
+        .find_map(|ev| match ev {
+            CanonicalStreamEvent::Finish { usage, .. } => usage,
+            _ => None,
+        })
+        .expect("finish usage");
+    assert_eq!(fin_usage.input_tokens, 300);
+    assert_eq!(fin_usage.cached_tokens, Some(600));
+    assert_eq!(fin_usage.cache_write_tokens, Some(100));
+    assert_eq!(fin_usage.output_tokens, 20);
+}

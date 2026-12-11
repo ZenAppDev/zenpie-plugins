@@ -539,29 +539,106 @@ pub(super) fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
     let Some(u) = v else {
         return CanonicalUsage::default();
     };
-    let input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-    let output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+    let input_tokens = crate::ir::get_u64_any(u, &["input_tokens", "prompt_tokens"]).unwrap_or(0);
+    let output_tokens =
+        crate::ir::get_u64_any(u, &["output_tokens", "completion_tokens"]).unwrap_or(0);
     let total_tokens = u.get("total_tokens").and_then(Value::as_u64);
-    let cached_tokens = u
-        .get("input_tokens_details")
-        .and_then(|d| d.get("cached_tokens"))
-        .and_then(Value::as_u64);
-    let cache_write_tokens = u
-        .get("input_tokens_details")
-        .and_then(|d| d.get("cache_write_tokens"))
-        .and_then(Value::as_u64);
-    let reasoning_tokens = u
-        .get("output_tokens_details")
-        .and_then(|d| d.get("reasoning_tokens"))
-        .and_then(Value::as_u64);
-    CanonicalUsage::from_total_prompt(
-        input_tokens,
-        output_tokens,
-        total_tokens,
-        cached_tokens,
-        cache_write_tokens,
-        reasoning_tokens,
-    )
+    let cached_tokens = crate::ir::pick_u64_prefer_nonzero([
+        u.get("input_tokens_details").and_then(|d| {
+            crate::ir::get_u64_any_prefer_nonzero(
+                d,
+                &[
+                    "cached_tokens",
+                    "cache_read_tokens",
+                    "cache_read_input_tokens",
+                ],
+            )
+        }),
+        u.get("prompt_tokens_details").and_then(|d| {
+            crate::ir::get_u64_any_prefer_nonzero(
+                d,
+                &[
+                    "cached_tokens",
+                    "cache_read_tokens",
+                    "cache_read_input_tokens",
+                ],
+            )
+        }),
+        crate::ir::get_u64_any_prefer_nonzero(
+            u,
+            &[
+                "cache_read_input_tokens",
+                "cache_read_tokens",
+                "cached_tokens",
+                "prompt_cache_hit_tokens",
+                "num_cached_tokens",
+            ],
+        ),
+    ]);
+    let cache_write_tokens = crate::ir::pick_u64_prefer_nonzero([
+        u.get("input_tokens_details").and_then(|d| {
+            crate::ir::get_u64_any_prefer_nonzero(
+                d,
+                &[
+                    "cache_write_tokens",
+                    "cache_creation_tokens",
+                    "cache_creation_input_tokens",
+                ],
+            )
+        }),
+        u.get("prompt_tokens_details").and_then(|d| {
+            crate::ir::get_u64_any_prefer_nonzero(
+                d,
+                &[
+                    "cache_write_tokens",
+                    "cache_creation_tokens",
+                    "cache_creation_input_tokens",
+                ],
+            )
+        }),
+        crate::ir::get_u64_any_prefer_nonzero(
+            u,
+            &[
+                "cache_creation_input_tokens",
+                "cache_write_input_tokens",
+                "cache_write_tokens",
+                "cache_creation_tokens",
+            ],
+        ),
+        crate::ir::sum_cache_creation_object(u),
+    ]);
+    let reasoning_tokens = crate::ir::pick_u64_prefer_nonzero([
+        u.get("output_tokens_details")
+            .and_then(|d| d.get("reasoning_tokens"))
+            .and_then(Value::as_u64),
+        u.get("completion_tokens_details")
+            .and_then(|d| d.get("reasoning_tokens"))
+            .and_then(Value::as_u64),
+        u.get("reasoning_tokens").and_then(Value::as_u64),
+    ]);
+    let cache_sum = cached_tokens
+        .unwrap_or(0)
+        .saturating_add(cache_write_tokens.unwrap_or(0));
+    if input_tokens >= cache_sum {
+        CanonicalUsage::from_total_prompt(
+            input_tokens,
+            output_tokens,
+            total_tokens,
+            cached_tokens,
+            cache_write_tokens,
+            reasoning_tokens,
+        )
+    } else {
+        CanonicalUsage {
+            input_tokens,
+            output_tokens,
+            total_tokens,
+            cached_tokens,
+            cache_write_tokens,
+            reasoning_tokens,
+            web_search_requests: None,
+        }
+    }
 }
 
 pub(super) fn encode_usage(u: CanonicalUsage) -> Value {

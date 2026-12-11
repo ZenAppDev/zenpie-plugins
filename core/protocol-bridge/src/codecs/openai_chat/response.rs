@@ -5,7 +5,8 @@ use super::request_decode::{
 use crate::ir::{
     CanonicalCitation, CanonicalError, CanonicalPart, CanonicalResponse, CanonicalSearchHit,
     CanonicalUsage, FinishReason, ImageSource, RequestMeta, WarningSink, arguments_to_string,
-    ensure_id_prefix, get_non_empty_str_val, get_u64_any, parse_arguments_object,
+    ensure_id_prefix, get_non_empty_str_val, get_u64_any, get_u64_any_prefer_nonzero,
+    parse_arguments_object, pick_u64_prefer_nonzero, sum_cache_creation_object,
 };
 use crate::web_search::match_text_citations;
 use serde_json::{Map, Value, json};
@@ -491,30 +492,80 @@ pub(super) fn parse_usage_raw(v: Option<&Value>) -> Option<RawChatUsage> {
     let prompt_tokens = get_u64_any(u, &["prompt_tokens", "input_tokens"]).unwrap_or(0);
     let output_tokens = get_u64_any(u, &["completion_tokens", "output_tokens"]).unwrap_or(0);
     let total_tokens = u.get("total_tokens").and_then(Value::as_u64);
-    let mut cached_tokens = u
-        .get("prompt_tokens_details")
-        .and_then(|d| d.get("cached_tokens"))
-        .and_then(Value::as_u64)
-        .or_else(|| u.get("prompt_cache_hit_tokens").and_then(Value::as_u64))
-        .or_else(|| u.get("cached_tokens").and_then(Value::as_u64))
-        .or_else(|| u.get("num_cached_tokens").and_then(Value::as_u64));
-    let mut cache_write_tokens = u
-        .get("prompt_tokens_details")
-        .and_then(|d| d.get("cache_write_tokens"))
-        .and_then(Value::as_u64);
+    let cached_tokens = pick_u64_prefer_nonzero([
+        u.get("prompt_tokens_details").and_then(|d| {
+            get_u64_any_prefer_nonzero(
+                d,
+                &[
+                    "cached_tokens",
+                    "cache_read_tokens",
+                    "cache_read_input_tokens",
+                ],
+            )
+        }),
+        u.get("input_tokens_details").and_then(|d| {
+            get_u64_any_prefer_nonzero(
+                d,
+                &[
+                    "cached_tokens",
+                    "cache_read_tokens",
+                    "cache_read_input_tokens",
+                ],
+            )
+        }),
+        get_u64_any_prefer_nonzero(
+            u,
+            &[
+                "prompt_cache_hit_tokens",
+                "cache_read_input_tokens",
+                "cache_read_tokens",
+                "cached_tokens",
+                "num_cached_tokens",
+            ],
+        ),
+    ]);
+    let cache_write_tokens = pick_u64_prefer_nonzero([
+        u.get("prompt_tokens_details").and_then(|d| {
+            get_u64_any_prefer_nonzero(
+                d,
+                &[
+                    "cache_write_tokens",
+                    "cache_creation_tokens",
+                    "cache_creation_input_tokens",
+                ],
+            )
+        }),
+        u.get("input_tokens_details").and_then(|d| {
+            get_u64_any_prefer_nonzero(
+                d,
+                &[
+                    "cache_write_tokens",
+                    "cache_creation_tokens",
+                    "cache_creation_input_tokens",
+                ],
+            )
+        }),
+        get_u64_any_prefer_nonzero(
+            u,
+            &[
+                "cache_creation_input_tokens",
+                "cache_write_input_tokens",
+                "cache_write_tokens",
+                "cache_creation_tokens",
+            ],
+        ),
+        sum_cache_creation_object(u),
+    ]);
 
-    // 某些 Anthropic 中转在 Chat 格式下仍沿用 Anthropic 缓存字段名
-    let mut total_prompt_includes_cache = true;
-    if cached_tokens.is_none() && cache_write_tokens.is_none() {
-        let cr = u.get("cache_read_input_tokens").and_then(Value::as_u64);
-        let cw = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
-        if cr.is_some() || cw.is_some() {
-            cached_tokens = cr;
-            cache_write_tokens = cw;
-            total_prompt_includes_cache =
-                prompt_tokens >= cr.unwrap_or(0).saturating_add(cw.unwrap_or(0));
-        }
-    }
+    // 兼容 Anthropic 风格“未含缓存的 prompt_tokens”：仅当 prompt_tokens >= cr + cw 时按总 Prompt 口径扣除缓存
+    let total_prompt_includes_cache = if cached_tokens.is_some() || cache_write_tokens.is_some() {
+        prompt_tokens
+            >= cached_tokens
+                .unwrap_or(0)
+                .saturating_add(cache_write_tokens.unwrap_or(0))
+    } else {
+        true
+    };
 
     let reasoning_tokens = u
         .get("completion_tokens_details")
