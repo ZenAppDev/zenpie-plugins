@@ -72,7 +72,7 @@ pub fn models(args: Value) -> Option<Value> {
             let msg = format!("获取 {} 模型列表失败：HTTP {status}", spec.label);
             return Err(match outcome {
                 "unauthorized" => PluginError::new("unauthorized", msg),
-                "rate-limited" => PluginError::quota_exhausted(msg, retry),
+                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
                 _ => PluginError::internal(msg),
             });
         }
@@ -89,6 +89,170 @@ pub fn models(args: Value) -> Option<Value> {
     })())
 }
 
+fn json_response(status: u16, body: &Value) -> Value {
+    let bytes = serde_json::to_vec(body).unwrap_or_default();
+    let handle = host::body_from_bytes(&bytes);
+    json!({
+        "status": status,
+        "headers": [zenpie_plugins_kit::header("content-type", "application/json")],
+        "body": handle,
+    })
+}
+
+fn drop_req_body(req: &Value) {
+    if let Some(handle) = req.get("body").and_then(Value::as_u64) {
+        host::body_drop(handle as u32);
+    }
+}
+
+fn read_req_json(req: &Value) -> Result<Value, PluginError> {
+    let Some(handle) = req.get("body").and_then(Value::as_u64) else {
+        return Ok(json!({}));
+    };
+    let raw = host::body_read_all(handle as u32)?;
+    serde_json::from_slice(&raw)
+        .map_err(|_| PluginError::invalid_input("媒体请求体必须是合法 JSON"))
+}
+
+fn send_ark_json(
+    method: &str,
+    url: &str,
+    key: &str,
+    body: Option<&Value>,
+    timeout_ms: u32,
+    pool: &str,
+    key_id: &str,
+) -> Result<(u16, Value), PluginError> {
+    let (status, headers, parsed) = match zenpie_plugins_kit::wasm::http_json(
+        method,
+        url,
+        vec![zenpie_plugins_kit::header(
+            "authorization",
+            &format!("Bearer {key}"),
+        )],
+        body,
+        timeout_ms,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            report_send_failure(pool, key_id, &e);
+            return Err(e);
+        }
+    };
+    let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
+    host::keypool_report(pool, key_id, outcome, retry);
+    Ok((status, parsed))
+}
+
+fn call_media(
+    spec: &ProviderSpec,
+    route: MediaRoute,
+    req: &Value,
+    pool: &str,
+    key_id: &str,
+    key: &str,
+) -> Result<Value, PluginError> {
+    let timeout_ms = req
+        .get("timeout-ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(CALL_TIMEOUT_MS)
+        .min(u32::MAX as u64) as u32;
+    let url = media_upstream_url(spec, &route);
+    match route {
+        MediaRoute::ImageGenerations | MediaRoute::ImageEdits => {
+            let is_edit = matches!(route, MediaRoute::ImageEdits);
+            let req_json = read_req_json(req)?;
+            let model = req_json
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("doubao-seedream-5-0-260128")
+                .to_string();
+            let body = build_ark_image_request(&req_json, is_edit)?;
+            let (status, upstream) =
+                send_ark_json("POST", &url, key, Some(&body), timeout_ms, pool, key_id)?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            Ok(json_response(
+                200,
+                &translate_ark_image_response(&model, &upstream),
+            ))
+        }
+        MediaRoute::VideoCreate => {
+            let req_json = read_req_json(req)?;
+            let model = req_json
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("doubao-seedance-1-0-pro-250528")
+                .to_string();
+            let body = build_ark_video_request(&req_json)?;
+            let (status, upstream) =
+                send_ark_json("POST", &url, key, Some(&body), timeout_ms, pool, key_id)?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            let normalized = translate_ark_video_create_response(&model, &upstream)?;
+            Ok(json_response(200, &normalized))
+        }
+        MediaRoute::VideoStatus(id) => {
+            drop_req_body(req);
+            let (status, upstream) =
+                send_ark_json("GET", &url, key, None, timeout_ms, pool, key_id)?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            Ok(json_response(
+                200,
+                &translate_ark_video_status_response(&id, &upstream),
+            ))
+        }
+        MediaRoute::VideoContent(id) => {
+            drop_req_body(req);
+            let (status, upstream) =
+                send_ark_json("GET", &url, key, None, timeout_ms, pool, key_id)?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            let normalized = translate_ark_video_status_response(&id, &upstream);
+            let Some(video_url) = normalized.get("video_url").and_then(Value::as_str) else {
+                return Ok(json_response(
+                    409,
+                    &json!({"error": {"message": "视频尚未生成完成或缺少下载地址"}}),
+                ));
+            };
+            if !video_url.starts_with("https://") {
+                return Err(PluginError::internal(
+                    "Volcengine Ark 返回了非 HTTPS 视频地址",
+                ));
+            }
+            let mut dl_headers = Vec::new();
+            if let Some(range) = zenpie_plugins_kit::header_value(&req["headers"], "range") {
+                dl_headers.push(zenpie_plugins_kit::header("range", &range));
+            }
+            if video_url.starts_with("https://ark.cn-beijing.volces.com/") {
+                dl_headers.push(zenpie_plugins_kit::header(
+                    "authorization",
+                    &format!("Bearer {key}"),
+                ));
+            }
+            let resp = match host::http_send(&json!({
+                "method": "GET",
+                "url": video_url,
+                "headers": dl_headers,
+                "body": Value::Null,
+                "timeout-ms": timeout_ms,
+            })) {
+                Ok(r) => r,
+                Err(e) => {
+                    report_send_failure(pool, key_id, &e);
+                    return Err(e);
+                }
+            };
+            Ok(resp)
+        }
+    }
+}
+
 pub fn call(args: Value) -> Option<Value> {
     result((|| {
         let spec = resolve_provider(str_of(&args, "provider-id"))?;
@@ -96,10 +260,20 @@ pub fn call(args: Value) -> Option<Value> {
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         if !is_allowed_inference_method(method) {
             return Err(PluginError::invalid_input(format!(
-                "provider-volcengine 推理接口只支持 POST，收到 `{method}`"
+                "provider-volcengine 推理接口只支持 POST / GET，收到 `{method}`"
             )));
         }
         let gateway_path = str_of(req, "url");
+        if let Some(route) = parse_media_route(method, gateway_path) {
+            let pool = pool_of(&args, spec);
+            let (key_id, key) = acquire_valid_key(&pool)?;
+            return call_media(spec, route, req, &pool, &key_id, &key);
+        }
+        if !method.eq_ignore_ascii_case("POST") {
+            return Err(PluginError::invalid_input(format!(
+                "provider-volcengine 对话接口 `{gateway_path}` 只支持 POST，收到 `{method}`"
+            )));
+        }
         let url = upstream_url(spec, gateway_path).ok_or_else(|| {
             PluginError::invalid_input(format!(
                 "provider-volcengine `{}` 不支持推理路径 `{gateway_path}`",

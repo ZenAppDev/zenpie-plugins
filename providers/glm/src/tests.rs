@@ -99,11 +99,27 @@ fn protocols_advertise_openai_responses_only_on_coding_plan() {
             m["protocols"],
             json!(["openai", "openai_responses", "anthropic"])
         );
+        assert_eq!(
+            m["web_search"],
+            json!({
+                "protocols": ["openai_responses"],
+                "with_function_tools": true,
+                "quirks": [],
+            })
+        );
     }
     let merged_coding = merge_upstream_models(&ZAI_CODING, &json!({"data": [{"id": "glm-5.3"}]}));
     assert_eq!(
         merged_coding[0]["protocols"],
         json!(["openai", "openai_responses", "anthropic"])
+    );
+    assert_eq!(
+        merged_coding[0]["web_search"],
+        json!({
+            "protocols": ["openai_responses"],
+            "with_function_tools": true,
+            "quirks": [],
+        })
     );
 
     let payg_models = curated_models(&BIGMODEL_PAYG);
@@ -111,9 +127,31 @@ fn protocols_advertise_openai_responses_only_on_coding_plan() {
     for m in &payg_models {
         assert_eq!(m["supported_apis"], json!(["chat.completions", "messages"]));
         assert_eq!(m["protocols"], json!(["openai", "anthropic"]));
+        assert_eq!(
+            m["web_search"],
+            json!({
+                "protocols": [],
+                "with_function_tools": false,
+                "quirks": [],
+            })
+        );
     }
-    let merged_payg = merge_upstream_models(&ZAI_PAYG, &json!({"data": [{"id": "glm-4.7"}]}));
+    let merged_payg = merge_upstream_models(
+        &ZAI_PAYG,
+        &json!({"data": [
+            {"id": "glm-4.7"},
+            {"id": "glm-5.3-resp", "supported_apis": ["responses"]}
+        ]}),
+    );
     assert_eq!(merged_payg[0]["protocols"], json!(["openai", "anthropic"]));
+    assert_eq!(
+        merged_payg[0]["web_search"],
+        json!({"protocols": [], "with_function_tools": false, "quirks": []})
+    );
+    assert_eq!(
+        merged_payg[1]["web_search"],
+        json!({"protocols": ["openai_responses"], "with_function_tools": true, "quirks": []})
+    );
 }
 
 #[test]
@@ -237,7 +275,11 @@ fn zhipu_envelope_maps_codes_to_real_http_statuses_and_key_outcomes() {
     )
     .expect("1113");
     assert_eq!(zhipu_code_status(no_bal.code), 429);
-    assert_eq!(key_outcome(429, Some(1113), None), ("rate-limited", None));
+    assert_eq!(
+        key_outcome(429, Some(1113), None),
+        ("quota-exhausted", None)
+    );
+    assert_eq!(key_outcome(402, None, None), ("quota-exhausted", None));
     assert_eq!(
         key_outcome(429, Some(1302), None),
         ("rate-limited", Some(RATE_LIMIT_RETRY_MS))

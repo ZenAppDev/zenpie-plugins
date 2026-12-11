@@ -48,7 +48,7 @@ Released packages are published to [GitHub Releases](https://github.com/ZenAppDe
 | --- | --- | --- | --- | --- |
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | Manages multi-provider model routes, automatic failover, model aliases, smart routing, and remote-server fallback models. |
 | [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | Automatically converts requests and streaming replies across OpenAI Chat, OpenAI Responses, Anthropic Claude, and Google Gemini formats. |
-| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | Connects remote MCP tool servers, provides built-in web search and page fetch, and controls tool access per AI tool. |
+| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | Connects remote MCP tool servers, aggregates `Slot::Tools` reflected plugins and federated peer tools, and controls tool access per AI tool. |
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Browses, reviews, and manages reusable AI skill instructions (`SKILL.md`, with bundled [`skills-curated.json`](catalogs/skills-curated.json)), syncing them on demand to each AI coding tool. |
 
 > [!NOTE]
@@ -98,8 +98,8 @@ Official AI tool plugins never edit your files directly: they read existing sett
 | [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | Automatically masks keys, emails, phone numbers, ID numbers, IPs, usernames, and custom terms before sending prompts, restores them in replies, and offers an interactive before/after diff dry-run preview. |
 | [`observer-budget`](observers/budget) | `observer` | `lazy` | `zenpie` | Tracks local token usage and estimated spend by model and AI tool, with daily/monthly budget thresholds and optional webhook alerts. |
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | Exports request traces, latency, and token metrics in batches to Grafana, Jaeger, Tempo, Langfuse, or any OTLP/HTTP collector. |
-
-The [`tools/`](tools) directory is reserved for standalone utility plugins (cleanup, migration, diagnostics, maintenance — separate from MCP tools).
+| [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | Reflects `web_search` and `fetch` as standard MCP tools with multi-source failover, mix/dedup, domain filters, and declarative `ui-decl` KeyPool settings (`AnySearch`, `Tavily`, `Exa`, `Brave`, `SearXNG`). |
+| [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | Reflects `generate_image`, `generate_video`, and `generation_result` as standard MCP tools with 20s sync/async hybrid polling and zero duplicated keys (delegates via `Slot::Provider`). |
 
 ## How plugin slots work
 
@@ -108,7 +108,7 @@ ZenPie organizes plugins into two simple categories:
 | Category | How it works | Slots | Where it appears |
 | --- | --- | --- | --- |
 | **Core components (`exclusive`)** | You can install multiple options, but **only one is active at a time**; switching swaps seamlessly. | `router`, `protocol`, `mcp`, `skills` | `router` and `protocol` appear under **Models & Routing**; `mcp` and `skills` each add a sidebar section once enabled. |
-| **Extensions (`multi`)** | **Zero or more plugins** run side by side at the same time. | `provider`, `agent`, `middleware`, `observer`, `tools` *(reserved)* | Grouped into **Models & Routing**, **AI Tools**, and **Plugins → Installed** without cluttering the sidebar. |
+| **Extensions (`multi`)** | **Zero or more plugins** run side by side at the same time. | `provider`, `agent`, `middleware`, `observer`, `tools` | Grouped into **Models & Routing**, **AI Tools**, **MCP Tools** (for reflected `tools`), and **Plugins → Installed** without cluttering the sidebar. |
 
 Plugins are isolated from each other and from your system. Every cross-plugin action and network request goes through ZenPie after passing three transparent checks:
 

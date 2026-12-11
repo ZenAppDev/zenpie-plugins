@@ -205,23 +205,11 @@ pub const RATES: &[(&str, f64)] = &[
 /// 实测低于目录声明值的模型输出上限（Magpie #827）。
 pub const OUTPUT_CAPS: &[(&str, u64)] = &[("glm-5.3-flash", 131_072), ("gemini-3.8-flash", 65_536)];
 
-/// 已知非对话图片/视频模型前缀或固定 ID（防御性过滤：即便上游目录漏写 `output_modalities` 也不当作对话模型）。
-const KNOWN_MEDIA_IDS: &[&str] = &[
-    "doubao-seedance-2-5-260628",
-    "doubao-seedance-2-5-flash-261115",
-    "doubao-seedance-2-0-260128",
-    "wan-2.7",
-    "magi-2",
-    "seedream-5.5",
-    "seedream-5.0",
-    "seedream-5.0-pro",
-    "seedream-5.0-flash",
-    "nano-banana-2",
-    "nano-banana-2-lite",
-    "gpt-image-2",
-    "gpt-image-2.6-flare",
-    "gpt-image-2.6-sunburst",
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Image,
+    Video,
+}
 
 /// 按 ID 查种子模型。
 pub fn seed_model(id: &str) -> Option<&'static SeedModel> {
@@ -325,36 +313,64 @@ fn positive_u64(v: Option<&Value>) -> Option<u64> {
     .filter(|&n| n > 0)
 }
 
-/// 若条目属于已知媒体专用模型，或显式声明了既不含 `"text"` 也不含透传协议的 `output_modalities`，则跳过。
-fn is_non_chat_model(id: &str, item: &Value) -> bool {
-    if KNOWN_MEDIA_IDS.contains(&id) {
-        return true;
+fn classify_media_model(id: &str, item: Option<&Value>) -> Option<MediaKind> {
+    let lower = id.trim().to_ascii_lowercase();
+    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
+    if bare.starts_with("seedream")
+        || bare.contains("seedream")
+        || bare.starts_with("gpt-image")
+        || bare.starts_with("imagen")
+        || bare.starts_with("nano-banana")
+    {
+        return Some(MediaKind::Image);
+    }
+    if bare.starts_with("veo")
+        || bare.starts_with("sora")
+        || bare.contains("seedance")
+        || bare.starts_with("wan-")
+        || bare.starts_with("wan2")
+        || bare.starts_with("magi-")
+    {
+        return Some(MediaKind::Video);
+    }
+    if let Some(v) = item
+        && let Some(outputs) = v
+            .pointer("/architecture/output_modalities")
+            .or_else(|| v.get("output_modalities"))
+            .and_then(Value::as_array)
+        && !outputs.is_empty()
+        && !outputs
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|m| m.eq_ignore_ascii_case("text"))
+    {
+        if outputs
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|m| m.eq_ignore_ascii_case("video"))
+        {
+            return Some(MediaKind::Video);
+        }
+        if outputs
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|m| m.eq_ignore_ascii_case("image"))
+        {
+            return Some(MediaKind::Image);
+        }
+    }
+    None
+}
+
+/// 若条目既不是对话/透传模型，也不是生图/视频生成模型（例如纯音频/TTS），则跳过。
+fn is_unsupported_model(id: &str, item: &Value) -> bool {
+    if classify_media_model(id, Some(item)).is_some() {
+        return false;
     }
     if let Some(obj) = item.as_object() {
         let (protos, _) = extract_model_protocols_and_apis(id, obj);
         if protos.iter().any(|p| is_passthrough_protocol(p)) {
-            let outputs = item
-                .pointer("/architecture/output_modalities")
-                .or_else(|| item.get("output_modalities"))
-                .and_then(Value::as_array);
-            let explicit_media_only = outputs.is_some_and(|arr| {
-                !arr.is_empty()
-                    && !arr.iter().any(|m| {
-                        m.as_str()
-                            .is_some_and(|s| s == "text" || is_passthrough_protocol(s))
-                    })
-            });
-            let explicit_passthrough_api = item
-                .get("supported_apis")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .any(is_passthrough_protocol)
-                });
-            if !explicit_media_only || explicit_passthrough_api {
-                return false;
-            }
+            return false;
         }
     }
     if let Some(outputs) = item
@@ -362,11 +378,15 @@ fn is_non_chat_model(id: &str, item: &Value) -> bool {
         .or_else(|| item.get("output_modalities"))
         .and_then(Value::as_array)
         && !outputs.is_empty()
-        && !outputs.iter().any(|m| m.as_str() == Some("text"))
+        && !outputs
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|m| m.eq_ignore_ascii_case("text"))
     {
         return true;
     }
-    false
+    let lower = id.trim().to_ascii_lowercase();
+    lower.starts_with("whisper-") || lower.starts_with("tts-") || lower.contains("-tts")
 }
 
 /// 将 `GET /v1/models` 响应合并种子表与倍率表，输出本插件可服务的对话模型列表。
@@ -399,7 +419,7 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
         {
             continue;
         }
-        if is_non_chat_model(id, item) {
+        if is_unsupported_model(id, item) {
             continue;
         }
         out.push(normalize_model(id, Some(item)));
@@ -496,6 +516,46 @@ fn normalize_model(id: &str, item: Option<&Value>) -> Value {
     let attachment = input_map["image"].as_bool().unwrap_or(false)
         || input_map["file"].as_bool().unwrap_or(false);
 
+    if let Some(media_kind) = classify_media_model(id, item) {
+        let (proto, modality, is_image, is_video) = match media_kind {
+            MediaKind::Image => ("images", "image", true, false),
+            MediaKind::Video => ("videos", "video", false, true),
+        };
+        let mut out = json!({
+            "id": id,
+            "display_name": display_name,
+            "preferred_api": proto,
+            "preferred_protocol": proto,
+            "supported_apis": [proto],
+            "protocols": [proto],
+            "limit": {
+                "context": context,
+                "output": output,
+            },
+            "input_modalities": input_list,
+            "output_modalities": [modality],
+            "capabilities": {
+                "reasoning": false,
+                "tool_call": false,
+                "attachment": attachment,
+                "output_modalities": [modality],
+                "input": Value::Object(input_map),
+                "output": {"text": false, "image": is_image, "video": is_video},
+            },
+            "web_search": {
+                "protocols": [],
+                "with_function_tools": false,
+                "quirks": [],
+            },
+            "reasoning_efforts": [],
+        });
+        if let Some(mult) = rate_multiplier(id, cost_word) {
+            out["rate"] = json!(format_rate(mult));
+            out["rate_multiplier"] = json!(mult);
+        }
+        return out;
+    }
+
     if pure_passthrough {
         let pref_proto = extracted_protos[0].clone();
         let pref_api = canonical_supported_api(&pref_proto).unwrap_or("embeddings");
@@ -573,6 +633,11 @@ fn normalize_model(id: &str, item: Option<&Value>) -> Value {
             "attachment": attachment,
             "input": Value::Object(input_map),
             "output": {"text": true, "image": false, "video": false},
+        },
+        "web_search": {
+            "protocols": [],
+            "with_function_tools": false,
+            "quirks": [],
         },
         "reasoning_efforts": efforts,
     });

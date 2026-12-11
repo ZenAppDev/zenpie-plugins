@@ -22,6 +22,7 @@
 //! 自定义 `base_url` 的主机需要用户在宿主界面授权（`granted-hosts`）。
 
 mod catalog;
+pub mod media;
 mod ui;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -34,6 +35,12 @@ use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{header, join_url, without_headers};
 
 pub use catalog::parse_models_response;
+pub use media::{
+    MediaRoute, build_gemini_image_request, build_gemini_veo_create_request, gemini_api_root,
+    gemini_veo_operation_url, gemini_video_download_url, is_allowed_inference_method,
+    parse_media_route, translate_gemini_image_response, translate_gemini_veo_create_response,
+    translate_gemini_veo_status_response,
+};
 pub use ui::describe;
 
 /// 不透传给上游的请求头：客户端自带凭据与宿主保留头（其余如 `User-Agent` 一律原样保留）。

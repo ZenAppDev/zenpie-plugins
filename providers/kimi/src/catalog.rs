@@ -271,6 +271,13 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
     obj.insert("protocols".into(), json!(protos));
     obj.insert("preferred_api".into(), json!("chat.completions"));
     obj.insert("preferred_protocol".into(), json!("openai"));
+    obj.entry("web_search".to_string()).or_insert_with(|| {
+        json!({
+            "protocols": [],
+            "with_function_tools": false,
+            "quirks": [],
+        })
+    });
 
     Value::Object(obj)
 }

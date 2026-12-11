@@ -140,12 +140,13 @@ pub fn error_type(body: &[u8]) -> Option<String> {
 /// ZenMux 推理与模型接口状态 → KeyPool 回报 `(outcome, retry_after_ms)`。
 ///
 /// 按 ZenMux 错误码表：
-/// - `429 rate_limit`：限流，按 `Retry-After` 冷却，没有则用 [`RATE_LIMIT_RETRY_MS`]；
+/// - `429 rate_limit`：瞬时限流，上报 `rate-limited` + `Retry-After`（缺省 [`RATE_LIMIT_RETRY_MS`]），
+///   宿主仅记录指标，不拉黑 Key（若响应体确认为额度耗尽则由网关触发冷却）；
 /// - `402`（`quote_exceeded` 订阅额度用完、`reject_no_credit` / `insufficient_credit` 余额不足）：
-///   Key 本身有效，冷却让池里下一把 Key 接手，退避交给宿主；
+///   上报 `quota-exhausted` 进入冷却让池里下一把 Key 接手，退避交给宿主；
 /// - `403 access_denied`：Key 无效或被吊销，立即摘除。同为 `403` 的 `safety_check_failed` 只是内容被
 ///   安全策略拦截，与 Key 无关，所以必须看 `error.type`；看不出类型时不惩罚 Key（宁可多试一次，也不误摘）；
-/// - `401` 凭证失效、`5xx` 暂时性错误；
+/// - `401` 凭证失效、`5xx` 暂时性错误（`transient-error`，不拉黑 Key）；
 /// - 其余（`400`、`404 model_not_available`、`422`）是请求本身的问题，Key 照常视为健康。
 pub fn key_outcome(
     status: u16,
@@ -157,7 +158,7 @@ pub fn key_outcome(
             "rate-limited",
             Some(retry_after_ms.unwrap_or(RATE_LIMIT_RETRY_MS)),
         ),
-        402 => ("rate-limited", retry_after_ms),
+        402 => ("quota-exhausted", retry_after_ms),
         401 => ("unauthorized", None),
         403 if error_type == Some("access_denied") => ("unauthorized", None),
         500..=599 => ("transient-error", None),
@@ -170,8 +171,8 @@ pub fn key_outcome(
 /// 管理接口没有内容安全审查（`safety_check_failed`），且错误信封为 `{success: false, message}`
 /// 而非 `{error: {type}}`：
 /// - `401` / `403`：管理 Key 无效或无权访问，立即摘除；
-/// - `422`：管理接口限流，保留 `Retry-After`（无则走宿主退避）；
-/// - `429`：限流，按 `Retry-After` 冷却，缺省用 [`RATE_LIMIT_RETRY_MS`]；
+/// - `422`：管理接口限流，保留 `Retry-After`（仅记录指标，不拉黑管理 Key）；
+/// - `429`：限流，保留 `Retry-After`（缺省 [`RATE_LIMIT_RETRY_MS`]）；
 /// - `5xx`：上游暂时性故障。
 pub fn management_key_outcome(
     status: u16,

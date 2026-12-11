@@ -49,9 +49,15 @@ async fn stage4_routes_all_protocols_and_populates_web_search_quirk() {
         Some("xai-test-key-1")
     );
 
-    // Models with web_search metadata
-    fx.http
-        .push(Reply::json(200, &json!({"data": [{"id": "grok-4"}]})));
+    // Models with web_search metadata + Grok Imagine media models
+    fx.http.push(Reply::json(
+        200,
+        &json!({"data": [
+            {"id": "grok-4"},
+            {"id": "grok-imagine-image"},
+            {"id": "grok-imagine-video"}
+        ]}),
+    ));
     let models = fx
         .provider("models", json!({"provider-id": "xai", "cred": {}}))
         .await
@@ -60,4 +66,53 @@ async fn stage4_routes_all_protocols_and_populates_web_search_quirk() {
         models[0]["web_search"]["quirks"],
         json!(["omit_include_sources"])
     );
+    assert_eq!(models[1]["protocols"], json!(["images"]));
+    assert_eq!(models[2]["protocols"], json!(["videos"]));
+
+    // Grok Imagine image generation & video create/poll/content
+    fx.http.push(Reply::json(
+        200,
+        &json!({"data": [{"b64_json": "iVBORw0KGgo="}]}),
+    ));
+    let img = fx
+        .inference(
+            "xai",
+            json!({}),
+            "/v1/images/generations",
+            &[],
+            br#"{"model":"grok-imagine-image","prompt":"starship"}"#,
+        )
+        .await
+        .expect("xai image");
+    assert_eq!(img.status, 200);
+    let img_v: serde_json::Value = serde_json::from_slice(&img.body).expect("json");
+    assert_eq!(img_v["data"][0]["mime_type"], "image/png");
+
+    fx.http
+        .push(Reply::json(200, &json!({"request_id": "xv-1"})));
+    let vc = fx
+        .inference(
+            "xai",
+            json!({}),
+            "/v1/videos",
+            &[],
+            br#"{"model":"grok-imagine-video","prompt":"orbit"}"#,
+        )
+        .await
+        .expect("xai video create");
+    let vc_v: serde_json::Value = serde_json::from_slice(&vc.body).expect("json");
+    assert_eq!(vc_v["id"], "xv-1");
+    assert_eq!(vc_v["status"], "queued");
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({"status": "done", "video": {"url": "https://vidgen.x.ai/v.mp4", "duration": 5}}),
+    ));
+    fx.http.push(Reply::ok(b"XAIMP4".to_vec()));
+    let content = fx
+        .inference_with_method("GET", "xai", json!({}), "/v1/videos/xv-1/content", &[], b"")
+        .await
+        .expect("xai video content");
+    assert_eq!(content.status, 200);
+    assert_eq!(content.body, b"XAIMP4");
 }

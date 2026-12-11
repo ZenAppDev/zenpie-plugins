@@ -70,7 +70,7 @@ pub fn models(args: Value) -> Option<Value> {
             let msg = format!("获取 {} 模型列表失败：HTTP {status}", spec.label);
             return Err(match outcome {
                 "unauthorized" => PluginError::new("unauthorized", msg),
-                "rate-limited" => PluginError::quota_exhausted(msg, retry),
+                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
                 _ => PluginError::internal(msg),
             });
         }
@@ -104,11 +104,20 @@ pub fn call(args: Value) -> Option<Value> {
         })?;
         let pool = pool_of(&args, spec);
         let (key_id, key) = acquire_valid_key(spec, &pool)?;
+        let body_val = match req.get("body").and_then(Value::as_u64) {
+            Some(handle) if should_sanitize_inference_body(gateway_path) => {
+                let raw = host::body_read_all(handle as u32)?;
+                let rewritten = sanitize_inference_body(gateway_path, &raw);
+                let final_bytes = rewritten.as_deref().unwrap_or(&raw);
+                json!(host::body_from_bytes(final_bytes))
+            }
+            _ => req.get("body").cloned().unwrap_or(Value::Null),
+        };
         let resp = match host::http_send(&json!({
             "method": "POST",
             "url": url,
             "headers": auth_headers(&req["headers"], &key, gateway_path),
-            "body": req.get("body").cloned().unwrap_or(Value::Null),
+            "body": body_val,
             "timeout-ms": req.get("timeout-ms").and_then(Value::as_u64).unwrap_or(CALL_TIMEOUT_MS),
         })) {
             Ok(r) => r,
@@ -148,7 +157,7 @@ pub fn quota(args: Value) -> Option<Value> {
             let msg = format!("查询 {} 配额失败：HTTP {status}", spec.label);
             return Err(match outcome {
                 "unauthorized" => PluginError::new("unauthorized", msg),
-                "rate-limited" => PluginError::quota_exhausted(msg, retry),
+                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
                 _ => PluginError::internal(msg),
             });
         }
@@ -252,7 +261,7 @@ fn invoke_daily_usage(call: &Value) -> Result<Value, PluginError> {
                         "unauthorized",
                         format!("查询 MiMo 每日账单失败：HTTP {b_status}"),
                     ),
-                    "rate-limited" => PluginError::quota_exhausted(
+                    "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(
                         format!("查询 MiMo 每日用量限流：HTTP {b_status}"),
                         b_retry,
                     ),
@@ -271,7 +280,7 @@ fn invoke_daily_usage(call: &Value) -> Result<Value, PluginError> {
             if usage_json.is_none() {
                 report_send_failure(pool, &key_id, &e);
                 return Err(match u_outcome {
-                    "rate-limited" => PluginError::quota_exhausted(
+                    "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(
                         format!("查询 MiMo 每日用量限流：HTTP {u_status}"),
                         u_retry,
                     ),

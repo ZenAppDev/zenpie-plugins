@@ -3,13 +3,12 @@
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
-use zenpie_plugins_kit::{header, join_url, key_outcome, str_of};
-
-use crate::net::{
+use zenpie_plugins_kit::net::{
     canonical_page_key, clean_text, is_private_or_localhost_host, parse_http_url, safe_result_url,
 };
+use zenpie_plugins_kit::{header, join_url, key_outcome, str_of};
 
-use super::{
+use crate::{
     ANYSEARCH_MAX_RESULTS, AUTH_COOLDOWN_MS, MAX_FETCH_CHARS, MAX_RESULTS, MAX_SNIPPET_CHARS,
     QUOTA_COOLDOWN_MS, RATE_LIMIT_DEFAULT_MS, RATE_LIMIT_MAX_MS, RATE_LIMIT_MIN_MS, SearchScope,
     Source, apply_domain_operators, encode,
@@ -18,7 +17,6 @@ use super::{
 /// 一次出站请求：`(method, url, headers, json body)`。
 pub type Request = (String, String, Vec<Value>, Option<Value>);
 
-/// 拼装 AnySearch 端点 URL：兼容 `https://api.anysearch.com` 与带 `/v1` 后缀的自定义地址。
 fn anysearch_url(base_url: &str, endpoint: &str) -> String {
     let trimmed = base_url.trim_end_matches('/');
     if trimmed.ends_with("/v1") {
@@ -48,10 +46,7 @@ pub fn build_search(src: &Source, query: &str, max: u64, secret: Option<&str>) -
     build_search_scoped(src, query, max, secret, &SearchScope::default())
 }
 
-/// 构造带域名范围过滤的搜索请求：
-/// - Tavily 原生使用 `include_domains` / `exclude_domains`
-/// - Exa 原生使用 `includeDomains` / `excludeDomains`
-/// - AnySearch / Brave / SearXNG 降级为 `site:` / `-site:` 查询语法
+/// 构造带域名范围过滤的搜索请求。
 pub fn build_search_scoped(
     src: &Source,
     query: &str,
@@ -168,7 +163,6 @@ fn clip(s: &str, max: usize) -> (String, bool) {
     (out, it.next().is_some())
 }
 
-/// AnySearch 响应信封 `{"code": 0, "data": ...}` 业务错误检测（非零 `code` 视为上游错误）。
 fn anysearch_envelope_error(body: &Value) -> Option<String> {
     let code = body.get("code")?.as_i64()?;
     (code != 0).then(|| format!("AnySearch 返回错误码 {code}"))
@@ -189,10 +183,7 @@ fn sanitize_hit(title: &str, url: &str, snippet_raw: &str) -> Option<Value> {
     }))
 }
 
-/// 校验并归一化各家搜索结果为 `[{title, url, snippet}]`（自动过滤非法/危险结果 URL）。
-///
-/// 对 AnySearch 严格检查响应信封（`code == 0` 且存在 `data.results` 或顶层 `results` 数组），
-/// 避免把业务错误或畸形响应误判为空结果成功。
+/// 校验并归一化各家搜索结果为 `[{title, url, snippet}]`。
 pub fn parse_search(kind: &str, body: &Value, max: usize) -> Result<Vec<Value>, String> {
     if kind == "anysearch" {
         if let Some(err) = anysearch_envelope_error(body) {
@@ -270,7 +261,7 @@ pub fn mixed_pages(lists: &[Vec<Value>], max: usize) -> Vec<Value> {
     out
 }
 
-/// 归一化 extract 结果为 `{url, title, content, truncated, content_type}`；没抽到正文时为 `None`。
+/// 归一化 extract 结果为 `{url, title, content, truncated, content_type}`。
 pub fn normalize_extract(kind: &str, body: &Value, requested: &str) -> Option<Value> {
     if kind == "anysearch" {
         if anysearch_envelope_error(body).is_some() {
@@ -316,9 +307,7 @@ pub fn normalize_extract(kind: &str, body: &Value, requested: &str) -> Option<Va
     }))
 }
 
-/// 判断 KeyPool 领 Key 失败时是否应降级为匿名无 Key 访问：
-/// 仅对支持匿名访问的源（如 `anysearch`）且错误为 `invalid-input`（尚未建立 KeyPool）放行；
-/// 已建池但池内 Key 全部冷却（`quota-exhausted`）或失效（`needs-reauth`）时绝不静默跳过。
+/// 判断 KeyPool 领 Key 失败时是否应降级为匿名无 Key 访问。
 pub fn should_fallback_anonymous(src: &Source, acquire_error_code: &str) -> bool {
     src.allows_anonymous() && acquire_error_code == "invalid-input"
 }
@@ -330,11 +319,7 @@ pub fn clamp_rate_limit_ms(retry_after_ms: Option<u64>) -> u64 {
         .clamp(RATE_LIMIT_MIN_MS, RATE_LIMIT_MAX_MS)
 }
 
-/// 搜索源按厂商与状态码映射为 KeyPool 回报 `(outcome, retry_after_ms)`：
-/// - `401/403` -> 10m 冷却（`rate-limited`, 600s）
-/// - `402` 与 Tavily `432/433` -> 1h 冷却（`rate-limited`, 3600s）
-/// - `429` -> `Retry-After` 钳制在 `30s..=10m`
-/// - `5xx` -> `transient-error`
+/// 搜索源按厂商与状态码映射为 KeyPool 回报 `(outcome, retry_after_ms)`。
 pub fn search_key_outcome_for(
     kind: &str,
     status: u16,
@@ -349,21 +334,11 @@ pub fn search_key_outcome_for(
     }
 }
 
-/// 通用状态码映射（向后兼容入口）。
-pub fn search_key_outcome(status: u16, retry_after_ms: Option<u64>) -> (&'static str, Option<u64>) {
-    search_key_outcome_for("", status, retry_after_ms)
-}
-
 /// 上游状态是否值得换下一个源（含 Tavily `432/433` 额度超限）。
 pub fn retryable_for(kind: &str, status: u16) -> bool {
     matches!(status, 401 | 402 | 403 | 408 | 429)
         || (kind == "tavily" && matches!(status, 432 | 433))
         || status >= 500
-}
-
-/// 通用可重试判定（向后兼容入口）。
-pub fn retryable(status: u16) -> bool {
-    retryable_for("", status)
 }
 
 /// 按厂商与状态码映射 WIT 错误码。
@@ -378,14 +353,7 @@ pub fn error_code_for(kind: &str, status: u16) -> &'static str {
     }
 }
 
-/// 通用错误码映射（向后兼容入口）。
-pub fn error_code(status: u16) -> &'static str {
-    error_code_for("", status)
-}
-
-/// 校验 `fetch` 目标：只允许 `http(s)`，拒绝 `localhost` 与私网 / 回环 / 链路本地 IP 字面量。
-///
-/// 正文由搜索服务商代抓，插件本身不连目标；这里在交给服务商前先挡掉明显的内网探测。
+/// 校验 `fetch` 目标：只允许公网 `http(s)`，拒绝 `localhost` 与私网 / 回环 / 链路本地 IP 字面量。
 pub fn check_fetch_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
     let parsed = parse_http_url(trimmed)?;

@@ -546,17 +546,27 @@ async fn rejects_bad_paths_methods_and_control_only_key_before_sending() {
 
 #[tokio::test]
 async fn upstream_statuses_and_failover_drive_keypool_health() {
-    // 429 带 Retry-After 冷却后顺延到池内下一把凭据（混用 API Key 与 OAuth 账号）
+    // 瞬态 429 不拉黑 Key；402 额度/余额耗尽按 Retry-After 冷却后顺延到池内下一把凭据
     let fx = Fixture::new(&[(PROVIDER, API_KEY), (PROVIDER, OAUTH_CRED_JSON)]);
     fx.http
         .push(Reply::raw(429, &[b""]).with_header("retry-after", "9"));
+    fx.http
+        .push(Reply::raw(402, &[b""]).with_header("retry-after", "9"));
     fx.http.push(Reply::ok(b"{}".to_vec()));
+
+    let transient = fx
+        .inference(PROVIDER, json!({}), CHAT_PATH, &[], CHAT_BODY)
+        .await
+        .expect("transient 429");
+    assert_eq!(transient.status, 429);
+    assert_eq!(fx.cooldown_left(PROVIDER), None);
+    assert_eq!(fx.health(PROVIDER), vec![Health::Healthy, Health::Healthy]);
 
     let first = fx
         .inference(PROVIDER, json!({}), CHAT_PATH, &[], CHAT_BODY)
         .await
-        .expect("first");
-    assert_eq!(first.status, 429);
+        .expect("first 402");
+    assert_eq!(first.status, 402);
     assert_eq!(fx.cooldown_left(PROVIDER), Some(Duration::from_secs(9)));
 
     let second = fx
@@ -570,16 +580,20 @@ async fn upstream_statuses_and_failover_drive_keypool_health() {
             .iter()
             .map(|r| r.header("authorization").expect("auth"))
             .collect::<Vec<_>>(),
-        ["Bearer sk-amr-live-1", "Bearer sk-amr-oauth-1"]
+        [
+            "Bearer sk-amr-live-1",
+            "Bearer sk-amr-live-1",
+            "Bearer sk-amr-oauth-1",
+        ]
     );
     assert_eq!(fx.health(PROVIDER), vec![Health::Cooldown, Health::Healthy]);
 
-    // 402 套餐额度耗尽冷却、401/403 标失效、500 与超时冷却、InvalidInput 不惩罚
+    // 402 套餐额度耗尽冷却、401/403 标失效、500 与超时不拉黑 Key、400 不惩罚
     for (status, expected) in [
         (402, Health::Cooldown),
         (401, Health::Invalid),
         (403, Health::Invalid),
-        (500, Health::Cooldown),
+        (500, Health::Healthy),
         (400, Health::Healthy),
     ] {
         let fx_s = Fixture::new(&[(PROVIDER, API_KEY)]);
@@ -600,7 +614,7 @@ async fn upstream_statuses_and_failover_drive_keypool_health() {
         .await
         .expect_err("timeout");
     assert_eq!(err.code, ErrorCode::Timeout);
-    assert_eq!(fx_t.health(PROVIDER), vec![Health::Cooldown]);
+    assert_eq!(fx_t.health(PROVIDER), vec![Health::Healthy]);
 }
 
 #[tokio::test]
@@ -634,7 +648,7 @@ async fn models_fetches_live_catalog_applies_seed_caps_rates_and_allowlist() {
         .await
         .expect("models");
     let arr = list.as_array().expect("array");
-    assert_eq!(arr.len(), 2, "视频专用模型不进对话模型列表");
+    assert_eq!(arr.len(), 3, "视频专用模型保留为纯 videos 媒体模型");
     assert_eq!(arr[0]["id"], "glm-5.3-flash");
     assert_eq!(arr[0]["limit"]["output"], 131_072);
     assert_eq!(arr[0]["preferred_api"], "messages");
@@ -650,10 +664,71 @@ async fn models_fetches_live_catalog_applies_seed_caps_rates_and_allowlist() {
     );
     assert_eq!(arr[1]["capabilities"]["input"]["image"], true);
     assert_eq!(arr[1]["rate"], "x0.27");
+    assert_eq!(arr[2]["id"], "wan-2.7");
+    assert_eq!(arr[2]["protocols"], json!(["videos"]));
+    assert_eq!(arr[2]["preferred_protocol"], "videos");
+    assert_eq!(
+        arr[2]["capabilities"]["output_modalities"],
+        json!(["video"])
+    );
+
+    // 规范媒体路由转发（生图 POST + 视频 GET 轮询 + 视频流直通）
+    fx.http.push(Reply::json(
+        200,
+        &json!({"model": "seedream-5.0", "data": [{"b64_json": "AAAA"}]}),
+    ));
+    fx.http.push(Reply::json(
+        200,
+        &json!({"id": "od-v1", "status": "completed"}),
+    ));
+    fx.http.push(Reply::ok(b"ODMP4".to_vec()));
+    let img = fx
+        .inference(
+            PROVIDER,
+            json!({}),
+            "/v1/images/generations",
+            &[],
+            br#"{"model":"seedream-5.0","prompt":"poster"}"#,
+        )
+        .await
+        .expect("od images");
+    assert_eq!(img.status, 200);
+    let vstat = fx
+        .inference_with_method("GET", PROVIDER, json!({}), "/v1/videos/od-v1", &[], b"")
+        .await
+        .expect("od video status");
+    assert_eq!(vstat.status, 200);
+    let vcont = fx
+        .inference_with_method(
+            "GET",
+            PROVIDER,
+            json!({}),
+            "/v1/videos/od-v1/content",
+            &[],
+            b"",
+        )
+        .await
+        .expect("od video content");
+    assert_eq!(vcont.status, 200);
+    assert_eq!(vcont.body, b"ODMP4");
 
     let sent = fx.http.sent();
-    assert_eq!(sent.len(), 1);
+    assert_eq!(sent.len(), 4);
     assert_eq!(sent[0].url, "https://amr-link.open-design.ai/v1/models");
+    assert_eq!(
+        sent[1].url,
+        "https://amr-link.open-design.ai/v1/images/generations"
+    );
+    assert_eq!(sent[2].method, "GET");
+    assert_eq!(
+        sent[2].url,
+        "https://amr-link.open-design.ai/v1/videos/od-v1"
+    );
+    assert_eq!(sent[3].method, "GET");
+    assert_eq!(
+        sent[3].url,
+        "https://amr-link.open-design.ai/v1/videos/od-v1/content"
+    );
     assert_eq!(
         sent[0].header("authorization"),
         Some("Bearer sk-amr-oauth-1")

@@ -406,8 +406,42 @@ fn catalog_merges_seed_rates_caps_and_filters_media() {
             "glm-5.3-flash",
             "deepseek-v4.1-flash-eco",
             "deepseek-v4-pro",
-            "brand-new-9"
+            "brand-new-9",
+            "wan-2.7",
+            "seedream-5.0-flash",
         ]
+    );
+    // 所有对话模型显式声明空 web_search 能力
+    assert_eq!(
+        models[0]["web_search"],
+        json!({"protocols": [], "with_function_tools": false, "quirks": []})
+    );
+    // 媒体模型解禁并带显式媒体元数据（绝不含 chat 协议）
+    assert_eq!(models[5]["id"], "wan-2.7");
+    assert_eq!(models[5]["protocols"], json!(["videos"]));
+    assert_eq!(models[5]["supported_apis"], json!(["videos"]));
+    assert_eq!(models[5]["preferred_api"], json!("videos"));
+    assert_eq!(models[5]["preferred_protocol"], json!("videos"));
+    assert_eq!(
+        models[5]["capabilities"]["output_modalities"],
+        json!(["video"])
+    );
+    assert_eq!(
+        models[5]["capabilities"]["output"],
+        json!({"text": false, "image": false, "video": true})
+    );
+    assert_eq!(models[6]["id"], "seedream-5.0-flash");
+    assert_eq!(models[6]["protocols"], json!(["images"]));
+    assert_eq!(models[6]["supported_apis"], json!(["images"]));
+    assert_eq!(models[6]["preferred_api"], json!("images"));
+    assert_eq!(models[6]["preferred_protocol"], json!("images"));
+    assert_eq!(
+        models[6]["capabilities"]["output_modalities"],
+        json!(["image"])
+    );
+    assert_eq!(
+        models[6]["capabilities"]["output"],
+        json!({"text": false, "image": true, "video": false})
     );
     // GPT-6 Luna：x4 倍率、不思考、无档位
     assert_eq!(models[0]["rate"], "x4");
@@ -559,14 +593,39 @@ fn passthrough_endpoints_and_catalog_metadata_are_preserved() {
             Endpoint::SystemOne,
             "https://amr-link.open-design.ai/v1/systemone",
         ),
+        (
+            "/v1/images/generations",
+            Endpoint::ImagesGenerations,
+            "https://amr-link.open-design.ai/v1/images/generations",
+        ),
+        (
+            "/v1/images/edits",
+            Endpoint::ImagesEdits,
+            "https://amr-link.open-design.ai/v1/images/edits",
+        ),
+        (
+            "/v1/videos",
+            Endpoint::VideosCreate,
+            "https://amr-link.open-design.ai/v1/videos",
+        ),
+        (
+            "/v1/videos/vid-1",
+            Endpoint::VideoStatus("vid-1".into()),
+            "https://amr-link.open-design.ai/v1/videos/vid-1",
+        ),
+        (
+            "/v1/videos/vid-1/content",
+            Endpoint::VideoContent("vid-1".into()),
+            "https://amr-link.open-design.ai/v1/videos/vid-1/content",
+        ),
     ] {
-        assert_eq!(Endpoint::from_gateway_path(path), Some(endpoint));
+        assert_eq!(Endpoint::from_gateway_path(path), Some(endpoint.clone()));
         assert_eq!(endpoint.upstream_url(DEFAULT_API_BASE), expected);
         assert!(!endpoint.is_anthropic_messages());
         let hdrs = Value::Array(auth_headers(
             &json!([header("x-api-key", "zpk_gateway_key")]),
             "sk-amr-rt1",
-            endpoint,
+            endpoint.clone(),
         ));
         assert_eq!(
             header_value(&hdrs, "authorization").as_deref(),
@@ -574,6 +633,11 @@ fn passthrough_endpoints_and_catalog_metadata_are_preserved() {
         );
         assert!(header_value(&hdrs, "x-api-key").is_none());
     }
+    assert!(Endpoint::VideoStatus("v1".into()).is_allowed_method("GET"));
+    assert!(!Endpoint::VideoStatus("v1".into()).is_allowed_method("POST"));
+    assert!(Endpoint::ImagesGenerations.is_allowed_method("POST"));
+    assert!(!Endpoint::ImagesGenerations.is_allowed_method("GET"));
+    assert_eq!(Endpoint::from_gateway_path("/v1/videos/../bad"), None);
 
     let live = json!({
         "data": [

@@ -24,6 +24,9 @@ middleware/*/data/
 observers/*/plugin.wasm
 observers/*/lib/
 observers/*/data/
+tools/*/plugin.wasm
+tools/*/lib/
+tools/*/data/
 
 # Environment and local secrets
 .env

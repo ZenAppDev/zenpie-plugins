@@ -370,14 +370,14 @@ async fn upstream_statuses_drive_keypool_health_and_failover() {
             "429 带 Retry-After",
             Reply::raw(429, &[br#"{"error":{"type":"rate_limit_error"}}"#])
                 .with_header("retry-after", "7"),
-            Health::Cooldown,
-            Some(Duration::from_secs(7)),
+            Health::Healthy,
+            None,
         ),
         (
             "429 缺省 5s",
             Reply::raw(429, &[br#"{"error":{"type":"rate_limit_error"}}"#]),
-            Health::Cooldown,
-            Some(Duration::from_millis(5_000)),
+            Health::Healthy,
+            None,
         ),
         (
             "402 余额/额度不足",
@@ -421,8 +421,8 @@ async fn upstream_statuses_drive_keypool_health_and_failover() {
         (
             "500 上游故障",
             Reply::raw(500, &[b"server error"]),
-            Health::Cooldown,
-            Some(Duration::from_secs(15)),
+            Health::Healthy,
+            None,
         ),
     ];
 
@@ -438,19 +438,19 @@ async fn upstream_statuses_drive_keypool_health_and_failover() {
         assert_eq!(fx.cooldown_left(CHINA), cooldown, "{name}");
     }
 
-    // 多 Key 顺延与冷却后探活
+    // 确认余额/额度耗尽（402）时多 Key 顺延与冷却后探活
     let fx = Fixture::new(&[(CHINA, "sk-cp-1"), (CHINA, "sk-cp-2")]);
     fx.http
-        .push(Reply::raw(429, &[b""]).with_header("retry-after", "30"));
+        .push(Reply::raw(402, &[b""]).with_header("retry-after", "30"));
     fx.http.push(Reply::ok(b"{}".to_vec()));
-    assert_eq!(chat(&fx, CHINA).await.expect("1st").status, 429);
+    assert_eq!(chat(&fx, CHINA).await.expect("1st").status, 402);
     assert_eq!(chat(&fx, CHINA).await.expect("2nd").status, 200);
     assert_eq!(fx.health(CHINA), vec![Health::Cooldown, Health::Healthy]);
     let sent = fx.http.sent();
     assert_eq!(sent[0].header("authorization"), Some("Bearer sk-cp-1"));
     assert_eq!(sent[1].header("authorization"), Some("Bearer sk-cp-2"));
 
-    // 仅传输层失败才冷却 Key
+    // 传输层超时回报 transient-error，绝不将健康 Key 拉黑进冷却
     let fx_t = Fixture::new(&[(CHINA, CP_KEY)]);
     fx_t.http
         .push_error(PluginError::new(ErrorCode::Timeout, "timeout"));
@@ -458,10 +458,9 @@ async fn upstream_statuses_drive_keypool_health_and_failover() {
         chat(&fx_t, CHINA).await.expect_err("timeout").code,
         ErrorCode::Timeout
     );
-    assert_eq!(fx_t.health(CHINA), vec![Health::Cooldown]);
-    fx_t.clock.advance(Duration::from_secs(15));
+    assert_eq!(fx_t.health(CHINA), vec![Health::Healthy]);
     fx_t.http.push(Reply::ok(b"{}".to_vec()));
-    assert_eq!(chat(&fx_t, CHINA).await.expect("probe").status, 200);
+    assert_eq!(chat(&fx_t, CHINA).await.expect("retry").status, 200);
     assert_eq!(fx_t.health(CHINA), vec![Health::Healthy]);
 }
 
@@ -482,7 +481,7 @@ async fn models_fetches_enriches_filters_and_handles_errors() {
     ));
     let models = fx.provider("models", args(CHINA)).await.expect("models");
     let arr = models.as_array().expect("array");
-    assert_eq!(arr.len(), 3);
+    assert_eq!(arr.len(), 7);
     assert_eq!(arr[0]["id"], "MiniMax-M4");
     assert_eq!(
         arr[0]["limit"],
@@ -497,6 +496,14 @@ async fn models_fetches_enriches_filters_and_handles_errors() {
     assert_eq!(
         arr[2]["limit"],
         json!({"context": 204_800, "output": 131_072})
+    );
+    assert!(
+        arr.iter()
+            .any(|m| m["id"] == "image-01" && m["protocols"] == json!(["images"]))
+    );
+    assert!(
+        arr.iter()
+            .any(|m| m["id"] == "MiniMax-Hailuo-02" && m["protocols"] == json!(["videos"]))
     );
 
     let sent = fx.http.sent();
@@ -643,4 +650,83 @@ async fn quota_returns_unified_windows_and_protects_payg_keys() {
     assert_eq!(err.code, ErrorCode::InvalidInput);
     assert!(err.message.contains(CHINA), "{}", err.message);
     assert!(fx_unconfigured.http.sent().is_empty());
+}
+
+#[tokio::test]
+async fn canonical_media_routes_translate_minimax_image_and_hailuo_video() {
+    let fx = Fixture::new(&[(CHINA, CP_KEY)]);
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "data": {"image_base64": ["iVBORw0KGgo="]},
+            "base_resp": {"status_code": 0, "status_msg": "success"}
+        }),
+    ));
+    let img = fx
+        .inference(
+            CHINA,
+            json!({}),
+            "/v1/images/generations",
+            &[],
+            br#"{"model":"image-01","prompt":"neon cat"}"#,
+        )
+        .await
+        .expect("image");
+    assert_eq!(img.status, 200);
+    let img_v: Value = serde_json::from_slice(&img.body).expect("json");
+    assert_eq!(img_v["data"][0]["b64_json"], "iVBORw0KGgo=");
+    assert_eq!(img_v["data"][0]["mime_type"], "image/png");
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({"task_id": "hl-1", "base_resp": {"status_code": 0}}),
+    ));
+    let vc = fx
+        .inference(
+            CHINA,
+            json!({}),
+            "/v1/videos",
+            &[],
+            br#"{"model":"MiniMax-Hailuo-02","prompt":"waves"}"#,
+        )
+        .await
+        .expect("video create");
+    let vc_v: Value = serde_json::from_slice(&vc.body).expect("json");
+    assert_eq!(vc_v["id"], "hl-1");
+    assert_eq!(vc_v["status"], "queued");
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({"task_id": "hl-1", "status": "Success", "file_id": "f-77"}),
+    ));
+    fx.http.push(Reply::json(
+        200,
+        &json!({"file": {"download_url": "https://public-cdn-video-data-algeng.oss-cn-wulanchabu.aliyuncs.com/v.mp4"}}),
+    ));
+    let vp = fx
+        .inference_with_method("GET", CHINA, json!({}), "/v1/videos/hl-1", &[], b"")
+        .await
+        .expect("video poll");
+    let vp_v: Value = serde_json::from_slice(&vp.body).expect("json");
+    assert_eq!(vp_v["status"], "completed");
+    assert_eq!(
+        vp_v["video_url"],
+        "https://public-cdn-video-data-algeng.oss-cn-wulanchabu.aliyuncs.com/v.mp4"
+    );
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({"task_id": "hl-1", "status": "Success", "file_id": "f-77"}),
+    ));
+    fx.http.push(Reply::json(
+        200,
+        &json!({"file": {"download_url": "https://public-cdn-video-data-algeng.oss-cn-wulanchabu.aliyuncs.com/v.mp4"}}),
+    ));
+    fx.http.push(Reply::ok(b"HAILUOMP4".to_vec()));
+    let content = fx
+        .inference_with_method("GET", CHINA, json!({}), "/v1/videos/hl-1/content", &[], b"")
+        .await
+        .expect("video content");
+    assert_eq!(content.status, 200);
+    assert_eq!(content.body, b"HAILUOMP4");
 }

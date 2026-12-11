@@ -21,8 +21,8 @@ Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`sl
 | `authorize` | 调用 `POST https://amr-api.open-design.ai/api/v1/cli/device-authorizations` 发起设备码登录；将 `deviceSecret` 存入插件隔离存储，返回 `{auth_id, user_code, verification_uri, interval, expires_at?, instructions}` |
 | `finish` | 调用 `POST https://amr-api.open-design.ai/api/v1/cli/device-authorizations/{id}/token` 轮询审批状态；未批准返回 `refused`（`authorization_pending`），批准后清理临时存储并返回双 Key JSON 给宿主以 `enc:v1:` 加密入池，过期/被拒/401/404 时清理存储并返回 `needs-reauth` |
 | `refresh` | Open Design 密钥为长期有效且不轮换；对 OAuth 凭据会请求 `GET /api/v1/workspaces/current` 核验登录是否仍有效（失效返回 `needs-reauth`）；对纯 API Key 返回 `unsupported` 且不惩罚池内 Key |
-| `call` | 网关同协议转发到 `https://amr-link.open-design.ai/v1`（仅 `POST`）。请求体零拷贝直通；响应体除 2xx `/v1/messages` SSE 流外亦零拷贝直通，`/v1/messages` SSE 经增量管道修复 `amr-link` 伪 `redacted_thinking` 开块问题（真正的 Anthropic 加密 `redacted_thinking` 逐字节原样透传） |
-| `models` | 拉取 `GET https://amr-link.open-design.ai/v1/models`（带 `runtime_key`），合并内置种子元数据（展示名、思考档位、模态并集）、Design Plan 扣除倍率与实测输出上限（`glm-5.3-flash` 钳制 `131072`、`gemini-3.8-flash` 钳制 `65536`），过滤纯视频/纯图像模型；支持可选白名单 `{"models": [...]}` |
+| `call` | 网关同协议转发到 `https://amr-link.open-design.ai/v1`（对话/透传及生图/视频创建为 `POST`，视频轮询与下载为 `GET`）。请求体零拷贝直通；响应体除 2xx `/v1/messages` SSE 流外亦零拷贝直通（含 `/v1/videos/{id}/content` 视频流直通），`/v1/messages` SSE 经增量管道修复 `amr-link` 伪 `redacted_thinking` 开块问题（真正的 Anthropic 加密 `redacted_thinking` 逐字节原样透传） |
+| `models` | 拉取 `GET https://amr-link.open-design.ai/v1/models`（带 `runtime_key`），合并内置种子元数据（展示名、思考档位、模态并集）、Design Plan 扣除倍率与实测输出上限（`glm-5.3-flash` 钳制 `131072`、`gemini-3.8-flash` 钳制 `65536`），解禁生图/视频模型（`seedream*`/`gpt-image*`/`imagen*`/`veo*`/`sora*`/`seedance*`/`wan*`）并标注 `images`/`videos` 纯媒体协议与显式 `web_search` 空能力；支持可选白名单 `{"models": [...]}` |
 | `quota` | 使用 OAuth 凭据的 `control_key` 依次读取 `workspaces/current`、`billing/preflight`、`billing/summary`（可选降级）与 `reset-cards?limit=100&tab=available`（可选降级），按 ZenPie 统一配额 Schema 输出 `{plan, label, tier, unit, account_status, healthy, warning?, expires_at?, currency, balance, display, windows: [{name, used, limit, usage_percent, resets_at, remaining_resets?}]}`；API Key 或未配置时返回清晰提示且不惩罚推理 Key |
 | `ui-decl` | `form_settings` 声明式设置页（含 `zenpie-decl 1.1` `config_schema`、`StatusView` 与 `test_connection` 动作），说明两种登录方式、KeyPool 与上下游端点 |
 
@@ -39,6 +39,11 @@ Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`sl
 | `/v1/embeddings` | `embeddings` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/embeddings` |
 | `/v1/rerank` | `rerank` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/rerank` |
 | `/v1/systemone` | `systemone` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/systemone` |
+| `POST /v1/images/generations` | `images` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/images/generations` |
+| `POST /v1/images/edits` | `images` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/images/edits` |
+| `POST /v1/videos` | `videos` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/videos` |
+| `GET /v1/videos/{id}` | `videos` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/videos/{id}` |
+| `GET /v1/videos/{id}/content` | `videos` | `Authorization: Bearer <runtime_key>` | `https://amr-link.open-design.ai/v1/videos/{id}/content` |
 
 - **请求头与原生 UA 透传**：转发前仅剥离客户端自带凭据头（`authorization`、`x-api-key`、`x-goog-api-key`、`proxy-authorization`、`cookie`）与宿主保留/逐跳头（`host`、`content-length`、`transfer-encoding`、`connection`、`upgrade`、`te`、`trailer`、`keep-alive`）。客户端自带的 `User-Agent` 及 `anthropic-beta`、`openai-beta`、`x-stainless-*` 等原生 Agent 头**原样透传**，插件从不改写或私自注入 `User-Agent`。
 - Messages 请求未带 `anthropic-version` 时补 `2023-06-01`；客户端自带时原样保留。
@@ -49,10 +54,10 @@ Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`sl
 | 上游应答 | 含义 | KeyPool 回报 | 效果 |
 | --- | --- | --- | --- |
 | `2xx` / 其它 `4xx`（`400`、`404`、`422` 等） | 请求本身结果或参数问题 | `ok` | Key 保持健康 |
-| `402` | Design Plan 额度或钱包余额用尽 | `rate-limited` | 进入冷却，顺延到池内下一把 Key / 账号 |
-| `429` | 限流 | `rate-limited` + `Retry-After` | 冷却，优先遵循 `Retry-After` |
+| `402` | Design Plan 额度或钱包余额用尽 | `quota-exhausted` | 进入冷却，顺延到池内下一把 Key / 账号 |
+| `429` | 瞬时限流 | `rate-limited` + `Retry-After` | 仅记录指标，不拉黑 Key（由网关检查响应体或重试） |
 | `401` / `403` | 凭据失效或被吊销 | `unauthorized` | 立即摘除 |
-| `5xx` 或传输超时 / 不可达 | 上游暂时性故障 | `transient-error` | 按宿主指数退避冷却 |
+| `5xx` 或传输超时 / 不可达 | 上游暂时性故障 | `transient-error` | 允许重试，不拉黑 Key |
 
 ## Configuration 与手动验证步骤
 

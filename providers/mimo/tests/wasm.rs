@@ -148,3 +148,95 @@ async fn stage4_routes_mimo_plan_and_payg_models_quota_and_actions() {
     assert_eq!(err.code, ErrorCode::Unauthorized);
     assert!(fx_mismatch.http.sent().is_empty());
 }
+
+#[tokio::test]
+async fn stage4_clamps_oversized_max_completion_tokens_and_maps_thinking() {
+    let fx = Fixture::new(&[("mimo", "sk-test-clamp"), ("mimo-plan-cn", "tp-test-clamp")]);
+
+    // 1. /v1/chat/completions: 232000 -> 131072, reasoning_effort: "high" -> thinking.type = "enabled"
+    fx.http.push(Reply::json(200, &json!({"id": "chat_1"})));
+    let r1 = fx
+        .inference(
+            "mimo",
+            json!({}),
+            "/v1/chat/completions",
+            &[],
+            br#"{"model":"mimo-v2.6-pro","max_completion_tokens":232000,"reasoning_effort":"high","messages":[]}"#,
+        )
+        .await
+        .expect("clamped chat");
+    assert_eq!(r1.status, 200);
+
+    // 2. /v1/messages: max_tokens 232000 -> 131072, budget_tokens 200000 -> 131071
+    fx.http.push(Reply::json(200, &json!({"id": "msg_1"})));
+    let r2 = fx
+        .inference(
+            "mimo-plan-cn",
+            json!({}),
+            "/v1/messages",
+            &[],
+            br#"{"model":"mimo-v2.6-pro","max_tokens":232000,"thinking":{"type":"enabled","budget_tokens":200000}}"#,
+        )
+        .await
+        .expect("clamped messages");
+    assert_eq!(r2.status, 200);
+
+    // 3. /v1/responses: max_output_tokens 232000 -> 131072, reasoning.effort "off" -> "none"
+    fx.http.push(Reply::json(200, &json!({"id": "resp_1"})));
+    let r3 = fx
+        .inference(
+            "mimo",
+            json!({}),
+            "/v1/responses",
+            &[],
+            br#"{"model":"mimo-v2.6-flash","max_output_tokens":232000,"reasoning":{"effort":"off"}}"#,
+        )
+        .await
+        .expect("clamped responses");
+    assert_eq!(r3.status, 200);
+
+    // 4. 原本小于 131072 的输出上限保持原值不被放大
+    fx.http.push(Reply::json(200, &json!({"id": "chat_2"})));
+    let r4 = fx
+        .inference(
+            "mimo",
+            json!({}),
+            "/v1/chat/completions",
+            &[],
+            br#"{"model":"mimo-v2.6-pro","max_completion_tokens":8192,"messages":[]}"#,
+        )
+        .await
+        .expect("small cap kept");
+    assert_eq!(r4.status, 200);
+
+    let sent = fx.http.sent();
+    let b0 = sent[0].json();
+    assert_eq!(b0["max_completion_tokens"], 131_072);
+    assert!(b0.get("reasoning_effort").is_none());
+    assert_eq!(b0["thinking"], json!({"type": "enabled"}));
+
+    let b1 = sent[1].json();
+    assert_eq!(b1["max_tokens"], 131_072);
+    assert_eq!(b1["thinking"]["budget_tokens"], 131_071);
+
+    let b2 = sent[2].json();
+    assert_eq!(b2["max_output_tokens"], 131_072);
+    assert_eq!(b2["reasoning"]["effort"], "none");
+
+    let b3 = sent[3].json();
+    assert_eq!(b3["max_completion_tokens"], 8_192);
+
+    // 5. /v1/models 404 回退种子目录也声明 131072 输出上限、["none","high"] 与显式 web_search
+    fx.http.push(Reply::raw(404, &[b"not found"]));
+    let models = fx
+        .provider("models", json!({"provider-id": "mimo-plan-cn"}))
+        .await
+        .expect("plan seed");
+    let arr = models.as_array().expect("arr");
+    assert_eq!(
+        arr[0]["limit"],
+        json!({"context": 1_048_576, "output": 131_072})
+    );
+    assert_eq!(arr[0]["reasoning_efforts"], json!(["none", "high"]));
+    assert_eq!(arr[0]["web_search"]["protocols"], json!([]));
+}

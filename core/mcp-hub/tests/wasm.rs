@@ -1,4 +1,4 @@
-//! `mcp-hub` 真实 `wasmi` 端到端测试。
+//! `mcp-hub` 真实 `wasmi` 端到端测试（纯 MCP 聚合 + `ctx.plugin_tools` 反射 + 远程 MCP 调用）。
 
 use serde_json::json;
 use zenpie_plugins_test_support::Reply;
@@ -6,135 +6,133 @@ use zenpie_plugins_test_support::Reply;
 zenpie_plugins_test_support::define_fixture!();
 
 #[tokio::test]
-async fn stage4_from_inference_and_now_unix_secs_caching() {
-    let settings = json!({
-        "search": {
-            "sources": [{"id": "anysearch", "kind": "anysearch", "pool": null}]
+async fn stage4_reflects_plugin_tools_through_matrix_and_defers_execution_to_host() {
+    let plugin_tools = json!([
+        {
+            "plugin_id": "tools-web-search",
+            "tool_id": "tool:tools-web-search::web_search",
+            "name": "web_search",
+            "title": "Web Search",
+            "description": "Search the web",
+            "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+            "annotations": {"readOnlyHint": true},
+            "category": "search"
+        },
+        {
+            "plugin_id": "tools-media-gen",
+            "tool_id": "tool:tools-media-gen::generate_image",
+            "name": "generate_image",
+            "title": "Generate Image",
+            "description": "Generate an image",
+            "input_schema": {"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"]},
+            "annotations": {"readOnlyHint": false, "openWorldHint": true},
+            "category": "media"
         }
-    });
-    let fx = Fixture::with_settings(&[], settings);
+    ]);
 
-    // Without from_inference and without web_search assignment -> denied
-    let denied = fx
+    // 1. Default disabled until assigned in matrix
+    let fx = Fixture::with_settings(&[], json!({}));
+    let empty = fx
         .call(
             "mcp-hub",
-            "call-tool",
-            json!({
-                "ctx": {"agent": "claude"},
-                "tool-id": "web_search",
-                "args": {"query": "rust wasm"}
-            }),
+            "discover-catalog",
+            json!({"ctx": {"agent": "claude", "plugin_tools": plugin_tools}}),
         )
         .await
-        .expect_err("unassigned web_search must fail outside inference");
-    assert_eq!(denied.code.as_wit(), "invalid-input");
+        .expect("discover default");
+    assert_eq!(empty.as_array().map(Vec::len), Some(0));
 
-    // With from_inference: true -> allowed even without assignment; caches via now_unix_secs
-    fx.http.push(Reply::json(
-        200,
-        &json!({
-            "code": 0,
-            "data": {"results": [{"title": "Rust", "url": "https://rust-lang.org", "content": "sys"}]}
-        }),
-    ));
-    let first = fx
-        .call(
-            "mcp-hub",
-            "call-tool",
-            json!({
-                "ctx": {"agent": "claude", "from_inference": true, "now_unix_secs": 1000},
-                "tool-id": "web_search",
-                "args": {"query": "rust wasm"}
-            }),
-        )
-        .await
-        .expect("from_inference search");
-    assert_eq!(first["source"], "anysearch");
-    assert_eq!(first["results"][0]["url"], "https://rust-lang.org");
-    assert_eq!(fx.http.sent().len(), 1);
-
-    // Within 600s TTL -> served from DirStorage cache, 0 extra HTTP requests
-    let cached = fx
-        .call(
-            "mcp-hub",
-            "call-tool",
-            json!({
-                "ctx": {"from_inference": true, "now_unix_secs": 1200},
-                "tool-id": "web_search",
-                "args": {"query": "  RUST  wasm "}
-            }),
-        )
-        .await
-        .expect("cached search");
-    assert_eq!(cached["results"], first["results"]);
-    assert_eq!(fx.http.sent().len(), 1);
-
-    // Beyond 600s TTL -> cache miss, issues 2nd HTTP request
-    fx.http.push(Reply::json(
-        200,
-        &json!({
-            "code": 0,
-            "data": {"results": [{"title": "Rust2", "url": "https://docs.rs", "content": "docs"}]}
-        }),
-    ));
-    let refreshed = fx
-        .call(
-            "mcp-hub",
-            "call-tool",
-            json!({
-                "ctx": {"from_inference": true, "now_unix_secs": 1601},
-                "tool-id": "web_search",
-                "args": {"query": "rust wasm"}
-            }),
-        )
-        .await
-        .expect("refreshed search");
-    assert_eq!(refreshed["results"][0]["url"], "https://docs.rs");
-    assert_eq!(fx.http.sent().len(), 2);
-
-    // Explicit enabled: false blocks even when from_inference: true
+    // 2. Assign per-tool (dynamic) and per-plugin (static)
     fx.set_settings(
         "default",
         json!({
-            "search": {"sources": [{"id": "anysearch", "kind": "anysearch", "pool": null}]},
-            "assignments": [{"id": "web_search", "enabled": false}]
+            "assignments": [
+                {
+                    "id": "tool:tools-web-search::web_search",
+                    "enabled": true,
+                    "targets": {"mode": "specific", "agents": ["claude"]},
+                    "load_mode": "dynamic"
+                },
+                {
+                    "id": "tool:tools-media-gen",
+                    "enabled": true,
+                    "targets": {"mode": "global"},
+                    "load_mode": "static"
+                }
+            ]
         }),
     );
-    let blocked = fx
+
+    let claude = fx
+        .call(
+            "mcp-hub",
+            "discover-catalog",
+            json!({"ctx": {"agent": "claude", "plugin_tools": plugin_tools}}),
+        )
+        .await
+        .expect("discover claude");
+    let list = claude.as_array().expect("catalog array");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["id"], "tool:tools-web-search::web_search");
+    assert_eq!(list[0]["name"], "web_search");
+    assert_eq!(list[0]["load_mode"], "dynamic");
+    assert!(list[0].get("input_schema").is_none());
+    assert_eq!(list[1]["id"], "tool:tools-media-gen::generate_image");
+    assert_eq!(list[1]["name"], "generate_image");
+    assert_eq!(list[1]["load_mode"], "static");
+    assert_eq!(list[1]["input_schema"]["required"], json!(["prompt"]));
+
+    // Other agent sees only global media-gen, not claude-only web_search
+    let codex = fx
+        .call(
+            "mcp-hub",
+            "discover-catalog",
+            json!({"ctx": {"agent": "codex", "plugin_tools": plugin_tools}}),
+        )
+        .await
+        .expect("discover codex");
+    let codex_list = codex.as_array().expect("codex catalog");
+    assert_eq!(codex_list.len(), 1);
+    assert_eq!(codex_list[0]["name"], "generate_image");
+
+    // Host routes tool:* directly; mcp-hub returns unsupported on call-tool / load-tool-schema
+    let call_err = fx
         .call(
             "mcp-hub",
             "call-tool",
-            json!({
-                "ctx": {"from_inference": true, "now_unix_secs": 2000},
-                "tool-id": "web_search",
-                "args": {"query": "rust"}
-            }),
+            json!({"ctx": {"agent": "claude"}, "tool-id": "tool:tools-web-search::web_search", "args": {"query": "rust"}}),
         )
         .await
-        .expect_err("explicitly disabled assignment must block inference");
-    assert_eq!(blocked.code.as_wit(), "invalid-input");
+        .expect_err("tool:* must be routed by host");
+    assert_eq!(call_err.code.as_wit(), "unsupported");
+
+    let schema_err = fx
+        .call(
+            "mcp-hub",
+            "load-tool-schema",
+            json!({"ctx": {"agent": "claude"}, "tool-id": "tool:tools-media-gen::generate_image"}),
+        )
+        .await
+        .expect_err("tool:* schema must be loaded by host");
+    assert_eq!(schema_err.code.as_wit(), "unsupported");
 }
 
 #[tokio::test]
-async fn stage4_search_mcp_tool_delegates_directly_and_as_fallback() {
-    // 1. Direct delegation when sources is empty
+async fn stage4_remote_mcp_server_rpc_and_agent_isolation() {
     let fx = Fixture::with_settings(
         &[("mcp-tavily", "tv-secret")],
         json!({
             "servers": [{
                 "id": "tavily-mcp",
+                "label": "Tavily MCP",
                 "url": "https://mcp.example.com/mcp",
                 "auth_pool": "mcp-tavily"
             }],
-            "search": {
-                "sources": [],
-                "mcp_tool": "tavily-mcp::tavily_search"
-            },
             "assignments": [{
-                "id": "web_search",
+                "id": "tavily-mcp",
                 "enabled": true,
                 "targets": {"mode": "specific", "agents": ["claude"]},
-                "load_mode": "dynamic"
+                "load_mode": "static"
             }]
         }),
     );
@@ -151,93 +149,42 @@ async fn stage4_search_mcp_tool_delegates_directly_and_as_fallback() {
         &json!({
             "jsonrpc": "2.0",
             "id": 1,
-            "result": {"results": [{"title": "MCP Hit", "url": "https://mcp.example.com/1", "snippet": "ok"}]}
+            "result": {"content": [{"type": "text", "text": "ok"}], "isError": false}
         }),
     ));
 
-    let direct = fx
+    let res = fx
         .call(
             "mcp-hub",
             "call-tool",
             json!({
-                "ctx": {"agent": "claude", "from_inference": true},
-                "tool-id": "web_search",
+                "ctx": {"agent": "claude"},
+                "tool-id": "tavily-mcp::tavily_search",
                 "args": {"query": "zenpie"}
             }),
         )
         .await
-        .expect("direct mcp_tool delegation");
-    assert_eq!(direct["results"][0]["title"], "MCP Hit");
+        .expect("remote mcp call");
+    assert_eq!(res["isError"], false);
 
     let sent = fx.http.sent();
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[2].url, "https://mcp.example.com/mcp");
     assert_eq!(sent[2].header("authorization"), Some("Bearer tv-secret"));
     assert_eq!(sent[2].header("mcp-session-id"), Some("sess-1"));
-    let rpc_req = sent[2].json();
-    assert_eq!(rpc_req["method"], "tools/call");
-    assert_eq!(rpc_req["params"]["name"], "tavily_search");
-    assert_eq!(rpc_req["params"]["arguments"]["query"], "zenpie");
 
-    // Specific assignment still blocks other agents even with from_inference: true
-    let wrong_agent = fx
+    // Denied for other agents
+    let denied = fx
         .call(
             "mcp-hub",
             "call-tool",
             json!({
-                "ctx": {"agent": "codex", "from_inference": true},
-                "tool-id": "web_search",
+                "ctx": {"agent": "codex"},
+                "tool-id": "tavily-mcp::tavily_search",
                 "args": {"query": "zenpie"}
             }),
         )
         .await
         .expect_err("wrong agent must be denied");
-    assert_eq!(wrong_agent.code.as_wit(), "invalid-input");
-
-    // 2. Fallback to mcp_tool when configured sources all fail
-    fx.set_settings(
-        "default",
-        json!({
-            "servers": [{
-                "id": "tavily-mcp",
-                "url": "https://mcp.example.com/mcp",
-                "auth_pool": "mcp-tavily"
-            }],
-            "search": {
-                "sources": [{"id": "anysearch", "kind": "anysearch", "pool": null}],
-                "mcp_tool": "tavily-mcp::tavily_search"
-            }
-        }),
-    );
-    // Source fails with 500 -> fallback RPC succeeds
-    fx.http.push(Reply::json(500, &json!({"error": "down"})));
-    fx.http.push(Reply::json(
-        200,
-        &json!({"jsonrpc": "2.0", "id": 0, "result": {}}),
-    ));
-    fx.http.push(Reply::ok(Vec::new()));
-    fx.http.push(Reply::json(
-        200,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {"results": [{"title": "Fallback Hit", "url": "https://fallback.example", "snippet": "ok"}]}
-        }),
-    ));
-
-    let fb = fx
-        .call(
-            "mcp-hub",
-            "call-tool",
-            json!({
-                "ctx": {"from_inference": true},
-                "tool-id": "web_search",
-                "args": {"query": "fallback"}
-            }),
-        )
-        .await
-        .expect("mcp_tool fallback");
-    assert_eq!(fb["results"][0]["title"], "Fallback Hit");
-    assert_eq!(fx.http.sent()[3].url, "https://api.anysearch.com/v1/search");
-    assert_eq!(fx.http.sent()[6].url, "https://mcp.example.com/mcp");
+    assert_eq!(denied.code.as_wit(), "capability-denied");
 }

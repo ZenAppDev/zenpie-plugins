@@ -100,21 +100,40 @@ pub fn is_model_id(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// 过滤明显不是文本对话或透传推理的媒体 / 语音 / 视频生成模型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Image,
+    Video,
+}
+
+const MEDIA_SEEDS: &[(&str, MediaKind)] = &[
+    ("image-01", MediaKind::Image),
+    ("MiniMax-Hailuo-02", MediaKind::Video),
+    ("T2V-01", MediaKind::Video),
+    ("I2V-01", MediaKind::Video),
+];
+
+fn classify_media_model(id: &str) -> Option<MediaKind> {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.starts_with("image-") {
+        return Some(MediaKind::Image);
+    }
+    if lower.starts_with("minimax-hailuo")
+        || lower.starts_with("hailuo-")
+        || lower.starts_with("video-")
+        || lower.starts_with("t2v-")
+        || lower.starts_with("i2v-")
+        || lower.starts_with("s2v-")
+    {
+        return Some(MediaKind::Video);
+    }
+    None
+}
+
+/// 过滤明显不是文本对话、图像/视频生成或透传推理的纯音频/音乐模型。
 fn is_non_chat_model(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
-    for prefix in [
-        "speech-",
-        "music-",
-        "image-",
-        "video-",
-        "minimax-hailuo",
-        "hailuo-",
-        "t2a-",
-        "t2v-",
-        "i2v-",
-        "s2v-",
-    ] {
+    for prefix in ["speech-", "music-", "t2a-"] {
         if lower.starts_with(prefix) {
             return true;
         }
@@ -240,6 +259,17 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
         by_id.insert(id.to_string(), obj.clone());
     }
 
+    for &(seed_id, _) in MEDIA_SEEDS {
+        if !by_id.contains_key(seed_id) {
+            order.push(seed_id.to_string());
+            let mut obj = Map::new();
+            obj.insert("id".into(), json!(seed_id));
+            obj.insert("object".into(), json!("model"));
+            obj.insert("owned_by".into(), json!("minimax"));
+            by_id.insert(seed_id.to_string(), obj);
+        }
+    }
+
     let mut out = Vec::new();
     for id in order {
         if let Some(set) = &allowed
@@ -250,6 +280,57 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
         let Some(mut obj) = by_id.remove(&id) else {
             continue;
         };
+
+        if let Some(media_kind) = classify_media_model(&id) {
+            if obj
+                .get("display_name")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                obj.insert("display_name".into(), json!(id));
+            }
+            let (proto, modality, is_image, is_video) = match media_kind {
+                MediaKind::Image => ("images", "image", true, false),
+                MediaKind::Video => ("videos", "video", false, true),
+            };
+            obj.insert(
+                "capabilities".into(),
+                json!({
+                    "reasoning": false,
+                    "tool_call": false,
+                    "attachment": true,
+                    "output_modalities": [modality],
+                    "input": {
+                        "text": true,
+                        "image": true,
+                        "audio": false,
+                        "video": false,
+                        "file": false,
+                    },
+                    "output": {
+                        "text": false,
+                        "image": is_image,
+                        "video": is_video,
+                    },
+                }),
+            );
+            obj.insert(
+                "web_search".into(),
+                json!({
+                    "protocols": [],
+                    "with_function_tools": false,
+                    "quirks": [],
+                }),
+            );
+            obj.insert("supported_apis".into(), json!([proto]));
+            obj.insert("protocols".into(), json!([proto]));
+            obj.insert("preferred_api".into(), json!(proto));
+            obj.insert("preferred_protocol".into(), json!(proto));
+            obj.remove("reasoning_efforts");
+            obj.remove("default_reasoning_effort");
+            out.push(Value::Object(obj));
+            continue;
+        }
 
         let meta = known_model(&id);
         let default_ctx = meta.map_or(DEFAULT_CONTEXT_LIMIT, |m| m.context);

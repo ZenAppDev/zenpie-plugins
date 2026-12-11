@@ -438,9 +438,27 @@ async fn responses_200_envelope_unwraps_refusal_and_preserves_sse_and_large_json
 async fn keypool_health_failover_and_cooldown_durations() {
     let f = Fixture::new(&[(BM_CODING, "k1.s1"), (BM_CODING, "k2.s2")]);
 
-    // 429 + Retry-After: 12 → Key 1 冷却 12 秒，自动切 Key 2
+    // 瞬态 429 (1302) 只报 rate-limited，不将 Key 拉黑进冷却
     f.http.push(
         Reply::json(429, &json!({"error": {"code": "1302"}})).with_header("Retry-After", "12"),
+    );
+    let r_transient = f
+        .inference(
+            BM_CODING,
+            json!({"pool": BM_CODING}),
+            "/v1/chat/completions",
+            &[],
+            b"{}",
+        )
+        .await
+        .expect("transient 429");
+    assert_eq!(r_transient.status, 429);
+    assert_eq!(f.health(BM_CODING), [Health::Healthy, Health::Healthy]);
+    assert_eq!(f.cooldown_left(BM_CODING), None);
+
+    // 402 明确余额/额度耗尽 → 报 quota-exhausted，Key 1 冷却 12 秒，自动切 Key 2
+    f.http.push(
+        Reply::json(402, &json!({"error": {"code": "1113"}})).with_header("Retry-After", "12"),
     );
     let r1 = f
         .inference(
@@ -451,8 +469,8 @@ async fn keypool_health_failover_and_cooldown_durations() {
             b"{}",
         )
         .await
-        .expect("429");
-    assert_eq!(r1.status, 429);
+        .expect("402");
+    assert_eq!(r1.status, 402);
     assert_eq!(f.health(BM_CODING), [Health::Cooldown, Health::Healthy]);
     assert_eq!(f.cooldown_left(BM_CODING), Some(Duration::from_secs(12)));
 
@@ -471,12 +489,12 @@ async fn keypool_health_failover_and_cooldown_durations() {
         .expect("400");
     assert_eq!(r2.status, 400);
     assert_eq!(
-        f.http.sent()[1].header("authorization"),
+        f.http.sent()[2].header("authorization"),
         Some("Bearer k2.s2")
     );
     assert_eq!(f.health(BM_CODING), [Health::Cooldown, Health::Healthy]);
 
-    // Key 2 遇到传输超时：进入冷却
+    // Key 2 遇到传输超时：回报 transient-error，不将健康 Key 拉黑进冷却
     f.http
         .push_error(PluginError::new(ErrorCode::Timeout, "upstream timed out"));
     let err = f
@@ -490,7 +508,7 @@ async fn keypool_health_failover_and_cooldown_durations() {
         .await
         .expect_err("timeout");
     assert_eq!(err.code, ErrorCode::Timeout);
-    assert_eq!(f.health(BM_CODING), [Health::Cooldown, Health::Cooldown]);
+    assert_eq!(f.health(BM_CODING), [Health::Cooldown, Health::Healthy]);
 
     // 时钟推进 13 秒后 Key 1 恢复，遇到 401 永久标 Invalid
     f.clock.advance(Duration::from_secs(13));

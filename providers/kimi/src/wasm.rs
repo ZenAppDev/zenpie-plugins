@@ -69,7 +69,7 @@ pub fn models(args: Value) -> Option<Value> {
             let msg = format!("获取 {} 模型列表失败：HTTP {status}", spec.label);
             return Err(match outcome {
                 "unauthorized" => PluginError::new("unauthorized", msg),
-                "rate-limited" => PluginError::quota_exhausted(msg, retry),
+                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
                 _ => PluginError::internal(msg),
             });
         }
@@ -146,7 +146,7 @@ pub fn quota(args: Value) -> Option<Value> {
             let msg = format!("查询 {} 配额失败：HTTP {status}", spec.label);
             return Err(match outcome {
                 "unauthorized" => PluginError::new("unauthorized", msg),
-                "rate-limited" => PluginError::quota_exhausted(msg, retry),
+                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
                 _ => PluginError::internal(msg),
             });
         }

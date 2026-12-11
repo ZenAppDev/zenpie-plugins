@@ -374,12 +374,12 @@ fn key_outcomes_follow_inference_and_management_error_tables() {
     );
     assert_eq!(
         key_outcome(402, Some("quote_exceeded"), None),
-        ("rate-limited", None),
-        "订阅额度用完：Key 没坏，交给宿主退避"
+        ("quota-exhausted", None),
+        "订阅额度用完：触发冷却并切 Key"
     );
     assert_eq!(
         key_outcome(402, Some("reject_no_credit"), None).0,
-        "rate-limited"
+        "quota-exhausted"
     );
     assert_eq!(
         key_outcome(403, Some("access_denied"), None),

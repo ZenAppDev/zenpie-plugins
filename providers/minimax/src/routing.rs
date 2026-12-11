@@ -42,9 +42,9 @@ pub fn is_anthropic_path(gateway_path: &str) -> bool {
     matches!(path_only, MESSAGES_PATH | COUNT_TOKENS_PATH)
 }
 
-/// 推理请求只允许 `POST`。
+/// 推理与媒体接口允许 `POST` 与 `GET`（具体路径方法合法性由路由表校验）。
 pub fn is_allowed_inference_method(method: &str) -> bool {
-    method.eq_ignore_ascii_case("POST")
+    method.eq_ignore_ascii_case("POST") || method.eq_ignore_ascii_case("GET")
 }
 
 /// 网关路径 → MiniMax 指定站点主机的上游地址。
@@ -124,21 +124,25 @@ pub fn is_auth_error(base_code: Option<i64>, err_type: Option<&str>) -> bool {
         )
 }
 
-/// 判断错误码或类型是否代表限流、余额不足或套餐额度用尽。
-pub fn is_rate_or_quota_error(base_code: Option<i64>, err_type: Option<&str>) -> bool {
+/// 判断错误码或类型是否明确代表余额不足或套餐额度已用尽（触发 Key 冷却与切换）。
+pub fn is_quota_exhausted_error(base_code: Option<i64>, err_type: Option<&str>) -> bool {
     matches!(
         base_code,
-        Some(
-            CODE_RATE_LIMIT
-                | CODE_INSUFFICIENT_BALANCE
-                | CODE_TOKEN_LIMIT
-                | CODE_PLAN_RATE_LIMIT
-                | CODE_USAGE_LIMIT_EXCEEDED
-        )
-    ) || matches!(
-        err_type,
-        Some("rate_limit_error" | "rate_limit" | "insufficient_balance_error")
-    )
+        Some(CODE_INSUFFICIENT_BALANCE | CODE_USAGE_LIMIT_EXCEEDED)
+    ) || matches!(err_type, Some("insufficient_balance_error"))
+}
+
+/// 判断错误码或类型是否代表瞬时限流（RPM / TPM / 并发频率限制）。
+pub fn is_rate_limit_error(base_code: Option<i64>, err_type: Option<&str>) -> bool {
+    matches!(
+        base_code,
+        Some(CODE_RATE_LIMIT | CODE_TOKEN_LIMIT | CODE_PLAN_RATE_LIMIT)
+    ) || matches!(err_type, Some("rate_limit_error" | "rate_limit"))
+}
+
+/// 判断错误码或类型是否代表限流、余额不足或套餐额度用尽。
+pub fn is_rate_or_quota_error(base_code: Option<i64>, err_type: Option<&str>) -> bool {
+    is_quota_exhausted_error(base_code, err_type) || is_rate_limit_error(base_code, err_type)
 }
 
 /// 判断错误码或类型是否属于内容安全拦截（与 Key 健康无关）。
@@ -152,12 +156,14 @@ pub fn is_safety_error(base_code: Option<i64>, err_type: Option<&str>) -> bool {
 /// 推理与模型列表接口状态 → KeyPool 回报 `(outcome, retry_after_ms)`。
 ///
 /// - `401`：Key 无效或放错国际 / 国内站点，立即摘除；
-/// - `429`：限流，按 `Retry-After` 冷却，缺省用 [`RATE_LIMIT_RETRY_MS`]；
-/// - `402`：余额不足或套餐额度用尽，冷却让池内下一把 Key 接手；
+/// - `402` 或确认余额/套餐耗尽（`1008` / `2056` / `insufficient_balance_error`）：
+///   上报 `quota-exhausted` 冷却让池内下一把 Key 接手；
+/// - 瞬态 `429` 或限流错误码（`1002` / `1039` / `2045` / `rate_limit*`）：
+///   上报 `rate-limited`（宿主不拉黑 Key，由网关检查响应体或重试）；
 /// - `403`：识别到鉴权错误（`1004` / `2049` / `authorized_error` / `authentication_error` /
-///   `permission_error` / `access_denied`）时摘除；识别到限流或额度错误（`1002` / `1008` / `2045` / `2056`）时冷却；
+///   `permission_error` / `access_denied`）时摘除；识别到余额/套餐耗尽或限流时按上述规则回报；
 ///   安全审核（`1026` / `1027` / `safety_check_failed`）或看不出原因时不误摘 Key；
-/// - `5xx`：上游暂时性故障；
+/// - `5xx`：上游暂时性故障（`transient-error`，宿主不拉黑 Key）；
 /// - `2xx`（仅在已读取完整 JSON 体的元数据接口检查 `base_resp`）：按 MiniMax 错误码判定；
 ///   推理 `call` 对 `2xx` 保持零拷贝句柄直通，不读响应体，直接报 `ok`。
 pub fn key_outcome(
@@ -168,17 +174,20 @@ pub fn key_outcome(
 ) -> (&'static str, Option<u64>) {
     match status {
         401 => ("unauthorized", None),
+        402 => ("quota-exhausted", retry_after_ms),
+        429 if is_quota_exhausted_error(base_code, err_type) => ("quota-exhausted", retry_after_ms),
         429 => (
             "rate-limited",
             Some(retry_after_ms.unwrap_or(RATE_LIMIT_RETRY_MS)),
         ),
-        402 => ("rate-limited", retry_after_ms),
         403 => {
             if is_safety_error(base_code, err_type) {
                 ("ok", None)
             } else if is_auth_error(base_code, err_type) {
                 ("unauthorized", None)
-            } else if is_rate_or_quota_error(base_code, err_type) {
+            } else if is_quota_exhausted_error(base_code, err_type) {
+                ("quota-exhausted", retry_after_ms)
+            } else if is_rate_limit_error(base_code, err_type) {
                 ("rate-limited", retry_after_ms)
             } else {
                 ("ok", None)
@@ -188,7 +197,9 @@ pub fn key_outcome(
         200..=299 => {
             if is_auth_error(base_code, err_type) {
                 ("unauthorized", None)
-            } else if is_rate_or_quota_error(base_code, err_type) {
+            } else if is_quota_exhausted_error(base_code, err_type) {
+                ("quota-exhausted", retry_after_ms)
+            } else if is_rate_limit_error(base_code, err_type) {
                 (
                     "rate-limited",
                     Some(retry_after_ms.unwrap_or(RATE_LIMIT_RETRY_MS)),

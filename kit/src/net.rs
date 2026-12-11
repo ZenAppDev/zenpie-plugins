@@ -1,11 +1,11 @@
 //! Pure-Rust network, hashing, URL safety, redirect protection, and bounded LRU storage helpers
-//! shared by [`crate::registry`] and [`crate::search`].
+//! shared by official MCP and tool plugins.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use crate::without_headers;
+pub use crate::{percent_encode, sha256_hex};
 use serde_json::{Value, json};
-use zenpie_plugins_kit::without_headers;
-pub use zenpie_plugins_kit::{percent_encode, sha256_hex};
 
 /// Maximum allowed length for any externally returned URL.
 pub const MAX_RESULT_URL_CHARS: usize = 8192;
@@ -431,10 +431,10 @@ impl LruCache {
 #[cfg(target_arch = "wasm32")]
 pub mod wasm {
     use super::*;
+    use crate::header_value;
+    use crate::wasm::http;
     use zenpie_plugin::PluginError;
     use zenpie_plugin::guest::host;
-    use zenpie_plugins_kit::header_value;
-    use zenpie_plugins_kit::wasm::http;
 
     /// Plugin `DirStorage` implementation of [`Store`].
     #[derive(Debug, Clone, Copy, Default)]
@@ -513,12 +513,9 @@ pub mod wasm {
     ) -> Result<(u16, Value, Value), PluginError> {
         let bytes = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
         if bytes.is_some() {
-            headers.push(zenpie_plugins_kit::header(
-                "content-type",
-                "application/json",
-            ));
+            headers.push(crate::header("content-type", "application/json"));
         }
-        headers.push(zenpie_plugins_kit::header("accept", "application/json"));
+        headers.push(crate::header("accept", "application/json"));
         let (status, h, raw) =
             http_follow(method, url, headers, bytes.as_deref(), timeout_ms, max_hops)?;
         let v = serde_json::from_slice(&raw)
@@ -532,7 +529,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
-    use zenpie_plugins_kit::{header, header_value};
+    use crate::{header, header_value};
 
     use super::*;
 

@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-volcengine"
 name = "Volcengine Ark"
-version = "0.0.1"
+version = "0.0.2"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.1"
@@ -23,7 +23,11 @@ label = "Volcengine Ark"
 icon = "icon.svg"
 
 [capabilities]
-http_allow_hosts = ["ark.cn-beijing.volces.com"]
+http_allow_hosts = [
+  "ark.cn-beijing.volces.com",
+  "ark-content-generation-cn-beijing.tos-cn-beijing.volces.com",
+  "ark-content-generation-v2-cn-beijing.tos-cn-beijing.volces.com",
+]
 use_slots = []
 storage = false
 agent_paths = []

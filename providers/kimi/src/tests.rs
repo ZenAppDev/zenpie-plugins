@@ -46,13 +46,22 @@ fn routing_and_headers() {
 
 #[test]
 fn models_and_quota_parsing() {
-    assert!(!seed_models(None).is_empty());
+    let seeds = seed_models(None);
+    assert!(!seeds.is_empty());
+    assert_eq!(
+        seeds[0]["web_search"],
+        json!({"protocols": [], "with_function_tools": false, "quirks": []})
+    );
     let models = catalog_models(
         &json!({"data": [{"id": "kimi-for-coding"}, {"id": "kimi-k2.5"}]}),
         None,
     );
     assert_eq!(models.len(), 2);
     assert_eq!(models[0]["reasoning_efforts"], json!(["none", "high"]));
+    assert_eq!(
+        models[0]["web_search"],
+        json!({"protocols": [], "with_function_tools": false, "quirks": []})
+    );
 
     let coding_q = parse_coding_usages(
         &CODE_CN,

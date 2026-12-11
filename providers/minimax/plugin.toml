@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-minimax"
 name = "MiniMax"
-version = "0.0.1"
+version = "0.0.2"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.1"
@@ -22,7 +22,13 @@ layout = "form_settings"
 label = "MiniMax"
 
 [capabilities]
-http_allow_hosts = ["api.minimax.io", "api.minimaxi.com", "api.minimax.cn"]
+http_allow_hosts = [
+  "api.minimax.io",
+  "api.minimaxi.com",
+  "api.minimax.cn",
+  "public-cdn-video-data-algeng.oss-cn-wulanchabu.aliyuncs.com",
+  "public-cdn-video-data-algeng-us.oss-us-east-1.aliyuncs.com",
+]
 use_slots = []
 storage = false
 agent_paths = []

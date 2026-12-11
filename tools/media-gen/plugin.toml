@@ -1,0 +1,34 @@
+schema_version = 1
+id = "tools-media-gen"
+name = "生图与生视频工具"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "通过 Slot::Tools 反射 generate_image、generate_video 与 generation_result 为标准 MCP 工具，复用已配置的供应商密钥池，不重复存密钥。"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "生图与生视频"
+icon = "icon.svg"
+
+[capabilities]
+# 零直连域名：全部上游请求通过 bus-invoke 委托给已授权的 Slot::Provider 插件
+http_allow_hosts = []
+use_slots = ["provider"]
+storage = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 60000

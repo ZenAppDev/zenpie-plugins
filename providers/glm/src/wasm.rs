@@ -123,7 +123,9 @@ pub fn models(args: Value) -> Option<Value> {
                 host::keypool_report(&pool, &key_id, outcome, retry);
                 return Err(match outcome {
                     "unauthorized" => PluginError::new("unauthorized", env.msg),
-                    "rate-limited" => PluginError::quota_exhausted(env.msg, retry),
+                    "quota-exhausted" | "rate-limited" => {
+                        PluginError::quota_exhausted(env.msg, retry)
+                    }
                     _ => PluginError::internal(env.msg),
                 });
             }
@@ -142,7 +144,9 @@ pub fn models(args: Value) -> Option<Value> {
                 let message = format!("获取 GLM 模型列表失败：上游返回 {status}");
                 return Err(match outcome {
                     "unauthorized" => PluginError::new("unauthorized", message),
-                    "rate-limited" => PluginError::quota_exhausted(message, retry),
+                    "quota-exhausted" | "rate-limited" => {
+                        PluginError::quota_exhausted(message, retry)
+                    }
                     _ => PluginError::internal(message),
                 });
             }

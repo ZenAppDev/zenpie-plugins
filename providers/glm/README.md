@@ -112,7 +112,7 @@ OAuth 流程完全对齐 `magpie-community/plugins/packages/zcode`，支持国�
 
 ### `provider.models`
 
-- 请求 `{openai_base}/models`，与内置 GLM 能力表（`glm-5.4`、`glm-5.3`、`glm-5.3-flash`、`glm-5.2`、`glm-5-turbo`、`glm-4.7`、`glm-4.6`、`glm-4.5`、`glm-4.5-air`）合并并保留上游新增模型；
+- 请求 `{openai_base}/models`，与内置 GLM 能力表（`glm-5.4`、`glm-5.3`、`glm-5.3-flash`、`glm-5.2`、`glm-5-turbo`、`glm-4.7`、`glm-4.6`、`glm-4.5`、`glm-4.5-air`）合并并保留上游新增模型；支持 `openai_responses` 协议的模型显式声明 `web_search: {"protocols": ["openai_responses"], "with_function_tools": true, "quirks": []}`，其余显式声明空能力；
 - 上游返回 `404` / `405` 时回退到内置精选清单（Key 保持健康）。
 
 ### `provider.quota`
@@ -135,8 +135,9 @@ OAuth 流程完全对齐 `magpie-community/plugins/packages/zcode`，支持国�
 | --- | --- | --- |
 | `2xx`（非拒绝信封） / `400` / `404` / `422` | `ok` | 保持健康（客户端参数错不惩罚 Key） |
 | `401` / `403` 或智谱 `code: 1000..=1005` / `1220` | `unauthorized` | 标为 `Invalid` |
-| `429` 或智谱 `code: 1113` / `1302..=1399` | `rate-limited` | 遵循 `Retry-After`；无头时默认 `5s` 冷却（`1113` 余额不足走退避冷却） |
-| `5xx` 或传输超时 / 连接失败 | `transient-error` | 指数退避冷却 |
+| `402` 或智谱 `code: 1113`（余额/资源包不足） | `quota-exhausted` | 遵循 `Retry-After` 冷却（无头时走宿主退避）并自动切换下把 Key |
+| `429` 或智谱 `code: 1302..=1399`（瞬时限流） | `rate-limited` | 仅记录限流指标并交由网关检查响应体或重试，不拉黑 Key |
+| `5xx` 或传输超时 / 连接失败 | `transient-error` | 允许重试，不拉黑 Key |
 
 ---
 

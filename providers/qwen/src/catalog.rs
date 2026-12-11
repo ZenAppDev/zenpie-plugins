@@ -15,6 +15,68 @@ const DEFAULT_OUTPUT_LIMIT: u64 = 16_384;
 const CHAT_APIS: [&str; 2] = ["chat.completions", "messages"];
 const CHAT_PROTOCOLS: [&str; 2] = ["openai", "anthropic"];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Image,
+    Video,
+}
+
+struct MediaSeed {
+    id: &'static str,
+    kind: MediaKind,
+}
+
+const DASHSCOPE_MEDIA_SEEDS: &[MediaSeed] = &[
+    MediaSeed {
+        id: "wanx2.1-t2i-turbo",
+        kind: MediaKind::Image,
+    },
+    MediaSeed {
+        id: "wanx2.1-t2i-plus",
+        kind: MediaKind::Image,
+    },
+    MediaSeed {
+        id: "qwen-image",
+        kind: MediaKind::Image,
+    },
+    MediaSeed {
+        id: "wan2.1-t2v-turbo",
+        kind: MediaKind::Video,
+    },
+    MediaSeed {
+        id: "wan2.1-t2v-plus",
+        kind: MediaKind::Video,
+    },
+    MediaSeed {
+        id: "wan2.1-i2v-turbo",
+        kind: MediaKind::Video,
+    },
+];
+
+fn classify_media_model(id: &str) -> Option<MediaKind> {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.starts_with("wan2")
+        || lower.starts_with("wanx") && (lower.contains("t2v") || lower.contains("i2v"))
+        || lower.contains("-t2v")
+        || lower.contains("-i2v")
+        || lower.contains("-kf2v")
+    {
+        if lower.contains("t2i") || lower.contains("i2i") {
+            return Some(MediaKind::Image);
+        }
+        return Some(MediaKind::Video);
+    }
+    if lower.starts_with("wanx")
+        || lower == "qwen-image"
+        || lower.starts_with("qwen-image-")
+        || lower.contains("-t2i")
+        || lower.contains("-i2i")
+    {
+        return Some(MediaKind::Image);
+    }
+    None
+}
+
 struct KnownModel {
     id: &'static str,
     context: u64,
@@ -230,6 +292,39 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
     .min(ctx);
     obj.insert("limit".into(), json!({"context": ctx, "output": out_lim}));
 
+    if let Some(media_kind) = classify_media_model(&id) {
+        let (proto, modality, is_image, is_video) = match media_kind {
+            MediaKind::Image => ("images", "image", true, false),
+            MediaKind::Video => ("videos", "video", false, true),
+        };
+        obj.insert(
+            "capabilities".into(),
+            json!({
+                "reasoning": false,
+                "tool_call": false,
+                "supports_images": true,
+                "attachment": true,
+                "output_modalities": [modality],
+                "output": { "text": false, "image": is_image, "video": is_video },
+            }),
+        );
+        obj.insert("supported_apis".into(), json!([proto]));
+        obj.insert("protocols".into(), json!([proto]));
+        obj.insert("preferred_api".into(), json!(proto));
+        obj.insert("preferred_protocol".into(), json!(proto));
+        obj.insert(
+            "web_search".into(),
+            json!({
+                "protocols": [],
+                "with_function_tools": false,
+                "quirks": [],
+            }),
+        );
+        obj.remove("reasoning_efforts");
+        obj.remove("default_reasoning_effort");
+        return Value::Object(obj);
+    }
+
     if pure_passthrough {
         let pref_proto = extracted_protos[0].clone();
         let pref_api = canonical_supported_api(&pref_proto).unwrap_or("embeddings");
@@ -282,6 +377,13 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
     obj.insert("protocols".into(), json!(protos));
     obj.insert("preferred_api".into(), json!("chat.completions"));
     obj.insert("preferred_protocol".into(), json!("openai"));
+    obj.entry("web_search".to_string()).or_insert_with(|| {
+        json!({
+            "protocols": [],
+            "with_function_tools": false,
+            "quirks": [],
+        })
+    });
 
     Value::Object(obj)
 }
@@ -331,6 +433,22 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
             order.push(id.to_string());
         }
         by_id.insert(id.to_string(), obj.clone());
+    }
+
+    for seed in DASHSCOPE_MEDIA_SEEDS {
+        if !by_id.contains_key(seed.id) {
+            order.push(seed.id.to_string());
+            let mut obj = Map::new();
+            obj.insert("id".into(), json!(seed.id));
+            obj.insert("object".into(), json!("model"));
+            obj.insert("owned_by".into(), json!("alibaba"));
+            let modality = match seed.kind {
+                MediaKind::Image => "image",
+                MediaKind::Video => "video",
+            };
+            obj.insert("output_modalities".into(), json!([modality]));
+            by_id.insert(seed.id.to_string(), obj);
+        }
     }
 
     let mut out = Vec::with_capacity(order.len());

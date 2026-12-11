@@ -1,16 +1,26 @@
 //! `agent-pi`：Pi Agent 接入（Plan-Only）。
 //!
 //! 对齐 Pi 1.0+（`@earendil-works/pi-coding-agent` / `pi.dev`）官方 Schema：
-//! - `~/.pi/agent/models.json`：`providers.zenpie`（OpenAI 兼容，指向网关 `/v1`，带模型目录
-//!   与可选 `contextWindow` / `maxTokens` 上限、占位/转义后的 `apiKey` 以及 `compat` 会话亲和与缓存键开关）；
+//! - `~/.pi/agent/models.json`：`providers.zenpie`（OpenAI 兼容，指向网关 `/v1`，带去重模型目录、
+//!   遵循「谁小为准」裁剪后的 `contextWindow` / `maxTokens` 上限、完整保留真实思考强度档位的
+//!   `thinkingLevelMap`、占位/转义后的 `apiKey` 以及 `compat` 会话亲和与缓存键开关）；
 //! - `~/.pi/agent/settings.json` / `$WORKSPACE/.pi/settings.json`：`defaultProvider = "zenpie"`，
-//!   有模型时同时设 `defaultModel`，配置了思考强度时同步 `defaultThinkingLevel`；
+//!   有模型时同时设 `defaultModel`（无模型时清理陈旧 `defaultModel`），配置了思考强度时按默认模型
+//!   真实支持档位裁剪并同步 `defaultThinkingLevel`；
 //! - `~/.pi/agent/mcp.json` / `$WORKSPACE/.pi/mcp.json`：Pi 原生内置 MCP 配置，写 `mcpServers.zenpie`
 //!   指向网关 `/mcp`（Streamable HTTP；携带 `Authorization` 头时自动跳过 OAuth）；
 //! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本。
 
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value, json};
-use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
+use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, ResolvedModel, Scope, Structured, entry};
+
+/// Pi `provider-composer.js` 在未声明 `maxTokens` 时使用的默认输出上限。
+const PI_DEFAULT_MAX_TOKENS: u64 = 16_384;
+
+/// Pi 1.x `EXTENDED_THINKING_LEVELS` 顺序。
+const PI_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Pi 对 `models.json` 的 `apiKey` 与 `mcp.json` 的 `headers` 统一使用同一套配置值解析器，
 /// 会把 `$NAME` / `${NAME}` 当作环境变量、把行首 `!cmd` 当作命令执行；
@@ -41,27 +51,94 @@ fn normalize_pi_thinking_level(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// 遵循「谁小为准」计算写入 Pi `models.json` 的 `(contextWindow, maxTokens)`：
+/// - `maxTokens` 绝不允许超过 `contextWindow`（例如强制上下文上限 `262144` 小于模型标称输出 `524288` 时
+///   自动收窄为 `262144`，反之模型输出 `131072` 小于上限 `262144` 时保持 `131072`）；
+/// - 若模型未声明 `max_output_tokens` 但 `contextWindow` 小于 Pi 默认的 `16384`，
+///   显式将 `maxTokens` 裁剪为 `contextWindow`，防止 Pi 默认输出上限越界。
+fn clamp_pi_limits(context: Option<u64>, output: Option<u64>) -> (Option<u64>, Option<u64>) {
+    let ctx = context.filter(|&v| v > 0);
+    let raw_out = output.filter(|&v| v > 0);
+    let out = match (raw_out, ctx) {
+        (Some(o), Some(c)) => Some(o.min(c)),
+        (Some(o), None) => Some(o),
+        (None, Some(c)) if c < PI_DEFAULT_MAX_TOKENS => Some(c),
+        (None, _) => None,
+    };
+    (ctx, out)
+}
+
+fn has_effort(efforts: &[String], target: &str) -> bool {
+    efforts
+        .iter()
+        .any(|e| e.trim().eq_ignore_ascii_case(target))
+}
+
+fn has_active_thinking_level(efforts: &[String]) -> bool {
+    ["minimal", "low", "medium", "high", "xhigh", "max"]
+        .iter()
+        .any(|lvl| has_effort(efforts, lvl))
+}
+
+/// 按 Pi `getSupportedThinkingLevels` 语义列出该模型实际支持的 Pi 思考档位。
+fn supported_pi_thinking_levels(efforts: &[String]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if has_effort(efforts, "none") || has_effort(efforts, "off") {
+        out.push("off");
+    }
+    for lvl in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+        if has_effort(efforts, lvl) {
+            out.push(lvl);
+        }
+    }
+    out
+}
+
+/// 将目标思考强度按默认模型真实支持档位裁剪（对齐 Pi `clampThinkingLevel` 与 `magpie::piClamp`）：
+/// 精确匹配优先，否则向上取最近支持档位，再否则向下取最近支持档位。
+fn clamp_pi_thinking_level(raw: &str, efforts: &[String]) -> Option<&'static str> {
+    let desired = normalize_pi_thinking_level(raw)?;
+    if efforts.is_empty() {
+        return Some(desired);
+    }
+    let supported = supported_pi_thinking_levels(efforts);
+    if supported.is_empty() {
+        return Some(desired);
+    }
+    if supported.contains(&desired) {
+        return Some(desired);
+    }
+    let idx = PI_THINKING_LEVELS.iter().position(|&l| l == desired)?;
+    for &cand in &PI_THINKING_LEVELS[idx..] {
+        if supported.contains(&cand) {
+            return Some(cand);
+        }
+    }
+    for &cand in PI_THINKING_LEVELS[..idx].iter().rev() {
+        if supported.contains(&cand) {
+            return Some(cand);
+        }
+    }
+    supported.first().copied()
+}
+
 /// 为 Pi 1.x `models.json` 构造单模型的 `thinkingLevelMap`：
 /// - `pi-ai::getSupportedThinkingLevels` 仅在 `model.reasoning == true` 且 `xhigh`/`max`
 ///   在 `thinkingLevelMap` 中显式映射时才会开放对应档位；
-/// - 未支持的档位显式写 `null`，避免 Pi 展示或发送模型不支持的思考强度。
+/// - 完整保留模型声明的全部真实档位（`off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`），
+///   未支持的档位显式写 `null`，避免 Pi 展示或发送模型不支持的思考强度。
 fn build_pi_thinking_level_map(efforts: &[String]) -> Value {
-    let has = |target: &str| {
-        efforts
-            .iter()
-            .any(|e| e.trim().eq_ignore_ascii_case(target))
-    };
     let mut map = Map::new();
-    let off_val = if has("none") {
+    let off_val = if has_effort(efforts, "none") {
         json!("none")
-    } else if has("off") {
+    } else if has_effort(efforts, "off") {
         json!("off")
     } else {
         Value::Null
     };
     map.insert("off".to_string(), off_val);
     for lvl in ["minimal", "low", "medium", "high", "xhigh", "max"] {
-        if has(lvl) {
+        if has_effort(efforts, lvl) {
             map.insert(lvl.to_string(), json!(lvl));
         } else {
             map.insert(lvl.to_string(), Value::Null);
@@ -70,12 +147,20 @@ fn build_pi_thinking_level_map(efforts: &[String]) -> Value {
     Value::Object(map)
 }
 
+/// 按首次出现顺序去重归一化后的模型列表，防止重复模型 ID 污染 Pi 选择器。
+fn unique_resolved_models(gw: &Gateway) -> Vec<ResolvedModel> {
+    let mut seen = BTreeSet::new();
+    gw.resolved_models()
+        .into_iter()
+        .filter(|m| seen.insert(m.id.clone()))
+        .collect()
+}
+
 fn models(gw: &Gateway) -> Vec<Entry> {
     if !gw.sync_models {
         return Vec::new();
     }
-    let list: Vec<Value> = gw
-        .resolved_models()
+    let list: Vec<Value> = unique_resolved_models(gw)
         .into_iter()
         .map(|m| {
             let mut obj = Map::new();
@@ -83,7 +168,7 @@ fn models(gw: &Gateway) -> Vec<Entry> {
             if m.label != m.id {
                 obj.insert("name".to_string(), json!(m.label));
             }
-            if !m.reasoning_efforts.is_empty() {
+            if has_active_thinking_level(&m.reasoning_efforts) {
                 obj.insert("reasoning".to_string(), json!(true));
                 obj.insert(
                     "thinkingLevelMap".to_string(),
@@ -96,10 +181,11 @@ fn models(gw: &Gateway) -> Vec<Entry> {
                 json!(["text", "image"])
             };
             obj.insert("input".to_string(), input);
-            if let Some(ctx) = m.max_tokens {
+            let (ctx, out) = clamp_pi_limits(m.max_tokens, m.max_output_tokens);
+            if let Some(ctx) = ctx {
                 obj.insert("contextWindow".to_string(), json!(ctx));
             }
-            if let Some(out) = m.max_output_tokens {
+            if let Some(out) = out {
                 obj.insert("maxTokens".to_string(), json!(out));
             }
             Value::Object(obj)
@@ -135,16 +221,27 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     if !gw.sync_models {
         return Vec::new();
     }
+    let resolved = unique_resolved_models(gw);
     let mut v = vec![entry(&["defaultProvider"], json!("zenpie"))];
-    if let Some(m) = gw.resolved_models().first() {
+    if let Some(m) = resolved.first() {
         v.push(entry(&["defaultModel"], json!(m.id)));
-    }
-    if let Some(effort) = gw
-        .reasoning_effort
-        .as_deref()
-        .and_then(normalize_pi_thinking_level)
-    {
-        v.push(entry(&["defaultThinkingLevel"], json!(effort)));
+        if let Some(effort) = gw
+            .reasoning_effort
+            .as_deref()
+            .and_then(|raw| clamp_pi_thinking_level(raw, &m.reasoning_efforts))
+        {
+            v.push(entry(&["defaultThinkingLevel"], json!(effort)));
+        }
+    } else {
+        // 模型列表为空时移除陈旧的 defaultModel，避免 Pi 启动指向已删除模型。
+        v.push(entry(&["defaultModel"], Value::Null));
+        if let Some(effort) = gw
+            .reasoning_effort
+            .as_deref()
+            .and_then(normalize_pi_thinking_level)
+        {
+            v.push(entry(&["defaultThinkingLevel"], json!(effort)));
+        }
     }
     v
 }
@@ -640,13 +737,155 @@ mod tests {
         assert!(models[2].get("thinkingLevelMap").is_none());
         assert_eq!(models[2]["input"], json!(["text"]));
 
-        // settings.json normalizes "none" -> "off" (Pi 1.x schema rejects "none")
+        // settings.json clamps unsupported "none" on always-thinking Claude Opus 4.7 to nearest supported "low"
         assert_eq!(
             ops[1]["edits"],
             json!([
                 {"keys": ["defaultProvider"], "value": "zenpie"},
                 {"keys": ["defaultModel"], "value": "anthropic/claude-opus-4.7"},
-                {"keys": ["defaultThinkingLevel"], "value": "off"}
+                {"keys": ["defaultThinkingLevel"], "value": "low"}
+            ])
+        );
+    }
+
+    #[test]
+    fn clamps_max_tokens_to_context_window_for_all_models_min_wins() {
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": [
+                    "meta/muse-ember-1.1",
+                    "mimo-v2.6-pro",
+                    "small-local-model",
+                    "mimo-v2.6-pro"
+                ],
+                "model_details": [
+                    {
+                        "id": "meta/muse-ember-1.1",
+                        "display_name": "meta/muse-ember-1.1 (ZenMux)",
+                        "max_tokens": 262144,
+                        "max_output_tokens": 524288,
+                        "reasoning_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"]
+                    },
+                    {
+                        "id": "mimo-v2.6-pro",
+                        "display_name": "mimo-v2.6-pro (Xiaomi MiMo)",
+                        "max_tokens": 262144,
+                        "max_output_tokens": 131072,
+                        "reasoning_efforts": ["none", "high"]
+                    },
+                    {
+                        "id": "small-local-model",
+                        "max_tokens": 8192
+                    }
+                ]
+            }
+        });
+        let p = plan(&PROFILE, &input, false).expect("clamped pi plan");
+        let ops = p["operations"].as_array().expect("ops");
+        let models = ops[0]["edits"][0]["value"]["models"]
+            .as_array()
+            .expect("models");
+        // Duplicate mimo-v2.6-pro is deduplicated
+        assert_eq!(models.len(), 3);
+        // cap < real_output: maxTokens clamped down to contextWindow (262144)
+        assert_eq!(models[0]["contextWindow"], 262144);
+        assert_eq!(models[0]["maxTokens"], 262144);
+        assert_eq!(
+            models[0]["thinkingLevelMap"],
+            json!({
+                "off": null,
+                "minimal": "minimal",
+                "low": "low",
+                "medium": "medium",
+                "high": "high",
+                "xhigh": "xhigh",
+                "max": "max"
+            })
+        );
+        // cap > real_output: maxTokens stays at smaller real output (131072)
+        assert_eq!(models[1]["contextWindow"], 262144);
+        assert_eq!(models[1]["maxTokens"], 131072);
+        // Small context window (< Pi default 16384) without explicit max_output_tokens gets clamped to 8192
+        assert_eq!(models[2]["contextWindow"], 8192);
+        assert_eq!(models[2]["maxTokens"], 8192);
+    }
+
+    #[test]
+    fn normalizes_none_when_supported_clamps_unsupported_and_clears_stale_default_model() {
+        // Default model supports "none" -> settings.json writes "off"
+        let supported_none = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "reasoning_effort": "none",
+                "models": ["mimo-v2.6-pro"],
+                "model_details": [
+                    {
+                        "id": "mimo-v2.6-pro",
+                        "reasoning_efforts": ["none", "high"]
+                    }
+                ]
+            }
+        });
+        let p1 = plan(&PROFILE, &supported_none, false).expect("supported none");
+        assert_eq!(
+            p1["operations"][1]["edits"][2],
+            json!({"keys": ["defaultThinkingLevel"], "value": "off"})
+        );
+
+        // Default model supports ["none", "high"] and effort is "medium" -> clamps upward to "high"
+        let clamp_up = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "reasoning_effort": "medium",
+                "models": ["mimo-v2.6-pro"],
+                "model_details": [
+                    {
+                        "id": "mimo-v2.6-pro",
+                        "reasoning_efforts": ["none", "high"]
+                    }
+                ]
+            }
+        });
+        let p2 = plan(&PROFILE, &clamp_up, false).expect("clamp up");
+        assert_eq!(
+            p2["operations"][1]["edits"][2],
+            json!({"keys": ["defaultThinkingLevel"], "value": "high"})
+        );
+
+        // Model with only ["none"] does NOT set reasoning: true
+        let only_none = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": ["non-think"],
+                "model_details": [{"id": "non-think", "reasoning_efforts": ["none"]}]
+            }
+        });
+        let p3 = plan(&PROFILE, &only_none, false).expect("only none");
+        assert!(
+            p3["operations"][0]["edits"][0]["value"]["models"][0]
+                .get("reasoning")
+                .is_none()
+        );
+
+        // Empty models list removes stale defaultModel in settings.json
+        let empty_models = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "models": []
+            }
+        });
+        let p4 = plan(&PROFILE, &empty_models, false).expect("empty models");
+        assert_eq!(
+            p4["operations"][1]["edits"],
+            json!([
+                {"keys": ["defaultProvider"], "value": "zenpie"},
+                {"keys": ["defaultModel"], "value": null}
             ])
         );
     }

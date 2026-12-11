@@ -150,8 +150,9 @@ fn gateway_paths_map_to_minimax_endpoints_strictly() {
 
     assert!(is_allowed_inference_method("POST"));
     assert!(is_allowed_inference_method("post"));
-    assert!(!is_allowed_inference_method("GET"));
+    assert!(is_allowed_inference_method("GET"));
     assert!(!is_allowed_inference_method("DELETE"));
+    assert_eq!(parse_media_route("GET", CHAT_PATH), None);
 }
 
 #[test]
@@ -252,7 +253,14 @@ fn key_outcome_handles_minimax_http_and_base_resp_codes() {
         key_outcome(429, None, None, None),
         ("rate-limited", Some(RATE_LIMIT_RETRY_MS))
     );
-    assert_eq!(key_outcome(402, None, None, None), ("rate-limited", None));
+    assert_eq!(
+        key_outcome(402, None, None, None),
+        ("quota-exhausted", None)
+    );
+    assert_eq!(
+        key_outcome(429, Some(CODE_INSUFFICIENT_BALANCE), None, None),
+        ("quota-exhausted", None)
+    );
     assert_eq!(
         key_outcome(403, Some(CODE_INVALID_API_KEY), None, None),
         ("unauthorized", None)
@@ -267,6 +275,10 @@ fn key_outcome_handles_minimax_http_and_base_resp_codes() {
     );
     assert_eq!(
         key_outcome(403, Some(CODE_USAGE_LIMIT_EXCEEDED), None, None),
+        ("quota-exhausted", None)
+    );
+    assert_eq!(
+        key_outcome(403, Some(CODE_RATE_LIMIT), None, None),
         ("rate-limited", None)
     );
     assert_eq!(
@@ -328,12 +340,50 @@ fn catalog_enriches_known_models_filters_media_and_applies_allowlist() {
             "MiniMax-M3.1-Flash",
             "MiniMax-M2.7",
             "MiniMax-M9-Future",
-            "embo-01"
+            "video-01",
+            "embo-01",
+            "image-01",
+            "MiniMax-Hailuo-02",
+            "T2V-01",
+            "I2V-01",
         ]
     );
-    assert_eq!(models[4]["protocols"], json!(["embeddings"]));
-    assert_eq!(models[4]["supported_apis"], json!(["embeddings"]));
-    assert_eq!(models[4]["capabilities"]["reasoning"], false);
+    assert_eq!(models[4]["protocols"], json!(["videos"]));
+    assert_eq!(
+        models[4]["capabilities"]["output_modalities"],
+        json!(["video"])
+    );
+    assert_eq!(models[5]["protocols"], json!(["embeddings"]));
+    assert_eq!(models[5]["supported_apis"], json!(["embeddings"]));
+    assert_eq!(models[5]["capabilities"]["reasoning"], false);
+    assert_eq!(models[6]["id"], "image-01");
+    assert_eq!(models[6]["protocols"], json!(["images"]));
+    assert_eq!(models[6]["supported_apis"], json!(["images"]));
+    assert_eq!(models[6]["preferred_api"], json!("images"));
+    assert_eq!(models[6]["preferred_protocol"], json!("images"));
+    assert_eq!(
+        models[6]["capabilities"]["output_modalities"],
+        json!(["image"])
+    );
+    assert_eq!(
+        models[6]["capabilities"]["output"],
+        json!({"text": false, "image": true, "video": false})
+    );
+    assert_eq!(
+        models[6]["web_search"],
+        json!({"protocols": [], "with_function_tools": false, "quirks": []})
+    );
+    for vid in &models[7..10] {
+        assert_eq!(vid["protocols"], json!(["videos"]));
+        assert_eq!(vid["supported_apis"], json!(["videos"]));
+        assert_eq!(vid["preferred_api"], json!("videos"));
+        assert_eq!(vid["preferred_protocol"], json!("videos"));
+        assert_eq!(vid["capabilities"]["output_modalities"], json!(["video"]));
+        assert_eq!(
+            vid["capabilities"]["output"],
+            json!({"text": false, "image": false, "video": true})
+        );
+    }
     assert_eq!(
         models[0]["limit"],
         json!({"context": 1_048_536, "output": 262_144})
@@ -538,10 +588,125 @@ fn passthrough_paths_and_metadata_are_preserved() {
         }),
         None,
     );
-    assert_eq!(models.len(), 3);
+    assert_eq!(models.len(), 7);
     assert_eq!(models[0]["protocols"], json!(["embeddings"]));
     assert_eq!(models[1]["protocols"], json!(["rerank"]));
     assert_eq!(models[1]["supported_apis"], json!(["rerank"]));
     assert_eq!(models[2]["protocols"], json!(["systemone"]));
     assert_eq!(models[2]["supported_apis"], json!(["decisions"]));
+}
+
+#[test]
+fn minimax_media_routing_and_translations() {
+    assert_eq!(
+        parse_media_route("POST", "/v1/images/generations"),
+        Some(MediaRoute::ImageGenerations)
+    );
+    assert_eq!(
+        parse_media_route("POST", "/v1/images/edits"),
+        Some(MediaRoute::ImageEdits)
+    );
+    assert_eq!(
+        parse_media_route("POST", "/v1/videos"),
+        Some(MediaRoute::VideoCreate)
+    );
+    assert_eq!(
+        parse_media_route("GET", "/v1/videos/mm-task-1"),
+        Some(MediaRoute::VideoStatus("mm-task-1".into()))
+    );
+    assert_eq!(
+        parse_media_route("GET", "/v1/videos/mm-task-1/content"),
+        Some(MediaRoute::VideoContent("mm-task-1".into()))
+    );
+    assert_eq!(
+        image_generation_url(GLOBAL_HOST),
+        "https://api.minimax.io/v1/image_generation"
+    );
+    assert_eq!(
+        video_generation_url(CN_DEFAULT_HOST),
+        "https://api.minimaxi.com/v1/video_generation"
+    );
+    assert_eq!(
+        video_query_url(CN_DEFAULT_HOST, "task/1"),
+        "https://api.minimaxi.com/v1/query/video_generation?task_id=task%2F1"
+    );
+    assert_eq!(
+        file_retrieve_url(CN_DEFAULT_HOST, "file-1"),
+        "https://api.minimaxi.com/v1/files/retrieve?file_id=file-1"
+    );
+
+    let img_req = build_minimax_image_request(
+        &json!({
+            "model": "image-01",
+            "prompt": "sunrise over mountains",
+            "size": "1280x720",
+            "n": 2,
+            "images": [{"image_url": "https://example.com/ref.png"}]
+        }),
+        true,
+    )
+    .expect("img req");
+    assert_eq!(img_req["response_format"], "base64");
+    assert_eq!(img_req["aspect_ratio"], "16:9");
+    assert_eq!(img_req["n"], 2);
+    assert_eq!(
+        img_req["subject_reference"][0]["image_file"],
+        "https://example.com/ref.png"
+    );
+
+    let img_resp = translate_minimax_image_response(
+        "image-01",
+        &json!({
+            "data": {"image_base64": ["iVBORw0KGgo="]},
+            "base_resp": {"status_code": 0, "status_msg": "success"}
+        }),
+    )
+    .expect("img resp");
+    assert_eq!(img_resp["model"], "image-01");
+    assert_eq!(img_resp["data"][0]["b64_json"], "iVBORw0KGgo=");
+    assert_eq!(img_resp["data"][0]["mime_type"], "image/png");
+
+    let vid_req = build_minimax_video_request(&json!({
+        "model": "MiniMax-Hailuo-02",
+        "prompt": "ocean drone shot",
+        "seconds": 6,
+        "size": "1920x1080",
+        "input_reference": {"image_url": "https://example.com/frame.png"}
+    }))
+    .expect("vid req");
+    assert_eq!(vid_req["duration"], 6);
+    assert_eq!(vid_req["resolution"], "1080P");
+    assert_eq!(
+        vid_req["first_frame_image"],
+        "https://example.com/frame.png"
+    );
+
+    let vid_created = translate_minimax_video_create_response(
+        "MiniMax-Hailuo-02",
+        &json!({"task_id": "mm-99", "base_resp": {"status_code": 0}}),
+    )
+    .expect("vid created");
+    assert_eq!(vid_created["id"], "mm-99");
+    assert_eq!(vid_created["status"], "queued");
+
+    assert_eq!(normalize_minimax_video_status("Queueing"), "queued");
+    assert_eq!(normalize_minimax_video_status("Preparing"), "in_progress");
+    assert_eq!(normalize_minimax_video_status("Processing"), "in_progress");
+    assert_eq!(normalize_minimax_video_status("Success"), "completed");
+    assert_eq!(normalize_minimax_video_status("Fail"), "failed");
+
+    let dl = extract_minimax_download_url(&json!({
+        "file": {"download_url": "https://public-cdn-video-data-algeng.oss-cn-wulanchabu.aliyuncs.com/v.mp4"}
+    }));
+    let polled = translate_minimax_video_status_response(
+        "mm-99",
+        &json!({"task_id": "mm-99", "status": "Success", "file_id": "f-1"}),
+        dl.as_deref(),
+    );
+    assert_eq!(polled["status"], "completed");
+    assert_eq!(polled["file_id"], "f-1");
+    assert_eq!(
+        polled["video_url"],
+        "https://public-cdn-video-data-algeng.oss-cn-wulanchabu.aliyuncs.com/v.mp4"
+    );
 }
