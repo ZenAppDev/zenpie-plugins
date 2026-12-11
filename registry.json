@@ -28,29 +28,29 @@
     },
     {
       "abi_version": "1.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.2",
       "decl_version": "1.0",
       "description": "在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.1/protocol-bridge-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.2/protocol-bridge-0.0.2.zenpie-plugin",
       "id": "protocol-bridge",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.1",
       "name": "接口格式转换",
       "path": "core/protocol-bridge",
-      "published_at": "2026-12-10T20:12:14Z",
-      "sha256": "944ce7a44e41b46aa2bd0de2abc92408de6917d64c3262fb122a8366b5992f6e",
+      "published_at": "2026-12-11T03:03:00Z",
+      "sha256": "64896a7f3fe1c1dc08481f6920edc07a33012da68dc9aff4478218fa2efc2f5d",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "protocol"
         }
       ],
-      "tag": "protocol-bridge-v0.0.1",
+      "tag": "protocol-bridge-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -288,29 +288,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-std-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-std-v0.0.2",
       "decl_version": "1.0",
       "description": "接入 OpenAI、Anthropic、Google Gemini 官方密钥，以及任意兼容这三种格式的第三方或局域网模型接口。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-std-v0.0.1/provider-std-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-std-v0.0.2/provider-std-0.0.2.zenpie-plugin",
       "id": "provider-std",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.1",
       "name": "OpenAI / Anthropic / Gemini 与自定义接口",
       "path": "providers/std",
-      "published_at": "2026-12-10T20:12:14Z",
-      "sha256": "962e3c8e475011f8477b152a0e1124b53ab102d3ed99d11acf79eb37dc3809ef",
+      "published_at": "2026-12-11T03:03:00Z",
+      "sha256": "be9d736b1fffbbdd64a73eb1c5405710fb45c708a20dd4e474cdf6c80495f518",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-std-v0.0.1",
+      "tag": "provider-std-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -496,29 +496,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v0.0.2",
       "decl_version": "1.0",
       "description": "发送请求前自动将密钥、邮箱、手机号、身份证号、IP、用户名与自定义敏感词替换为占位符，并在模型回复中自动还原。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v0.0.1/middleware-redact-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v0.0.2/middleware-redact-0.0.2.zenpie-plugin",
       "id": "middleware-redact",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.1",
       "name": "隐私信息脱敏",
       "path": "middleware/redact",
-      "published_at": "2026-12-10T20:12:14Z",
-      "sha256": "dbe7898c5c06dd7668a789c64a4e08502e5df370879039dff88a572bfe9da825",
+      "published_at": "2026-12-11T03:03:00Z",
+      "sha256": "467502a35eead7a63b3b3c960c79108d1a8ec866ad4ba3d1e5b041cb3b5ee698",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "middleware"
         }
       ],
-      "tag": "middleware-redact-v0.0.1",
+      "tag": "middleware-redact-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -574,7 +574,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 1,
+  "revision": 2,
   "schema_version": 1,
-  "updated_at": "2026-12-10T20:12:14Z"
+  "updated_at": "2026-12-11T03:03:00Z"
 }
