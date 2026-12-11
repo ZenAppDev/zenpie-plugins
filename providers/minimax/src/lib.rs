@@ -25,6 +25,7 @@
 //!   返回 ZenPie 统一额度视图；按量付费 Key（非 `sk-cp-`）被该端点拒绝时保持 Key 健康并返回 `unsupported`。
 
 pub mod catalog;
+pub mod media;
 pub mod quota;
 pub mod routing;
 mod ui;
@@ -38,6 +39,13 @@ use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
 
 pub use catalog::{catalog_models, is_model_id, parse_allowlist};
+pub use media::{
+    MediaRoute, build_minimax_image_request, build_minimax_video_request,
+    extract_minimax_download_url, file_retrieve_url, image_generation_url,
+    normalize_minimax_video_status, parse_media_route, translate_minimax_image_response,
+    translate_minimax_video_create_response, translate_minimax_video_status_response,
+    video_generation_url, video_query_url,
+};
 pub use quota::{format_unix_secs_rfc3339, quota_view, resolve_item_count};
 pub use routing::{
     CODE_INSUFFICIENT_BALANCE, CODE_INVALID_API_KEY, CODE_NOT_AUTHORIZED, CODE_PLAN_RATE_LIMIT,

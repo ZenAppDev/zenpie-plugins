@@ -1,0 +1,38 @@
+schema_version = 1
+id = "tools-web-search"
+name = "联网搜索与正文抓取"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "通过 Slot::Tools 反射 web_search 与 fetch 为标准 MCP 工具，支持 AnySearch、Tavily、Exa、Brave 与自建 SearXNG 多源回退及混合融合。"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "联网搜索"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = [
+  "api.anysearch.com",
+  "api.tavily.com",
+  "api.exa.ai",
+  "api.search.brave.com",
+]
+use_slots = []
+storage = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 60000

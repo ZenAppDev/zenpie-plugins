@@ -37,8 +37,15 @@ pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 /// 单条 SSE 事件的缓冲上限（2 MiB）：异常流长期不给空行时直接刷出，防止内存无限增长。
 const MAX_SSE_EVENT_BYTES: usize = 2 * 1024 * 1024;
 
-/// 已解析的推理目标端点。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 网关图像生成入口。
+pub const IMAGES_GENERATIONS_PATH: &str = "/v1/images/generations";
+/// 网关图像编辑入口。
+pub const IMAGES_EDITS_PATH: &str = "/v1/images/edits";
+/// 网关视频创建入口。
+pub const VIDEOS_PATH: &str = "/v1/videos";
+
+/// 已解析的推理与媒体目标端点。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
     /// `/v1/chat/completions`
     ChatCompletions,
@@ -54,29 +61,54 @@ pub enum Endpoint {
     Rerank,
     /// `/v1/systemone`
     SystemOne,
+    /// `POST /v1/images/generations`
+    ImagesGenerations,
+    /// `POST /v1/images/edits`
+    ImagesEdits,
+    /// `POST /v1/videos`
+    VideosCreate,
+    /// `GET /v1/videos/{id}`
+    VideoStatus(String),
+    /// `GET /v1/videos/{id}/content`
+    VideoContent(String),
+}
+
+fn valid_video_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains('/')
+        && !id.contains("..")
+        && !id.contains('#')
+        && !id.contains('?')
+        && !id.bytes().any(|b| b <= 0x20 || b == 0x7f)
 }
 
 impl Endpoint {
-    /// 对应相对 `api_base`（`.../v1`）的路径后缀。
-    pub const fn suffix(self) -> &'static str {
+    /// 是否使用 Anthropic `x-api-key` + `anthropic-version` 鉴权方式。
+    pub const fn is_anthropic_messages(&self) -> bool {
+        matches!(self, Self::Messages | Self::MessagesCountTokens)
+    }
+
+    /// 判断 HTTP 方法是否允许访问当前端点（视频查询与内容下载为 `GET`，其余均为 `POST`）。
+    pub fn is_allowed_method(&self, method: &str) -> bool {
         match self {
-            Self::ChatCompletions => "/chat/completions",
-            Self::Responses => "/responses",
-            Self::Messages => "/messages",
-            Self::MessagesCountTokens => "/messages/count_tokens",
-            Self::Embeddings => "/embeddings",
-            Self::Rerank => "/rerank",
-            Self::SystemOne => "/systemone",
+            Self::VideoStatus(_) | Self::VideoContent(_) => method.eq_ignore_ascii_case("GET"),
+            _ => method.eq_ignore_ascii_case("POST"),
         }
     }
 
-    /// 是否使用 Anthropic `x-api-key` + `anthropic-version` 鉴权方式。
-    pub const fn is_anthropic_messages(self) -> bool {
-        matches!(self, Self::Messages | Self::MessagesCountTokens)
+    /// 规范 HTTP 方法字符串。
+    pub const fn upstream_method(&self) -> &'static str {
+        match self {
+            Self::VideoStatus(_) | Self::VideoContent(_) => "GET",
+            _ => "POST",
+        }
     }
 
     /// 解析网关路径白名单（拒绝未知路径、查询串、片段与路径穿越）。
     pub fn from_gateway_path(gateway_path: &str) -> Option<Self> {
+        if gateway_path.contains('#') || gateway_path.contains('?') {
+            return None;
+        }
         match gateway_path {
             CHAT_PATH => Some(Self::ChatCompletions),
             RESPONSES_PATH => Some(Self::Responses),
@@ -85,19 +117,42 @@ impl Endpoint {
             EMBEDDINGS_PATH => Some(Self::Embeddings),
             RERANK_PATH => Some(Self::Rerank),
             SYSTEMONE_PATH => Some(Self::SystemOne),
-            _ => None,
+            IMAGES_GENERATIONS_PATH => Some(Self::ImagesGenerations),
+            IMAGES_EDITS_PATH => Some(Self::ImagesEdits),
+            VIDEOS_PATH => Some(Self::VideosCreate),
+            _ => {
+                let rest = gateway_path.strip_prefix("/v1/videos/")?;
+                if let Some(id) = rest.strip_suffix("/content") {
+                    return valid_video_id(id).then(|| Self::VideoContent(id.to_string()));
+                }
+                valid_video_id(rest).then(|| Self::VideoStatus(rest.to_string()))
+            }
         }
     }
 
     /// 拼出目标上游完整 URL。
-    pub fn upstream_url(self, api_base: &str) -> String {
-        format!("{}{}", api_base.trim_end_matches('/'), self.suffix())
+    pub fn upstream_url(&self, api_base: &str) -> String {
+        let base = api_base.trim_end_matches('/');
+        match self {
+            Self::ChatCompletions => format!("{base}/chat/completions"),
+            Self::Responses => format!("{base}/responses"),
+            Self::Messages => format!("{base}/messages"),
+            Self::MessagesCountTokens => format!("{base}/messages/count_tokens"),
+            Self::Embeddings => format!("{base}/embeddings"),
+            Self::Rerank => format!("{base}/rerank"),
+            Self::SystemOne => format!("{base}/systemone"),
+            Self::ImagesGenerations => format!("{base}/images/generations"),
+            Self::ImagesEdits => format!("{base}/images/edits"),
+            Self::VideosCreate => format!("{base}/videos"),
+            Self::VideoStatus(id) => format!("{base}/videos/{id}"),
+            Self::VideoContent(id) => format!("{base}/videos/{id}/content"),
+        }
     }
 }
 
-/// 推理请求仅允许 `POST`。
+/// 推理与媒体接口允许 `POST` 与 `GET`（具体路径方法合法性由 [`Endpoint::is_allowed_method`] 校验）。
 pub fn is_allowed_inference_method(method: &str) -> bool {
-    method.eq_ignore_ascii_case("POST")
+    method.eq_ignore_ascii_case("POST") || method.eq_ignore_ascii_case("GET")
 }
 
 /// 按端点组装转发给 `amr-link` 的请求头：

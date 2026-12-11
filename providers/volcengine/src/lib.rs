@@ -9,6 +9,7 @@
 //! | `volcengine` | 按量付费（PAYG） | `https://ark.cn-beijing.volces.com/api/v3` | — |
 
 pub mod catalog;
+pub mod media;
 pub mod routing;
 mod ui;
 #[cfg(target_arch = "wasm32")]
@@ -21,6 +22,11 @@ use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
 
 pub use catalog::{ark_plan_seed_models, catalog_models, is_model_id, parse_allowlist};
+pub use media::{
+    MediaRoute, build_ark_image_request, build_ark_video_request, media_upstream_url,
+    normalize_ark_video_status, parse_media_route, translate_ark_image_response,
+    translate_ark_video_create_response, translate_ark_video_status_response,
+};
 pub use routing::{
     auth_headers, is_allowed_inference_method, is_anthropic_path, key_outcome, upstream_url,
 };

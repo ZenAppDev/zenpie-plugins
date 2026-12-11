@@ -1,0 +1,279 @@
+use super::*;
+
+#[test]
+fn sha256_and_percent_encode_match_standards() {
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    );
+    assert_eq!(sha256_hex_prefix("abc"), "ba7816bf8f01cfea414140de5dae2223");
+    let id = uuid_v4_from_seed(b"zenpie-seed-1");
+    assert_eq!(id.len(), 36);
+    assert_eq!(&id[14..15], "4");
+    assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
+
+    assert_eq!(percent_encode("abc-_.~123"), "abc-_.~123");
+    assert_eq!(percent_encode("a/b c?d=e"), "a%2Fb%20c%3Fd%3De");
+    assert_eq!(format_unix_secs_rfc3339(0), "1970-01-01T00:00:00Z");
+    assert_eq!(utc_date_from_secs(1_735_689_600), "2025-01-01");
+}
+
+#[test]
+fn base64_roundtrip() {
+    for s in ["", "a", "ab", "abc", "Bearer sk-123", "中文"] {
+        assert_eq!(
+            b64_decode(&b64_encode(s.as_bytes())).expect("decode"),
+            s.as_bytes()
+        );
+    }
+    assert_eq!(b64_encode(b"text/event-stream"), "dGV4dC9ldmVudC1zdHJlYW0=");
+    assert!(b64_decode("@@@@").is_none());
+}
+
+#[test]
+fn headers_and_outcomes() {
+    let h = json!([header("Retry-After", "30"), header("x-a", "1")]);
+    assert_eq!(header_value(&h, "retry-after").as_deref(), Some("30"));
+    assert_eq!(retry_after_ms(&h), Some(30_000));
+    assert_eq!(without_headers(&h, &["X-A"]).len(), 1);
+    assert_eq!(key_outcome(401, None), ("unauthorized", None));
+    assert_eq!(
+        key_outcome(402, Some(5_000)),
+        ("quota-exhausted", Some(5_000))
+    );
+    assert_eq!(
+        key_outcome(429, Some(5)),
+        ("rate-limited", Some(5)),
+        "未确认配额耗尽的瞬时 429 只报 rate-limited，不得报 quota-exhausted 拉黑 Key"
+    );
+    assert_eq!(
+        key_outcome_for_response(
+            429,
+            Some(5_000),
+            Some(&json!({"error": {"code": "insufficient_quota", "message": "exceeded quota"}}))
+        ),
+        ("quota-exhausted", Some(5_000))
+    );
+    assert_eq!(
+        key_outcome_for_response(
+            429,
+            Some(5_000),
+            Some(
+                &json!({"error": {"code": "rate_limit_exceeded", "message": "too many requests"}})
+            )
+        ),
+        ("rate-limited", Some(5_000))
+    );
+    assert_eq!(key_outcome(502, None), ("transient-error", None));
+    assert_eq!(key_outcome(503, None), ("transient-error", None));
+    assert_eq!(key_outcome(504, None), ("transient-error", None));
+    assert_eq!(key_outcome(400, None), ("ok", None));
+    assert!(is_confirmed_quota_exhaustion_text("账户余额不足，请充值"));
+    assert!(!is_confirmed_quota_exhaustion_text(
+        "Rate limit reached for RPM"
+    ));
+    assert_eq!(join_url("https://a.com/", "/v1/x"), "https://a.com/v1/x");
+}
+
+#[test]
+fn passthrough_protocol_normalization_and_metadata_extraction() {
+    for alias in [
+        "embeddings",
+        "embedding",
+        "openai_embeddings",
+        "openai-embeddings",
+        "/v1/embeddings",
+    ] {
+        assert_eq!(normalize_catalog_protocol(alias), Some("embeddings"));
+        assert!(is_passthrough_protocol(alias));
+    }
+    for alias in [
+        "rerank",
+        "reranking",
+        "openai_rerank",
+        "cohere_rerank",
+        "/v1/rerank",
+    ] {
+        assert_eq!(normalize_catalog_protocol(alias), Some("rerank"));
+        assert!(is_passthrough_protocol(alias));
+    }
+    for alias in [
+        "systemone",
+        "system_one",
+        "system-one",
+        "decisions",
+        "decision",
+        "jev",
+        "/v1/systemone",
+    ] {
+        assert_eq!(normalize_catalog_protocol(alias), Some("systemone"));
+        assert!(is_passthrough_protocol(alias));
+    }
+    assert_eq!(
+        normalize_catalog_protocol("chat.completions"),
+        Some("openai")
+    );
+    assert!(!is_passthrough_protocol("chat.completions"));
+    assert_eq!(
+        normalize_catalog_protocol("responses"),
+        Some("openai_responses")
+    );
+
+    assert_eq!(
+        infer_passthrough_protocol_from_id("text-embedding-3-large"),
+        Some("embeddings")
+    );
+    assert_eq!(
+        infer_passthrough_protocol_from_id("embo-01"),
+        Some("embeddings")
+    );
+    assert_eq!(
+        infer_passthrough_protocol_from_id("baai/bge-reranker-v2-m3"),
+        Some("rerank")
+    );
+    assert_eq!(
+        infer_passthrough_protocol_from_id("typesafe/jev-router-v1"),
+        Some("systemone")
+    );
+    assert_eq!(infer_passthrough_protocol_from_id("gpt-5.2"), None);
+
+    let pure_api = json!({
+        "id": "custom-model",
+        "protocols": ["openai"],
+        "supported_apis": ["decisions"]
+    });
+    let (protos, apis) =
+        extract_model_protocols_and_apis("custom-model", pure_api.as_object().expect("obj"));
+    assert_eq!(protos, vec!["systemone"]);
+    assert_eq!(apis, vec!["decisions"]);
+
+    let hybrid = json!({
+        "id": "hybrid-1",
+        "supported_apis": ["chat.completions", "embeddings"]
+    });
+    let (protos, apis) =
+        extract_model_protocols_and_apis("hybrid-1", hybrid.as_object().expect("obj"));
+    assert_eq!(protos, vec!["openai", "embeddings"]);
+    assert_eq!(apis, vec!["chat.completions", "embeddings"]);
+}
+
+#[test]
+fn hmac_sha256_matches_rfc4231_test_vectors() {
+    // Test Case 1
+    assert_eq!(
+        hex_lower(&hmac_sha256(&[0x0b; 20], b"Hi There")),
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    );
+    // Test Case 2
+    assert_eq!(
+        hex_lower(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    );
+    // Test Case 3
+    assert_eq!(
+        hex_lower(&hmac_sha256(&[0xaa; 20], &[0xdd; 50])),
+        "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"
+    );
+    // Test Case 4
+    let key4: Vec<u8> = (0x01u8..=0x19).collect();
+    assert_eq!(
+        hex_lower(&hmac_sha256(&key4, &[0xcd; 50])),
+        "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b"
+    );
+    // Test Case 5 (128-bit truncation prefix)
+    assert_eq!(
+        &hex_lower(&hmac_sha256(&[0x0c; 20], b"Test With Truncation"))[..32],
+        "a3b6167473100ee06e0c796c2955552b"
+    );
+    // Test Case 6 (key > 64 bytes)
+    assert_eq!(
+        hex_lower(&hmac_sha256(
+            &[0xaa; 131],
+            b"Test Using Larger Than Block-Size Key - Hash Key First"
+        )),
+        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    );
+    // Test Case 7 (key > 64 bytes, data > 64 bytes)
+    assert_eq!(
+        hex_lower(&hmac_sha256(
+            &[0xaa; 131],
+            b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm."
+        )),
+        "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2"
+    );
+}
+
+#[test]
+fn provider_shared_helpers_work_across_formats() {
+    assert_eq!(parse_json_f64(Some(&json!(12.5))), Some(12.5));
+    assert_eq!(parse_json_f64(Some(&json!(" 42.50 "))), Some(42.5));
+    assert_eq!(parse_json_f64(Some(&json!("bad"))), None);
+    assert_eq!(parse_json_f64(None), None);
+
+    assert_eq!(
+        parse_unix_timestamp_secs(Some(&json!(1_735_689_600))),
+        Some(1_735_689_600)
+    );
+    assert_eq!(
+        parse_unix_timestamp_secs(Some(&json!(1_735_689_600_123_i64))),
+        Some(1_735_689_600)
+    );
+    assert_eq!(
+        parse_unix_timestamp_secs(Some(&json!("1735689600"))),
+        Some(1_735_689_600)
+    );
+    assert_eq!(parse_unix_timestamp_secs(Some(&json!(0))), None);
+    assert_eq!(parse_unix_timestamp_secs(Some(&json!(-5))), None);
+
+    assert_eq!(
+        parse_utc_datetime_to_rfc3339("2026-04-01"),
+        Some("2026-04-01T00:00:00Z".into())
+    );
+    assert_eq!(
+        parse_utc_datetime_to_rfc3339("2026-04-01T12:34:56.789Z"),
+        Some("2026-04-01T12:34:56Z".into())
+    );
+    assert_eq!(
+        parse_utc_datetime_to_rfc3339("2026-04-01 12:34:56 UTC"),
+        Some("2026-04-01T12:34:56Z".into())
+    );
+    assert_eq!(
+        parse_utc_datetime_to_rfc3339("2026-04-01T20:34:56+08:00"),
+        Some("2026-04-01T12:34:56Z".into())
+    );
+    assert_eq!(parse_utc_datetime_to_rfc3339("2026-02-30"), None);
+    assert_eq!(parse_utc_datetime_to_rfc3339("not-a-date"), None);
+
+    assert_eq!(currency_symbol("usd"), "$");
+    assert_eq!(currency_symbol("CNY"), "¥");
+    assert_eq!(currency_symbol("eur"), "€");
+    assert_eq!(currency_symbol("gbp"), "£");
+    assert_eq!(currency_symbol("cad"), "");
+
+    assert_eq!(format_money(12.345, "USD"), "$12.35");
+    assert_eq!(format_money(-5.0, "CNY"), "-¥5.00");
+    assert_eq!(format_money(-0.001, "USD"), "$0.00");
+    assert_eq!(format_money(9.5, "cad"), "9.50 CAD");
+    assert_eq!(format_money(f64::NAN, "USD"), "");
+
+    assert_eq!(
+        check_non_blank_key("  sk-test-123 \n", "Test").as_deref(),
+        Ok("sk-test-123")
+    );
+    assert_eq!(
+        check_non_blank_key("   ", "Test").unwrap_err().code,
+        "unauthorized"
+    );
+    assert_eq!(
+        check_non_blank_key("sk bad", "Test").unwrap_err().code,
+        "unauthorized"
+    );
+}

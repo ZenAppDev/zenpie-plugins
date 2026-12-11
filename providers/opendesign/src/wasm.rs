@@ -260,24 +260,38 @@ pub fn call(args: Value) -> Option<Value> {
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         if !is_allowed_inference_method(method) {
             return Err(PluginError::invalid_input(format!(
-                "provider-opendesign 推理接口只支持 POST，收到 `{method}`"
+                "provider-opendesign 推理接口只支持 POST / GET，收到 `{method}`"
             )));
         }
         let gateway_path = str_of(req, "url");
         let endpoint = Endpoint::from_gateway_path(gateway_path).ok_or_else(|| {
             PluginError::invalid_input(format!(
-                "provider-opendesign 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{MESSAGES_COUNT_TOKENS_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH} 与 {SYSTEMONE_PATH}）"
+                "provider-opendesign 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{MESSAGES_COUNT_TOKENS_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH}、{SYSTEMONE_PATH} 与规范媒体路径 /v1/images/*、/v1/videos/*）"
             ))
         })?;
+        if !endpoint.is_allowed_method(method) {
+            return Err(PluginError::invalid_input(format!(
+                "provider-opendesign 路径 `{gateway_path}` 只支持 {}，收到 `{method}`",
+                endpoint.upstream_method()
+            )));
+        }
         let cfg = Settings::from_value(&settings("default"));
         let pool = pool_of(&args);
         let (key_id, runtime_key) = acquire_runtime_key(&pool)?;
+        let body = if endpoint.upstream_method() == "GET" {
+            if let Some(handle) = req.get("body").and_then(Value::as_u64) {
+                host::body_drop(handle as u32);
+            }
+            Value::Null
+        } else {
+            req.get("body").cloned().unwrap_or(Value::Null)
+        };
         let resp = match host::http_send(&json!({
-            "method": "POST",
+            "method": endpoint.upstream_method(),
             "url": endpoint.upstream_url(&cfg.api_base),
-            "headers": auth_headers(&req["headers"], &runtime_key, endpoint),
+            "headers": auth_headers(&req["headers"], &runtime_key, endpoint.clone()),
             // 请求体句柄零拷贝直通
-            "body": req.get("body").cloned().unwrap_or(Value::Null),
+            "body": body,
             "timeout-ms": req.get("timeout-ms").and_then(Value::as_u64).unwrap_or(CALL_TIMEOUT_MS),
         })) {
             Ok(r) => r,

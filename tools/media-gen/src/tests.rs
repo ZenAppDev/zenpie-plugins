@@ -1,0 +1,257 @@
+//! `tools-media-gen` 原生单元测试（覆盖生图同步/编辑/大图分流、生视频 20s 混合轮询、无状态恢复、429 退避与安全校验）。
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+
+use serde_json::{Value, json};
+use zenpie_plugins_kit::header;
+
+use crate::*;
+
+struct FakeMediaIo {
+    replies: RefCell<VecDeque<Result<Value, String>>>,
+    calls: RefCell<Vec<(String, Value)>>,
+    sleeps: RefCell<Vec<u64>>,
+    store: RefCell<BTreeMap<String, Vec<u8>>>,
+}
+
+impl FakeMediaIo {
+    fn new(replies: Vec<Result<Value, String>>) -> Self {
+        Self {
+            replies: RefCell::new(replies.into()),
+            calls: RefCell::new(Vec::new()),
+            sleeps: RefCell::new(Vec::new()),
+            store: RefCell::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl MediaIo for FakeMediaIo {
+    fn invoke_provider(&self, provider_plugin_id: &str, payload: &Value) -> Result<Value, String> {
+        self.calls
+            .borrow_mut()
+            .push((provider_plugin_id.to_string(), payload.clone()));
+        self.replies
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| Err("no mock provider reply".into()))
+    }
+
+    fn sleep_ms(&self, ms: u64) {
+        self.sleeps.borrow_mut().push(ms);
+    }
+
+    fn storage_read(&self, key: &str) -> Option<Vec<u8>> {
+        self.store.borrow().get(key).cloned()
+    }
+
+    fn storage_write(&self, key: &str, data: &[u8]) {
+        self.store
+            .borrow_mut()
+            .insert(key.to_string(), data.to_vec());
+    }
+}
+
+fn sample_ctx() -> Value {
+    json!({
+        "caller_key_id": "key-alpha",
+        "base_url": "http://127.0.0.1:3625",
+        "now_unix_secs": 1700000100,
+        "available_media_models": [
+            {
+                "id": "openai/gpt-image-1",
+                "provider_plugin_id": "provider-std",
+                "provider_id": "openai",
+                "output_modalities": ["image"]
+            },
+            {
+                "id": "volcengine/doubao-seedance-1-0-pro-250528",
+                "provider_plugin_id": "provider-volcengine",
+                "provider_id": "volcengine",
+                "output_modalities": ["video"]
+            }
+        ]
+    })
+}
+
+#[test]
+fn discover_and_load_schema_dynamically_scope_media_models() {
+    let ctx = sample_ctx();
+    let settings = json!({"default_image_model": "openai/gpt-image-1"});
+    let disc = discover_tools_response(&ctx, &settings);
+    let tools = disc["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 3);
+    assert_eq!(tools[0]["name"], "generate_image");
+    assert_eq!(
+        tools[0]["input_schema"]["properties"]["model"]["enum"],
+        json!(["openai/gpt-image-1"])
+    );
+    assert_eq!(tools[1]["name"], "generate_video");
+    assert_eq!(
+        tools[1]["input_schema"]["properties"]["model"]["enum"],
+        json!(["volcengine/doubao-seedance-1-0-pro-250528"])
+    );
+    assert_eq!(tools[2]["name"], "generation_result");
+    assert_eq!(tools[2]["annotations"]["readOnlyHint"], true);
+
+    let ui = describe_ui(&settings);
+    assert!(
+        zenpie_decl::validate_config_schema(ui.config_schema.as_ref().expect("schema")).is_ok()
+    );
+}
+
+#[test]
+fn generate_image_sync_blobs_edits_and_ref_validation() {
+    let io = FakeMediaIo::new(vec![Ok(json!({
+        "status": 200,
+        "headers": [],
+        "body": {
+            "model": "gpt-image-1",
+            "data": [{
+                "b64_json": "iVBORw0KGgo=",
+                "mime_type": "image/png",
+                "revised_prompt": "a bright cat"
+            }]
+        }
+    }))]);
+
+    let res = execute_generate_image(
+        &io,
+        &json!({
+            "prompt": "draw a cat",
+            "n": 1,
+            "reference_images": ["https://cdn.example.com/ref.png", "data:image/png;base64,AAAA"]
+        }),
+        &sample_ctx(),
+        &json!({"default_resolution": "2K"}),
+    );
+    assert_eq!(res["isError"], false);
+    assert_eq!(
+        res["_meta"][META_MEDIA_BLOBS][0]["data_b64"],
+        json!("iVBORw0KGgo=")
+    );
+    assert_eq!(res["_meta"][META_MEDIA_BLOBS][0]["inline"], json!(true));
+
+    let calls = io.calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "provider-std");
+    assert_eq!(calls[0].1["req"]["url"], "/v1/images/edits");
+    assert_eq!(calls[0].1["req"]["body"]["resolution"], "2K");
+    assert_eq!(
+        calls[0].1["req"]["body"]["images"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    // Reject local paths and private IPs
+    assert!(validate_media_ref("/etc/passwd").is_err());
+    assert!(validate_media_ref("file:///tmp/a.png").is_err());
+    assert!(validate_media_ref("https://127.0.0.1/a.png").is_err());
+    assert!(validate_media_ref("data:text/html;base64,AAAA").is_err());
+}
+
+#[test]
+fn generate_video_pending_at_20s_then_completed_via_generation_result() {
+    let ctx = sample_ctx();
+    // 1 POST submit + 5 GET polls (waits 4x5s = 20s -> returns pending), then generation_result gets completed
+    let io = FakeMediaIo::new(vec![
+        Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "queued"}})),
+        Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "queued"}})),
+        Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "in_progress"}})),
+        Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "in_progress"}})),
+        Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "in_progress"}})),
+        Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "in_progress"}})),
+        Ok(json!({
+            "status": 200,
+            "body": {
+                "id": "cgt-2026-abc.v1",
+                "status": "completed",
+                "seconds": "5",
+                "model": "doubao-seedance-1-0-pro-250528",
+                "video_url": "https://ark-cdn.example.com/v.mp4"
+            }
+        })),
+    ]);
+
+    let pending = execute_generate_video(
+        &io,
+        &json!({"prompt": "ocean waves at sunset", "seconds": 5, "size": "16:9"}),
+        &ctx,
+        &json!({}),
+    );
+    assert_eq!(pending["isError"], false);
+    let vid_id = pending["_meta"][META_PENDING]
+        .as_str()
+        .expect("pending id")
+        .to_string();
+    assert_eq!(vid_id, "vid_volcengine.cgt-2026-abc.v1.1700000100");
+    assert_eq!(io.sleeps.borrow().as_slice(), &[5_000, 5_000, 5_000, 5_000]);
+
+    let parsed = parse_video_job_id(&vid_id).expect("parse stateless id");
+    assert!(parsed.is_video);
+    assert_eq!(parsed.provider_id, "volcengine");
+    assert_eq!(parsed.upstream_id, "cgt-2026-abc.v1");
+    assert_eq!(parsed.started_unix_secs, 1700000100);
+
+    // Different caller key is denied
+    let mut other_ctx = ctx.clone();
+    other_ctx["caller_key_id"] = json!("key-beta");
+    let denied = execute_generation_result(&io, &json!({"id": vid_id}), &other_ctx);
+    assert_eq!(denied["isError"], true);
+
+    // Same caller polls and receives video_stream metadata
+    let done = execute_generation_result(&io, &json!({"id": vid_id}), &ctx);
+    assert_eq!(done["isError"], false);
+    assert_eq!(done["_meta"][META_VIDEO_STREAM]["id"], json!(vid_id));
+    assert_eq!(
+        done["_meta"][META_VIDEO_STREAM]["provider_plugin_id"],
+        json!("provider-volcengine")
+    );
+    assert_eq!(
+        done["_meta"][META_VIDEO_STREAM]["upstream_content_path"],
+        json!("/v1/videos/cgt-2026-abc.v1/content")
+    );
+    assert!(
+        done["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&format!("http://127.0.0.1:3625/v1/videos/{vid_id}/content"))
+    );
+}
+
+#[test]
+fn video_poll_handles_429_retry_after_and_failed_status() {
+    let ctx = sample_ctx();
+    let io_429 = FakeMediaIo::new(vec![Ok(json!({
+        "status": 429,
+        "headers": [header("Retry-After", "30")],
+        "body": {"error": {"message": "slow down"}}
+    }))]);
+    let res = execute_generation_result(
+        &io_429,
+        &json!({"id": "vid_volcengine.task-429.1700000100"}),
+        &ctx,
+    );
+    assert_eq!(res["isError"], false);
+    assert_eq!(
+        res["_meta"][META_PENDING],
+        json!("vid_volcengine.task-429.1700000100")
+    );
+    assert!(io_429.sleeps.borrow().is_empty());
+
+    let io_fail = FakeMediaIo::new(vec![Ok(json!({
+        "status": 200,
+        "body": {"id": "task-bad", "status": "failed", "error": {"message": "safety filter"}}
+    }))]);
+    let failed = execute_generation_result(
+        &io_fail,
+        &json!({"id": "vid_volcengine.task-bad.1700000100"}),
+        &ctx,
+    );
+    assert_eq!(failed["isError"], true);
+    assert!(
+        failed["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("safety filter")
+    );
+}

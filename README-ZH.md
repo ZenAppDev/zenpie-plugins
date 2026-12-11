@@ -48,7 +48,7 @@ zenpie plugins enable provider-std
 | --- | --- | --- | --- | --- |
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | 管理多供应商模型路线、故障自动切换、模型别名、智能选路与远程服务器备用模型。 |
 | [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | 在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。 |
-| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | 连接远程 MCP 工具服务，提供内置网页搜索与正文抓取，并按 AI 工具分配可用权限。 |
+| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | 连接远程 MCP 工具服务、聚合 `Slot::Tools` 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。 |
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 浏览、安全审阅并管理可复用的 AI 技能指令（`SKILL.md`，内置精选目录 [`skills-curated.json`](catalogs/skills-curated.json)），按需同步给各款 AI 编程工具。 |
 
 > [!NOTE]
@@ -98,8 +98,8 @@ zenpie plugins enable provider-std
 | [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | 发送请求前自动将密钥、邮箱、手机号、身份证号、IP、用户名与自定义敏感词替换为占位符，在模型回复中自动还原，并支持本地脱敏前后对比试跑预览。 |
 | [`observer-budget`](observers/budget) | `observer` | `lazy` | `zenpie` | 在本地按模型与 AI 工具统计 Token 用量和预估花费，支持设置每日/每月预算上限与 Webhook 提醒。 |
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | 将模型调用耗时、Token 指标与链路追踪批量导出到 Grafana、Jaeger、Tempo 或 Langfuse 等 OTLP 服务。 |
-
-[`tools/`](tools) 目录预留给独立的实用工具插件（如数据清理、迁移、诊断与维护，和 MCP 工具相互独立）。
+| [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | 通过 `Slot::Tools` 将 `web_search` 与 `fetch` 反射为标准 MCP 工具，支持多源回退、Mix 融合去重、域名过滤与声明式 `ui-decl` 密钥池（AnySearch / Tavily / Exa / Brave / SearXNG）。 |
+| [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | 通过 `Slot::Tools` 将 `generate_image`、`generate_video` 与 `generation_result` 反射为标准 MCP 工具，支持 20 秒同步/异步混合轮询并复用已有供应商密钥池。 |
 
 ## 插件分类与安全机制
 
@@ -108,7 +108,7 @@ ZenPie 将插件分成两大类，简单明了：
 | 类型 | 运行方式 | 对应分类 | 桌面端入口 |
 | --- | --- | --- | --- |
 | **核心组件（`exclusive`）** | 同类型可安装多个，但同时**只启用 1 个**，切换时平滑接管。 | `router`、`protocol`、`mcp`、`skills` | `router` 与 `protocol` 位于「模型与路由」；`mcp` 与 `skills` 启用后在左侧栏显示独立入口。 |
-| **扩展插件（`multi`）** | 同类型可同时启用 **0 个或多个**并行工作。 | `provider`、`agent`、`middleware`、`observer`、`tools`（预留） | 统一归类在「模型与路由」「AI 工具」「插件管理 → 已安装」中，不让侧边栏变得杂乱。 |
+| **扩展插件（`multi`）** | 同类型可同时启用 **0 个或多个**并行工作。 | `provider`、`agent`、`middleware`、`observer`、`tools` | 统一归类在「模型与路由」「AI 工具」「MCP 工具」（反射型工具）与「插件管理 → 已安装」中，不让侧边栏变得杂乱。 |
 
 插件彼此隔离，不能越权读写系统文件或直连网络。ZenPie 通过三道透明把关来保障安全：
 

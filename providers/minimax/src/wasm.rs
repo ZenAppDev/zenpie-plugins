@@ -152,6 +152,209 @@ fn inspect_body(mut resp: Value) -> Result<(Value, Option<i64>, Option<String>),
     Ok((resp, base_code, err_ty))
 }
 
+fn json_response(status: u16, body: &Value) -> Value {
+    let bytes = serde_json::to_vec(body).unwrap_or_default();
+    let handle = host::body_from_bytes(&bytes);
+    json!({
+        "status": status,
+        "headers": [zenpie_plugins_kit::header("content-type", "application/json")],
+        "body": handle,
+    })
+}
+
+fn drop_req_body(req: &Value) {
+    if let Some(handle) = req.get("body").and_then(Value::as_u64) {
+        host::body_drop(handle as u32);
+    }
+}
+
+fn read_req_json(req: &Value) -> Result<Value, PluginError> {
+    let Some(handle) = req.get("body").and_then(Value::as_u64) else {
+        return Ok(json!({}));
+    };
+    let raw = host::body_read_all(handle as u32)?;
+    serde_json::from_slice(&raw)
+        .map_err(|_| PluginError::invalid_input("媒体请求体必须是合法 JSON"))
+}
+
+fn send_minimax_json(
+    method: &str,
+    url: &str,
+    key: &str,
+    body: Option<&Value>,
+    timeout_ms: u32,
+    pool: &str,
+    key_id: &str,
+) -> Result<(u16, Value), PluginError> {
+    let (status, headers, parsed) = match zenpie_plugins_kit::wasm::http_json(
+        method,
+        url,
+        vec![zenpie_plugins_kit::header(
+            "authorization",
+            &format!("Bearer {key}"),
+        )],
+        body,
+        timeout_ms,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            report_send_failure(pool, key_id, &e);
+            return Err(e);
+        }
+    };
+    let raw_bytes = serde_json::to_vec(&parsed).unwrap_or_default();
+    let base_code = base_resp_error(&raw_bytes).map(|(c, _)| c);
+    let err_ty = error_type(&raw_bytes);
+    let (outcome, retry) = key_outcome(
+        status,
+        base_code,
+        err_ty.as_deref(),
+        retry_after_ms(&headers),
+    );
+    host::keypool_report(pool, key_id, outcome, retry);
+    Ok((status, parsed))
+}
+
+fn resolve_file_download_url(
+    site: &Site,
+    file_id: &str,
+    key: &str,
+    timeout_ms: u32,
+    pool: &str,
+    key_id: &str,
+) -> Result<Option<String>, PluginError> {
+    let retrieve_url = file_retrieve_url(site.host, file_id);
+    let (status, body) =
+        send_minimax_json("GET", &retrieve_url, key, None, timeout_ms, pool, key_id)?;
+    if status >= 400 {
+        return Ok(None);
+    }
+    Ok(extract_minimax_download_url(&body))
+}
+
+fn call_media(
+    site: &Site,
+    route: MediaRoute,
+    req: &Value,
+    pool: &str,
+    key_id: &str,
+    key: &str,
+) -> Result<Value, PluginError> {
+    let timeout_ms = req
+        .get("timeout-ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(CALL_TIMEOUT_MS)
+        .min(u32::MAX as u64) as u32;
+    match route {
+        MediaRoute::ImageGenerations | MediaRoute::ImageEdits => {
+            let is_edit = matches!(route, MediaRoute::ImageEdits);
+            let req_json = read_req_json(req)?;
+            let model = req_json
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("image-01")
+                .to_string();
+            let body = build_minimax_image_request(&req_json, is_edit)?;
+            let url = image_generation_url(site.host);
+            let (status, upstream) =
+                send_minimax_json("POST", &url, key, Some(&body), timeout_ms, pool, key_id)?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            let normalized = translate_minimax_image_response(&model, &upstream)?;
+            Ok(json_response(200, &normalized))
+        }
+        MediaRoute::VideoCreate => {
+            let req_json = read_req_json(req)?;
+            let model = req_json
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("MiniMax-Hailuo-02")
+                .to_string();
+            let body = build_minimax_video_request(&req_json)?;
+            let url = video_generation_url(site.host);
+            let (status, upstream) =
+                send_minimax_json("POST", &url, key, Some(&body), timeout_ms, pool, key_id)?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            let normalized = translate_minimax_video_create_response(&model, &upstream)?;
+            Ok(json_response(200, &normalized))
+        }
+        MediaRoute::VideoStatus(id) => {
+            drop_req_body(req);
+            let url = video_query_url(site.host, &id);
+            let (status, upstream) =
+                send_minimax_json("GET", &url, key, None, timeout_ms, pool, key_id)?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            let prelim = translate_minimax_video_status_response(&id, &upstream, None);
+            let download_url = if prelim["status"] == "completed"
+                && let Some(fid) = prelim.get("file_id").and_then(Value::as_str)
+            {
+                resolve_file_download_url(site, fid, key, timeout_ms, pool, key_id)?
+            } else {
+                None
+            };
+            let normalized =
+                translate_minimax_video_status_response(&id, &upstream, download_url.as_deref());
+            Ok(json_response(200, &normalized))
+        }
+        MediaRoute::VideoContent(id) => {
+            drop_req_body(req);
+            let url = video_query_url(site.host, &id);
+            let (status, upstream) =
+                send_minimax_json("GET", &url, key, None, timeout_ms, pool, key_id)?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            let prelim = translate_minimax_video_status_response(&id, &upstream, None);
+            let Some(fid) = prelim.get("file_id").and_then(Value::as_str) else {
+                return Ok(json_response(
+                    409,
+                    &json!({"error": {"message": "视频尚未生成完成或缺少 file_id"}}),
+                ));
+            };
+            let Some(download_url) =
+                resolve_file_download_url(site, fid, key, timeout_ms, pool, key_id)?
+            else {
+                return Ok(json_response(
+                    409,
+                    &json!({"error": {"message": "无法解析 MiniMax 视频下载地址"}}),
+                ));
+            };
+            if !download_url.starts_with("https://") {
+                return Err(PluginError::internal("MiniMax 返回了非 HTTPS 视频地址"));
+            }
+            let mut dl_headers = Vec::new();
+            if let Some(range) = zenpie_plugins_kit::header_value(&req["headers"], "range") {
+                dl_headers.push(zenpie_plugins_kit::header("range", &range));
+            }
+            if download_url.starts_with(&format!("https://{}/", site.host)) {
+                dl_headers.push(zenpie_plugins_kit::header(
+                    "authorization",
+                    &format!("Bearer {key}"),
+                ));
+            }
+            let resp = match host::http_send(&json!({
+                "method": "GET",
+                "url": download_url,
+                "headers": dl_headers,
+                "body": Value::Null,
+                "timeout-ms": timeout_ms,
+            })) {
+                Ok(r) => r,
+                Err(e) => {
+                    report_send_failure(pool, key_id, &e);
+                    return Err(e);
+                }
+            };
+            Ok(resp)
+        }
+    }
+}
+
 pub fn call(args: Value) -> Option<Value> {
     result((|| {
         let cfg = Settings::parse(&settings("default"))?;
@@ -160,10 +363,20 @@ pub fn call(args: Value) -> Option<Value> {
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         if !is_allowed_inference_method(method) {
             return Err(PluginError::invalid_input(format!(
-                "provider-minimax 推理接口只支持 POST，收到 `{method}`"
+                "provider-minimax 推理接口只支持 POST / GET，收到 `{method}`"
             )));
         }
         let gateway_path = str_of(req, "url");
+        if let Some(route) = parse_media_route(method, gateway_path) {
+            let pool = pool_of(&args, &site);
+            let (key_id, key) = acquire_valid_key(&pool)?;
+            return call_media(&site, route, req, &pool, &key_id, &key);
+        }
+        if !method.eq_ignore_ascii_case("POST") {
+            return Err(PluginError::invalid_input(format!(
+                "provider-minimax 对话接口 `{gateway_path}` 只支持 POST，收到 `{method}`"
+            )));
+        }
         let url = site.upstream_url(gateway_path).ok_or_else(|| {
             PluginError::invalid_input(format!(
                 "provider-minimax 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{COUNT_TOKENS_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH} 与 {SYSTEMONE_PATH}）"

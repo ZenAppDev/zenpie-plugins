@@ -1,7 +1,7 @@
 schema_version = 1
 id = "mcp-hub"
-name = "MCP 工具与联网搜索"
-version = "0.0.2"
+name = "MCP 工具中心"
+version = "0.0.3"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.2"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "连接远程 MCP 工具服务，提供内置网页搜索与正文抓取，并按 AI 工具分配可用权限。"
+description = "连接远程 MCP 工具服务、聚合 Slot::Tools 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。"
 
 [[modules]]
 slot = "mcp"
@@ -22,12 +22,8 @@ layout = "master_detail"
 label = "MCP 工具"
 
 [capabilities]
-# 内置搜索源（fetch 经 AnySearch / Tavily / Exa 代抓，插件不直连目标网页）+ 多源 MCP 黄页目录
+# 仅保留多源 MCP 黄页目录域名；联网搜索与媒体工具由各自独立的 Slot::Tools 插件声明外网权限
 http_allow_hosts = [
-  "api.anysearch.com",
-  "api.tavily.com",
-  "api.exa.ai",
-  "api.search.brave.com",
   "raw.githubusercontent.com",
   "registry.modelcontextprotocol.io",
   "glama.ai",

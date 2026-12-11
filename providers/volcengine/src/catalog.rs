@@ -14,13 +14,19 @@ use crate::ProviderSpec;
 const DEFAULT_CONTEXT_LIMIT: u64 = 128_000;
 const DEFAULT_OUTPUT_LIMIT: u64 = 16_384;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Image,
+    Video,
+}
+
 struct SeedModel {
     id: &'static str,
     context: u64,
     output: u64,
     reasoning: bool,
     supports_images: bool,
-    is_image_gen: bool,
+    media_kind: Option<MediaKind>,
     efforts: &'static [&'static str],
 }
 
@@ -32,7 +38,7 @@ const ARK_PLAN_MODELS: &[SeedModel] = &[
         output: 32_768,
         reasoning: true,
         supports_images: true,
-        is_image_gen: false,
+        media_kind: None,
         efforts: &["minimal", "low", "medium", "high"],
     },
     SeedModel {
@@ -41,7 +47,7 @@ const ARK_PLAN_MODELS: &[SeedModel] = &[
         output: 32_768,
         reasoning: true,
         supports_images: true,
-        is_image_gen: false,
+        media_kind: None,
         efforts: &["minimal", "low", "medium", "high"],
     },
     SeedModel {
@@ -50,7 +56,7 @@ const ARK_PLAN_MODELS: &[SeedModel] = &[
         output: 32_768,
         reasoning: true,
         supports_images: true,
-        is_image_gen: false,
+        media_kind: None,
         efforts: &["minimal", "low", "medium", "high"],
     },
     SeedModel {
@@ -59,7 +65,7 @@ const ARK_PLAN_MODELS: &[SeedModel] = &[
         output: 32_768,
         reasoning: true,
         supports_images: false,
-        is_image_gen: false,
+        media_kind: None,
         efforts: &["minimal", "low", "medium", "high"],
     },
     SeedModel {
@@ -68,7 +74,7 @@ const ARK_PLAN_MODELS: &[SeedModel] = &[
         output: 32_768,
         reasoning: true,
         supports_images: true,
-        is_image_gen: false,
+        media_kind: None,
         efforts: &["minimal", "low", "medium", "high"],
     },
     SeedModel {
@@ -77,7 +83,7 @@ const ARK_PLAN_MODELS: &[SeedModel] = &[
         output: 32_768,
         reasoning: true,
         supports_images: false,
-        is_image_gen: false,
+        media_kind: None,
         efforts: &["none", "high"],
     },
     SeedModel {
@@ -86,7 +92,7 @@ const ARK_PLAN_MODELS: &[SeedModel] = &[
         output: 128_000,
         reasoning: true,
         supports_images: false,
-        is_image_gen: false,
+        media_kind: None,
         efforts: &["none", "high"],
     },
     SeedModel {
@@ -95,7 +101,7 @@ const ARK_PLAN_MODELS: &[SeedModel] = &[
         output: 32_768,
         reasoning: true,
         supports_images: true,
-        is_image_gen: false,
+        media_kind: None,
         efforts: &["none", "high"],
     },
 ];
@@ -108,7 +114,7 @@ const ARK_PLAN_IMAGES: &[SeedModel] = &[
         output: 4_096,
         reasoning: false,
         supports_images: true,
-        is_image_gen: true,
+        media_kind: Some(MediaKind::Image),
         efforts: &[],
     },
     SeedModel {
@@ -117,7 +123,29 @@ const ARK_PLAN_IMAGES: &[SeedModel] = &[
         output: 4_096,
         reasoning: false,
         supports_images: true,
-        is_image_gen: true,
+        media_kind: Some(MediaKind::Image),
+        efforts: &[],
+    },
+];
+
+/// Volcengine Ark Seedance 视频生成种子模型。
+const ARK_PLAN_VIDEOS: &[SeedModel] = &[
+    SeedModel {
+        id: "doubao-seedance-1-0-pro-250528",
+        context: 32_768,
+        output: 4_096,
+        reasoning: false,
+        supports_images: true,
+        media_kind: Some(MediaKind::Video),
+        efforts: &[],
+    },
+    SeedModel {
+        id: "doubao-seedance-1-0-lite-t2v-250428",
+        context: 32_768,
+        output: 4_096,
+        reasoning: false,
+        supports_images: true,
+        media_kind: Some(MediaKind::Video),
         efforts: &[],
     },
 ];
@@ -127,6 +155,7 @@ fn find_known(id: &str) -> Option<&'static SeedModel> {
     if let Some(m) = ARK_PLAN_MODELS
         .iter()
         .chain(ARK_PLAN_IMAGES.iter())
+        .chain(ARK_PLAN_VIDEOS.iter())
         .find(|m| m.id == lower)
     {
         return Some(m);
@@ -139,6 +168,9 @@ fn find_known(id: &str) -> Option<&'static SeedModel> {
     }
     if lower.contains("seedream") {
         return Some(&ARK_PLAN_IMAGES[0]);
+    }
+    if lower.contains("seedance") {
+        return Some(&ARK_PLAN_VIDEOS[0]);
     }
     None
 }
@@ -240,7 +272,11 @@ fn enrich_entry(spec: &ProviderSpec, mut obj: Map<String, Value>) -> Value {
         return Value::Object(obj);
     }
 
-    if meta.is_some_and(|m| m.is_image_gen) {
+    if let Some(kind) = meta.and_then(|m| m.media_kind) {
+        let (proto, modality, is_image, is_video) = match kind {
+            MediaKind::Image => ("images", "image", true, false),
+            MediaKind::Video => ("videos", "video", false, true),
+        };
         obj.insert(
             "capabilities".into(),
             json!({
@@ -248,14 +284,25 @@ fn enrich_entry(spec: &ProviderSpec, mut obj: Map<String, Value>) -> Value {
                 "tool_call": false,
                 "supports_images": true,
                 "attachment": true,
+                "output_modalities": [modality],
                 "input": { "text": true, "image": true, "audio": false, "video": false, "file": false },
-                "output": { "text": false, "image": true, "video": false },
+                "output": { "text": false, "image": is_image, "video": is_video },
             }),
         );
-        obj.insert("protocols".into(), json!(["openai"]));
-        obj.insert("supported_apis".into(), json!(["chat.completions"]));
-        obj.insert("preferred_api".into(), json!("chat.completions"));
-        obj.insert("preferred_protocol".into(), json!("openai"));
+        obj.insert("supported_apis".into(), json!([proto]));
+        obj.insert("protocols".into(), json!([proto]));
+        obj.insert("preferred_api".into(), json!(proto));
+        obj.insert("preferred_protocol".into(), json!(proto));
+        obj.insert(
+            "web_search".into(),
+            json!({
+                "protocols": [],
+                "with_function_tools": false,
+                "quirks": [],
+            }),
+        );
+        obj.remove("reasoning_efforts");
+        obj.remove("default_reasoning_effort");
         return Value::Object(obj);
     }
 
@@ -314,7 +361,7 @@ fn enrich_entry(spec: &ProviderSpec, mut obj: Map<String, Value>) -> Value {
     Value::Object(obj)
 }
 
-/// 返回 Coding / Agent Plan 种子目录（`arkPlanModels` + `arkPlanImages`）。
+/// 返回 Coding / Agent Plan 种子目录（`arkPlanModels` + `arkPlanImages` + `arkPlanVideos`）。
 pub fn ark_plan_seed_models(spec: &ProviderSpec, allowlist: Option<&[String]>) -> Vec<Value> {
     if allowlist.is_some_and(<[String]>::is_empty) {
         return Vec::new();
@@ -323,6 +370,7 @@ pub fn ark_plan_seed_models(spec: &ProviderSpec, allowlist: Option<&[String]>) -
     ARK_PLAN_MODELS
         .iter()
         .chain(ARK_PLAN_IMAGES.iter())
+        .chain(ARK_PLAN_VIDEOS.iter())
         .filter(|m| allowed.as_ref().is_none_or(|s| s.contains(m.id)))
         .map(|m| {
             let mut obj = Map::new();
@@ -366,7 +414,11 @@ pub fn catalog_models(
     }
 
     if spec.is_plan {
-        for seed in ARK_PLAN_MODELS.iter().chain(ARK_PLAN_IMAGES.iter()) {
+        for seed in ARK_PLAN_MODELS
+            .iter()
+            .chain(ARK_PLAN_IMAGES.iter())
+            .chain(ARK_PLAN_VIDEOS.iter())
+        {
             if !by_id.contains_key(seed.id) {
                 order.push(seed.id.to_string());
                 let mut obj = Map::new();

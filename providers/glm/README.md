@@ -112,7 +112,7 @@ OAuth 流程完全对齐 `magpie-community/plugins/packages/zcode`，支持国�
 
 ### `provider.models`
 
-- 请求 `{openai_base}/models`，与内置 GLM 能力表（`glm-5.4`、`glm-5.3`、`glm-5.3-flash`、`glm-5.2`、`glm-5-turbo`、`glm-4.7`、`glm-4.6`、`glm-4.5`、`glm-4.5-air`）合并并保留上游新增模型；
+- 请求 `{openai_base}/models`，与内置 GLM 能力表（`glm-5.4`、`glm-5.3`、`glm-5.3-flash`、`glm-5.2`、`glm-5-turbo`、`glm-4.7`、`glm-4.6`、`glm-4.5`、`glm-4.5-air`）合并并保留上游新增模型；支持 `openai_responses` 协议的模型显式声明 `web_search: {"protocols": ["openai_responses"], "with_function_tools": true, "quirks": []}`，其余显式声明空能力；
 - 上游返回 `404` / `405` 时回退到内置精选清单（Key 保持健康）。
 
 ### `provider.quota`

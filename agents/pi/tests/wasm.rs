@@ -1,0 +1,150 @@
+//! `agent-pi` 真实 `wasmi` 端到端测试。
+
+use serde_json::json;
+
+zenpie_plugins_test_support::define_fixture!();
+
+#[tokio::test]
+async fn stage4_pi_plan_sync_clamps_limits_preserves_efforts_and_unsyncs_cleanly() {
+    let fx = Fixture::new(&[]);
+
+    let agents = fx
+        .call("agent", "list-agents", json!({}))
+        .await
+        .expect("list-agents");
+    assert_eq!(agents[0]["id"], "pi");
+    assert_eq!(agents[0]["scopes"], json!(["global", "workspace"]));
+
+    let plan = fx
+        .call(
+            "agent",
+            "plan-sync",
+            json!({
+                "input": {
+                    "scope": "global",
+                    "gateway": {
+                        "base_url": "http://127.0.0.1:3625",
+                        "api_key": "zpk_pi_wasm",
+                        "reasoning_effort": "xhigh",
+                        "models": [
+                            "meta/muse-ember-1.1",
+                            "mimo-v2.6-pro",
+                            "glm-5.4",
+                            "small-model",
+                            "mimo-v2.6-pro"
+                        ],
+                        "model_details": [
+                            {
+                                "id": "meta/muse-ember-1.1",
+                                "display_name": "meta/muse-ember-1.1 (ZenMux)",
+                                "max_tokens": 262144,
+                                "max_output_tokens": 524288,
+                                "reasoning_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+                                "supports_images": true
+                            },
+                            {
+                                "id": "mimo-v2.6-pro",
+                                "display_name": "mimo-v2.6-pro (Xiaomi MiMo)",
+                                "max_tokens": 262144,
+                                "max_output_tokens": 131072,
+                                "reasoning_efforts": ["none", "high"],
+                                "supports_images": true
+                            },
+                            {
+                                "id": "glm-5.4",
+                                "display_name": "glm-5.4 (Zhipu GLM)",
+                                "max_tokens": 262144,
+                                "max_output_tokens": 131072,
+                                "reasoning_efforts": ["low", "high", "max"],
+                                "supports_images": true
+                            },
+                            {
+                                "id": "small-model",
+                                "max_tokens": 8192,
+                                "supports_images": false
+                            }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await
+        .expect("plan-sync");
+
+    assert_eq!(plan["agent"], "agent-pi");
+    let ops = plan["operations"].as_array().expect("ops");
+    let provider = &ops[0]["edits"][0]["value"];
+    let models = provider["models"].as_array().expect("models");
+    assert_eq!(models.len(), 4);
+
+    // 1. cap (262144) < real output (524288) -> maxTokens clamped to 262144, all 6 real efforts preserved
+    assert_eq!(models[0]["id"], "meta/muse-ember-1.1");
+    assert_eq!(models[0]["contextWindow"], 262_144);
+    assert_eq!(models[0]["maxTokens"], 262_144);
+    assert_eq!(
+        models[0]["thinkingLevelMap"],
+        json!({
+            "off": null,
+            "minimal": "minimal",
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+        })
+    );
+
+    // 2. cap (262144) > real output (131072) -> maxTokens stays at smaller real limit 131072
+    assert_eq!(models[1]["id"], "mimo-v2.6-pro");
+    assert_eq!(models[1]["contextWindow"], 262_144);
+    assert_eq!(models[1]["maxTokens"], 131_072);
+    assert_eq!(
+        models[1]["thinkingLevelMap"],
+        json!({
+            "off": "none",
+            "minimal": null,
+            "low": null,
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": null
+        })
+    );
+
+    // 3. GLM-5.4 preserves low/high/max accurately
+    assert_eq!(models[2]["id"], "glm-5.4");
+    assert_eq!(models[2]["thinkingLevelMap"]["low"], "low");
+    assert_eq!(models[2]["thinkingLevelMap"]["high"], "high");
+    assert_eq!(models[2]["thinkingLevelMap"]["max"], "max");
+    assert!(models[2]["thinkingLevelMap"]["off"].is_null());
+
+    // 4. Small context window without explicit max_output_tokens clamped below Pi's 16384 default
+    assert_eq!(models[3]["id"], "small-model");
+    assert_eq!(models[3]["contextWindow"], 8_192);
+    assert_eq!(models[3]["maxTokens"], 8_192);
+    assert_eq!(models[3]["input"], json!(["text"]));
+
+    // 5. settings.json keeps xhigh for meta/muse-ember-1.1
+    assert_eq!(
+        ops[1]["edits"],
+        json!([
+            {"keys": ["defaultProvider"], "value": "zenpie"},
+            {"keys": ["defaultModel"], "value": "meta/muse-ember-1.1"},
+            {"keys": ["defaultThinkingLevel"], "value": "xhigh"}
+        ])
+    );
+
+    // 6. plan-unsync removes only ZenPie-owned keys
+    let unsync = fx
+        .call(
+            "agent",
+            "plan-unsync",
+            json!({"input": {"scope": "global"}}),
+        )
+        .await
+        .expect("plan-unsync");
+    assert_eq!(
+        unsync["operations"][0]["edits"],
+        json!([{"keys": ["providers", "zenpie"]}])
+    );
+}

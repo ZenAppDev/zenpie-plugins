@@ -68,6 +68,58 @@ async fn stage4_routes_all_five_qwen_providers_and_seed_fallback() {
         .expect("plan seed");
     assert!(!models.as_array().expect("arr").is_empty());
 
+    // DashScope 视频任务创建、轮询与视频流直通
+    fx.http.push(Reply::json(
+        200,
+        &json!({"output": {"task_id": "ds-1", "task_status": "PENDING"}}),
+    ));
+    let vc = fx
+        .inference(
+            "qwen-cn",
+            json!({}),
+            "/v1/videos",
+            &[],
+            br#"{"model":"wan2.1-t2v-turbo","prompt":"clouds","seconds":5}"#,
+        )
+        .await
+        .expect("video create");
+    let vc_v: serde_json::Value = serde_json::from_slice(&vc.body).expect("json");
+    assert_eq!(vc_v["id"], "ds-1");
+    assert_eq!(vc_v["status"], "queued");
+    assert_eq!(
+        fx.http
+            .sent()
+            .last()
+            .expect("last")
+            .header("x-dashscope-async"),
+        Some("enable")
+    );
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "output": {
+                "task_id": "ds-1",
+                "task_status": "SUCCEEDED",
+                "video_url": "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.mp4"
+            }
+        }),
+    ));
+    fx.http.push(Reply::ok(b"QWENMP4".to_vec()));
+    let content = fx
+        .inference_with_method(
+            "GET",
+            "qwen-cn",
+            json!({}),
+            "/v1/videos/ds-1/content",
+            &[],
+            b"",
+        )
+        .await
+        .expect("video content");
+    assert_eq!(content.status, 200);
+    assert_eq!(content.body, b"QWENMP4");
+
     // 不支持 quota
     let q_err = fx
         .provider("quota", json!({"provider-id": "qwen-cn"}))

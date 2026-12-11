@@ -258,9 +258,11 @@ fn infer_web_search_capability(inst: &Instance, model_id: &str) -> Option<Value>
     let host = url_host_lower(&inst.base_url);
     let lower = model_id.trim().to_ascii_lowercase();
     let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
-    let is_image = bare.contains("-image")
+    let is_media = bare.contains("-image")
         || bare.contains("imagen")
         || bare.contains("dall-e")
+        || bare.contains("veo")
+        || bare.contains("sora")
         || bare.contains("-tts");
 
     match host.as_str() {
@@ -281,7 +283,7 @@ fn infer_web_search_capability(inst: &Instance, model_id: &str) -> Option<Value>
             }))
         }
         "generativelanguage.googleapis.com" => {
-            if bare.contains("gemini") && !is_image {
+            if bare.contains("gemini") && !is_media {
                 Some(json!({
                     "protocols": ["gemini"],
                     "with_function_tools": false,
@@ -324,25 +326,123 @@ fn infer_web_search_capability(inst: &Instance, model_id: &str) -> Option<Value>
             "with_function_tools": true,
             "quirks": ["openrouter_web_plugin"],
         })),
+        "api.minimax.io" | "api.minimaxi.com" | "api.minimax.cn" => Some(json!({
+            "protocols": [],
+            "with_function_tools": false,
+            "quirks": [],
+        })),
         _ => None,
     }
 }
 
-/// 过滤网关不支持的媒体 / 审核 / 旧补全基座模型（语音 / 生图 / 视频 / 审核），保留对话模型与透传模型（向量 / 重排 / 判定）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Image,
+    Video,
+}
+
+fn classify_media_model(id: &str, obj: &Map<String, Value>) -> Option<MediaKind> {
+    let lower = id.trim().to_ascii_lowercase();
+    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
+    if bare.starts_with("dall-e-")
+        || bare.starts_with("gpt-image-")
+        || bare.starts_with("imagen-")
+        || bare == "imagen"
+    {
+        return Some(MediaKind::Image);
+    }
+    if bare.starts_with("sora-") || bare == "sora" || bare.starts_with("veo-") || bare == "veo" {
+        return Some(MediaKind::Video);
+    }
+    if let Some(apis) = obj.get("supported_apis").and_then(Value::as_array)
+        && !apis.is_empty()
+    {
+        let all_img = apis
+            .iter()
+            .filter_map(Value::as_str)
+            .all(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "images" | "image"));
+        if all_img {
+            return Some(MediaKind::Image);
+        }
+        let all_vid = apis
+            .iter()
+            .filter_map(Value::as_str)
+            .all(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "videos" | "video"));
+        if all_vid {
+            return Some(MediaKind::Video);
+        }
+    }
+    if let Some(mods) = obj
+        .get("output_modalities")
+        .or_else(|| {
+            obj.get("architecture")
+                .and_then(|a| a.get("output_modalities"))
+        })
+        .and_then(Value::as_array)
+        && !mods.is_empty()
+        && !mods
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|m| m.eq_ignore_ascii_case("text"))
+    {
+        if mods
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|m| m.eq_ignore_ascii_case("video"))
+        {
+            return Some(MediaKind::Video);
+        }
+        if mods
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|m| m.eq_ignore_ascii_case("image"))
+        {
+            return Some(MediaKind::Image);
+        }
+    }
+    None
+}
+
+fn apply_media_metadata(entry: &mut Map<String, Value>, kind: MediaKind) {
+    let (proto, modality, is_image, is_video) = match kind {
+        MediaKind::Image => ("images", "image", true, false),
+        MediaKind::Video => ("videos", "video", false, true),
+    };
+    entry.insert(
+        "capabilities".into(),
+        json!({
+            "reasoning": false,
+            "tool_call": false,
+            "output_modalities": [modality],
+            "output": { "text": false, "image": is_image, "video": is_video },
+        }),
+    );
+    entry.insert("supported_apis".into(), json!([proto]));
+    entry.insert("protocols".into(), json!([proto]));
+    entry.insert("preferred_api".into(), json!(proto));
+    entry.insert("preferred_protocol".into(), json!(proto));
+    entry.insert(
+        "web_search".into(),
+        json!({
+            "protocols": [],
+            "with_function_tools": false,
+            "quirks": [],
+        }),
+    );
+    entry.remove("reasoning_efforts");
+    entry.remove("default_reasoning_effort");
+}
+
+/// 过滤网关不支持的语音 / 审核 / 旧补全基座模型，保留对话、生图、视频与透传模型（向量 / 重排 / 判定）。
 fn is_unsupported_media_model(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
     for prefix in [
         "whisper-",
         "tts-",
-        "dall-e-",
-        "gpt-image-",
         "omni-moderation-",
         "text-moderation-",
         "babbage-",
         "davinci-",
-        "sora-",
-        "imagen-",
-        "veo-",
         "aqa",
     ] {
         if lower == prefix || lower.starts_with(prefix) {
@@ -399,7 +499,9 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
             let (extracted_protos, extracted_apis) = extract_model_protocols_and_apis(id, obj);
             let pure_passthrough = !extracted_protos.is_empty()
                 && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
-            if pure_passthrough {
+            if let Some(media_kind) = classify_media_model(id, obj) {
+                apply_media_metadata(&mut entry, media_kind);
+            } else if pure_passthrough {
                 entry.insert("protocols".into(), json!(extracted_protos));
                 if !entry.get("supported_apis").is_some_and(Value::is_array)
                     && !extracted_apis.is_empty()
@@ -444,18 +546,6 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
             let Some(obj) = item.as_object() else {
                 continue;
             };
-            if let Some(methods) = obj
-                .get("supportedGenerationMethods")
-                .and_then(Value::as_array)
-                && !methods.iter().any(|m| {
-                    matches!(
-                        m.as_str(),
-                        Some("generateContent" | "streamGenerateContent")
-                    )
-                })
-            {
-                continue;
-            }
             let Some(raw_id) = obj
                 .get("baseModelId")
                 .or_else(|| obj.get("name"))
@@ -467,6 +557,28 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
                 continue;
             };
             let id = raw_id.strip_prefix("models/").unwrap_or(raw_id);
+            let media_kind = classify_media_model(id, obj);
+            if let Some(methods) = obj
+                .get("supportedGenerationMethods")
+                .and_then(Value::as_array)
+            {
+                let has_chat = methods.iter().any(|m| {
+                    matches!(
+                        m.as_str(),
+                        Some("generateContent" | "streamGenerateContent")
+                    )
+                });
+                let has_media = media_kind.is_some()
+                    && methods.iter().any(|m| {
+                        matches!(
+                            m.as_str(),
+                            Some("predict" | "generateImages" | "predictLongRunning")
+                        )
+                    });
+                if !has_chat && !has_media {
+                    continue;
+                }
+            }
             if id.is_empty()
                 || is_unsupported_media_model(id)
                 || infer_passthrough_protocol_from_id(id).is_some()
@@ -485,20 +597,24 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
             entry.insert("name".into(), json!(name));
             entry.insert("object".into(), json!("model"));
             entry.insert("owned_by".into(), json!("google"));
-            entry.insert("protocols".into(), protocols.clone());
-            let mut limit = Map::new();
-            if let Some(ctx) = obj.get("inputTokenLimit").and_then(Value::as_u64) {
-                limit.insert("context".into(), json!(ctx));
-            }
-            if let Some(max_out) = obj.get("outputTokenLimit").and_then(Value::as_u64) {
-                limit.insert("output".into(), json!(max_out));
-            }
-            if !limit.is_empty() {
-                entry.insert("limit".into(), Value::Object(limit));
-            }
-            attach_reasoning_metadata(id, obj, &mut entry);
-            if let Some(ws) = infer_web_search_capability(inst, id) {
-                entry.insert("web_search".into(), ws);
+            if let Some(kind) = media_kind {
+                apply_media_metadata(&mut entry, kind);
+            } else {
+                entry.insert("protocols".into(), protocols.clone());
+                let mut limit = Map::new();
+                if let Some(ctx) = obj.get("inputTokenLimit").and_then(Value::as_u64) {
+                    limit.insert("context".into(), json!(ctx));
+                }
+                if let Some(max_out) = obj.get("outputTokenLimit").and_then(Value::as_u64) {
+                    limit.insert("output".into(), json!(max_out));
+                }
+                if !limit.is_empty() {
+                    entry.insert("limit".into(), Value::Object(limit));
+                }
+                attach_reasoning_metadata(id, obj, &mut entry);
+                if let Some(ws) = infer_web_search_capability(inst, id) {
+                    entry.insert("web_search".into(), ws);
+                }
             }
             out.push(Value::Object(entry));
         }

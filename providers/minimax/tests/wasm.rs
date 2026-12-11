@@ -482,7 +482,7 @@ async fn models_fetches_enriches_filters_and_handles_errors() {
     ));
     let models = fx.provider("models", args(CHINA)).await.expect("models");
     let arr = models.as_array().expect("array");
-    assert_eq!(arr.len(), 3);
+    assert_eq!(arr.len(), 7);
     assert_eq!(arr[0]["id"], "MiniMax-M4");
     assert_eq!(
         arr[0]["limit"],
@@ -497,6 +497,14 @@ async fn models_fetches_enriches_filters_and_handles_errors() {
     assert_eq!(
         arr[2]["limit"],
         json!({"context": 204_800, "output": 131_072})
+    );
+    assert!(
+        arr.iter()
+            .any(|m| m["id"] == "image-01" && m["protocols"] == json!(["images"]))
+    );
+    assert!(
+        arr.iter()
+            .any(|m| m["id"] == "MiniMax-Hailuo-02" && m["protocols"] == json!(["videos"]))
     );
 
     let sent = fx.http.sent();
@@ -643,4 +651,83 @@ async fn quota_returns_unified_windows_and_protects_payg_keys() {
     assert_eq!(err.code, ErrorCode::InvalidInput);
     assert!(err.message.contains(CHINA), "{}", err.message);
     assert!(fx_unconfigured.http.sent().is_empty());
+}
+
+#[tokio::test]
+async fn canonical_media_routes_translate_minimax_image_and_hailuo_video() {
+    let fx = Fixture::new(&[(CHINA, CP_KEY)]);
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "data": {"image_base64": ["iVBORw0KGgo="]},
+            "base_resp": {"status_code": 0, "status_msg": "success"}
+        }),
+    ));
+    let img = fx
+        .inference(
+            CHINA,
+            json!({}),
+            "/v1/images/generations",
+            &[],
+            br#"{"model":"image-01","prompt":"neon cat"}"#,
+        )
+        .await
+        .expect("image");
+    assert_eq!(img.status, 200);
+    let img_v: Value = serde_json::from_slice(&img.body).expect("json");
+    assert_eq!(img_v["data"][0]["b64_json"], "iVBORw0KGgo=");
+    assert_eq!(img_v["data"][0]["mime_type"], "image/png");
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({"task_id": "hl-1", "base_resp": {"status_code": 0}}),
+    ));
+    let vc = fx
+        .inference(
+            CHINA,
+            json!({}),
+            "/v1/videos",
+            &[],
+            br#"{"model":"MiniMax-Hailuo-02","prompt":"waves"}"#,
+        )
+        .await
+        .expect("video create");
+    let vc_v: Value = serde_json::from_slice(&vc.body).expect("json");
+    assert_eq!(vc_v["id"], "hl-1");
+    assert_eq!(vc_v["status"], "queued");
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({"task_id": "hl-1", "status": "Success", "file_id": "f-77"}),
+    ));
+    fx.http.push(Reply::json(
+        200,
+        &json!({"file": {"download_url": "https://public-cdn-video-data-algeng.oss-cn-wulanchabu.aliyuncs.com/v.mp4"}}),
+    ));
+    let vp = fx
+        .inference_with_method("GET", CHINA, json!({}), "/v1/videos/hl-1", &[], b"")
+        .await
+        .expect("video poll");
+    let vp_v: Value = serde_json::from_slice(&vp.body).expect("json");
+    assert_eq!(vp_v["status"], "completed");
+    assert_eq!(
+        vp_v["video_url"],
+        "https://public-cdn-video-data-algeng.oss-cn-wulanchabu.aliyuncs.com/v.mp4"
+    );
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({"task_id": "hl-1", "status": "Success", "file_id": "f-77"}),
+    ));
+    fx.http.push(Reply::json(
+        200,
+        &json!({"file": {"download_url": "https://public-cdn-video-data-algeng.oss-cn-wulanchabu.aliyuncs.com/v.mp4"}}),
+    ));
+    fx.http.push(Reply::ok(b"HAILUOMP4".to_vec()));
+    let content = fx
+        .inference_with_method("GET", CHINA, json!({}), "/v1/videos/hl-1/content", &[], b"")
+        .await
+        .expect("video content");
+    assert_eq!(content.status, 200);
+    assert_eq!(content.body, b"HAILUOMP4");
 }

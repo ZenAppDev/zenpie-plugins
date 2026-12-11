@@ -166,9 +166,10 @@ fn enrich_entry(spec: &ProviderSpec, mut base: Map<String, Value>) -> Value {
             protocols.push(proto);
         }
     }
+    let supports_responses = protocols.iter().any(|p| p == "openai_responses");
     base.insert("protocols".into(), json!(protocols));
     base.insert("supported_apis".into(), json!(supported_apis));
-    let ws_protocols: Vec<&str> = if default_apis.contains(&"responses") {
+    let ws_protocols: Vec<&str> = if supports_responses {
         vec!["openai_responses"]
     } else {
         Vec::new()
@@ -176,7 +177,7 @@ fn enrich_entry(spec: &ProviderSpec, mut base: Map<String, Value>) -> Value {
     base.entry("web_search".to_string()).or_insert_with(|| {
         json!({
             "protocols": ws_protocols,
-            "with_function_tools": !ws_protocols.is_empty(),
+            "with_function_tools": supports_responses,
             "quirks": [],
         })
     });

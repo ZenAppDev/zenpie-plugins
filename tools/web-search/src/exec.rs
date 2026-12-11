@@ -1,15 +1,14 @@
 //! 搜索结果 LRU 缓存、无池源冷却表与多源编排执行器（纯函数 + `SearchIo` 抽象）。
 
 use serde_json::{Value, json};
+use zenpie_plugins_kit::net::{LruCache, Store};
 use zenpie_plugins_kit::{retry_after_ms, str_of};
 
-use crate::net::{LruCache, Store};
-
-use super::providers::{
+use crate::providers::{
     build_search_scoped, error_code_for, mixed_pages, parse_search, retryable_for,
     search_key_outcome_for, should_fallback_anonymous,
 };
-use super::{
+use crate::{
     MAX_RESULTS, SEARCH_CACHE_EMPTY_TTL_SECS, SEARCH_CACHE_HIT_TTL_SECS, SEARCH_CACHE_MAX_ENTRIES,
     SearchScope, Source, matches_domain_scope, sources,
 };
@@ -20,7 +19,6 @@ pub const SEARCH_CACHE: LruCache = LruCache::new(
     "search.c.",
     SEARCH_CACHE_MAX_ENTRIES,
 );
-/// 无池/匿名搜索源冷却表键名。
 const COOLDOWN_STORAGE_KEY: &str = "search.cooldown.json";
 
 /// 构造键哈希缓存键（仅基于规范化查询、结果数、域名过滤与启用的源配置，绝不含明文密钥）。
@@ -132,7 +130,7 @@ pub fn record_source_cooldown(
     store.write(COOLDOWN_STORAGE_KEY, &bytes);
 }
 
-/// 可测试的搜索 I/O 抽象（Wasm 侧绑定 `DirStore` + `http_json_follow` + `KeyPool`）。
+/// 可测试的搜索 I/O 抽象。
 pub trait SearchIo {
     fn store(&self) -> &dyn Store;
     fn acquire_key(&self, pool: &str) -> Result<(String, String), (String, String)>;
@@ -147,7 +145,6 @@ pub trait SearchIo {
     ) -> Result<(u16, Value, Value), String>;
 }
 
-/// 面向单源执行一次搜索请求并返回规范化且经过域名过滤的结果列表。
 fn run_single_source(
     io: &dyn SearchIo,
     src: &Source,
@@ -156,7 +153,6 @@ fn run_single_source(
     scope: &SearchScope,
     now_unix_secs: u64,
 ) -> Result<Vec<Value>, (&'static str, String, bool)> {
-    // 无池/匿名源检查插件侧冷却
     if src.pool.is_none() && is_source_cooling(io.store(), &src.id, now_unix_secs) {
         return Err(("quota-exhausted", format!("{}: 处于冷却期", src.id), true));
     }
@@ -241,7 +237,10 @@ pub fn execute_search(
     let scope = SearchScope::from_args(args);
     let list = sources(settings);
     if list.is_empty() {
-        return Err(("unsupported", "尚未配置任何搜索源".into()));
+        return Err((
+            "unsupported",
+            "尚未启用任何搜索源，请在「联网搜索与正文抓取」插件设置中启用至少一个搜索源".into(),
+        ));
     }
 
     let mix_sources: Vec<Source> = list.iter().filter(|s| s.mix).cloned().collect();
@@ -285,7 +284,6 @@ pub fn execute_search(
             write_search_cache(io.store(), &cache_key, &out, now_unix_secs);
             return Ok(out);
         }
-        // 所有 Mix 源均失败时，继续回退到未标记 Mix 的其余源
         for src in list.iter().filter(|s| !s.mix) {
             match run_single_source(io, src, &query, max, &scope, now_unix_secs) {
                 Ok(hits) => {

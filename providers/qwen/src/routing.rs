@@ -14,9 +14,9 @@ pub fn is_anthropic_path(gateway_path: &str) -> bool {
     matches!(path, MESSAGES_PATH | COUNT_TOKENS_PATH)
 }
 
-/// 推理接口仅允许 `POST`。
+/// 推理与媒体接口允许 `POST` 与 `GET`（具体路径方法合法性由路由表校验）。
 pub fn is_allowed_inference_method(method: &str) -> bool {
-    method.eq_ignore_ascii_case("POST")
+    method.eq_ignore_ascii_case("POST") || method.eq_ignore_ascii_case("GET")
 }
 
 /// 网关路径 → Alibaba Qwen 指定渠道的上游 URL。

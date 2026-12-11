@@ -546,4 +546,270 @@ fn infer_web_search_capabilities_per_host_and_quirks() {
     )
     .unwrap();
     assert!(relay[0].get("web_search").is_none());
+
+    let oa = parse_models_response(
+        &mk("openai", "openai", "https://api.openai.com"),
+        &json!({"data": [{"id": "gpt-5.2"}, {"id": "gpt-4o-search-preview"}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        oa[0]["web_search"]["protocols"],
+        json!(["openai_responses"])
+    );
+    assert_eq!(
+        oa[1]["web_search"]["protocols"],
+        json!(["openai_responses", "openai_chat"])
+    );
+
+    let ant = parse_models_response(
+        &mk("anthropic", "anthropic", "https://api.anthropic.com"),
+        &json!({"data": [{"id": "claude-sonnet-4-6"}]}),
+    )
+    .unwrap();
+    assert_eq!(ant[0]["web_search"]["protocols"], json!(["anthropic"]));
+    assert_eq!(ant[0]["web_search"]["with_function_tools"], json!(true));
+}
+
+#[test]
+fn media_models_are_unfiltered_with_explicit_media_metadata_and_no_chat_protocols() {
+    let oa = builtin("openai").expect("openai");
+    let oa_models = parse_models_response(
+        &oa,
+        &json!({
+            "data": [
+                {"id": "gpt-5.2"},
+                {"id": "dall-e-3"},
+                {"id": "gpt-image-1"},
+                {"id": "sora-2"},
+                {"id": "whisper-1"},
+                {"id": "tts-1"},
+                {"id": "omni-moderation-latest"}
+            ]
+        }),
+    )
+    .expect("openai");
+    let ids: Vec<&str> = oa_models.iter().filter_map(|m| m["id"].as_str()).collect();
+    assert_eq!(ids, ["gpt-5.2", "dall-e-3", "gpt-image-1", "sora-2"]);
+    for img in [&oa_models[1], &oa_models[2]] {
+        assert_eq!(img["protocols"], json!(["images"]));
+        assert_eq!(img["supported_apis"], json!(["images"]));
+        assert_eq!(img["preferred_api"], json!("images"));
+        assert_eq!(img["preferred_protocol"], json!("images"));
+        assert_eq!(img["capabilities"]["output_modalities"], json!(["image"]));
+        assert_eq!(
+            img["capabilities"]["output"],
+            json!({"text": false, "image": true, "video": false})
+        );
+        assert_eq!(
+            img["web_search"],
+            json!({"protocols": [], "with_function_tools": false, "quirks": []})
+        );
+    }
+    let sora = &oa_models[3];
+    assert_eq!(sora["protocols"], json!(["videos"]));
+    assert_eq!(sora["supported_apis"], json!(["videos"]));
+    assert_eq!(sora["preferred_api"], json!("videos"));
+    assert_eq!(sora["preferred_protocol"], json!("videos"));
+    assert_eq!(sora["capabilities"]["output_modalities"], json!(["video"]));
+    assert_eq!(
+        sora["capabilities"]["output"],
+        json!({"text": false, "image": false, "video": true})
+    );
+    assert_eq!(
+        sora["web_search"],
+        json!({"protocols": [], "with_function_tools": false, "quirks": []})
+    );
+
+    // Gemini native /v1beta/models preserves Imagen (predict/generateImages) & Veo (predictLongRunning)
+    let gm_native = Instance {
+        id: "gemini".into(),
+        kind: "gemini".into(),
+        base_url: "https://generativelanguage.googleapis.com".into(),
+    };
+    let gm_models = parse_models_response(
+        &gm_native,
+        &json!({
+            "models": [
+                {
+                    "name": "models/imagen-3.0-generate-002",
+                    "displayName": "Imagen 3",
+                    "supportedGenerationMethods": ["predict"]
+                },
+                {
+                    "name": "models/imagen-4.0-fast-generate-001",
+                    "displayName": "Imagen 4 Fast",
+                    "supportedGenerationMethods": ["generateImages"]
+                },
+                {
+                    "name": "models/veo-2.0-generate-001",
+                    "displayName": "Veo 2",
+                    "supportedGenerationMethods": ["predictLongRunning"]
+                },
+                {
+                    "name": "models/gemini-2.5-flash-tts",
+                    "supportedGenerationMethods": ["generateContent"]
+                }
+            ]
+        }),
+    )
+    .expect("gemini media");
+    assert_eq!(gm_models.len(), 3);
+    assert_eq!(gm_models[0]["id"], "imagen-3.0-generate-002");
+    assert_eq!(gm_models[0]["protocols"], json!(["images"]));
+    assert_eq!(gm_models[1]["id"], "imagen-4.0-fast-generate-001");
+    assert_eq!(gm_models[1]["protocols"], json!(["images"]));
+    assert_eq!(gm_models[2]["id"], "veo-2.0-generate-001");
+    assert_eq!(gm_models[2]["protocols"], json!(["videos"]));
+    assert_eq!(
+        gm_models[2]["capabilities"]["output_modalities"],
+        json!(["video"])
+    );
+}
+
+#[test]
+fn canonical_media_routes_and_gemini_imagen_veo_translations() {
+    assert_eq!(
+        parse_media_route("POST", "/v1/images/generations"),
+        Some(MediaRoute::ImageGenerations)
+    );
+    assert_eq!(
+        parse_media_route("POST", "/v1/images/edits"),
+        Some(MediaRoute::ImageEdits)
+    );
+    assert_eq!(
+        parse_media_route("POST", "/v1/videos"),
+        Some(MediaRoute::VideoCreate)
+    );
+    assert_eq!(
+        parse_media_route(
+            "GET",
+            "/v1/videos/models%2Fveo-2.0-generate-001%2Foperations%2Fop1"
+        ),
+        Some(MediaRoute::VideoStatus(
+            "models/veo-2.0-generate-001/operations/op1".into()
+        ))
+    );
+    assert_eq!(
+        parse_media_route(
+            "GET",
+            "/v1/videos/models%2Fveo-2.0-generate-001%2Foperations%2Fop1/content"
+        ),
+        Some(MediaRoute::VideoContent(
+            "models/veo-2.0-generate-001/operations/op1".into()
+        ))
+    );
+    assert!(is_allowed_inference_method("GET", "/v1/videos/op1"));
+    assert!(is_allowed_inference_method("GET", "/v1/videos/op1/content"));
+    assert!(!is_allowed_inference_method("POST", "/v1/videos/op1"));
+    assert!(!is_allowed_inference_method("GET", "/v1/videos"));
+    assert_eq!(parse_media_route("GET", "/v1/videos/../evil"), None);
+
+    let gm = builtin("gemini").expect("gemini");
+    let (img_url, img_body, is_gc) = build_gemini_image_request(
+        &gm,
+        &json!({
+            "model": "imagen-3.0-generate-002",
+            "prompt": "a red panda on a skateboard",
+            "size": "1280x720",
+            "n": 2,
+            "resolution": "2K"
+        }),
+        false,
+    )
+    .expect("imagen req");
+    assert!(!is_gc);
+    assert_eq!(
+        img_url,
+        "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict"
+    );
+    assert_eq!(
+        img_body["instances"][0]["prompt"],
+        "a red panda on a skateboard"
+    );
+    assert_eq!(img_body["parameters"]["sampleCount"], 2);
+    assert_eq!(img_body["parameters"]["aspectRatio"], "16:9");
+    assert_eq!(img_body["parameters"]["imageSize"], "2K");
+
+    let img_resp = translate_gemini_image_response(
+        "imagen-3.0-generate-002",
+        &json!({
+            "predictions": [
+                {"bytesBase64Encoded": "iVBORw0KGgo=", "mimeType": "image/png", "prompt": "revised"}
+            ]
+        }),
+        false,
+    )
+    .expect("imagen resp");
+    assert_eq!(img_resp["model"], "imagen-3.0-generate-002");
+    assert_eq!(img_resp["data"][0]["b64_json"], "iVBORw0KGgo=");
+    assert_eq!(img_resp["data"][0]["mime_type"], "image/png");
+    assert_eq!(img_resp["data"][0]["revised_prompt"], "revised");
+
+    // Gemini Veo create / poll / content URL
+    let (veo_url, veo_body) = build_gemini_veo_create_request(
+        &gm,
+        &json!({
+            "model": "veo-2.0-generate-001",
+            "prompt": "ocean waves at sunset",
+            "seconds": 6,
+            "size": "1280x720",
+            "input_reference": {"image_url": "data:image/png;base64,AAAA"}
+        }),
+    )
+    .expect("veo req");
+    assert_eq!(
+        veo_url,
+        "https://generativelanguage.googleapis.com/v1beta/models/veo-2.0-generate-001:predictLongRunning"
+    );
+    assert_eq!(veo_body["parameters"]["durationSeconds"], 6);
+    assert_eq!(veo_body["parameters"]["aspectRatio"], "16:9");
+    assert_eq!(
+        veo_body["instances"][0]["image"]["bytesBase64Encoded"],
+        "AAAA"
+    );
+
+    let created = translate_gemini_veo_create_response(
+        "veo-2.0-generate-001",
+        &json!({"name": "models/veo-2.0-generate-001/operations/op-42"}),
+    )
+    .expect("veo create");
+    assert_eq!(
+        created["id"],
+        "models/veo-2.0-generate-001/operations/op-42"
+    );
+    assert_eq!(created["status"], "queued");
+    assert_eq!(created["model"], "veo-2.0-generate-001");
+
+    assert_eq!(
+        gemini_veo_operation_url(&gm, "models/veo-2.0-generate-001/operations/op-42").expect("url"),
+        "https://generativelanguage.googleapis.com/v1beta/models/veo-2.0-generate-001/operations/op-42"
+    );
+
+    let done = translate_gemini_veo_status_response(
+        "models/veo-2.0-generate-001/operations/op-42",
+        &json!({
+            "name": "models/veo-2.0-generate-001/operations/op-42",
+            "done": true,
+            "response": {
+                "generateVideoResponse": {
+                    "generatedSamples": [
+                        {"video": {"uri": "https://generativelanguage.googleapis.com/v1beta/files/vid123:download"}}
+                    ]
+                }
+            }
+        }),
+    );
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["model"], "veo-2.0-generate-001");
+    assert_eq!(
+        gemini_video_download_url(done["video_url"].as_str().unwrap()).expect("dl"),
+        "https://generativelanguage.googleapis.com/v1beta/files/vid123:download?alt=media"
+    );
+
+    let failed = translate_gemini_veo_status_response(
+        "models/veo-2.0-generate-001/operations/op-43",
+        &json!({"done": true, "error": {"message": "safety filter"}}),
+    );
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["error"]["message"], "safety filter");
 }

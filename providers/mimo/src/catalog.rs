@@ -12,8 +12,11 @@ use crate::ProviderSpec;
 
 const DEFAULT_CONTEXT_LIMIT: u64 = 262_144;
 const DEFAULT_OUTPUT_LIMIT: u64 = 65_536;
+/// 小米 MiMo-V2.6 实测与官方文档允许的最大输出 Token 上限（128K）。
+pub const MAX_V26_OUTPUT_LIMIT: u64 = 131_072;
 const CHAT_APIS: [&str; 3] = ["chat.completions", "responses", "messages"];
 const CHAT_PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
+const TOGGLE_EFFORTS: &[&str] = &["none", "high"];
 
 struct SeedModel {
     id: &'static str,
@@ -21,29 +24,33 @@ struct SeedModel {
     output: u64,
     reasoning: bool,
     supports_images: bool,
+    efforts: &'static [&'static str],
 }
 
 const SEED_MODELS: &[SeedModel] = &[
     SeedModel {
         id: "mimo-v2.6-pro",
         context: 1_048_576,
-        output: 232_000,
+        output: MAX_V26_OUTPUT_LIMIT,
         reasoning: true,
         supports_images: true,
+        efforts: TOGGLE_EFFORTS,
     },
     SeedModel {
         id: "mimo-v2.6-flash",
         context: 1_048_576,
-        output: 232_000,
+        output: MAX_V26_OUTPUT_LIMIT,
         reasoning: true,
         supports_images: true,
+        efforts: TOGGLE_EFFORTS,
     },
     SeedModel {
         id: "mimo-v2.6-pro-ultraspeed",
         context: 1_048_576,
-        output: 232_000,
+        output: MAX_V26_OUTPUT_LIMIT,
         reasoning: true,
         supports_images: true,
+        efforts: TOGGLE_EFFORTS,
     },
 ];
 
@@ -54,13 +61,19 @@ pub fn is_model_id(value: &str) -> bool {
 
 fn find_seed(id: &str) -> Option<&'static SeedModel> {
     let lower = id.trim().to_ascii_lowercase();
-    SEED_MODELS.iter().find(|m| m.id == lower).or_else(|| {
-        if lower.starts_with("mimo-v2.6") || lower.starts_with("mimo-v2-6") {
+    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, t)| t);
+    SEED_MODELS.iter().find(|m| m.id == bare).or_else(|| {
+        if bare.starts_with("mimo-v2.6") || bare.starts_with("mimo-v2-6") {
             Some(&SEED_MODELS[0])
         } else {
             None
         }
     })
+}
+
+/// 返回指定 MiMo 模型的真实最大输出 Token 上限（用于请求侧防御裁剪）。
+pub fn model_max_output(model_id: &str) -> u64 {
+    find_seed(model_id).map_or(MAX_V26_OUTPUT_LIMIT, |s| s.output)
 }
 
 /// 从模块设置解析该渠道的可选模型白名单。
@@ -103,10 +116,9 @@ pub fn parse_allowlist(
     Ok(Some(out))
 }
 
-fn positive_u64(val: Option<&Value>, fallback: u64) -> u64 {
-    val.and_then(Value::as_u64)
-        .filter(|&n| n > 0)
-        .unwrap_or(fallback)
+fn first_positive_u64(obj: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|k| obj.get(*k).and_then(Value::as_u64).filter(|&n| n > 0))
 }
 
 fn enrich_entry(mut obj: Map<String, Value>) -> Value {
@@ -128,14 +140,22 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
         !extracted_protos.is_empty() && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
 
     let seed = find_seed(&id);
-    let ctx = positive_u64(
-        obj.get("context_length"),
-        seed.map_or(DEFAULT_CONTEXT_LIMIT, |s| s.context),
-    );
-    let out_lim = positive_u64(
-        obj.get("max_tokens"),
-        seed.map_or(DEFAULT_OUTPUT_LIMIT, |s| s.output),
+    let ctx = first_positive_u64(
+        &obj,
+        &["context_length", "context_window", "max_context_tokens"],
     )
+    .unwrap_or_else(|| seed.map_or(DEFAULT_CONTEXT_LIMIT, |s| s.context));
+    let raw_out = first_positive_u64(
+        &obj,
+        &["max_completion_tokens", "max_output_tokens", "max_tokens"],
+    );
+    // 谁小为准：已知 MiMo 模型的硬上限（131_072）与上游值取较小值，且绝不超过上下文窗口。
+    let out_lim = match (raw_out, seed) {
+        (Some(up), Some(s)) => up.min(s.output),
+        (Some(up), None) => up,
+        (None, Some(s)) => s.output,
+        (None, None) => DEFAULT_OUTPUT_LIMIT,
+    }
     .min(ctx);
 
     obj.insert("limit".into(), json!({"context": ctx, "output": out_lim}));
@@ -188,6 +208,20 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
         }),
     );
 
+    let has_explicit_efforts = obj
+        .get("reasoning_efforts")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    if !has_explicit_efforts {
+        let efforts = seed
+            .map(|s| s.efforts)
+            .filter(|e| !e.is_empty())
+            .or_else(|| reasoning.then_some(TOGGLE_EFFORTS));
+        if let Some(efforts) = efforts {
+            obj.insert("reasoning_efforts".into(), json!(efforts));
+        }
+    }
+
     let mut apis: Vec<String> = CHAT_APIS.iter().map(|s| (*s).to_string()).collect();
     for api in extracted_apis {
         if !apis.iter().any(|x| x == &api) {
@@ -204,6 +238,15 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
     obj.insert("protocols".into(), json!(protos));
     obj.insert("preferred_api".into(), json!("chat.completions"));
     obj.insert("preferred_protocol".into(), json!("openai"));
+    // MiMo Token Plan 无原生搜索；PAYG 原生搜索需控制台单独开通并走专有工具字段，
+    // 显式声明为空数组让网关按统一策略走工具模拟，避免未知上游报错。
+    obj.entry("web_search".to_string()).or_insert_with(|| {
+        json!({
+            "protocols": [],
+            "with_function_tools": false,
+            "quirks": [],
+        })
+    });
 
     Value::Object(obj)
 }

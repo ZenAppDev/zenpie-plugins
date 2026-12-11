@@ -6,10 +6,11 @@ use zenpie_decl::{
 };
 
 use crate::{
-    CHAT_PATH, COUNT_TOKENS_PATH, EMBEDDINGS_PATH, MESSAGES_PATH, PAYG, PLAN_AMS, PLAN_CN,
-    PLAN_SGP, RESPONSES_PATH, auth_headers, catalog_models, check_key, describe, key_outcome,
-    parse_daily_usage_summary, parse_payg_balance, parse_token_plan_quota, parse_utc_timestamp,
-    resolve_provider, seed_models, upstream_url,
+    CHAT_PATH, COUNT_TOKENS_PATH, EMBEDDINGS_PATH, MAX_V26_OUTPUT_LIMIT, MESSAGES_PATH, PAYG,
+    PLAN_AMS, PLAN_CN, PLAN_SGP, RESPONSES_PATH, auth_headers, catalog_models, check_key, describe,
+    key_outcome, model_max_output, parse_daily_usage_summary, parse_payg_balance,
+    parse_token_plan_quota, parse_utc_timestamp, resolve_provider, sanitize_inference_body,
+    seed_models, upstream_url,
 };
 
 #[test]
@@ -73,24 +74,137 @@ fn models_enrichment_and_seed_fallback() {
     assert_eq!(seeded[0]["id"], "mimo-v2.6-pro");
     assert_eq!(
         seeded[0]["limit"],
-        json!({"context": 1_048_576, "output": 232_000})
+        json!({"context": 1_048_576, "output": 131_072})
     );
     assert_eq!(seeded[0]["capabilities"]["reasoning"], true);
     assert_eq!(seeded[0]["capabilities"]["supports_images"], true);
+    assert_eq!(seeded[0]["reasoning_efforts"], json!(["none", "high"]));
+    assert_eq!(
+        seeded[0]["web_search"],
+        json!({
+            "protocols": [],
+            "with_function_tools": false,
+            "quirks": [],
+        })
+    );
+    for m in &seeded {
+        assert_eq!(m["limit"]["output"], json!(MAX_V26_OUTPUT_LIMIT));
+        assert_eq!(m["reasoning_efforts"], json!(["none", "high"]));
+    }
 
+    // 上游返回过大的 max_completion_tokens / max_tokens 时按「谁小为准」裁剪至 131_072，
+    // 返回更小的真实上限（如 32_768）时保持更小值不被放大。
     let merged = catalog_models(
         &PAYG,
-        Some(&json!({"data": [{"id": "mimo-v2.6-pro"}, {"id": "text-embedding-mimo"}]})),
+        Some(&json!({"data": [
+            {"id": "mimo-v2.6-pro", "context_length": 1_048_576, "max_completion_tokens": 232_000},
+            {"id": "mimo-v2.6-flash", "context_length": 262_144, "max_tokens": 32_768},
+            {"id": "text-embedding-mimo"}
+        ]})),
         None,
     );
-    assert!(merged.iter().any(|m| m["id"] == "mimo-v2.6-pro"));
-    assert!(merged.iter().any(|m| m["id"] == "mimo-v2.6-flash"));
+    let pro = merged
+        .iter()
+        .find(|m| m["id"] == "mimo-v2.6-pro")
+        .expect("pro");
+    assert_eq!(
+        pro["limit"],
+        json!({"context": 1_048_576, "output": 131_072})
+    );
+    let flash = merged
+        .iter()
+        .find(|m| m["id"] == "mimo-v2.6-flash")
+        .expect("flash");
+    assert_eq!(
+        flash["limit"],
+        json!({"context": 262_144, "output": 32_768})
+    );
     assert!(merged.iter().any(|m| m["id"] == "mimo-v2.6-pro-ultraspeed"));
     let emb = merged
         .iter()
         .find(|m| m["id"] == "text-embedding-mimo")
         .expect("embedding");
     assert_eq!(emb["protocols"], json!(["embeddings"]));
+    assert!(emb.get("web_search").is_none());
+    assert!(emb.get("reasoning_efforts").is_none());
+}
+
+#[test]
+fn clamps_oversized_completion_and_thinking_tokens_and_maps_reasoning_effort() {
+    assert_eq!(model_max_output("mimo-v2.6-pro"), 131_072);
+    assert_eq!(model_max_output("mimo/mimo-v2.6-flash"), 131_072);
+    assert_eq!(model_max_output("mimo-v2.6-pro-ultraspeed"), 131_072);
+
+    // 1. OpenAI Chat Completions: max_completion_tokens 232000 -> 131072, max_tokens 232000 -> 131072,
+    //    reasoning_effort "high" -> thinking: {"type": "enabled"}
+    let chat_raw = serde_json::to_vec(&json!({
+        "model": "mimo-v2.6-pro",
+        "max_completion_tokens": 232_000,
+        "max_tokens": 232_000,
+        "reasoning_effort": "high",
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .expect("json");
+    let chat_out: serde_json::Value =
+        serde_json::from_slice(&sanitize_inference_body(CHAT_PATH, &chat_raw).expect("rewritten"))
+            .expect("parsed");
+    assert_eq!(chat_out["max_completion_tokens"], 131_072);
+    assert_eq!(chat_out["max_tokens"], 131_072);
+    assert!(chat_out.get("reasoning_effort").is_none());
+    assert_eq!(chat_out["thinking"], json!({"type": "enabled"}));
+
+    // 2. OpenAI Chat Completions: reasoning_effort "none" -> thinking: {"type": "disabled"}
+    let off_raw = serde_json::to_vec(&json!({
+        "model": "mimo-v2.6-flash",
+        "max_completion_tokens": 8_192,
+        "reasoning_effort": "none",
+    }))
+    .expect("json");
+    let off_out: serde_json::Value =
+        serde_json::from_slice(&sanitize_inference_body(CHAT_PATH, &off_raw).expect("rewritten"))
+            .expect("parsed");
+    assert_eq!(off_out["max_completion_tokens"], 8_192);
+    assert_eq!(off_out["thinking"], json!({"type": "disabled"}));
+
+    // 3. Smaller requested limit within cap and no reasoning_effort: untouched (None)
+    let small_raw = serde_json::to_vec(&json!({
+        "model": "mimo-v2.6-pro",
+        "max_completion_tokens": 16_384,
+        "max_tokens": 4_096,
+    }))
+    .expect("json");
+    assert!(sanitize_inference_body(CHAT_PATH, &small_raw).is_none());
+
+    // 4. Anthropic Messages: max_tokens 232000 -> 131072, thinking.budget_tokens 200000 -> 131071
+    let ant_raw = serde_json::to_vec(&json!({
+        "model": "mimo-v2.6-pro",
+        "max_tokens": 232_000,
+        "thinking": {"type": "enabled", "budget_tokens": 200_000},
+    }))
+    .expect("json");
+    let ant_out: serde_json::Value = serde_json::from_slice(
+        &sanitize_inference_body(MESSAGES_PATH, &ant_raw).expect("rewritten"),
+    )
+    .expect("parsed");
+    assert_eq!(ant_out["max_tokens"], 131_072);
+    assert_eq!(ant_out["thinking"]["budget_tokens"], 131_071);
+
+    // 5. OpenAI Responses: max_output_tokens 232000 -> 131072, reasoning.effort "off" -> "none"
+    let resp_raw = serde_json::to_vec(&json!({
+        "model": "mimo-v2.6-pro-ultraspeed",
+        "max_output_tokens": 232_000,
+        "reasoning": {"effort": "off"},
+    }))
+    .expect("json");
+    let resp_out: serde_json::Value = serde_json::from_slice(
+        &sanitize_inference_body(RESPONSES_PATH, &resp_raw).expect("rewritten"),
+    )
+    .expect("parsed");
+    assert_eq!(resp_out["max_output_tokens"], 131_072);
+    assert_eq!(resp_out["reasoning"]["effort"], "none");
+
+    // 6. Embeddings path is never rewritten
+    assert!(sanitize_inference_body(EMBEDDINGS_PATH, &chat_raw).is_none());
 }
 
 #[test]

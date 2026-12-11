@@ -11,6 +11,7 @@
 //! | `alibaba-token-plan` | 国际 | Alibaba Token Plan | `token-plan.ap-southeast-1.maas.aliyuncs.com` |
 
 pub mod catalog;
+pub mod media;
 pub mod routing;
 mod ui;
 #[cfg(target_arch = "wasm32")]
@@ -23,6 +24,12 @@ use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
 
 pub use catalog::{alibaba_plan_models, catalog_models, is_model_id, parse_allowlist};
+pub use media::{
+    MediaRoute, build_dashscope_image_request, build_dashscope_video_request, dashscope_size,
+    dashscope_task_url, normalize_dashscope_status, parse_media_route,
+    translate_dashscope_image_response, translate_dashscope_task_status_response,
+    translate_dashscope_video_create_response,
+};
 pub use routing::{
     auth_headers, is_allowed_inference_method, is_anthropic_path, key_outcome, upstream_url,
 };

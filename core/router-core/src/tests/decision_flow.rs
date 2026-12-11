@@ -648,7 +648,7 @@ fn decision_timeout_does_not_poison_single_key_pool() {
     assert_eq!(r2["decision"]["fallback_reason"], "host_not_granted");
     assert!(env.key_reports().is_empty());
 
-    // 401 -> unauthorized, 429 -> rate-limited
+    // 401 -> unauthorized; 瞬时 429 与 502 不拉黑 Key; 明确配额耗尽 429 才触发 quota-exhausted
     env.push_http(Ok(HttpCallResult {
         status: 401,
         headers: json!([]),
@@ -658,15 +658,50 @@ fn decision_timeout_does_not_poison_single_key_pool() {
     let r3 = route_step(&cfg, &mut st, &env, StepInput::new("sk_t3", 1_200, "h"));
     assert_eq!(r3["decision"]["fallback_reason"], "key_unavailable");
     assert_eq!(env.key_reports().last().expect("rep").2, "unauthorized");
+    let count_after_401 = env.key_reports().len();
 
+    // 502 瞬时网关错：允许重试，绝不向 KeyPool 上报 transient-error
+    env.push_http(Ok(HttpCallResult {
+        status: 502,
+        headers: json!([]),
+        body: b"Bad Gateway".to_vec(),
+        elapsed_ms: 30,
+    }));
+    let r_502 = route_step(&cfg, &mut st, &env, StepInput::new("sk_502", 1_250, "h"));
+    assert_eq!(r_502["decision"]["fallback_reason"], "http_error");
+    assert_eq!(
+        env.key_reports().len(),
+        count_after_401,
+        "502 不得拉黑 KeyPool 中的 Key"
+    );
+
+    // 瞬时 RPM 429（无配额耗尽声明）：不拉黑 Key，降级原因 rate_limited
+    env.push_http(Ok(HttpCallResult {
+        status: 429,
+        headers: json!([header("Retry-After", "5")]),
+        body: br#"{"error":{"code":"rate_limit_exceeded","message":"RPM limit"}}"#.to_vec(),
+        elapsed_ms: 20,
+    }));
+    let r_transient_429 = route_step(&cfg, &mut st, &env, StepInput::new("sk_t4a", 1_280, "h"));
+    assert_eq!(
+        r_transient_429["decision"]["fallback_reason"],
+        "rate_limited"
+    );
+    assert_eq!(
+        env.key_reports().len(),
+        count_after_401,
+        "瞬时 429 不得拉黑 KeyPool 中的 Key"
+    );
+
+    // 确认配额耗尽 429：才上报 quota-exhausted 触发冷却
     env.push_http(Ok(HttpCallResult {
         status: 429,
         headers: json!([header("Retry-After", "12")]),
-        body: Vec::new(),
+        body: br#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#.to_vec(),
         elapsed_ms: 20,
     }));
     let r4 = route_step(&cfg, &mut st, &env, StepInput::new("sk_t4", 1_300, "h"));
     assert_eq!(r4["decision"]["fallback_reason"], "key_unavailable");
-    assert_eq!(env.key_reports().last().expect("rep").2, "rate-limited");
+    assert_eq!(env.key_reports().last().expect("rep").2, "quota-exhausted");
     assert_eq!(env.key_reports().last().expect("rep").3, Some(12_000));
 }

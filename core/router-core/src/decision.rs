@@ -510,6 +510,7 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
             )
         }
         Err(_) => {
+            // 传输层故障只计入决策熔断器，绝不向 KeyPool 上报 transient-error（防单 Key 池被误锁）
             breaker::record_feedback(
                 env,
                 route_name,
@@ -518,7 +519,6 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
                 is_probe,
                 BreakerFeedback::FailureLatency(0),
             );
-            env.keypool_report(&dec_cfg.pool, &key_id, "transient-error", None);
             finalize_fallback(
                 env,
                 &run_ctx,
@@ -553,7 +553,7 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
                 },
             )
         }
-        Ok(res) if res.status == 429 => {
+        Ok(res) if res.status == 402 => {
             breaker::record_feedback(
                 env,
                 route_name,
@@ -565,7 +565,7 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
             env.keypool_report(
                 &dec_cfg.pool,
                 &key_id,
-                "rate-limited",
+                "quota-exhausted",
                 retry_after_ms(&res.headers),
             );
             finalize_fallback(
@@ -580,7 +580,47 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
                 },
             )
         }
+        Ok(res) if res.status == 429 => {
+            breaker::record_feedback(
+                env,
+                route_name,
+                dec_cfg,
+                now_ms,
+                is_probe,
+                BreakerFeedback::NoSampleReleaseProbe,
+            );
+            let confirmed_quota = serde_json::from_slice::<Value>(&res.body)
+                .map(|v| zenpie_plugins_kit::is_confirmed_quota_exhaustion(&v))
+                .unwrap_or_else(|_| {
+                    zenpie_plugins_kit::is_confirmed_quota_exhaustion_text(
+                        &String::from_utf8_lossy(&res.body),
+                    )
+                });
+            let reason = if confirmed_quota {
+                env.keypool_report(
+                    &dec_cfg.pool,
+                    &key_id,
+                    "quota-exhausted",
+                    retry_after_ms(&res.headers),
+                );
+                "key_unavailable"
+            } else {
+                "rate_limited"
+            };
+            finalize_fallback(
+                env,
+                &run_ctx,
+                default_first,
+                &FallbackInfo {
+                    confidence: None,
+                    effective_timeout_ms: Some(eff_timeout_ms),
+                    latency_ms: res.elapsed_ms,
+                    reason,
+                },
+            )
+        }
         Ok(res) if res.status >= 500 => {
+            // 502/503/504 等上游 5xx 只计入熔断器，绝不拉黑 KeyPool 中的 Key（允许直接重试）
             breaker::record_feedback(
                 env,
                 route_name,
@@ -589,7 +629,6 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
                 is_probe,
                 BreakerFeedback::FailureLatency(res.elapsed_ms),
             );
-            env.keypool_report(&dec_cfg.pool, &key_id, "transient-error", None);
             finalize_fallback(
                 env,
                 &run_ctx,

@@ -634,7 +634,7 @@ async fn models_fetches_live_catalog_applies_seed_caps_rates_and_allowlist() {
         .await
         .expect("models");
     let arr = list.as_array().expect("array");
-    assert_eq!(arr.len(), 2, "视频专用模型不进对话模型列表");
+    assert_eq!(arr.len(), 3, "视频专用模型保留为纯 videos 媒体模型");
     assert_eq!(arr[0]["id"], "glm-5.3-flash");
     assert_eq!(arr[0]["limit"]["output"], 131_072);
     assert_eq!(arr[0]["preferred_api"], "messages");
@@ -650,10 +650,71 @@ async fn models_fetches_live_catalog_applies_seed_caps_rates_and_allowlist() {
     );
     assert_eq!(arr[1]["capabilities"]["input"]["image"], true);
     assert_eq!(arr[1]["rate"], "x0.27");
+    assert_eq!(arr[2]["id"], "wan-2.7");
+    assert_eq!(arr[2]["protocols"], json!(["videos"]));
+    assert_eq!(arr[2]["preferred_protocol"], "videos");
+    assert_eq!(
+        arr[2]["capabilities"]["output_modalities"],
+        json!(["video"])
+    );
+
+    // 规范媒体路由转发（生图 POST + 视频 GET 轮询 + 视频流直通）
+    fx.http.push(Reply::json(
+        200,
+        &json!({"model": "seedream-5.0", "data": [{"b64_json": "AAAA"}]}),
+    ));
+    fx.http.push(Reply::json(
+        200,
+        &json!({"id": "od-v1", "status": "completed"}),
+    ));
+    fx.http.push(Reply::ok(b"ODMP4".to_vec()));
+    let img = fx
+        .inference(
+            PROVIDER,
+            json!({}),
+            "/v1/images/generations",
+            &[],
+            br#"{"model":"seedream-5.0","prompt":"poster"}"#,
+        )
+        .await
+        .expect("od images");
+    assert_eq!(img.status, 200);
+    let vstat = fx
+        .inference_with_method("GET", PROVIDER, json!({}), "/v1/videos/od-v1", &[], b"")
+        .await
+        .expect("od video status");
+    assert_eq!(vstat.status, 200);
+    let vcont = fx
+        .inference_with_method(
+            "GET",
+            PROVIDER,
+            json!({}),
+            "/v1/videos/od-v1/content",
+            &[],
+            b"",
+        )
+        .await
+        .expect("od video content");
+    assert_eq!(vcont.status, 200);
+    assert_eq!(vcont.body, b"ODMP4");
 
     let sent = fx.http.sent();
-    assert_eq!(sent.len(), 1);
+    assert_eq!(sent.len(), 4);
     assert_eq!(sent[0].url, "https://amr-link.open-design.ai/v1/models");
+    assert_eq!(
+        sent[1].url,
+        "https://amr-link.open-design.ai/v1/images/generations"
+    );
+    assert_eq!(sent[2].method, "GET");
+    assert_eq!(
+        sent[2].url,
+        "https://amr-link.open-design.ai/v1/videos/od-v1"
+    );
+    assert_eq!(sent[3].method, "GET");
+    assert_eq!(
+        sent[3].url,
+        "https://amr-link.open-design.ai/v1/videos/od-v1/content"
+    );
     assert_eq!(
         sent[0].header("authorization"),
         Some("Bearer sk-amr-oauth-1")

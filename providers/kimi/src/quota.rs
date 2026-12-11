@@ -83,7 +83,7 @@ fn build_window(name: &str, obj: &Value, aside: bool) -> Option<Value> {
     });
     let usage_percent = parse_num(obj.get("usage_percent"))
         .or_else(|| parse_num(obj.get("percent")))
-        .or_else(|| match (used, limit) {
+        .or(match (used, limit) {
             (Some(u), Some(l)) if l > 0.0 => Some((u / l) * 100.0),
             _ => None,
         });

@@ -58,7 +58,89 @@ async fn stage4_routes_volcengine_coding_agent_and_payg() {
         .expect("plan seed");
     let arr = models.as_array().expect("arr");
     assert!(arr.iter().any(|m| m["id"] == "ark-code-latest"));
-    assert!(arr.iter().any(|m| m["id"] == "doubao-seedream-5-0-260128"));
+    assert!(arr.iter().any(|m| m["id"] == "doubao-seedream-5-0-260128" && m["protocols"] == json!(["images"])));
+    assert!(arr.iter().any(
+        |m| m["id"] == "doubao-seedance-1-0-pro-250528" && m["protocols"] == json!(["videos"])
+    ));
+
+    // 规范媒体路由：生图、创建视频、查询状态与视频流直通
+    fx.http.push(Reply::json(
+        200,
+        &json!({"model": "doubao-seedream-5-0-260128", "data": [{"b64_json": "iVBORw0KGgo="}]}),
+    ));
+    let img = fx
+        .inference(
+            "volcengine",
+            json!({}),
+            "/v1/images/generations",
+            &[],
+            br#"{"model":"doubao-seedream-5-0-260128","prompt":"cat"}"#,
+        )
+        .await
+        .expect("images");
+    assert_eq!(img.status, 200);
+    let img_v: serde_json::Value = serde_json::from_slice(&img.body).expect("json");
+    assert_eq!(img_v["data"][0]["mime_type"], "image/png");
+
+    fx.http.push(Reply::json(200, &json!({"id": "cgt-vid-1"})));
+    let vcreate = fx
+        .inference(
+            "volcengine",
+            json!({}),
+            "/v1/videos",
+            &[],
+            br#"{"model":"doubao-seedance-1-0-pro-250528","prompt":"waves","seconds":5}"#,
+        )
+        .await
+        .expect("videos create");
+    let vc_v: serde_json::Value = serde_json::from_slice(&vcreate.body).expect("json");
+    assert_eq!(vc_v["id"], "cgt-vid-1");
+    assert_eq!(vc_v["status"], "queued");
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "id": "cgt-vid-1",
+            "status": "succeeded",
+            "content": {"video_url": "https://ark-content-generation-cn-beijing.tos-cn-beijing.volces.com/out.mp4"}
+        }),
+    ));
+    let vpoll = fx
+        .inference_with_method(
+            "GET",
+            "volcengine",
+            json!({}),
+            "/v1/videos/cgt-vid-1",
+            &[],
+            b"",
+        )
+        .await
+        .expect("videos poll");
+    let vp_v: serde_json::Value = serde_json::from_slice(&vpoll.body).expect("json");
+    assert_eq!(vp_v["status"], "completed");
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "id": "cgt-vid-1",
+            "status": "succeeded",
+            "content": {"video_url": "https://ark-content-generation-cn-beijing.tos-cn-beijing.volces.com/out.mp4"}
+        }),
+    ));
+    fx.http.push(Reply::ok(b"MP4BYTES".to_vec()));
+    let vcontent = fx
+        .inference_with_method(
+            "GET",
+            "volcengine",
+            json!({}),
+            "/v1/videos/cgt-vid-1/content",
+            &[],
+            b"",
+        )
+        .await
+        .expect("videos content");
+    assert_eq!(vcontent.status, 200);
+    assert_eq!(vcontent.body, b"MP4BYTES");
 
     // 不支持 quota
     let q_err = fx

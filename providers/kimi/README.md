@@ -11,7 +11,7 @@
 
 ## 能力说明
 
-- **多协议直通**：支持 `/v1/chat/completions`（OpenAI）与 `/v1/messages` / `/v1/messages/count_tokens`（Anthropic）；
+- **多协议直通**：支持 `/v1/chat/completions`（OpenAI）与 `/v1/messages` / `/v1/messages/count_tokens`（Anthropic），模型目录显式声明 `web_search` 空能力；
 - **配额与余额查询**：Kimi Coding 调用 `/coding/v1/usages` 解析 `limits[]`、`usage`、`usages.{limit_5h, limit_7d, limit_month_total, limit_month_code}` 与 `booster_wallet`；Moonshot 按量付费调用 `/v1/users/me/balance`（CNY `¥` / USD `$`）。
 
 ## 权限声明

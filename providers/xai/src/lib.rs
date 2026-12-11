@@ -3,6 +3,8 @@
 //! 支持 OpenAI Chat / Responses、Anthropic Messages 与 Embeddings 零拷贝句柄直通、
 //! 实时模型目录拉取（含对话模型 `web_search` 能力与 `omit_include_sources` 差异标记）。
 
+pub mod media;
+
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
@@ -10,6 +12,12 @@ use zenpie_plugins_kit::{
     is_passthrough_protocol, without_headers,
 };
 
+pub use media::{
+    IMAGE_EDITS_URL, IMAGES_URL, MediaRoute, VIDEO_GENERATIONS_URL, build_xai_image_request,
+    build_xai_video_request, normalize_xai_video_status, parse_media_route,
+    translate_xai_image_response, translate_xai_video_create_response,
+    translate_xai_video_status_response, video_status_url,
+};
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// Provider ID 与缺省 KeyPool 名。
@@ -87,15 +95,37 @@ pub fn parse_allowlist(settings_val: &Value) -> Option<Vec<String>> {
     (!list.is_empty()).then_some(list)
 }
 
-fn is_non_chat_media_model(id: &str) -> bool {
-    let lower = id.trim().to_ascii_lowercase();
-    lower.contains("-image")
-        || lower.contains("imagine")
-        || lower.contains("-tts")
-        || lower.contains("-video")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Image,
+    Video,
 }
 
-/// 解析 xAI `/v1/models` 响应，并为对话模型填充 `web_search` 能力元数据。
+fn classify_media_model(id: &str) -> Option<MediaKind> {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.starts_with("grok-imagine-video") || lower.contains("-video") {
+        return Some(MediaKind::Video);
+    }
+    if lower.starts_with("grok-imagine-image")
+        || lower.starts_with("grok-imagine")
+        || lower.contains("-image")
+    {
+        return Some(MediaKind::Image);
+    }
+    None
+}
+
+fn is_non_chat_media_model(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    lower.contains("-tts") || lower.contains("-audio") || lower.contains("whisper")
+}
+
+/// 推理与媒体接口允许 `POST` 与 `GET`（具体路径方法合法性由路由表校验）。
+pub fn is_allowed_inference_method(method: &str) -> bool {
+    method.eq_ignore_ascii_case("POST") || method.eq_ignore_ascii_case("GET")
+}
+
+/// 解析 xAI `/v1/models` 响应，为对话模型填充 `web_search` 元数据，为 Grok Imagine 生图/视频模型标注媒体协议。
 pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
     let Some(data) = body.get("data").and_then(Value::as_array) else {
         return Vec::new();
@@ -113,9 +143,38 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
         else {
             continue;
         };
+        if is_non_chat_media_model(id) {
+            continue;
+        }
         if let Some(allow) = allowlist
             && !allow.iter().any(|a| a == id)
         {
+            continue;
+        }
+        if let Some(media_kind) = classify_media_model(id) {
+            let (proto, modality, is_image, is_video) = match media_kind {
+                MediaKind::Image => ("images", "image", true, false),
+                MediaKind::Video => ("videos", "video", false, true),
+            };
+            out.push(json!({
+                "id": id,
+                "name": obj.get("name").and_then(Value::as_str).unwrap_or(id),
+                "protocols": [proto],
+                "supported_apis": [proto],
+                "preferred_api": proto,
+                "preferred_protocol": proto,
+                "capabilities": {
+                    "reasoning": false,
+                    "tool_call": false,
+                    "output_modalities": [modality],
+                    "output": { "text": false, "image": is_image, "video": is_video },
+                },
+                "web_search": {
+                    "protocols": [],
+                    "with_function_tools": false,
+                    "quirks": [],
+                },
+            }));
             continue;
         }
         let (mut protocols, supported_apis) = extract_model_protocols_and_apis(id, obj);
@@ -149,16 +208,14 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
                 "supports_images": supports_images,
                 "tool_call": true,
             },
-        });
-        if !supported_apis.is_empty() {
-            entry["supported_apis"] = json!(supported_apis);
-        }
-        if !is_non_chat_media_model(id) {
-            entry["web_search"] = json!({
+            "web_search": {
                 "protocols": ["openai_responses"],
                 "with_function_tools": true,
                 "quirks": ["omit_include_sources"],
-            });
+            },
+        });
+        if !supported_apis.is_empty() {
+            entry["supported_apis"] = json!(supported_apis);
         }
         out.push(entry);
     }
@@ -334,16 +391,190 @@ mod wasm {
         })())
     }
 
+    fn json_response(status: u16, body: &Value) -> Value {
+        let bytes = serde_json::to_vec(body).unwrap_or_default();
+        let handle = host::body_from_bytes(&bytes);
+        json!({
+            "status": status,
+            "headers": [header("content-type", "application/json")],
+            "body": handle,
+        })
+    }
+
+    fn drop_req_body(req: &Value) {
+        if let Some(handle) = req.get("body").and_then(Value::as_u64) {
+            host::body_drop(handle as u32);
+        }
+    }
+
+    fn read_req_json(req: &Value) -> Result<Value, PluginError> {
+        let Some(handle) = req.get("body").and_then(Value::as_u64) else {
+            return Ok(json!({}));
+        };
+        let raw = host::body_read_all(handle as u32)?;
+        serde_json::from_slice(&raw)
+            .map_err(|_| PluginError::invalid_input("媒体请求体必须是合法 JSON"))
+    }
+
+    fn send_xai_json(
+        method: &str,
+        url: &str,
+        key: &str,
+        body: Option<&Value>,
+        timeout_ms: u32,
+        pool: &str,
+        key_id: &str,
+    ) -> Result<(u16, Value), PluginError> {
+        let (status, headers, parsed) = match zenpie_plugins_kit::wasm::http_json(
+            method,
+            url,
+            vec![header("authorization", &format!("Bearer {key}"))],
+            body,
+            timeout_ms,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                report_send_failure(pool, key_id, &e);
+                return Err(e);
+            }
+        };
+        let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
+        host::keypool_report(pool, key_id, outcome, retry);
+        Ok((status, parsed))
+    }
+
+    fn call_media(
+        route: MediaRoute,
+        req: &Value,
+        pool: &str,
+        key_id: &str,
+        key: &str,
+    ) -> Result<Value, PluginError> {
+        let timeout_ms = req
+            .get("timeout-ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(CALL_TIMEOUT_MS)
+            .min(u32::MAX as u64) as u32;
+        match route {
+            MediaRoute::ImageGenerations | MediaRoute::ImageEdits => {
+                let is_edit = matches!(route, MediaRoute::ImageEdits);
+                let req_json = read_req_json(req)?;
+                let model = req_json
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("grok-imagine-image")
+                    .to_string();
+                let body = build_xai_image_request(&req_json, is_edit)?;
+                let url = if is_edit { IMAGE_EDITS_URL } else { IMAGES_URL };
+                let (status, upstream) =
+                    send_xai_json("POST", url, key, Some(&body), timeout_ms, pool, key_id)?;
+                if status >= 400 {
+                    return Ok(json_response(status, &upstream));
+                }
+                Ok(json_response(
+                    200,
+                    &translate_xai_image_response(&model, &upstream),
+                ))
+            }
+            MediaRoute::VideoCreate => {
+                let req_json = read_req_json(req)?;
+                let model = req_json
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("grok-imagine-video")
+                    .to_string();
+                let body = build_xai_video_request(&req_json)?;
+                let (status, upstream) = send_xai_json(
+                    "POST",
+                    VIDEO_GENERATIONS_URL,
+                    key,
+                    Some(&body),
+                    timeout_ms,
+                    pool,
+                    key_id,
+                )?;
+                if status >= 400 {
+                    return Ok(json_response(status, &upstream));
+                }
+                let normalized = translate_xai_video_create_response(&model, &upstream)?;
+                Ok(json_response(200, &normalized))
+            }
+            MediaRoute::VideoStatus(id) => {
+                drop_req_body(req);
+                let url = video_status_url(&id);
+                let (status, upstream) =
+                    send_xai_json("GET", &url, key, None, timeout_ms, pool, key_id)?;
+                if status >= 400 {
+                    return Ok(json_response(status, &upstream));
+                }
+                Ok(json_response(
+                    200,
+                    &translate_xai_video_status_response(&id, &upstream),
+                ))
+            }
+            MediaRoute::VideoContent(id) => {
+                drop_req_body(req);
+                let url = video_status_url(&id);
+                let (status, upstream) =
+                    send_xai_json("GET", &url, key, None, timeout_ms, pool, key_id)?;
+                if status >= 400 {
+                    return Ok(json_response(status, &upstream));
+                }
+                let normalized = translate_xai_video_status_response(&id, &upstream);
+                let Some(video_url) = normalized.get("video_url").and_then(Value::as_str) else {
+                    return Ok(json_response(
+                        409,
+                        &json!({"error": {"message": "视频尚未生成完成或缺少下载地址"}}),
+                    ));
+                };
+                if !video_url.starts_with("https://") {
+                    return Err(PluginError::internal("xAI 返回了非 HTTPS 视频地址"));
+                }
+                let mut dl_headers = Vec::new();
+                if let Some(range) = header_value(&req["headers"], "range") {
+                    dl_headers.push(header("range", &range));
+                }
+                if video_url.starts_with("https://api.x.ai/") {
+                    dl_headers.push(header("authorization", &format!("Bearer {key}")));
+                }
+                let resp = match host::http_send(&json!({
+                    "method": "GET",
+                    "url": video_url,
+                    "headers": dl_headers,
+                    "body": Value::Null,
+                    "timeout-ms": timeout_ms,
+                })) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        report_send_failure(pool, key_id, &e);
+                        return Err(e);
+                    }
+                };
+                Ok(resp)
+            }
+        }
+    }
+
     pub fn call(args: Value) -> Option<Value> {
         result((|| {
             let req = &args["req"];
             let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
-            if !method.eq_ignore_ascii_case("POST") {
+            if !is_allowed_inference_method(method) {
                 return Err(PluginError::invalid_input(format!(
-                    "provider-xai 推理接口只支持 POST，收到 `{method}`"
+                    "provider-xai 推理接口只支持 POST / GET，收到 `{method}`"
                 )));
             }
             let gateway_path = str_of(req, "url");
+            if let Some(route) = parse_media_route(method, gateway_path) {
+                let pool = pool_of(&args);
+                let (key_id, key) = acquire_valid(&pool)?;
+                return call_media(route, req, &pool, &key_id, &key);
+            }
+            if !method.eq_ignore_ascii_case("POST") {
+                return Err(PluginError::invalid_input(format!(
+                    "provider-xai 对话接口 `{gateway_path}` 只支持 POST，收到 `{method}`"
+                )));
+            }
             let url = upstream_url(gateway_path).ok_or_else(|| {
                 PluginError::invalid_input(format!("provider-xai 不支持推理路径 `{gateway_path}`"))
             })?;
@@ -436,12 +667,15 @@ mod tests {
                 "data": [
                     {"id": "grok-4"},
                     {"id": "grok-2-image-1212"},
-                    {"id": "grok-embed-1", "supported_apis": ["embeddings"]}
+                    {"id": "grok-imagine-image"},
+                    {"id": "grok-imagine-video"},
+                    {"id": "grok-embed-1", "supported_apis": ["embeddings"]},
+                    {"id": "grok-tts-1"}
                 ]
             }),
             None,
         );
-        assert_eq!(catalog.len(), 3);
+        assert_eq!(catalog.len(), 5);
         assert_eq!(
             catalog[0]["web_search"],
             json!({
@@ -450,9 +684,107 @@ mod tests {
                 "quirks": ["omit_include_sources"]
             })
         );
-        assert!(catalog[1].get("web_search").is_none());
-        assert_eq!(catalog[2]["protocols"], json!(["embeddings"]));
-        assert!(catalog[2].get("web_search").is_none());
+        for img in [&catalog[1], &catalog[2]] {
+            assert_eq!(img["protocols"], json!(["images"]));
+            assert_eq!(img["supported_apis"], json!(["images"]));
+            assert_eq!(img["preferred_api"], json!("images"));
+            assert_eq!(img["preferred_protocol"], json!("images"));
+            assert_eq!(img["capabilities"]["output_modalities"], json!(["image"]));
+            assert_eq!(
+                img["capabilities"]["output"],
+                json!({"text": false, "image": true, "video": false})
+            );
+            assert_eq!(
+                img["web_search"],
+                json!({"protocols": [], "with_function_tools": false, "quirks": []})
+            );
+        }
+        assert_eq!(catalog[3]["protocols"], json!(["videos"]));
+        assert_eq!(catalog[3]["supported_apis"], json!(["videos"]));
+        assert_eq!(catalog[3]["preferred_api"], json!("videos"));
+        assert_eq!(catalog[3]["preferred_protocol"], json!("videos"));
+        assert_eq!(
+            catalog[3]["capabilities"]["output_modalities"],
+            json!(["video"])
+        );
+        assert_eq!(
+            catalog[3]["capabilities"]["output"],
+            json!({"text": false, "image": false, "video": true})
+        );
+        assert_eq!(catalog[4]["protocols"], json!(["embeddings"]));
+        assert!(catalog[4].get("web_search").is_none());
+
+        // Media routing & Grok Imagine translations
+        assert_eq!(
+            parse_media_route("POST", "/v1/images/generations"),
+            Some(MediaRoute::ImageGenerations)
+        );
+        assert_eq!(
+            parse_media_route("POST", "/v1/videos"),
+            Some(MediaRoute::VideoCreate)
+        );
+        assert_eq!(
+            parse_media_route("GET", "/v1/videos/req-1"),
+            Some(MediaRoute::VideoStatus("req-1".into()))
+        );
+        assert_eq!(
+            parse_media_route("GET", "/v1/videos/req-1/content"),
+            Some(MediaRoute::VideoContent("req-1".into()))
+        );
+        assert_eq!(
+            video_status_url("req-1"),
+            "https://api.x.ai/v1/videos/req-1"
+        );
+
+        let img_req = build_xai_image_request(
+            &json!({"model": "grok-imagine-image", "prompt": "mars base", "size": "1280x720"}),
+            false,
+        )
+        .expect("img req");
+        assert_eq!(img_req["aspect_ratio"], "16:9");
+        assert_eq!(img_req["response_format"], "b64_json");
+
+        let img_resp = translate_xai_image_response(
+            "grok-imagine-image",
+            &json!({"data": [{"b64_json": "iVBORw0KGgo=", "revised_prompt": "mars"}]}),
+        );
+        assert_eq!(img_resp["data"][0]["mime_type"], "image/png");
+        assert_eq!(img_resp["data"][0]["revised_prompt"], "mars");
+
+        let vid_req = build_xai_video_request(&json!({
+            "model": "grok-imagine-video",
+            "prompt": "rocket launch",
+            "seconds": 5,
+            "size": "1280x720",
+            "input_reference": {"image_url": "https://example.com/pad.png"}
+        }))
+        .expect("vid req");
+        assert_eq!(vid_req["duration"], 5);
+        assert_eq!(vid_req["aspect_ratio"], "16:9");
+        assert_eq!(vid_req["image"]["url"], "https://example.com/pad.png");
+
+        let created = translate_xai_video_create_response(
+            "grok-imagine-video",
+            &json!({"request_id": "xai-vid-1"}),
+        )
+        .expect("vid create");
+        assert_eq!(created["id"], "xai-vid-1");
+        assert_eq!(created["status"], "queued");
+
+        assert_eq!(normalize_xai_video_status("done"), "completed");
+        assert_eq!(normalize_xai_video_status("pending"), "queued");
+        assert_eq!(normalize_xai_video_status("expired"), "failed");
+
+        let polled = translate_xai_video_status_response(
+            "xai-vid-1",
+            &json!({
+                "status": "done",
+                "video": {"url": "https://vidgen.x.ai/out.mp4", "duration": 5}
+            }),
+        );
+        assert_eq!(polled["status"], "completed");
+        assert_eq!(polled["seconds"], "5");
+        assert_eq!(polled["video_url"], "https://vidgen.x.ai/out.mp4");
 
         let ui: PluginUiDescribe = serde_json::from_value(describe(&json!({}))).expect("decl");
         validate_config_schema(ui.config_schema.as_ref().expect("schema")).expect("schema");

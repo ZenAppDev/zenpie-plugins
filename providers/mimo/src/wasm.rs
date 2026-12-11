@@ -104,11 +104,20 @@ pub fn call(args: Value) -> Option<Value> {
         })?;
         let pool = pool_of(&args, spec);
         let (key_id, key) = acquire_valid_key(spec, &pool)?;
+        let body_val = match req.get("body").and_then(Value::as_u64) {
+            Some(handle) if should_sanitize_inference_body(gateway_path) => {
+                let raw = host::body_read_all(handle as u32)?;
+                let rewritten = sanitize_inference_body(gateway_path, &raw);
+                let final_bytes = rewritten.as_deref().unwrap_or(&raw);
+                json!(host::body_from_bytes(final_bytes))
+            }
+            _ => req.get("body").cloned().unwrap_or(Value::Null),
+        };
         let resp = match host::http_send(&json!({
             "method": "POST",
             "url": url,
             "headers": auth_headers(&req["headers"], &key, gateway_path),
-            "body": req.get("body").cloned().unwrap_or(Value::Null),
+            "body": body_val,
             "timeout-ms": req.get("timeout-ms").and_then(Value::as_u64).unwrap_or(CALL_TIMEOUT_MS),
         })) {
             Ok(r) => r,

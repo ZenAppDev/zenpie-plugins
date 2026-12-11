@@ -11,9 +11,12 @@
 //!
 //! 能力概览：
 //! - `call`：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages / `count_tokens`
-//!   及 PAYG `/v1/embeddings` 零拷贝直通；
+//!   及 PAYG `/v1/embeddings`；生成路径自动按模型真实上限（`<= 131072`）裁剪
+//!   `max_completion_tokens` / `max_tokens` / `max_output_tokens`，并将 Chat 路径的
+//!   `reasoning_effort` 转换为 MiMo 原生 `thinking.type`；
 //! - `models`：实时请求 `/v1/models` 并合并 `mimo-v2.6-pro` / `mimo-v2.6-flash` / `mimo-v2.6-pro-ultraspeed`
-//!   能力元数据，Token Plan 端点返回空或 404 时回退到内置种子目录；
+//!   能力元数据（1M 上下文 / 128K 输出 / 二值思考开关 `["none", "high"]` / 显式 `web_search`），
+//!   Token Plan 端点返回空或 404 时回退到内置种子目录；
 //! - `quota`：Token Plan 查询 `/v1/platform/token_plan`，PAYG 查询 `/v1/platform/balance`；
 //! - `ui-decl`：支持 `test_connection` 与 `query_daily_usage`（按日用量及账单汇总）。
 
@@ -30,12 +33,16 @@ mod tests;
 use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
 
-pub use catalog::{catalog_models, is_model_id, parse_allowlist, seed_models};
+pub use catalog::{
+    MAX_V26_OUTPUT_LIMIT, catalog_models, is_model_id, model_max_output, parse_allowlist,
+    seed_models,
+};
 pub use quota::{
     parse_daily_usage_summary, parse_payg_balance, parse_token_plan_quota, parse_utc_timestamp,
 };
 pub use routing::{
-    auth_headers, is_allowed_inference_method, is_anthropic_path, key_outcome, upstream_url,
+    auth_headers, is_allowed_inference_method, is_anthropic_path, key_outcome,
+    sanitize_inference_body, should_sanitize_inference_body, upstream_url,
 };
 pub use ui::describe;
 
