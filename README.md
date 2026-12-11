@@ -49,7 +49,7 @@ Released packages are published to [GitHub Releases](https://github.com/ZenAppDe
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | Manages multi-provider model routes, automatic failover, model aliases, smart routing, and remote-server fallback models. |
 | [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | Automatically converts requests and streaming replies across OpenAI Chat, OpenAI Responses, Anthropic Claude, and Google Gemini formats. |
 | [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | Connects remote MCP tool servers, provides built-in web search and page fetch, and controls tool access per AI tool. |
-| [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Browses, reviews, and manages reusable AI skill instructions (`SKILL.md`), syncing them on demand to each AI coding tool. |
+| [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Browses, reviews, and manages reusable AI skill instructions (`SKILL.md`, with bundled [`skills-curated.json`](catalogs/skills-curated.json)), syncing them on demand to each AI coding tool. |
 
 > [!NOTE]
 > ZenPie ships built-in fallback routing and four-format conversion out of the box, while keeping security primitives (encrypted API keys, host allowlists, safe config sync, local skills store) inside the core app. Installing `mcp-hub`, `skills-hub`, or any community core component lets those features update independently through [`registry.json`](registry.json). Curated directories live in [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) and [`catalogs/skills-curated.json`](catalogs/skills-curated.json).
@@ -64,9 +64,19 @@ Released packages are published to [GitHub Releases](https://github.com/ZenAppDe
 | [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | Connects MiniMax Global and China endpoints with pay-as-you-go API keys and Coding/Token Plan quota tracking. |
 | [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | Connects Open Design Cloud (Design Plan) via browser device-code login or API key, with balance and quota windows. |
 | [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | Connects Zhipu BigModel (China) and Z.ai (Global) Coding Plan and pay-as-you-go models via API key or browser sign-in. |
-| [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | Connects official DeepSeek models (`deepseek-chat` / `deepseek-reasoner`) with live model listing and balance lookup. |
-| [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | Accesses hundreds of models with a single OpenRouter key, including live pricing, `:free` model filtering, and credit balance. |
+| [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | Connects official DeepSeek models (`deepseek-chat` / `deepseek-reasoner`) over OpenAI Chat/Responses and Anthropic Messages/`count_tokens`, with live model listing and balance lookup. |
+| [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | Accesses hundreds of models with a single OpenRouter key (Chat, Responses, Anthropic, Embeddings, SystemOne), live pricing, `:free` filtering, and Credits/Key quota. |
 | [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | Connects self-hosted LAN Ollama servers or Ollama Cloud, auto-discovering installed models with optional authentication. |
+| [`provider-mimo`](providers/mimo) | `provider` | `lazy` | `zenpie` | Connects Xiaomi MiMo (`Token Plan` CN/SGP/AMS and Pay As You Go) over OpenAI, Responses, and Anthropic (`count_tokens`) with quota and daily usage lookup. |
+| [`provider-stepfun`](providers/stepfun) | `provider` | `lazy` | `zenpie` | Connects StepFun China and Global endpoints (`Step Plan` and Pay As You Go) over OpenAI and Anthropic, with quota windows and account balance lookup. |
+| [`provider-kimi`](providers/kimi) | `provider` | `lazy` | `zenpie` | Connects Moonshot Kimi Coding Plan and Pay As You Go across China and Global endpoints over OpenAI and Anthropic, with multi-window quota and balance lookup. |
+| [`provider-qwen`](providers/qwen) | `provider` | `lazy` | `zenpie` | Connects Alibaba Cloud Bailian / DashScope and Qwen Token Plan (5 channels) with OpenAI, Anthropic, Embeddings, Rerank, and SystemOne passthrough. |
+| [`provider-volcengine`](providers/volcengine) | `provider` | `lazy` | `zenpie` | Connects Volcengine Ark (`Coding Plan`, `Agent Plan`, and Pay As You Go) over OpenAI, Responses (with native web search), and Anthropic. |
+| [`provider-siliconflow`](providers/siliconflow) | `provider` | `lazy` | `zenpie` | Connects SiliconFlow China and Global endpoints over OpenAI Chat, Embeddings, and Rerank, with model catalog and balance lookup. |
+| [`provider-xai`](providers/xai) | `provider` | `lazy` | `zenpie` | Connects official xAI Grok models over OpenAI Chat, Responses (with native web search metadata), Anthropic Messages, and Embeddings. |
+| [`provider-vercel`](providers/vercel) | `provider` | `lazy` | `zenpie` | Connects Vercel AI Gateway over OpenAI Chat/Responses, Anthropic Messages, Embeddings, and Decisions (`/v1/systemone`), with Credits and Token Pass quota lookup. |
+| [`provider-groq`](providers/groq) | `provider` | `lazy` | `zenpie` | Connects Groq LPU fast inference over OpenAI Chat Completions and Responses with live model catalog sync. |
+| [`provider-mistral`](providers/mistral) | `provider` | `lazy` | `zenpie` | Connects official Mistral AI models over OpenAI Chat, Responses, and Embeddings with live model catalog sync. |
 
 ### AI tool integrations (`agents/`)
 
@@ -85,7 +95,7 @@ Official AI tool plugins never edit your files directly: they read existing sett
 
 | Plugin ID | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- |
-| [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | Automatically masks keys, emails, phone numbers, ID numbers, IPs, usernames, and custom terms before sending prompts, then restores them in replies. |
+| [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | Automatically masks keys, emails, phone numbers, ID numbers, IPs, usernames, and custom terms before sending prompts, restores them in replies, and offers an interactive before/after diff dry-run preview. |
 | [`observer-budget`](observers/budget) | `observer` | `lazy` | `zenpie` | Tracks local token usage and estimated spend by model and AI tool, with daily/monthly budget thresholds and optional webhook alerts. |
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | Exports request traces, latency, and token metrics in batches to Grafana, Jaeger, Tempo, Langfuse, or any OTLP/HTTP collector. |
 
@@ -182,7 +192,7 @@ For AI-assisted scaffolding, this repository includes the [`create-zenpie-plugin
 | --- | --- |
 | Core components | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) · [`core/mcp-hub`](core/mcp-hub) · [`core/skills-hub`](core/skills-hub) |
 | Curated catalogs | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) · [`catalogs/skills-curated.json`](catalogs/skills-curated.json) |
-| Model providers | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) |
+| Model providers | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) · [`providers/mimo`](providers/mimo) · [`providers/stepfun`](providers/stepfun) · [`providers/kimi`](providers/kimi) · [`providers/qwen`](providers/qwen) · [`providers/volcengine`](providers/volcengine) · [`providers/siliconflow`](providers/siliconflow) · [`providers/xai`](providers/xai) · [`providers/vercel`](providers/vercel) · [`providers/groq`](providers/groq) · [`providers/mistral`](providers/mistral) |
 | AI tool integrations | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
 | Request processing, usage & tools | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/`](tools) |
 | Shared kit, test harness, tooling & CI | [`kit`](kit) · [`test-support`](test-support) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |

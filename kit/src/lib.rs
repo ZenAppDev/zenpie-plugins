@@ -77,6 +77,31 @@ pub fn sha256_digest(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// Compute RFC 2104 HMAC-SHA256 (pure Rust, zero external dependencies).
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut k0 = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        k0[..32].copy_from_slice(&sha256_digest(key));
+    } else {
+        k0[..key.len()].copy_from_slice(key);
+    }
+
+    let mut inner = Vec::with_capacity(BLOCK + data.len());
+    for b in k0 {
+        inner.push(b ^ 0x36);
+    }
+    inner.extend_from_slice(data);
+    let inner_hash = sha256_digest(&inner);
+
+    let mut outer = [0u8; BLOCK + 32];
+    for (dst, b) in outer[..BLOCK].iter_mut().zip(k0) {
+        *dst = b ^ 0x5c;
+    }
+    outer[BLOCK..].copy_from_slice(&inner_hash);
+    sha256_digest(&outer)
+}
+
 /// Encode bytes as lowercase hexadecimal.
 pub fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -242,6 +267,193 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     (y, m, d)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn max_day_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = y.rem_euclid(4) == 0 && (y.rem_euclid(100) != 0 || y.rem_euclid(400) == 0);
+            if leap { 29 } else { 28 }
+        }
+        _ => 0,
+    }
+}
+
+/// 从 JSON 数值或数字字符串解析有限浮点数。
+pub fn parse_json_f64(v: Option<&Value>) -> Option<f64> {
+    let val = v?;
+    let n = val
+        .as_f64()
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<f64>().ok()))?;
+    n.is_finite().then_some(n)
+}
+
+/// 解析秒级或毫秒级 Unix 时间戳（支持整数、浮点数及数字字符串；`<= 0` 返回 `None`）。
+pub fn parse_unix_timestamp_secs(v: Option<&Value>) -> Option<i64> {
+    let val = v?;
+    let raw = match val {
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite())
+                    .map(|f| f.trunc() as i64)
+            })?,
+        Value::String(s) => {
+            let trimmed = s.trim();
+            trimmed.parse::<i64>().ok().or_else(|| {
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|f| f.is_finite())
+                    .map(|f| f.trunc() as i64)
+            })?
+        }
+        _ => return None,
+    };
+    if raw <= 0 {
+        return None;
+    }
+    if raw >= 1_000_000_000_000 {
+        Some(raw.div_euclid(1_000))
+    } else {
+        Some(raw)
+    }
+}
+
+/// 解析常见 UTC / ISO-8601 日期时间字符串并规范化为 RFC 3339 UTC（`YYYY-MM-DDTHH:MM:SSZ`）。
+pub fn parse_utc_datetime_to_rfc3339(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.len() < 10 {
+        return None;
+    }
+    let mut dp = s[..10].split('-');
+    let y: i64 = dp.next()?.parse().ok()?;
+    let m: i64 = dp.next()?.parse().ok()?;
+    let d: i64 = dp.next()?.parse().ok()?;
+    if dp.next().is_some() || !(1..=12).contains(&m) || d < 1 || d > max_day_in_month(y, m) {
+        return None;
+    }
+    let (hh, mm, ss, offset_secs) = if s.len() == 10 {
+        (0, 0, 0, 0)
+    } else {
+        let sep = *s.as_bytes().get(10)?;
+        if !matches!(sep, b'T' | b't' | b' ') || s.len() < 19 {
+            return None;
+        }
+        let mut tp = s[11..19].split(':');
+        let hh: i64 = tp.next()?.parse().ok()?;
+        let mm: i64 = tp.next()?.parse().ok()?;
+        let ss: i64 = tp.next()?.parse().ok()?;
+        if tp.next().is_some()
+            || !(0..=23).contains(&hh)
+            || !(0..=59).contains(&mm)
+            || !(0..=59).contains(&ss)
+        {
+            return None;
+        }
+        let mut rest = s[19..].trim();
+        if let Some(after_dot) = rest.strip_prefix('.') {
+            let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+            if frac_len == 0 {
+                return None;
+            }
+            rest = after_dot[frac_len..].trim();
+        }
+        let offset = if rest.is_empty()
+            || rest.eq_ignore_ascii_case("z")
+            || rest.eq_ignore_ascii_case("utc")
+            || rest.eq_ignore_ascii_case("gmt")
+        {
+            0
+        } else {
+            let sign = rest
+                .as_bytes()
+                .first()
+                .copied()
+                .filter(|b| matches!(b, b'+' | b'-'))?;
+            let tz = &rest[1..];
+            let (oh, om) = if let Some((h_s, m_s)) = tz.split_once(':') {
+                (h_s.parse::<i64>().ok()?, m_s.parse::<i64>().ok()?)
+            } else if tz.len() == 4 && tz.bytes().all(|b| b.is_ascii_digit()) {
+                (tz[..2].parse::<i64>().ok()?, tz[2..].parse::<i64>().ok()?)
+            } else if tz.len() == 2 && tz.bytes().all(|b| b.is_ascii_digit()) {
+                (tz.parse::<i64>().ok()?, 0)
+            } else {
+                return None;
+            };
+            if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+                return None;
+            }
+            let mag = oh * 3_600 + om * 60;
+            if sign == b'+' { mag } else { -mag }
+        };
+        (hh, mm, ss, offset)
+    };
+    let secs = days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss - offset_secs;
+    Some(format_unix_secs_rfc3339(secs))
+}
+
+/// 常见货币代码对应的符号；未知货币返回空串。
+pub fn currency_symbol(currency: &str) -> &'static str {
+    match currency.trim().to_ascii_uppercase().as_str() {
+        "USD" | "$" => "$",
+        "CNY" | "RMB" | "JPY" | "¥" => "¥",
+        "EUR" | "€" => "€",
+        "GBP" | "£" => "£",
+        _ => "",
+    }
+}
+
+/// 将金额与货币代码格式化为展示字符串（如 `"$12.34"`、`"-¥5.00"`）。
+pub fn format_money(amount: f64, currency: &str) -> String {
+    if !amount.is_finite() {
+        return String::new();
+    }
+    let abs_fmt = format!("{:.2}", amount.abs());
+    let sign = if amount < 0.0 && abs_fmt != "0.00" {
+        "-"
+    } else {
+        ""
+    };
+    let sym = currency_symbol(currency);
+    if !sym.is_empty() {
+        format!("{sign}{sym}{abs_fmt}")
+    } else {
+        let code = currency.trim().to_ascii_uppercase();
+        if code.is_empty() {
+            format!("{sign}{abs_fmt}")
+        } else {
+            format!("{sign}{abs_fmt} {code}")
+        }
+    }
+}
+
+/// 校验 API Key 非空且只包含可见 ASCII 字符（拒绝空白、换行与控制字符）。
+pub fn check_non_blank_key(
+    secret: &str,
+    provider_label: &str,
+) -> Result<String, zenpie_plugin::PluginError> {
+    let key = secret.trim();
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(zenpie_plugin::PluginError::new(
+            "unauthorized",
+            format!("{provider_label} API Key 格式无效（不能为空或包含空白字符）"),
+        ));
+    }
+    Ok(key.to_string())
 }
 
 /// 去掉某些请求头（重设鉴权前清掉客户端带来的同名头）。
@@ -750,5 +962,118 @@ mod tests {
             extract_model_protocols_and_apis("hybrid-1", hybrid.as_object().expect("obj"));
         assert_eq!(protos, vec!["openai", "embeddings"]);
         assert_eq!(apis, vec!["chat.completions", "embeddings"]);
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc4231_test_vectors() {
+        // Test Case 1
+        assert_eq!(
+            hex_lower(&hmac_sha256(&[0x0b; 20], b"Hi There")),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        // Test Case 2
+        assert_eq!(
+            hex_lower(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        // Test Case 3
+        assert_eq!(
+            hex_lower(&hmac_sha256(&[0xaa; 20], &[0xdd; 50])),
+            "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"
+        );
+        // Test Case 4
+        let key4: Vec<u8> = (0x01u8..=0x19).collect();
+        assert_eq!(
+            hex_lower(&hmac_sha256(&key4, &[0xcd; 50])),
+            "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b"
+        );
+        // Test Case 5 (128-bit truncation prefix)
+        assert_eq!(
+            &hex_lower(&hmac_sha256(&[0x0c; 20], b"Test With Truncation"))[..32],
+            "a3b6167473100ee06e0c796c2955552b"
+        );
+        // Test Case 6 (key > 64 bytes)
+        assert_eq!(
+            hex_lower(&hmac_sha256(
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+        // Test Case 7 (key > 64 bytes, data > 64 bytes)
+        assert_eq!(
+            hex_lower(&hmac_sha256(
+                &[0xaa; 131],
+                b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm."
+            )),
+            "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2"
+        );
+    }
+
+    #[test]
+    fn provider_shared_helpers_work_across_formats() {
+        assert_eq!(parse_json_f64(Some(&json!(12.5))), Some(12.5));
+        assert_eq!(parse_json_f64(Some(&json!(" 42.50 "))), Some(42.5));
+        assert_eq!(parse_json_f64(Some(&json!("bad"))), None);
+        assert_eq!(parse_json_f64(None), None);
+
+        assert_eq!(
+            parse_unix_timestamp_secs(Some(&json!(1_735_689_600))),
+            Some(1_735_689_600)
+        );
+        assert_eq!(
+            parse_unix_timestamp_secs(Some(&json!(1_735_689_600_123_i64))),
+            Some(1_735_689_600)
+        );
+        assert_eq!(
+            parse_unix_timestamp_secs(Some(&json!("1735689600"))),
+            Some(1_735_689_600)
+        );
+        assert_eq!(parse_unix_timestamp_secs(Some(&json!(0))), None);
+        assert_eq!(parse_unix_timestamp_secs(Some(&json!(-5))), None);
+
+        assert_eq!(
+            parse_utc_datetime_to_rfc3339("2026-04-01"),
+            Some("2026-04-01T00:00:00Z".into())
+        );
+        assert_eq!(
+            parse_utc_datetime_to_rfc3339("2026-04-01T12:34:56.789Z"),
+            Some("2026-04-01T12:34:56Z".into())
+        );
+        assert_eq!(
+            parse_utc_datetime_to_rfc3339("2026-04-01 12:34:56 UTC"),
+            Some("2026-04-01T12:34:56Z".into())
+        );
+        assert_eq!(
+            parse_utc_datetime_to_rfc3339("2026-04-01T20:34:56+08:00"),
+            Some("2026-04-01T12:34:56Z".into())
+        );
+        assert_eq!(parse_utc_datetime_to_rfc3339("2026-02-30"), None);
+        assert_eq!(parse_utc_datetime_to_rfc3339("not-a-date"), None);
+
+        assert_eq!(currency_symbol("usd"), "$");
+        assert_eq!(currency_symbol("CNY"), "¥");
+        assert_eq!(currency_symbol("eur"), "€");
+        assert_eq!(currency_symbol("gbp"), "£");
+        assert_eq!(currency_symbol("cad"), "");
+
+        assert_eq!(format_money(12.345, "USD"), "$12.35");
+        assert_eq!(format_money(-5.0, "CNY"), "-¥5.00");
+        assert_eq!(format_money(-0.001, "USD"), "$0.00");
+        assert_eq!(format_money(9.5, "cad"), "9.50 CAD");
+        assert_eq!(format_money(f64::NAN, "USD"), "");
+
+        assert_eq!(
+            check_non_blank_key("  sk-test-123 \n", "Test").as_deref(),
+            Ok("sk-test-123")
+        );
+        assert_eq!(
+            check_non_blank_key("   ", "Test").unwrap_err().code,
+            "unauthorized"
+        );
+        assert_eq!(
+            check_non_blank_key("sk bad", "Test").unwrap_err().code,
+            "unauthorized"
+        );
     }
 }

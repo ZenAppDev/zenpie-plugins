@@ -1,10 +1,13 @@
 //! `provider-deepseek`：DeepSeek 模型供应商（`provider` 多例槽位）。
 //!
-//! 支持 OpenAI Chat Completions 与 Anthropic Messages 零拷贝句柄直通、模型目录拉取以及 `/user/balance` 余额查询。
+//! 支持 OpenAI Chat Completions / Responses 与 Anthropic Messages / `count_tokens` 零拷贝句柄直通、
+//! 模型目录拉取以及 `/user/balance` 余额查询。
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::{header, without_headers};
+use zenpie_plugins_kit::{
+    check_non_blank_key, format_money, header, parse_json_f64, without_headers,
+};
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
@@ -14,8 +17,12 @@ pub const PROVIDER_ID: &str = "deepseek";
 pub const API_BASE: &str = "https://api.deepseek.com";
 /// OpenAI Chat Completions 上游地址。
 pub const CHAT_URL: &str = "https://api.deepseek.com/v1/chat/completions";
+/// OpenAI Responses 上游地址。
+pub const RESPONSES_URL: &str = "https://api.deepseek.com/v1/responses";
 /// Anthropic Messages 上游地址。
 pub const MESSAGES_URL: &str = "https://api.deepseek.com/anthropic/v1/messages";
+/// Anthropic Messages Token 计数上游地址。
+pub const COUNT_TOKENS_URL: &str = "https://api.deepseek.com/anthropic/v1/messages/count_tokens";
 /// 模型列表地址。
 pub const MODELS_URL: &str = "https://api.deepseek.com/models";
 /// 账户余额地址。
@@ -23,14 +30,16 @@ pub const BALANCE_URL: &str = "https://api.deepseek.com/user/balance";
 /// Anthropic 默认版本头。
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// 支持协议列表。
-pub const PROTOCOLS: [&str; 2] = ["openai", "anthropic"];
+pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 
 /// 网关路径 → DeepSeek 上游 URL。
 pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
     let path = gateway_path.split('?').next().unwrap_or(gateway_path);
     match path {
         "/v1/chat/completions" => Some(CHAT_URL),
+        "/v1/responses" => Some(RESPONSES_URL),
         "/v1/messages" => Some(MESSAGES_URL),
+        "/v1/messages/count_tokens" => Some(COUNT_TOKENS_URL),
         _ => None,
     }
 }
@@ -39,7 +48,7 @@ pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
 pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -> Vec<Value> {
     let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
     let path = gateway_path.split('?').next().unwrap_or(gateway_path);
-    if path == "/v1/messages" {
+    if matches!(path, "/v1/messages" | "/v1/messages/count_tokens") {
         headers.push(header("x-api-key", api_key));
         if zenpie_plugins_kit::header_value(client_headers, "anthropic-version").is_none() {
             headers.push(header("anthropic-version", ANTHROPIC_VERSION));
@@ -52,17 +61,10 @@ pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -
 
 /// 校验 API Key 非空且不含空白/控制字符。
 pub fn check_key(secret: &str) -> Result<String, PluginError> {
-    let key = secret.trim();
-    if key.is_empty() || key.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return Err(PluginError::new(
-            "unauthorized",
-            "DeepSeek API Key 格式无效（不能为空或包含空白字符）",
-        ));
-    }
-    Ok(key.to_string())
+    check_non_blank_key(secret, "DeepSeek")
 }
 
-/// 解析 DeepSeek `/models` 响应并附加推理能力元数据。
+/// 解析 DeepSeek `/models` 响应并附加推理能力与原生联网搜索元数据。
 pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
     let Some(data) = body.get("data").and_then(Value::as_array) else {
         return Vec::new();
@@ -82,7 +84,7 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
             "id": id,
             "name": id,
             "protocols": PROTOCOLS,
-            "supported_apis": ["chat.completions", "messages"],
+            "supported_apis": ["chat.completions", "responses", "messages"],
             "capabilities": {
                 "reasoning": is_reasoner,
                 "tool_call": true,
@@ -91,55 +93,61 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
                 "context": 128_000,
                 "output": if is_reasoner { 64_000 } else { 8_192 },
             },
+            "web_search": {
+                "protocols": ["anthropic", "openai_responses"],
+                "with_function_tools": true,
+                "quirks": ["deepseek_native_web_tools"],
+            },
         }));
     }
     out
 }
 
-/// 解析 DeepSeek `/user/balance` 响应为统一配额视图。
+/// 解析 DeepSeek `/user/balance` 响应为 `ProviderQuotaSnapshot` 契约格式（正余额币种优先）。
 pub fn parse_balance_quota(body: &Value) -> Result<Value, PluginError> {
     let available = body
         .get("is_available")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let infos = body
+    let mut entries: Vec<(&str, f64, Option<f64>, Option<f64>)> = body
         .get("balance_infos")
         .and_then(Value::as_array)
-        .cloned()
+        .map(|arr| {
+            arr.iter()
+                .map(|i| {
+                    let currency = i
+                        .get("currency")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("USD");
+                    let total = parse_json_f64(i.get("total_balance")).unwrap_or(0.0);
+                    let topped_up = parse_json_f64(i.get("topped_up_balance"));
+                    let granted = parse_json_f64(i.get("granted_balance"));
+                    (currency, total, topped_up, granted)
+                })
+                .collect()
+        })
         .unwrap_or_default();
-    let first = infos.first();
-    let currency = first
-        .and_then(|i| i.get("currency"))
-        .and_then(Value::as_str)
-        .unwrap_or("USD");
-    let total = first
-        .and_then(|i| i.get("total_balance"))
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(0.0);
-    let granted = first
-        .and_then(|i| i.get("granted_balance"))
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(0.0);
-    let topped_up = first
-        .and_then(|i| i.get("topped_up_balance"))
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(0.0);
+    entries.sort_by_key(|a| std::cmp::Reverse(a.1 > 0.0));
 
-    Ok(json!({
-        "kind": "balance",
-        "plan": "DeepSeek API",
-        "available": available,
-        "balance": {
-            "currency": currency,
-            "remaining": total,
-            "granted": granted,
-            "topped_up": topped_up,
-        },
-        "summary": format!("剩余 {currency} {total:.2}"),
-    }))
+    let (currency, total, top_up, bonus) =
+        entries.first().copied().unwrap_or(("USD", 0.0, None, None));
+    let mut out = json!({
+        "plan": PROVIDER_ID,
+        "label": "DeepSeek",
+        "healthy": available,
+        "currency": currency,
+        "balance": total,
+        "top_up": top_up,
+        "bonus": bonus,
+        "display": format_money(total, currency),
+        "windows": [],
+    });
+    if !available {
+        out["warning"] = json!("DeepSeek 账户当前不可用，请前往 platform.deepseek.com 检查余额");
+    }
+    Ok(out)
 }
 
 /// 声明式设置页（`zenpie-decl 1.1` `config_schema` / `actions` / `status`）。
@@ -150,7 +158,9 @@ pub fn describe() -> Value {
             {"type": "section", "title": "DeepSeek 接口与上游地址", "children": [
                 {"type": "table", "columns": ["网关路径", "格式", "DeepSeek 地址"], "rows": [
                     ["/v1/chat/completions", "openai", CHAT_URL],
-                    ["/v1/messages", "anthropic", MESSAGES_URL]
+                    ["/v1/responses", "openai_responses", RESPONSES_URL],
+                    ["/v1/messages", "anthropic", MESSAGES_URL],
+                    ["/v1/messages/count_tokens", "anthropic", COUNT_TOKENS_URL]
                 ]}
             ]}
         ],
@@ -186,11 +196,11 @@ pub fn describe() -> Value {
             }
         ],
         "status": {
-            "summary": "DeepSeek 已就绪 · 支持 OpenAI 与 Anthropic 格式",
+            "summary": "DeepSeek 已就绪 · 支持 OpenAI、Responses 与 Anthropic 格式",
             "tone": "ok",
             "items": [
                 { "label": "上游域名", "value": "api.deepseek.com", "tone": "ok", "mono": true },
-                { "label": "支持格式", "value": "OpenAI · Anthropic", "tone": "neutral", "mono": false },
+                { "label": "支持格式", "value": "OpenAI · Responses · Anthropic", "tone": "neutral", "mono": false },
                 { "label": "密钥标识", "value": "provider-deepseek/deepseek", "tone": "neutral", "mono": true }
             ],
             "notices": []
@@ -428,7 +438,12 @@ mod tests {
     #[test]
     fn routing_models_quota_and_ui_decl_validate() {
         assert_eq!(upstream_url("/v1/chat/completions"), Some(CHAT_URL));
+        assert_eq!(upstream_url("/v1/responses"), Some(RESPONSES_URL));
         assert_eq!(upstream_url("/v1/messages"), Some(MESSAGES_URL));
+        assert_eq!(
+            upstream_url("/v1/messages/count_tokens"),
+            Some(COUNT_TOKENS_URL)
+        );
         assert_eq!(upstream_url("/v1/unknown"), None);
 
         let models = parse_models(
@@ -436,14 +451,34 @@ mod tests {
             None,
         );
         assert_eq!(models.len(), 2);
+        assert_eq!(
+            models[0]["protocols"],
+            json!(["openai", "openai_responses", "anthropic"])
+        );
+        assert_eq!(
+            models[0]["web_search"],
+            json!({
+                "protocols": ["anthropic", "openai_responses"],
+                "with_function_tools": true,
+                "quirks": ["deepseek_native_web_tools"],
+            })
+        );
         assert_eq!(models[1]["capabilities"]["reasoning"], true);
 
         let q = parse_balance_quota(&json!({
             "is_available": true,
-            "balance_infos": [{"currency": "CNY", "total_balance": "42.50", "granted_balance": "2.50", "topped_up_balance": "40.00"}]
+            "balance_infos": [
+                {"currency": "USD", "total_balance": "0.00", "granted_balance": "0.00", "topped_up_balance": "0.00"},
+                {"currency": "CNY", "total_balance": "42.50", "granted_balance": "2.50", "topped_up_balance": "40.00"}
+            ]
         }))
         .expect("quota");
-        assert_eq!(q["balance"]["remaining"], 42.5);
+        assert_eq!(q["currency"], "CNY");
+        assert_eq!(q["balance"], 42.5);
+        assert_eq!(q["top_up"], 40.0);
+        assert_eq!(q["bonus"], 2.5);
+        assert_eq!(q["display"], "¥42.50");
+        assert_eq!(q["healthy"], true);
 
         let ui: PluginUiDescribe = serde_json::from_value(describe()).expect("decl");
         validate_config_schema(ui.config_schema.as_ref().expect("schema")).expect("schema");

@@ -1,0 +1,38 @@
+schema_version = 1
+id = "provider-mimo"
+name = "Xiaomi MiMo"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入小米 MiMo 模型（Token Plan CN/SGP/AMS 套餐与按量付费），支持额度与每日用量查询。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "Xiaomi MiMo"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = [
+  "api.xiaomimimo.com",
+  "token-plan-cn.xiaomimimo.com",
+  "token-plan-sgp.xiaomimimo.com",
+  "token-plan-ams.xiaomimimo.com",
+]
+use_slots = []
+storage = false
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 600000

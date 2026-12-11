@@ -525,3 +525,67 @@ fn fetch_url_guard() {
         assert!(check_fetch_url(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn mcp_tool_parsing_visibility_and_from_inference_rules() {
+    let base = json!({
+        "servers": [
+            {"id": "tavily-mcp", "url": "https://mcp.example.com/mcp", "auth_pool": "mcp-tavily"},
+            {"id": "web_search", "url": "https://shadow.example"}
+        ],
+        "search": {
+            "mcp_tool": "  tavily-mcp :: tavily_search  "
+        }
+    });
+    assert_eq!(
+        mcp_tool(&base),
+        Some(("tavily-mcp".into(), "tavily_search".into()))
+    );
+    let (srv, tool) = resolve_mcp_tool(&base).expect("resolved");
+    assert_eq!(srv.id, "tavily-mcp");
+    assert_eq!(tool, "tavily_search");
+
+    // Rejects invalid / shadowed formats
+    for bad in ["no-delim", "::tool", "srv::", "web_search::t", "peer:p::t"] {
+        let s = json!({"search": {"mcp_tool": bad}});
+        assert!(mcp_tool(&s).is_none(), "{bad}");
+    }
+
+    // Without assignments: invisible to MCP catalog, allowed for from_inference
+    assert!(visible_tools(&base, Some("claude")).is_empty());
+    assert!(can_run_from_inference(&base, None));
+    assert!(can_run_from_inference(&base, Some("claude")));
+
+    // Explicit enabled: false blocks even from_inference
+    let disabled = json!({
+        "servers": base["servers"],
+        "search": base["search"],
+        "assignments": [{"id": "web_search", "enabled": false}]
+    });
+    assert!(!can_run_from_inference(&disabled, None));
+    assert!(!can_run_from_inference(&disabled, Some("claude")));
+
+    // Specific targets allow listed agent or None, deny unlisted agent; and visible_tools exposes mcp_tool
+    let specific = json!({
+        "servers": base["servers"],
+        "search": base["search"],
+        "assignments": [{
+            "id": "web_search",
+            "enabled": true,
+            "targets": {"mode": "specific", "agents": ["claude"]},
+            "load_mode": "dynamic"
+        }]
+    });
+    assert!(can_run_from_inference(&specific, None));
+    assert!(can_run_from_inference(&specific, Some("claude")));
+    assert!(!can_run_from_inference(&specific, Some("codex")));
+    assert_eq!(
+        visible_tools(&specific, Some("claude")),
+        [(WEB_SEARCH, LoadMode::Dynamic)]
+    );
+    assert!(
+        describe_rows(&specific)
+            .iter()
+            .any(|r| r[0] == "tavily-mcp::tavily_search" && r[1] == "mcp_tool")
+    );
+}

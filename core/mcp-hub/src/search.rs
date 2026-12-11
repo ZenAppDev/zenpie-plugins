@@ -337,18 +337,55 @@ pub fn sources(settings: &Value) -> Vec<Source> {
         .unwrap_or_default()
 }
 
+/// 解析 `settings.search.mcp_tool`（格式 `"<server_id>::<tool_name>"`）。
+pub fn mcp_tool(settings: &Value) -> Option<(String, String)> {
+    let raw = settings
+        .pointer("/search/mcp_tool")
+        .and_then(Value::as_str)?;
+    let (server_id, tool_name) = raw.split_once("::")?;
+    let server_id = server_id.trim();
+    let tool_name = tool_name.trim();
+    if server_id.is_empty()
+        || tool_name.is_empty()
+        || is_builtin(server_id)
+        || server_id.starts_with(crate::PEER_PREFIX)
+    {
+        return None;
+    }
+    Some((server_id.to_string(), tool_name.to_string()))
+}
+
+/// 解析 `settings.search.mcp_tool` 并匹配已配置的上游 MCP 服务。
+pub fn resolve_mcp_tool(settings: &Value) -> Option<(crate::Server, String)> {
+    let (server_id, tool_name) = mcp_tool(settings)?;
+    let server = crate::servers(settings)
+        .into_iter()
+        .find(|s| s.id == server_id)?;
+    Some((server, tool_name))
+}
+
 /// 某个内置工具的分配；没有分配记录时为 `None`（默认不可见）。
 pub fn assignment(settings: &Value, tool: &str) -> Option<Assignment> {
     assignments_of(settings).into_iter().find(|a| a.id == tool)
 }
 
+/// 推理管线内部调用 `web_search` 的准入判定（`ctx.from_inference == true`）：
+/// 只要 `web_search` 分配未显式禁用（`enabled: false`），且（无 Agent 身份 / 未配置分配记录 / 对当前 Agent 可见）即放行。
+pub fn can_run_from_inference(settings: &Value, agent: Option<&str>) -> bool {
+    match assignment(settings, WEB_SEARCH) {
+        None => true,
+        Some(a) => a.enabled && (agent.is_none() || a.visible_to(agent)),
+    }
+}
+
 /// 对某个 Agent 可见的内置搜索工具及其加载模式。
 pub fn visible_tools(settings: &Value, agent: Option<&str>) -> Vec<(&'static str, LoadMode)> {
     let list = sources(settings);
+    let has_mcp_tool = resolve_mcp_tool(settings).is_some();
     TOOLS
         .iter()
         .filter(|tool| match **tool {
-            WEB_SEARCH => !list.is_empty(),
+            WEB_SEARCH => !list.is_empty() || has_mcp_tool,
             _ => list.iter().any(Source::supports_extract),
         })
         .filter_map(|tool| {
@@ -419,7 +456,8 @@ pub fn encode(s: &str) -> String {
 
 /// 设置页里的搜索源表格行。
 pub fn describe_rows(settings: &Value) -> Vec<Value> {
-    sources(settings)
+    let list = sources(settings);
+    let mut rows: Vec<Value> = list
         .iter()
         .map(|s| {
             let cap = match (s.supports_extract(), s.mix) {
@@ -435,5 +473,19 @@ pub fn describe_rows(settings: &Value) -> Vec<Value> {
                 cap,
             ])
         })
-        .collect()
+        .collect();
+    if let Some((server, tool)) = resolve_mcp_tool(settings) {
+        let cap = if list.is_empty() {
+            "第三方 MCP 搜索代理"
+        } else {
+            "第三方 MCP 搜索回退"
+        };
+        rows.push(json!([
+            format!("{}::{tool}", server.id),
+            "mcp_tool",
+            server.auth_pool.unwrap_or_else(|| "—".into()),
+            cap,
+        ]));
+    }
+    rows
 }

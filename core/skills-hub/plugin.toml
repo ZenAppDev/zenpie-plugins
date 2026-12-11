@@ -1,11 +1,11 @@
 schema_version = 1
 id = "skills-hub"
 name = "技能库"
-version = "0.0.1"
+version = "0.0.2"
 abi_version = "1.0"
 decl_version = "1.0"
 # 刻意不声明 raw.githubusercontent.com，正文拉取与安全审阅始终由宿主直连执行。
-min_host_version = "0.0.1"
+min_host_version = "0.0.2"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"

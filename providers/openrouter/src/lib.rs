@@ -1,11 +1,14 @@
 //! `provider-openrouter`：OpenRouter 统一模型聚合供应商（`provider` 多例槽位）。
 //!
-//! 支持 OpenAI Chat / Responses、Anthropic Messages 与 Embeddings 零拷贝直通、实时模型目录（含单价与模态元数据）以及 `/api/v1/credits` 额度查询。
+//! 支持 OpenAI Chat / Responses、Anthropic Messages、Embeddings 与 SystemOne 零拷贝直通、
+//! 实时模型目录（含单价、模态与联网搜索元数据）以及 `/api/v1/credits` + `/api/v1/key` 额度查询。
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
-    EMBEDDINGS_PATH, extract_model_protocols_and_apis, header, header_value, without_headers,
+    EMBEDDINGS_PATH, SYSTEMONE_PATH, check_non_blank_key, extract_model_protocols_and_apis,
+    format_money, header, header_value, is_passthrough_protocol, parse_json_f64,
+    parse_utc_datetime_to_rfc3339, without_headers,
 };
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
@@ -22,10 +25,14 @@ pub const RESPONSES_URL: &str = "https://openrouter.ai/api/v1/responses";
 pub const MESSAGES_URL: &str = "https://openrouter.ai/api/v1/messages";
 /// Embeddings 上游地址。
 pub const EMBEDDINGS_URL: &str = "https://openrouter.ai/api/v1/embeddings";
+/// SystemOne 上游地址。
+pub const SYSTEMONE_URL: &str = "https://openrouter.ai/api/v1/systemone";
 /// 模型目录地址。
 pub const MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
 /// Credits 余额地址。
 pub const CREDITS_URL: &str = "https://openrouter.ai/api/v1/credits";
+/// 密钥信息与免费模型限额地址。
+pub const KEY_URL: &str = "https://openrouter.ai/api/v1/key";
 /// 支持的对话协议列表。
 pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 
@@ -91,6 +98,7 @@ pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
         "/v1/responses" => Some(RESPONSES_URL),
         "/v1/messages" => Some(MESSAGES_URL),
         p if p == EMBEDDINGS_PATH => Some(EMBEDDINGS_URL),
+        p if p == SYSTEMONE_PATH => Some(SYSTEMONE_URL),
         _ => None,
     }
 }
@@ -125,23 +133,12 @@ pub fn auth_headers(
 
 /// 校验 API Key 非空且无空白/控制字符。
 pub fn check_key(secret: &str) -> Result<String, PluginError> {
-    let key = secret.trim();
-    if key.is_empty() || key.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return Err(PluginError::new(
-            "unauthorized",
-            "OpenRouter API Key 格式无效（不能为空或包含空白字符）",
-        ));
-    }
-    Ok(key.to_string())
+    check_non_blank_key(secret, "OpenRouter")
 }
 
 fn parse_per_1m(v: Option<&Value>) -> Option<f64> {
-    let per_token = match v? {
-        Value::String(s) => s.trim().parse::<f64>().ok()?,
-        Value::Number(n) => n.as_f64()?,
-        _ => return None,
-    };
-    if !per_token.is_finite() || per_token < 0.0 {
+    let per_token = parse_json_f64(v)?;
+    if per_token < 0.0 {
         return None;
     }
     Some((per_token * 1_000_000.0 * 10_000.0).round() / 10_000.0)
@@ -202,6 +199,13 @@ pub fn parse_models(body: &Value, cfg: &Settings) -> Vec<Value> {
         if !supported_apis.is_empty() {
             entry["supported_apis"] = json!(supported_apis);
         }
+        if !protocols.iter().all(|p| is_passthrough_protocol(p)) {
+            entry["web_search"] = json!({
+                "protocols": ["openai_chat"],
+                "with_function_tools": true,
+                "quirks": ["openrouter_web_plugin"],
+            });
+        }
         if let Some(ctx) = context_len {
             entry["limit"] = json!({
                 "context": ctx,
@@ -220,30 +224,97 @@ pub fn parse_models(body: &Value, cfg: &Settings) -> Vec<Value> {
     out
 }
 
-/// 解析 OpenRouter `/api/v1/credits` 响应。
+/// 解析 OpenRouter `/api/v1/credits`（及可选 `/api/v1/key`）响应为 `ProviderQuotaSnapshot` 契约格式。
 pub fn parse_credits_quota(body: &Value) -> Result<Value, PluginError> {
-    let data = body.get("data").unwrap_or(body);
-    let total = data
-        .get("total_credits")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let used = data
-        .get("total_usage")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let remaining = (total - used).max(0.0);
-    Ok(json!({
-        "kind": "balance",
-        "plan": "OpenRouter Credits",
-        "available": remaining > 0.0 || total == 0.0,
-        "balance": {
-            "currency": "USD",
-            "total": total,
-            "used": used,
-            "remaining": remaining,
-        },
-        "summary": format!("剩余 ${remaining:.2}（已用 ${used:.2} / 总额 ${total:.2}）"),
-    }))
+    parse_credits_quota_with_key(body, None)
+}
+
+/// 合并 OpenRouter `/api/v1/credits` 与可选 `/api/v1/key`（密钥限额与免费模型每日额度窗口）。
+pub fn parse_credits_quota_with_key(
+    credits_body: &Value,
+    key_body: Option<&Value>,
+) -> Result<Value, PluginError> {
+    let data = credits_body.get("data").unwrap_or(credits_body);
+    let total = parse_json_f64(data.get("total_credits")).unwrap_or(0.0);
+    let used = parse_json_f64(data.get("total_usage")).unwrap_or(0.0);
+    let remaining = total - used;
+    let healthy = remaining > 0.0 || (total == 0.0 && remaining >= 0.0);
+
+    let mut windows = Vec::new();
+    let mut tier: Option<&str> = None;
+
+    if let Some(key_data) = key_body
+        .and_then(|k| k.get("data").or(Some(k)))
+        .filter(|v| v.is_object())
+    {
+        if let Some(limit) = parse_json_f64(key_data.get("limit")).filter(|&l| l > 0.0) {
+            let key_used = parse_json_f64(key_data.get("limit_remaining"))
+                .map(|r| (limit - r).max(0.0))
+                .or_else(|| parse_json_f64(key_data.get("usage")));
+            let limit_reset = key_data
+                .get("limit_reset")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let resets_at = limit_reset.and_then(parse_utc_datetime_to_rfc3339);
+            let name = match limit_reset {
+                Some(r) if r.eq_ignore_ascii_case("daily") => "密钥每日限额",
+                Some(r) if r.eq_ignore_ascii_case("weekly") => "密钥每周限额",
+                Some(r) if r.eq_ignore_ascii_case("monthly") => "密钥每月限额",
+                _ => "密钥消费限额",
+            };
+            let usage_percent = key_used.map(|u| (u / limit * 100.0).clamp(0.0, 100.0));
+            windows.push(json!({
+                "name": name,
+                "used": key_used,
+                "limit": limit,
+                "usage_percent": usage_percent,
+                "resets_at": resets_at,
+                "unit": "USD",
+                "aside": false,
+            }));
+        }
+
+        let is_free_tier = key_data.get("is_free_tier").and_then(Value::as_bool);
+        if let Some(free) = is_free_tier {
+            tier = Some(if free { "Free Tier" } else { "Paid" });
+        }
+        let free_daily_limit =
+            if is_free_tier == Some(true) || (is_free_tier.is_none() && total < 10.0) {
+                50.0
+            } else {
+                1000.0
+            };
+        let free_used = parse_json_f64(key_data.get("free_requests_used"));
+        let free_usage_percent =
+            free_used.map(|u| (u / free_daily_limit * 100.0).clamp(0.0, 100.0));
+        windows.push(json!({
+            "name": "免费模型每日额度",
+            "used": free_used,
+            "limit": free_daily_limit,
+            "usage_percent": free_usage_percent,
+            "unit": "Requests",
+            "aside": true,
+        }));
+    }
+
+    let mut out = json!({
+        "plan": PROVIDER_ID,
+        "label": "OpenRouter",
+        "healthy": healthy,
+        "currency": "USD",
+        "balance": remaining,
+        "top_up": total,
+        "display": format_money(remaining, "USD"),
+        "windows": windows,
+    });
+    if let Some(t) = tier {
+        out["tier"] = json!(t);
+    }
+    if !healthy {
+        out["warning"] = json!("OpenRouter Credits 余额已用尽，请前往控制台充值");
+    }
+    Ok(out)
 }
 
 /// 声明式设置页（`zenpie-decl 1.1` `config_schema` / `actions` / `status`）。
@@ -257,7 +328,8 @@ pub fn describe(settings_val: &Value) -> Value {
                     ["/v1/chat/completions", "openai", CHAT_URL],
                     ["/v1/responses", "openai_responses", RESPONSES_URL],
                     ["/v1/messages", "anthropic", MESSAGES_URL],
-                    [EMBEDDINGS_PATH, "embeddings", EMBEDDINGS_URL]
+                    [EMBEDDINGS_PATH, "embeddings", EMBEDDINGS_URL],
+                    [SYSTEMONE_PATH, "systemone", SYSTEMONE_URL]
                 ]}
             ]}
         ],
@@ -321,7 +393,7 @@ pub fn describe(settings_val: &Value) -> Value {
             "tone": "ok",
             "items": [
                 { "label": "上游域名", "value": "openrouter.ai", "tone": "ok", "mono": true },
-                { "label": "支持格式", "value": "OpenAI · Responses · Anthropic · Embeddings", "tone": "neutral", "mono": false },
+                { "label": "支持格式", "value": "OpenAI · Responses · Anthropic · Embeddings · SystemOne", "tone": "neutral", "mono": false },
                 { "label": "应用标识", "value": cfg.app_name, "tone": "neutral", "mono": true }
             ],
             "notices": []
@@ -491,7 +563,17 @@ mod wasm {
             }
             let v: Value = serde_json::from_slice(&body)
                 .map_err(|_| PluginError::internal("OpenRouter Credits 响应不是合法 JSON"))?;
-            parse_credits_quota(&v)
+            let key_info = http(
+                "GET",
+                KEY_URL,
+                bearer_json_headers(&key),
+                None,
+                METADATA_TIMEOUT_MS,
+            )
+            .ok()
+            .filter(|(st, _, _)| *st < 400)
+            .and_then(|(_, _, raw)| serde_json::from_slice::<Value>(&raw).ok());
+            parse_credits_quota_with_key(&v, key_info.as_ref())
         })())
     }
 
@@ -555,6 +637,8 @@ mod tests {
 
     #[test]
     fn openrouter_catalog_pricing_and_ui_decl_validate() {
+        assert_eq!(upstream_url("/v1/systemone"), Some(SYSTEMONE_URL));
+
         let cfg = Settings::from_json(&json!({"free_only": false, "app_name": "ZenPieTest"}));
         let catalog = parse_models(
             &json!({
@@ -570,15 +654,51 @@ mod tests {
                         "id": "meta-llama/llama-3.3-70b:free",
                         "name": "Llama 3.3 70B Free",
                         "context_length": 131_072
+                    },
+                    {
+                        "id": "openai/text-embedding-3-small",
+                        "name": "Text Embedding 3 Small"
                     }
                 ]
             }),
             &cfg,
         );
-        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog.len(), 3);
         assert_eq!(catalog[0]["capabilities"]["supports_images"], true);
         assert_eq!(catalog[0]["cost"]["input"], 3.0);
         assert_eq!(catalog[0]["cost"]["output"], 15.0);
+        assert_eq!(
+            catalog[0]["web_search"],
+            json!({
+                "protocols": ["openai_chat"],
+                "with_function_tools": true,
+                "quirks": ["openrouter_web_plugin"],
+            })
+        );
+        assert_eq!(catalog[2]["protocols"], json!(["embeddings"]));
+        assert!(catalog[2].get("web_search").is_none());
+
+        let q = parse_credits_quota_with_key(
+            &json!({"data": {"total_credits": 25.0, "total_usage": 4.25}}),
+            Some(&json!({
+                "data": {
+                    "limit": 10.0,
+                    "limit_remaining": 7.5,
+                    "limit_reset": "daily",
+                    "is_free_tier": false
+                }
+            })),
+        )
+        .expect("quota");
+        assert_eq!(q["balance"], 20.75);
+        assert_eq!(q["currency"], "USD");
+        assert_eq!(q["top_up"], 25.0);
+        assert_eq!(q["display"], "$20.75");
+        assert_eq!(q["healthy"], true);
+        assert_eq!(q["windows"][0]["limit"], 10.0);
+        assert_eq!(q["windows"][0]["used"], 2.5);
+        assert_eq!(q["windows"][1]["limit"], 1000.0);
+        assert_eq!(q["windows"][1]["aside"], true);
 
         let free_cfg = Settings::from_json(&json!({"free_only": true}));
         let free_only = parse_models(
