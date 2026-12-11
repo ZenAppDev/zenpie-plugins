@@ -135,8 +135,9 @@ OAuth 流程完全对齐 `magpie-community/plugins/packages/zcode`，支持国�
 | --- | --- | --- |
 | `2xx`（非拒绝信封） / `400` / `404` / `422` | `ok` | 保持健康（客户端参数错不惩罚 Key） |
 | `401` / `403` 或智谱 `code: 1000..=1005` / `1220` | `unauthorized` | 标为 `Invalid` |
-| `429` 或智谱 `code: 1113` / `1302..=1399` | `rate-limited` | 遵循 `Retry-After`；无头时默认 `5s` 冷却（`1113` 余额不足走退避冷却） |
-| `5xx` 或传输超时 / 连接失败 | `transient-error` | 指数退避冷却 |
+| `402` 或智谱 `code: 1113`（余额/资源包不足） | `quota-exhausted` | 遵循 `Retry-After` 冷却（无头时走宿主退避）并自动切换下把 Key |
+| `429` 或智谱 `code: 1302..=1399`（瞬时限流） | `rate-limited` | 仅记录限流指标并交由网关检查响应体或重试，不拉黑 Key |
+| `5xx` 或传输超时 / 连接失败 | `transient-error` | 允许重试，不拉黑 Key |
 
 ---
 

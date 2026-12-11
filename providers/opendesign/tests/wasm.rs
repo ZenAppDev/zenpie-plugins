@@ -546,17 +546,27 @@ async fn rejects_bad_paths_methods_and_control_only_key_before_sending() {
 
 #[tokio::test]
 async fn upstream_statuses_and_failover_drive_keypool_health() {
-    // 429 带 Retry-After 冷却后顺延到池内下一把凭据（混用 API Key 与 OAuth 账号）
+    // 瞬态 429 不拉黑 Key；402 额度/余额耗尽按 Retry-After 冷却后顺延到池内下一把凭据
     let fx = Fixture::new(&[(PROVIDER, API_KEY), (PROVIDER, OAUTH_CRED_JSON)]);
     fx.http
         .push(Reply::raw(429, &[b""]).with_header("retry-after", "9"));
+    fx.http
+        .push(Reply::raw(402, &[b""]).with_header("retry-after", "9"));
     fx.http.push(Reply::ok(b"{}".to_vec()));
+
+    let transient = fx
+        .inference(PROVIDER, json!({}), CHAT_PATH, &[], CHAT_BODY)
+        .await
+        .expect("transient 429");
+    assert_eq!(transient.status, 429);
+    assert_eq!(fx.cooldown_left(PROVIDER), None);
+    assert_eq!(fx.health(PROVIDER), vec![Health::Healthy, Health::Healthy]);
 
     let first = fx
         .inference(PROVIDER, json!({}), CHAT_PATH, &[], CHAT_BODY)
         .await
-        .expect("first");
-    assert_eq!(first.status, 429);
+        .expect("first 402");
+    assert_eq!(first.status, 402);
     assert_eq!(fx.cooldown_left(PROVIDER), Some(Duration::from_secs(9)));
 
     let second = fx
@@ -570,16 +580,20 @@ async fn upstream_statuses_and_failover_drive_keypool_health() {
             .iter()
             .map(|r| r.header("authorization").expect("auth"))
             .collect::<Vec<_>>(),
-        ["Bearer sk-amr-live-1", "Bearer sk-amr-oauth-1"]
+        [
+            "Bearer sk-amr-live-1",
+            "Bearer sk-amr-live-1",
+            "Bearer sk-amr-oauth-1",
+        ]
     );
     assert_eq!(fx.health(PROVIDER), vec![Health::Cooldown, Health::Healthy]);
 
-    // 402 套餐额度耗尽冷却、401/403 标失效、500 与超时冷却、InvalidInput 不惩罚
+    // 402 套餐额度耗尽冷却、401/403 标失效、500 与超时不拉黑 Key、400 不惩罚
     for (status, expected) in [
         (402, Health::Cooldown),
         (401, Health::Invalid),
         (403, Health::Invalid),
-        (500, Health::Cooldown),
+        (500, Health::Healthy),
         (400, Health::Healthy),
     ] {
         let fx_s = Fixture::new(&[(PROVIDER, API_KEY)]);
@@ -600,7 +614,7 @@ async fn upstream_statuses_and_failover_drive_keypool_health() {
         .await
         .expect_err("timeout");
     assert_eq!(err.code, ErrorCode::Timeout);
-    assert_eq!(fx_t.health(PROVIDER), vec![Health::Cooldown]);
+    assert_eq!(fx_t.health(PROVIDER), vec![Health::Healthy]);
 }
 
 #[tokio::test]

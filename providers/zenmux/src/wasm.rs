@@ -103,7 +103,7 @@ pub fn models(args: Value) -> Option<Value> {
             let message = format!("获取 ZenMux 模型列表失败：上游返回 {status}");
             return Err(match outcome {
                 "unauthorized" => PluginError::new("unauthorized", message),
-                "rate-limited" => PluginError::quota_exhausted(message, retry),
+                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(message, retry),
                 _ => PluginError::internal(message),
             });
         }
@@ -248,7 +248,7 @@ pub fn quota(args: Value) -> Option<Value> {
                 "unauthorized" => {
                     PluginError::new("unauthorized", "ZenMux 管理 Key 无效或已被吊销")
                 }
-                "rate-limited" => {
+                "quota-exhausted" | "rate-limited" => {
                     PluginError::quota_exhausted("ZenMux 管理接口限流，请稍后再试", retry)
                 }
                 _ => PluginError::internal(match detail {

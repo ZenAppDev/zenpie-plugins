@@ -188,14 +188,15 @@ pub fn rewritten_sse_headers(headers: &Value) -> Vec<Value> {
 /// 推理与模型接口状态码 → KeyPool 回报 `(outcome, retry_after_ms)`。
 ///
 /// - `401` / `403`：运行时 Key 无效或被吊销，立即摘除；
-/// - `402`：Design Plan 额度或钱包余额耗尽，进入冷却让池里下一把 Key / 下一个账号接手；
-/// - `429`：限流，按 `Retry-After`（无则走宿主指数退避）冷却；
-/// - `5xx`：上游暂时性故障；
+/// - `402`：Design Plan 额度或钱包余额耗尽，上报 `quota-exhausted` 冷却让池里下一把 Key / 下一个账号接手；
+/// - `429`：瞬时限流，上报 `rate-limited` + `Retry-After`（宿主仅记录指标，不拉黑 Key）；
+/// - `5xx`：上游暂时性故障（`transient-error`，不拉黑 Key）；
 /// - 其余（`2xx`、`400`、`404`、`422` 等）：与 Key 本身健康无关，回报 `ok`。
 pub fn key_outcome(status: u16, retry_after_ms: Option<u64>) -> (&'static str, Option<u64>) {
     match status {
         401 | 403 => ("unauthorized", None),
-        402 | 429 => ("rate-limited", retry_after_ms),
+        402 => ("quota-exhausted", retry_after_ms),
+        429 => ("rate-limited", retry_after_ms),
         500..=599 => ("transient-error", None),
         _ => ("ok", None),
     }

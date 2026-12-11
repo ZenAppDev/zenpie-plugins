@@ -56,13 +56,13 @@ ZenMux 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`
 | 上游应答 | 含义 | 回报 | 效果 |
 | --- | --- | --- | --- |
 | 其它 2xx / 4xx（`400`、`404 model_not_available`、推理接口 `422` 等） | 请求本身的问题 | `ok` | Key 保持健康 |
-| `429 rate_limit` | 限流 | `rate-limited` + `Retry-After` | 冷却；没有 `Retry-After` 时固定 5 秒（Builder 限速只有 10–15 RPM，很快恢复） |
-| `402`（`quote_exceeded` / `reject_no_credit` / `insufficient_credit`） | 订阅额度或余额用完 | `rate-limited` | 冷却，时长按宿主退避（15 s → 300 s）；下一次请求用池里下一把 Key |
+| `429 rate_limit` | 瞬时限流 | `rate-limited` + `Retry-After` | 仅记录限流指标，不拉黑 Key（若响应体确认为额度耗尽则由网关触发冷却） |
+| `402`（`quote_exceeded` / `reject_no_credit` / `insufficient_credit`） | 订阅额度或余额用完 | `quota-exhausted` | 冷却，时长按宿主退避（15 s → 300 s）；下一次请求用池里下一把 Key |
 | `401`，或推理接口 `403` 且 `error.type = access_denied` | Key 无效或被吊销 | `unauthorized` | 立即摘除 |
 | 推理接口 `403 safety_check_failed`，或看不出类型 | 内容被安全策略拦截 | `ok` | 与 Key 无关 |
 | 管理接口 `401` / `403` | 管理 Key 无效或无权访问 | `unauthorized` | 立即摘除 |
-| 管理接口 `422` | 管理接口限流 | `rate-limited` + `Retry-After` | 冷却（保留 `Retry-After`，无则走宿主退避） |
-| `5xx` 或传输层超时 / 连不上 | 上游故障 | `transient-error` | 冷却，时长按宿主退避 |
+| 管理接口 `422` | 管理接口限流 | `rate-limited` + `Retry-After` | 保留 `Retry-After` 返回重试提示，不拉黑管理 Key |
+| `5xx` 或传输层超时 / 连不上 | 上游故障 | `transient-error` | 允许重试，不拉黑 Key |
 
 `call` 只在 `403` 时读响应体（为了区分两种含义，上限 64 KiB，读完原样装回）；其它状态码的响应体不经过插件。
 

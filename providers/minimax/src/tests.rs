@@ -253,7 +253,14 @@ fn key_outcome_handles_minimax_http_and_base_resp_codes() {
         key_outcome(429, None, None, None),
         ("rate-limited", Some(RATE_LIMIT_RETRY_MS))
     );
-    assert_eq!(key_outcome(402, None, None, None), ("rate-limited", None));
+    assert_eq!(
+        key_outcome(402, None, None, None),
+        ("quota-exhausted", None)
+    );
+    assert_eq!(
+        key_outcome(429, Some(CODE_INSUFFICIENT_BALANCE), None, None),
+        ("quota-exhausted", None)
+    );
     assert_eq!(
         key_outcome(403, Some(CODE_INVALID_API_KEY), None, None),
         ("unauthorized", None)
@@ -268,6 +275,10 @@ fn key_outcome_handles_minimax_http_and_base_resp_codes() {
     );
     assert_eq!(
         key_outcome(403, Some(CODE_USAGE_LIMIT_EXCEEDED), None, None),
+        ("quota-exhausted", None)
+    );
+    assert_eq!(
+        key_outcome(403, Some(CODE_RATE_LIMIT), None, None),
         ("rate-limited", None)
     );
     assert_eq!(

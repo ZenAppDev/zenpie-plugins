@@ -154,9 +154,9 @@ pub fn should_inspect_responses_200(headers: &Value) -> bool {
 /// 上游 HTTP 状态与可选业务错误码 → KeyPool 回报 `(outcome, retry_after_ms)`。
 ///
 /// - `401` / `403` / `1000..=1005` / `1220`：凭据无效，立即摘除（`unauthorized`）；
-/// - `429` / `1113`（余额或资源包不足）/ `1302..=1399`（限流）：进入冷却（`rate-limited`），
-///   优先遵循 `Retry-After`，缺失时对限流用 [`RATE_LIMIT_RETRY_MS`]、对 `1113` 交给宿主退避；
-/// - `5xx`：上游暂时性故障（`transient-error`）；
+/// - `402` 或 `1113`（余额或资源包不足）：明确配额/余额耗尽，上报 `quota-exhausted` 触发冷却与切 Key；
+/// - `429` / `1302..=1399`（瞬时限流）：上报 `rate-limited`（宿主仅记录指标，不拉黑 Key）；
+/// - `5xx`：上游暂时性故障（`transient-error`，宿主不拉黑 Key）；
 /// - 其余 `2xx` / `4xx`（`400`、`404` 等请求本身问题）：Key 保持健康（`ok`）。
 pub fn key_outcome(
     status: u16,
@@ -168,7 +168,7 @@ pub fn key_outcome(
             return ("unauthorized", None);
         }
         if code == 1113 {
-            return ("rate-limited", retry_after_ms);
+            return ("quota-exhausted", retry_after_ms);
         }
         if (1302..=1399).contains(&code) {
             return (
@@ -179,6 +179,7 @@ pub fn key_outcome(
     }
     match status {
         401 | 403 => ("unauthorized", None),
+        402 => ("quota-exhausted", retry_after_ms),
         429 => (
             "rate-limited",
             Some(retry_after_ms.unwrap_or(RATE_LIMIT_RETRY_MS)),

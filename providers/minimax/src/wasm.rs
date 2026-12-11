@@ -117,7 +117,7 @@ pub fn models(args: Value) -> Option<Value> {
             let message = format!("获取 {} 模型列表失败：{detail}", site.label);
             return Err(match outcome {
                 "unauthorized" => PluginError::new("unauthorized", message),
-                "rate-limited" => PluginError::quota_exhausted(message, retry),
+                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(message, retry),
                 _ => PluginError::internal(message),
             });
         }
@@ -496,7 +496,7 @@ pub fn quota(args: Value) -> Option<Value> {
                     "unauthorized",
                     format!("{message}（请确认 Key 有效且与国际站 / 国内站匹配）"),
                 ),
-                "rate-limited" => PluginError::quota_exhausted(message, retry),
+                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(message, retry),
                 _ => PluginError::internal(message),
             });
         }

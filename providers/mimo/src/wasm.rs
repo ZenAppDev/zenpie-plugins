@@ -70,7 +70,7 @@ pub fn models(args: Value) -> Option<Value> {
             let msg = format!("获取 {} 模型列表失败：HTTP {status}", spec.label);
             return Err(match outcome {
                 "unauthorized" => PluginError::new("unauthorized", msg),
-                "rate-limited" => PluginError::quota_exhausted(msg, retry),
+                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
                 _ => PluginError::internal(msg),
             });
         }
@@ -157,7 +157,7 @@ pub fn quota(args: Value) -> Option<Value> {
             let msg = format!("查询 {} 配额失败：HTTP {status}", spec.label);
             return Err(match outcome {
                 "unauthorized" => PluginError::new("unauthorized", msg),
-                "rate-limited" => PluginError::quota_exhausted(msg, retry),
+                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
                 _ => PluginError::internal(msg),
             });
         }
@@ -261,7 +261,7 @@ fn invoke_daily_usage(call: &Value) -> Result<Value, PluginError> {
                         "unauthorized",
                         format!("查询 MiMo 每日账单失败：HTTP {b_status}"),
                     ),
-                    "rate-limited" => PluginError::quota_exhausted(
+                    "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(
                         format!("查询 MiMo 每日用量限流：HTTP {b_status}"),
                         b_retry,
                     ),
@@ -280,7 +280,7 @@ fn invoke_daily_usage(call: &Value) -> Result<Value, PluginError> {
             if usage_json.is_none() {
                 report_send_failure(pool, &key_id, &e);
                 return Err(match u_outcome {
-                    "rate-limited" => PluginError::quota_exhausted(
+                    "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(
                         format!("查询 MiMo 每日用量限流：HTTP {u_status}"),
                         u_retry,
                     ),

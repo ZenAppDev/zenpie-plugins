@@ -441,15 +441,15 @@ async fn upstream_statuses_drive_keypool_health() {
             name: "429 带 Retry-After",
             reply: Reply::raw(429, &[br#"{"error":{"type":"rate_limit"}}"#])
                 .with_header("retry-after", "7"),
-            health: Health::Cooldown,
-            cooldown: Some(Duration::from_secs(7)),
+            health: Health::Healthy,
+            cooldown: None,
         },
         case(
             "429 不带 Retry-After",
             429,
             br#"{"error":{"type":"rate_limit"}}"#,
-            Health::Cooldown,
-            Some(Duration::from_millis(5_000)),
+            Health::Healthy,
+            None,
         ),
         case(
             "402 订阅额度用完",
@@ -484,8 +484,8 @@ async fn upstream_statuses_drive_keypool_health() {
             "500 provider_error",
             500,
             br#"{"error":{"type":"provider_error"}}"#,
-            Health::Cooldown,
-            Some(Duration::from_secs(15)),
+            Health::Healthy,
+            None,
         ),
     ];
     for c in cases {
@@ -538,8 +538,9 @@ async fn forbidden_bodies_are_inspected_then_handed_back() {
 #[tokio::test]
 async fn a_cooldown_blocks_requests_until_it_expires_into_a_probe() {
     let fx = Fixture::new(&[(PAYG, PAYG_KEY)]);
+    // 402 额度/余额耗尽触发冷却；瞬时 429 不拉黑 Key
     fx.http
-        .push(Reply::raw(429, &[b""]).with_header("retry-after", "7"));
+        .push(Reply::raw(402, &[b""]).with_header("retry-after", "7"));
     chat(&fx, PAYG).await.expect("call");
     assert_eq!(fx.health(PAYG), vec![Health::Cooldown]);
 
@@ -560,10 +561,10 @@ async fn a_cooldown_blocks_requests_until_it_expires_into_a_probe() {
 async fn a_rate_limited_key_hands_over_to_the_next_key_in_the_pool() {
     let fx = Fixture::new(&[(BUILDER, "sk-subs-1"), (BUILDER, "sk-subs-2")]);
     fx.http
-        .push(Reply::raw(429, &[b""]).with_header("retry-after", "60"));
+        .push(Reply::raw(402, &[b""]).with_header("retry-after", "60"));
     fx.http.push(Reply::ok(b"{}".to_vec()));
 
-    assert_eq!(chat(&fx, BUILDER).await.expect("call").status, 429);
+    assert_eq!(chat(&fx, BUILDER).await.expect("call").status, 402);
     assert_eq!(chat(&fx, BUILDER).await.expect("call").status, 200);
 
     let sent = fx.http.sent();
@@ -581,17 +582,10 @@ async fn a_rate_limited_key_hands_over_to_the_next_key_in_the_pool() {
 
 #[tokio::test]
 async fn only_unreachable_upstreams_cool_the_key_on_transport_failures() {
+    // 传输层暂时性错误（Timeout / Internal）与调用参数错均不得将健康 Key 拉黑进冷却
     let cases = [
-        (
-            ErrorCode::Timeout,
-            Health::Cooldown,
-            Some(Duration::from_secs(15)),
-        ),
-        (
-            ErrorCode::Internal,
-            Health::Cooldown,
-            Some(Duration::from_secs(15)),
-        ),
+        (ErrorCode::Timeout, Health::Healthy, None),
+        (ErrorCode::Internal, Health::Healthy, None),
         (ErrorCode::InvalidInput, Health::Healthy, None),
         (ErrorCode::CapabilityDenied, Health::Healthy, None),
     ];
@@ -604,7 +598,7 @@ async fn only_unreachable_upstreams_cool_the_key_on_transport_failures() {
         assert_eq!(
             fx.cooldown_left(PAYG),
             cooldown,
-            "{code:?}：连不上或超时才让 Key 冷却"
+            "{code:?}：传输层故障回报 transient-error，不拉黑 Key"
         );
     }
 }
@@ -726,7 +720,7 @@ async fn models_merges_catalog_and_details_without_leaking_key_to_frontend() {
     assert_eq!(empty, json!([]));
     assert!(fx.http.sent().is_empty());
 
-    // 被限流：报额度问题并带上上游的 Retry-After
+    // 被瞬态限流：返回 QuotaExhausted（带 Retry-After）但不拉黑 Key；402 才触发冷却
     let fx = Fixture::new(&[(BUILDER, BUILDER_KEY)]);
     fx.http
         .push(Reply::raw(429, &[b""]).with_header("retry-after", "3"));
@@ -734,6 +728,18 @@ async fn models_merges_catalog_and_details_without_leaking_key_to_frontend() {
         .provider("models", args(BUILDER))
         .await
         .expect_err("models");
+    assert_eq!(
+        (err.code, err.retry_after_ms),
+        (ErrorCode::QuotaExhausted, Some(3_000))
+    );
+    assert_eq!(fx.health(BUILDER), vec![Health::Healthy]);
+
+    fx.http
+        .push(Reply::raw(402, &[b""]).with_header("retry-after", "3"));
+    let err = fx
+        .provider("models", args(BUILDER))
+        .await
+        .expect_err("models 402");
     assert_eq!(
         (err.code, err.retry_after_ms),
         (ErrorCode::QuotaExhausted, Some(3_000))
@@ -894,7 +900,7 @@ async fn quota_uses_the_management_key() {
     assert_eq!(err.code, ErrorCode::Unauthorized);
     assert_eq!(fx.health(MANAGEMENT), vec![Health::Invalid]);
 
-    // 管理接口的 422 是限流：报额度问题，管理 Key 冷却并保留 Retry-After
+    // 管理接口的 422 是限流：返回 QuotaExhausted 并保留 Retry-After，不拉黑管理 Key
     let fx = Fixture::new(&[(MANAGEMENT, "sk-mg-v1-1")]);
     fx.http.push(
         Reply::raw(422, &[br#"{"success":false,"message":"rate limited"}"#])
@@ -905,10 +911,10 @@ async fn quota_uses_the_management_key() {
         (err.code, err.retry_after_ms),
         (ErrorCode::QuotaExhausted, Some(11_000))
     );
-    assert_eq!(fx.health(MANAGEMENT), vec![Health::Cooldown]);
-    assert_eq!(fx.cooldown_left(MANAGEMENT), Some(Duration::from_secs(11)));
+    assert_eq!(fx.health(MANAGEMENT), vec![Health::Healthy]);
+    assert_eq!(fx.cooldown_left(MANAGEMENT), None);
 
-    // 管理接口 500：带上游消息摘要并冷却管理 Key；200 + success=false：透出消息但不惩罚管理 Key
+    // 管理接口 500：带上游消息摘要且不拉黑管理 Key；200 + success=false：透出消息但不惩罚管理 Key
     let fx = Fixture::new(&[(MANAGEMENT, "sk-mg-v1-1")]);
     fx.http.push(Reply::json(
         500,
@@ -917,7 +923,7 @@ async fn quota_uses_the_management_key() {
     let err = fx.provider("quota", args(PAYG)).await.expect_err("500");
     assert_eq!(err.code, ErrorCode::Internal);
     assert!(err.message.contains("upstream busy"), "{}", err.message);
-    assert_eq!(fx.health(MANAGEMENT), vec![Health::Cooldown]);
+    assert_eq!(fx.health(MANAGEMENT), vec![Health::Healthy]);
 
     let fx = Fixture::new(&[(MANAGEMENT, "sk-mg-v1-1")]);
     fx.http.push(Reply::json(

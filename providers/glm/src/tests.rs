@@ -275,7 +275,11 @@ fn zhipu_envelope_maps_codes_to_real_http_statuses_and_key_outcomes() {
     )
     .expect("1113");
     assert_eq!(zhipu_code_status(no_bal.code), 429);
-    assert_eq!(key_outcome(429, Some(1113), None), ("rate-limited", None));
+    assert_eq!(
+        key_outcome(429, Some(1113), None),
+        ("quota-exhausted", None)
+    );
+    assert_eq!(key_outcome(402, None, None), ("quota-exhausted", None));
     assert_eq!(
         key_outcome(429, Some(1302), None),
         ("rate-limited", Some(RATE_LIMIT_RETRY_MS))

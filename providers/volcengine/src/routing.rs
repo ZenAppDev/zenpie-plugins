@@ -58,7 +58,7 @@ pub fn auth_headers(client_headers: &Value, key: &str, gateway_path: &str) -> Ve
 pub fn key_outcome(status: u16, retry_after_ms: Option<u64>) -> (&'static str, Option<u64>) {
     match status {
         401 | 403 => ("unauthorized", None),
-        402 => ("rate-limited", retry_after_ms),
+        402 => ("quota-exhausted", retry_after_ms),
         429 => (
             "rate-limited",
             Some(retry_after_ms.unwrap_or(RATE_LIMIT_RETRY_MS)),

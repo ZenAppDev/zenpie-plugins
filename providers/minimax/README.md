@@ -49,12 +49,12 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
 | 上游应答 | 含义 | 回报 | 效果 |
 | --- | --- | --- | --- |
 | 其它 2xx / 4xx（`400`、`404` 等） | 请求本身的问题 | `ok` | Key 保持健康 |
-| `429` 或 `base_resp` `1002` / `2045` / `2056` / `1039` | 限流或套餐额度超限 | `rate-limited` + `Retry-After` | 冷却（无 `Retry-After` 时默认 5 秒） |
-| `402` 或 `base_resp` `1008` | 余额不足 | `rate-limited` | 冷却，让池内下一把 Key 接手 |
+| `429` 或 `base_resp` `1002` / `2045` / `1039`（瞬时限流） | 频率或并发限流 | `rate-limited` + `Retry-After` | 仅记录指标，不拉黑 Key（由网关检查响应体或重试） |
+| `402` 或 `1008` / `2056` / `insufficient_balance_error` | 余额不足或套餐额度已用尽 | `quota-exhausted` | 冷却，让池内下一把 Key 接手 |
 | `401`，或 `403` 含 `1004` / `2049` / `authorized_error` / `authentication_error` / `permission_error` / `access_denied` | Key 无效或放错国际 / 国内站点 | `unauthorized` | 立即摘除 |
 | 推理接口 `403` 含 `1026` / `1027` / `safety_check_failed` 或无法识别 | 内容安全审核拦截 | `ok` | 与 Key 健康无关，不误摘 |
 | `quota` 端点对按量付费 Key（非 `sk-cp-`）返回 `2049` / `1004` | 按量付费 Key 无编程套餐窗口 | `ok` + `unsupported` | 保持推理 Key 健康，不误摘 |
-| `5xx` 或传输层超时 / 不可达 | 上游故障 | `transient-error` | 冷却，按宿主退避 |
+| `5xx` 或传输层超时 / 不可达 | 上游暂时性故障 | `transient-error` | 允许重试，不拉黑 Key |
 
 ## Configuration
 

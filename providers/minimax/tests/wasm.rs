@@ -370,14 +370,14 @@ async fn upstream_statuses_drive_keypool_health_and_failover() {
             "429 带 Retry-After",
             Reply::raw(429, &[br#"{"error":{"type":"rate_limit_error"}}"#])
                 .with_header("retry-after", "7"),
-            Health::Cooldown,
-            Some(Duration::from_secs(7)),
+            Health::Healthy,
+            None,
         ),
         (
             "429 缺省 5s",
             Reply::raw(429, &[br#"{"error":{"type":"rate_limit_error"}}"#]),
-            Health::Cooldown,
-            Some(Duration::from_millis(5_000)),
+            Health::Healthy,
+            None,
         ),
         (
             "402 余额/额度不足",
@@ -421,8 +421,8 @@ async fn upstream_statuses_drive_keypool_health_and_failover() {
         (
             "500 上游故障",
             Reply::raw(500, &[b"server error"]),
-            Health::Cooldown,
-            Some(Duration::from_secs(15)),
+            Health::Healthy,
+            None,
         ),
     ];
 
@@ -438,19 +438,19 @@ async fn upstream_statuses_drive_keypool_health_and_failover() {
         assert_eq!(fx.cooldown_left(CHINA), cooldown, "{name}");
     }
 
-    // 多 Key 顺延与冷却后探活
+    // 确认余额/额度耗尽（402）时多 Key 顺延与冷却后探活
     let fx = Fixture::new(&[(CHINA, "sk-cp-1"), (CHINA, "sk-cp-2")]);
     fx.http
-        .push(Reply::raw(429, &[b""]).with_header("retry-after", "30"));
+        .push(Reply::raw(402, &[b""]).with_header("retry-after", "30"));
     fx.http.push(Reply::ok(b"{}".to_vec()));
-    assert_eq!(chat(&fx, CHINA).await.expect("1st").status, 429);
+    assert_eq!(chat(&fx, CHINA).await.expect("1st").status, 402);
     assert_eq!(chat(&fx, CHINA).await.expect("2nd").status, 200);
     assert_eq!(fx.health(CHINA), vec![Health::Cooldown, Health::Healthy]);
     let sent = fx.http.sent();
     assert_eq!(sent[0].header("authorization"), Some("Bearer sk-cp-1"));
     assert_eq!(sent[1].header("authorization"), Some("Bearer sk-cp-2"));
 
-    // 仅传输层失败才冷却 Key
+    // 传输层超时回报 transient-error，绝不将健康 Key 拉黑进冷却
     let fx_t = Fixture::new(&[(CHINA, CP_KEY)]);
     fx_t.http
         .push_error(PluginError::new(ErrorCode::Timeout, "timeout"));
@@ -458,10 +458,9 @@ async fn upstream_statuses_drive_keypool_health_and_failover() {
         chat(&fx_t, CHINA).await.expect_err("timeout").code,
         ErrorCode::Timeout
     );
-    assert_eq!(fx_t.health(CHINA), vec![Health::Cooldown]);
-    fx_t.clock.advance(Duration::from_secs(15));
+    assert_eq!(fx_t.health(CHINA), vec![Health::Healthy]);
     fx_t.http.push(Reply::ok(b"{}".to_vec()));
-    assert_eq!(chat(&fx_t, CHINA).await.expect("probe").status, 200);
+    assert_eq!(chat(&fx_t, CHINA).await.expect("retry").status, 200);
     assert_eq!(fx_t.health(CHINA), vec![Health::Healthy]);
 }
 

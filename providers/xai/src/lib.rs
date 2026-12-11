@@ -381,7 +381,9 @@ mod wasm {
                     "unauthorized" => {
                         PluginError::new("unauthorized", format!("xAI 返回 {status}"))
                     }
-                    "rate-limited" => PluginError::quota_exhausted("xAI 限流", retry),
+                    "quota-exhausted" | "rate-limited" => {
+                        PluginError::quota_exhausted("xAI 限流", retry)
+                    }
                     _ => PluginError::internal(format!("获取 xAI 模型列表失败：HTTP {status}")),
                 });
             }

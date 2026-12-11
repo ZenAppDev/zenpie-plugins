@@ -54,10 +54,10 @@ Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`sl
 | 上游应答 | 含义 | KeyPool 回报 | 效果 |
 | --- | --- | --- | --- |
 | `2xx` / 其它 `4xx`（`400`、`404`、`422` 等） | 请求本身结果或参数问题 | `ok` | Key 保持健康 |
-| `402` | Design Plan 额度或钱包余额用尽 | `rate-limited` | 进入冷却，顺延到池内下一把 Key / 账号 |
-| `429` | 限流 | `rate-limited` + `Retry-After` | 冷却，优先遵循 `Retry-After` |
+| `402` | Design Plan 额度或钱包余额用尽 | `quota-exhausted` | 进入冷却，顺延到池内下一把 Key / 账号 |
+| `429` | 瞬时限流 | `rate-limited` + `Retry-After` | 仅记录指标，不拉黑 Key（由网关检查响应体或重试） |
 | `401` / `403` | 凭据失效或被吊销 | `unauthorized` | 立即摘除 |
-| `5xx` 或传输超时 / 不可达 | 上游暂时性故障 | `transient-error` | 按宿主指数退避冷却 |
+| `5xx` 或传输超时 / 不可达 | 上游暂时性故障 | `transient-error` | 允许重试，不拉黑 Key |
 
 ## Configuration 与手动验证步骤
 
