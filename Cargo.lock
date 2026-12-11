@@ -354,23 +354,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
 
 [[package]]
-name = "futures-io"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
-
-[[package]]
-name = "futures-macro"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "futures-sink"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -389,11 +372,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
- "futures-io",
- "futures-macro",
- "futures-sink",
  "futures-task",
- "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -1280,7 +1259,6 @@ dependencies = [
  "base64",
  "bytes",
  "futures-core",
- "futures-util",
  "h2",
  "http",
  "http-body",
@@ -1298,14 +1276,12 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
- "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm-streams",
  "web-sys",
 ]
 
@@ -1924,19 +1900,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
  "pin-project-lite",
- "tracing-attributes",
  "tracing-core",
-]
-
-[[package]]
-name = "tracing-attributes"
-version = "0.1.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -2130,19 +2094,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "wasm-streams"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb"
-dependencies = [
- "futures-util",
- "js-sys",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
@@ -2369,18 +2320,16 @@ dependencies = [
 
 [[package]]
 name = "zenpie-abi"
-version = "1.1.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#439437a2944b7a8341e1041b6de6ef18f218896d"
+version = "0.0.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#c1f7722f02f88ff41f47f9dea3795e64f3f8fcf3"
 
 [[package]]
 name = "zenpie-core"
-version = "0.0.2"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#439437a2944b7a8341e1041b6de6ef18f218896d"
+version = "0.0.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#c1f7722f02f88ff41f47f9dea3795e64f3f8fcf3"
 dependencies = [
  "base64",
  "reqwest",
- "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "subtle",
@@ -2391,8 +2340,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-decl"
-version = "1.0.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#439437a2944b7a8341e1041b6de6ef18f218896d"
+version = "0.0.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#c1f7722f02f88ff41f47f9dea3795e64f3f8fcf3"
 dependencies = [
  "serde",
  "serde_json",
@@ -2401,8 +2350,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.0.2"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#439437a2944b7a8341e1041b6de6ef18f218896d"
+version = "0.0.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#c1f7722f02f88ff41f47f9dea3795e64f3f8fcf3"
 dependencies = [
  "arc-swap",
  "base64",
@@ -2416,7 +2365,6 @@ dependencies = [
  "tokio",
  "toml_edit",
  "tracing",
- "url",
  "wasmi",
  "wasmparser",
  "zenpie-abi",
@@ -2426,8 +2374,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "1.1.0"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#439437a2944b7a8341e1041b6de6ef18f218896d"
+version = "0.0.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#c1f7722f02f88ff41f47f9dea3795e64f3f8fcf3"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -2453,18 +2401,17 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.0.2"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#439437a2944b7a8341e1041b6de6ef18f218896d"
+version = "0.0.3"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#c1f7722f02f88ff41f47f9dea3795e64f3f8fcf3"
 dependencies = [
  "base64",
- "bytes",
  "dunce",
  "flate2",
- "futures-util",
  "graviola",
  "reqwest",
  "rustls",
  "rustls-graviola",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "subtle",
