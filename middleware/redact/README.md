@@ -76,9 +76,9 @@ Every type is on unless set to `false`. Recommended pipeline entry in `gateway.j
 ### Declarative UI (`zenpie-decl 1.1`)
 
 - **`config_schema`**: Exposes all 10 redaction type switches (`type_*` / `types.*`), `hostnames`, `custom_words`, and `custom_patterns` directly in ZenPie Desktop.
-- **`status` (`StatusView`)**: Displays enabled rule counts, remembered username count, cumulative request/replacement counters, and invalid-regex `notices` without leaking raw pattern text.
+- **`status` (`StatusView`)**: Displays enabled rule counts, remembered username count, cumulative request/replacement counters, per-kind hit summary (aggregate counts only, never raw secrets), and invalid-regex `notices` without leaking raw pattern text.
 - **`actions`**:
-  - `test_redact` (`multiline_text` input): dry-run redaction preview without storing secrets.
+  - `test_redact` (`multiline_text` input with built-in demo sample): dry-run redaction and restoration roundtrip returning `original_text`, `redacted_text`, `restored_text`, and sorted `replacements` diff entries without storing secrets.
   - `clear_known_users` (`danger` + confirmation): wipes remembered local usernames from plugin storage.
 
 ## Capabilities & Safety

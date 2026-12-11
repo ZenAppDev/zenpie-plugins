@@ -1,0 +1,33 @@
+schema_version = 1
+id = "provider-stepfun"
+name = "StepFun"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入阶跃星辰 StepFun 国内与国际站（Step Plan 套餐及按量付费），支持配额窗口与账户余额查询。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "StepFun"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["api.stepfun.com", "api.stepfun.ai"]
+use_slots = []
+storage = false
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 600000

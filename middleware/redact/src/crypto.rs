@@ -4,8 +4,7 @@
 
 use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
 use aes_gcm_siv::{Aes256GcmSiv, Nonce};
-use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
+use zenpie_plugins_kit::{hmac_sha256, sha256_digest};
 
 /// 插件主密钥。
 pub type Key = [u8; 32];
@@ -15,22 +14,24 @@ pub type Key = [u8; 32];
 /// shortcut: 宿主没有随机数导入，熵来自宿主用 getrandom 生成的 request_id（约 96 位）和当次原始请求体；
 /// 客户端自带 `X-Zenpie-Request-Id` 时熵来自客户端。宿主补上随机数导入后改用它。
 pub fn derive_master(request_id: &str, body: &[u8]) -> Key {
-    let mut h = Sha256::new();
-    h.update(b"middleware-redact/master/v1\0");
-    h.update(request_id.as_bytes());
-    h.update([0]);
-    h.update(body);
-    h.finalize().into()
+    const PREFIX: &[u8] = b"middleware-redact/master/v1\0";
+    let mut buf = Vec::with_capacity(PREFIX.len() + request_id.len() + 1 + body.len());
+    buf.extend_from_slice(PREFIX);
+    buf.extend_from_slice(request_id.as_bytes());
+    buf.push(0);
+    buf.extend_from_slice(body);
+    sha256_digest(&buf)
 }
 
 /// 以 `key` 对各部分（以 0 分隔）做 HMAC-SHA256。
 pub(crate) fn mac(key: &Key, parts: &[&[u8]]) -> [u8; 32] {
-    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC 接受任意长度密钥");
+    let total: usize = parts.iter().map(|p| p.len() + 1).sum();
+    let mut buf = Vec::with_capacity(total);
     for p in parts {
-        m.update(p);
-        m.update(&[0]);
+        buf.extend_from_slice(p);
+        buf.push(0);
     }
-    m.finalize().into_bytes().into()
+    hmac_sha256(key, &buf)
 }
 
 /// `{{KIND_xxxxxxxx}}`：同一密钥下同一原文永远得到同一占位符。

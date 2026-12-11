@@ -49,7 +49,7 @@ zenpie plugins enable provider-std
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | 管理多供应商模型路线、故障自动切换、模型别名、智能选路与远程服务器备用模型。 |
 | [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | 在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。 |
 | [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | 连接远程 MCP 工具服务，提供内置网页搜索与正文抓取，并按 AI 工具分配可用权限。 |
-| [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 浏览、安全审阅并管理可复用的 AI 技能指令（`SKILL.md`），按需同步给各款 AI 编程工具。 |
+| [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 浏览、安全审阅并管理可复用的 AI 技能指令（`SKILL.md`，内置精选目录 [`skills-curated.json`](catalogs/skills-curated.json)），按需同步给各款 AI 编程工具。 |
 
 > [!NOTE]
 > ZenPie 主程序开箱自带基础路由和四种常见接口格式互转，并把加密密钥存储、域名白名单、配置安全同步和本地技能库留在核心里。安装 `mcp-hub`、`skills-hub` 或其他社区核心组件后，可随 [`registry.json`](registry.json) 独立升级；精选 MCP 工具与技能目录分别维护在 [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) 和 [`catalogs/skills-curated.json`](catalogs/skills-curated.json)。
@@ -64,9 +64,19 @@ zenpie plugins enable provider-std
 | [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | 接入 MiniMax 国内站与国际站模型（支持按量 API 密钥与 Coding / Token Plan 套餐额度查询）。 |
 | [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | 接入 Open Design Cloud（Design Plan），支持网页设备码登录或 API 密钥，并显示套餐余额与窗口额度。 |
 | [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | 接入智谱 BigModel（国内）与 Z.ai（国际）的 Coding Plan 套餐及按量付费模型，支持 API 密钥与网页登录。 |
-| [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | 接入 DeepSeek 官方模型（`deepseek-chat` / `deepseek-reasoner`），支持实时模型列表与账户余额查询。 |
-| [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | 通过一个 OpenRouter 密钥调用数百家模型，自动同步实时价格、免费模型筛选与账户余额。 |
+| [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | 接入 DeepSeek 官方模型（`deepseek-chat` / `deepseek-reasoner`），支持 OpenAI Chat/Responses 与 Anthropic Messages/`count_tokens` 直通、实时模型列表与账户余额查询。 |
+| [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | 通过一个 OpenRouter 密钥调用数百家模型（Chat、Responses、Anthropic、Embeddings、SystemOne），自动同步实时价格、免费模型筛选与 Credits/Key 额度。 |
 | [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | 接入局域网自建 Ollama 服务或 Ollama Cloud 云端模型，自动发现已拉取模型并支持免密调用。 |
+| [`provider-mimo`](providers/mimo) | `provider` | `lazy` | `zenpie` | 接入小米 MiMo（`Token Plan` CN/SGP/AMS 套餐与按量付费），支持 OpenAI、Responses 与 Anthropic（含 `count_tokens`），并提供额度与每日用量查询。 |
+| [`provider-stepfun`](providers/stepfun) | `provider` | `lazy` | `zenpie` | 接入阶跃星辰 StepFun 国内与国际站（`Step Plan` 套餐与按量付费），支持 OpenAI 与 Anthropic 协议，提供配额窗口与账户余额查询。 |
+| [`provider-kimi`](providers/kimi) | `provider` | `lazy` | `zenpie` | 接入 Moonshot Kimi 开放平台与 Kimi Coding Plan（国内与国际站），支持 OpenAI 与 Anthropic 协议、多窗口配额与余额查询。 |
+| [`provider-qwen`](providers/qwen) | `provider` | `lazy` | `zenpie` | 接入阿里云百炼 DashScope 与 Qwen Token Plan 五套渠道，支持 OpenAI、Anthropic、Embeddings、Rerank 与 SystemOne 透传。 |
+| [`provider-volcengine`](providers/volcengine) | `provider` | `lazy` | `zenpie` | 接入火山引擎方舟 Volcengine Ark（`Coding Plan`、`Agent Plan` 与按量付费），支持 OpenAI、Responses（含原生搜索）与 Anthropic 协议。 |
+| [`provider-siliconflow`](providers/siliconflow) | `provider` | `lazy` | `zenpie` | 接入硅基流动 SiliconFlow 国内与国际站，支持 OpenAI 对话、向量嵌入、文档重排、实时模型目录与余额查询。 |
+| [`provider-xai`](providers/xai) | `provider` | `lazy` | `zenpie` | 接入 xAI Grok 官方模型，支持 OpenAI Chat/Responses（含原生联网搜索能力声明）、Anthropic Messages 与 Embeddings 直通。 |
+| [`provider-vercel`](providers/vercel) | `provider` | `lazy` | `zenpie` | 接入 Vercel AI Gateway，支持 OpenAI Chat/Responses、Anthropic Messages、Embeddings 与 Decisions（`/v1/systemone`），以及 Credits 与 Token Pass 余额查询。 |
+| [`provider-groq`](providers/groq) | `provider` | `lazy` | `zenpie` | 接入 Groq LPU 极速推理服务，支持 OpenAI Chat Completions、Responses 与实时模型目录拉取。 |
+| [`provider-mistral`](providers/mistral) | `provider` | `lazy` | `zenpie` | 接入 Mistral AI 官方模型，支持 OpenAI Chat/Responses 与 Embeddings 零拷贝直通及实时模型目录拉取。 |
 
 ### AI 工具接入（`agents/`）
 
@@ -85,7 +95,7 @@ zenpie plugins enable provider-std
 
 | 插件 ID | 分类 | 启动方式 | 运行位置 | 说明 |
 | --- | --- | --- | --- | --- |
-| [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | 发送请求前自动将密钥、邮箱、手机号、身份证号、IP、用户名与自定义敏感词替换为占位符，并在模型回复中自动还原。 |
+| [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | 发送请求前自动将密钥、邮箱、手机号、身份证号、IP、用户名与自定义敏感词替换为占位符，在模型回复中自动还原，并支持本地脱敏前后对比试跑预览。 |
 | [`observer-budget`](observers/budget) | `observer` | `lazy` | `zenpie` | 在本地按模型与 AI 工具统计 Token 用量和预估花费，支持设置每日/每月预算上限与 Webhook 提醒。 |
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | 将模型调用耗时、Token 指标与链路追踪批量导出到 Grafana、Jaeger、Tempo 或 Langfuse 等 OTLP 服务。 |
 
@@ -182,7 +192,7 @@ cargo xtask lint-gate
 | --- | --- |
 | 核心组件 | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) · [`core/mcp-hub`](core/mcp-hub) · [`core/skills-hub`](core/skills-hub) |
 | 精选目录 | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) · [`catalogs/skills-curated.json`](catalogs/skills-curated.json) |
-| 模型供应商 | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) |
+| 模型供应商 | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) · [`providers/mimo`](providers/mimo) · [`providers/stepfun`](providers/stepfun) · [`providers/kimi`](providers/kimi) · [`providers/qwen`](providers/qwen) · [`providers/volcengine`](providers/volcengine) · [`providers/siliconflow`](providers/siliconflow) · [`providers/xai`](providers/xai) · [`providers/vercel`](providers/vercel) · [`providers/groq`](providers/groq) · [`providers/mistral`](providers/mistral) |
 | AI 工具接入 | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
 | 请求处理、用量统计与工具 | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/`](tools) |
 | 共享工具、测试夹具、构建脚本与 CI | [`kit`](kit) · [`test-support`](test-support) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |

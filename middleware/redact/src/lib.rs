@@ -80,15 +80,57 @@ pub fn reject_invalid_pattern(e: &PatternError) -> (u16, Value) {
     )
 }
 
-/// 运行期实例脱敏统计（用于 `StatusView` 展示）。
+/// 运行期实例脱敏统计（用于 `StatusView` 展示，仅存聚合计数，不保存原文）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RedactStats {
     pub requests_redacted: u64,
     pub values_replaced: u64,
+    pub by_kind: [u64; Kind::ALL.len()],
+}
+
+impl RedactStats {
+    /// 空统计初始值。
+    pub const fn new() -> Self {
+        Self {
+            requests_redacted: 0,
+            values_replaced: 0,
+            by_kind: [0; Kind::ALL.len()],
+        }
+    }
+
+    /// 累加单次请求的各类替换次数。
+    pub fn record(&mut self, counts: &BTreeMap<&'static str, u64>) {
+        let mut total = 0u64;
+        for (idx, kind) in Kind::ALL.iter().enumerate() {
+            let n = counts.get(kind.key()).copied().unwrap_or(0);
+            self.by_kind[idx] = self.by_kind[idx].saturating_add(n);
+            total = total.saturating_add(n);
+        }
+        self.requests_redacted = self.requests_redacted.saturating_add(1);
+        self.values_replaced = self.values_replaced.saturating_add(total);
+    }
+
+    /// 按类型汇总的可读文本（无命中时返回 `"暂无"`）。
+    pub fn kind_summary(&self) -> String {
+        let parts: Vec<String> = Kind::ALL
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, kind)| {
+                let n = self.by_kind[idx];
+                (n > 0).then(|| format!("{} {n}", kind_label(kind.key())))
+            })
+            .collect();
+        if parts.is_empty() {
+            "暂无".to_string()
+        } else {
+            parts.join(" · ")
+        }
+    }
 }
 
 const DRY_RUN_PREVIEW_CHARS: usize = 120;
 const DRY_RUN_NOTE: &str = "（本地模拟试跑，不计入路由真实流量处理次数）";
+const DEFAULT_DRY_RUN_SAMPLE: &str = "Authorization: Bearer sk-demo1234567890abcdef1234567890\n联系邮箱 alice@example.com，手机 13800138000，内网 IP 192.168.1.25";
 
 fn kind_label(key: &str) -> &str {
     match key {
@@ -104,6 +146,41 @@ fn kind_label(key: &str) -> &str {
         "custom_pattern" => "自定义正则",
         other => other,
     }
+}
+
+fn replacement_kind_label(placeholder: &str) -> &'static str {
+    let inner = placeholder
+        .strip_prefix("{{")
+        .and_then(|s| s.strip_suffix("}}"));
+    let Some(body) = inner else {
+        return "自定义词/用户名";
+    };
+    let Some((prefix, _)) = body.split_once('_') else {
+        return "自定义词/用户名";
+    };
+    match prefix {
+        "SECRET" => "密钥",
+        "EMAIL" => "邮箱",
+        "PHONE" => "电话",
+        "IDCARD" => "身份证号",
+        "HOSTNAME" => "主机名",
+        "IP" => "IP",
+        "MAC" => "MAC",
+        "CUSTOM" => "自定义正则",
+        _ => "自定义词/用户名",
+    }
+}
+
+fn build_replacements(map: &BTreeMap<String, String>) -> Vec<Value> {
+    map.iter()
+        .map(|(placeholder, original)| {
+            json!({
+                "placeholder": placeholder,
+                "kind": replacement_kind_label(placeholder),
+                "original": original,
+            })
+        })
+        .collect()
 }
 
 fn preview_text(text: &str, max_chars: usize) -> String {
@@ -149,10 +226,13 @@ pub fn dry_run_text(sample_text: &str, key: &Key, cfg: &Settings, known_users: &
         return json!({
             "ok": true,
             "message": format!("未命中任何脱敏规则，文本保持原样{DRY_RUN_NOTE}"),
+            "original_text": sample_text,
             "redacted_text": sample_text,
             "restored_text": sample_text,
             "replaced_counts": {},
+            "replacements": [],
             "placeholder_count": 0,
+            "unrestored_count": 0,
         });
     };
     let redacted_json: Value = serde_json::from_slice(&redacted.body).unwrap_or(Value::Null);
@@ -198,12 +278,15 @@ pub fn dry_run_text(sample_text: &str, key: &Key, cfg: &Settings, known_users: &
             "命中 {total_hits} 处（{breakdown}），{restore_status}。脱敏预览：{preview}{DRY_RUN_NOTE}"
         )
     };
+    let replacements = build_replacements(&redacted.map);
     json!({
         "ok": true,
         "message": message,
+        "original_text": sample_text,
         "redacted_text": redacted_text,
         "restored_text": restored_text,
         "replaced_counts": redacted.counts,
+        "replacements": replacements,
         "placeholder_count": redacted.map.len(),
         "unrestored_count": miss,
     })
@@ -364,6 +447,7 @@ pub fn describe_with_stats(cfg: &Settings, known_users: usize, stats: RedactStat
                         "description": "粘贴包含密钥、邮箱、IP 或自定义敏感词的示例文本。",
                         "kind": { "type": "multiline_text" },
                         "required": true,
+                        "default": DEFAULT_DRY_RUN_SAMPLE,
                         "placeholder": "例如：联系 alice@corp.example，密钥 sk-test-1234567890abcdef"
                     }
                 ]
@@ -409,6 +493,12 @@ pub fn describe_with_stats(cfg: &Settings, known_users: usize, stats: RedactStat
                     "value": format!("{} 次请求 / {} 处内容", stats.requests_redacted, stats.values_replaced),
                     "tone": "neutral",
                     "mono": true
+                },
+                {
+                    "label": "各类命中统计",
+                    "value": stats.kind_summary(),
+                    "tone": "neutral",
+                    "mono": false
                 }
             ],
             "notices": notices
@@ -447,7 +537,7 @@ mod wasm {
             const { RefCell::new(VecDeque::new()) };
         /// 按字段缓存的替换结果，只在本实例内存里。
         static CACHE: RefCell<FieldCache> = RefCell::new(FieldCache::default());
-        static STATS: Cell<RedactStats> = const { Cell::new(RedactStats { requests_redacted: 0, values_replaced: 0 }) };
+        static STATS: Cell<RedactStats> = const { Cell::new(RedactStats::new()) };
     }
 
     fn load_key() -> Result<Option<Key>, PluginError> {
@@ -545,10 +635,8 @@ mod wasm {
             let Some(r) = out else {
                 return Ok(pass());
             };
-            let replaced_total: u64 = r.counts.values().copied().sum();
             let mut st = STATS.get();
-            st.requests_redacted = st.requests_redacted.saturating_add(1);
-            st.values_replaced = st.values_replaced.saturating_add(replaced_total);
+            st.record(&r.counts);
             STATS.set(st);
             let (meta, sealed) = request_meta(&key, request_id, &r);
             if !sealed {
@@ -888,6 +976,10 @@ mod tests {
             &[],
         );
         assert_eq!(dry["ok"], true);
+        assert_eq!(
+            dry["original_text"],
+            "Key sk-test1234567890abcdef123456 for ProjectNebula"
+        );
         assert_ne!(
             dry["redacted_text"],
             "Key sk-test1234567890abcdef123456 for ProjectNebula"
@@ -895,6 +987,31 @@ mod tests {
         assert_eq!(
             dry["restored_text"],
             "Key sk-test1234567890abcdef123456 for ProjectNebula"
+        );
+        let reps = dry["replacements"].as_array().expect("replacements array");
+        assert_eq!(reps.len(), 2);
+        assert!(reps[0]["placeholder"].as_str().is_some());
+        assert!(
+            reps.iter().any(|item| item["kind"] == "密钥"
+                && item["original"] == "sk-test1234567890abcdef123456")
+        );
+        assert!(
+            reps.iter().any(
+                |item| item["kind"] == "自定义词/用户名" && item["original"] == "ProjectNebula"
+            )
+        );
+        let mut st = RedactStats::new();
+        st.record(&BTreeMap::from([("secret", 2), ("ip", 1)]));
+        assert_eq!(st.requests_redacted, 1);
+        assert_eq!(st.values_replaced, 3);
+        assert_eq!(st.kind_summary(), "密钥 2 · IP 1");
+        let desc_with_stats = describe_with_stats(&flat_cfg, 0, st);
+        assert_eq!(
+            desc_with_stats["status"]["items"]
+                .as_array()
+                .and_then(|arr| arr.last())
+                .and_then(|item| item["value"].as_str()),
+            Some("密钥 2 · IP 1")
         );
         let msg = dry["message"].as_str().expect("dry_run message");
         assert!(msg.contains("命中 2 处"), "{msg}");
@@ -913,12 +1030,23 @@ mod tests {
         let plain = "普通中文与英文文本，不包含任何敏感信息。";
         let no_hit = dry_run_text(plain, &KEY, &cfg, &[]);
         assert_eq!(no_hit["ok"], true);
+        assert_eq!(no_hit["original_text"], plain);
         assert_eq!(no_hit["redacted_text"], plain);
         assert_eq!(no_hit["restored_text"], plain);
+        assert_eq!(no_hit["replacements"], json!([]));
         assert_eq!(no_hit["placeholder_count"], 0);
+        assert_eq!(no_hit["unrestored_count"], 0);
         assert_eq!(
             no_hit["message"],
             "未命中任何脱敏规则，文本保持原样（本地模拟试跑，不计入路由真实流量处理次数）"
+        );
+
+        let default_sample = dry_run_text(DEFAULT_DRY_RUN_SAMPLE, &KEY, &cfg, &[]);
+        assert_eq!(default_sample["ok"], true);
+        assert_eq!(default_sample["unrestored_count"], 0);
+        assert!(
+            default_sample["placeholder_count"].as_u64().unwrap_or(0) >= 4,
+            "{default_sample}"
         );
 
         let long_sample = format!("联系 alice@corp.example 处理 {}", "长文本内容".repeat(40));

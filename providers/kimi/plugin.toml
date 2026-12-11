@@ -1,0 +1,38 @@
+schema_version = 1
+id = "provider-kimi"
+name = "Moonshot Kimi"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入 Moonshot Kimi 开放平台与 Kimi Coding Plan（国内与国际站），支持多窗口配额与账户余额查询。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "Moonshot Kimi"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = [
+  "api.moonshot.cn",
+  "api.moonshot.ai",
+  "api.kimi.com",
+  "api.kimi.ai",
+]
+use_slots = []
+storage = false
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 600000

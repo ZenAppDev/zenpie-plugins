@@ -542,7 +542,11 @@ mod wasm {
     }
 
     fn agent_of(ctx: &Value) -> Option<String> {
-        ctx.get("agent").and_then(Value::as_str).map(str::to_string)
+        ctx.get("agent")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
     }
 
     pub fn discover_catalog(args: Value) -> Option<Value> {
@@ -597,13 +601,21 @@ mod wasm {
     }
 
     /// 内置搜索工具对当前 Agent 是否可见；不可见与不存在返回同一错误，不泄露工具是否存在（§5）。
-    fn builtin_visible(args: &Value, tool: &str) -> Result<Value, PluginError> {
+    fn builtin_visible(
+        args: &Value,
+        tool: &str,
+        from_inference: bool,
+    ) -> Result<Value, PluginError> {
         let s = settings("default");
         let agent = agent_of(&args["ctx"]);
-        if search::visible_tools(&s, agent.as_deref())
-            .iter()
-            .any(|(t, _)| *t == tool)
-        {
+        let allowed = if tool == search::WEB_SEARCH && from_inference {
+            search::can_run_from_inference(&s, agent.as_deref())
+        } else {
+            search::visible_tools(&s, agent.as_deref())
+                .iter()
+                .any(|(t, _)| *t == tool)
+        };
+        if allowed {
             Ok(s)
         } else {
             Err(PluginError::invalid_input(format!("未知工具 {tool}")))
@@ -620,7 +632,7 @@ mod wasm {
             return result(Err(peer_forwarded_by_host()));
         }
         if search::is_builtin(id) {
-            return result(builtin_visible(&args, id).map(|_| search::schema(id)));
+            return result(builtin_visible(&args, id, false).map(|_| search::schema(id)));
         }
         result((|| {
             let (server, tool) = find(&args)?;
@@ -639,15 +651,59 @@ mod wasm {
             return result(Err(peer_forwarded_by_host()));
         }
         if search::is_builtin(id) {
+            let from_inference = args
+                .pointer("/ctx/from_inference")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let now_unix_secs = args
                 .pointer("/ctx/now_unix_secs")
                 .or_else(|| args.pointer("/args/now_unix_secs"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            return result(builtin_visible(&args, id).and_then(|s| match id {
-                search::WEB_SEARCH => search::wasm::run_search(&s, &args["args"], now_unix_secs),
-                _ => search::wasm::run_fetch(&s, &args["args"]),
-            }));
+            return result((|| {
+                let s = builtin_visible(&args, id, from_inference)?;
+                if id != search::WEB_SEARCH {
+                    return search::wasm::run_fetch(&s, &args["args"]);
+                }
+                let has_sources = !search::sources(&s).is_empty();
+                let mcp_fallback = search::resolve_mcp_tool(&s);
+                if has_sources {
+                    match search::wasm::run_search(&s, &args["args"], now_unix_secs) {
+                        Ok(out) => Ok(out),
+                        Err(err) => {
+                            if let Some((server, tool)) = mcp_fallback {
+                                return rpc(
+                                    &server,
+                                    "tools/call",
+                                    json!({"name": tool, "arguments": args["args"]}),
+                                )
+                                .map_err(|re| {
+                                    PluginError::new(
+                                        &err.code,
+                                        format!(
+                                            "{}；mcp_tool 回退失败：{}",
+                                            err.message, re.message
+                                        ),
+                                    )
+                                });
+                            }
+                            Err(err)
+                        }
+                    }
+                } else if let Some((server, tool)) = mcp_fallback {
+                    rpc(
+                        &server,
+                        "tools/call",
+                        json!({"name": tool, "arguments": args["args"]}),
+                    )
+                } else if search::mcp_tool(&s).is_some() {
+                    Err(PluginError::invalid_input(
+                        "search.mcp_tool 指向的服务未在 servers 中配置",
+                    ))
+                } else {
+                    search::wasm::run_search(&s, &args["args"], now_unix_secs)
+                }
+            })());
         }
         result((|| {
             let (server, tool) = find(&args)?;
