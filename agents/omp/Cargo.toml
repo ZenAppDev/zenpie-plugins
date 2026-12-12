@@ -1,0 +1,22 @@
+[package]
+name = "agent-omp"
+description = "ZenPie agent 插件：Oh My Pi / omp（Plan-Only 配置同步）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[dev-dependencies]
+zenpie-plugins-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true
