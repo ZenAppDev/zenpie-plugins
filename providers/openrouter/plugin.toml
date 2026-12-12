@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-openrouter"
 name = "OpenRouter"
-version = "0.0.2"
+version = "0.0.3"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.2"
