@@ -30,7 +30,7 @@ pub use routing::{
     candidate_protocols, record, record_with_env, route_protocols, select, select_with_env,
 };
 pub(crate) use ui::describe_candidate;
-pub use ui::{describe, describe_with_status};
+pub use ui::{describe, describe_with_status, invoke_action};
 
 /// 连续失败多少次后降级到队尾。
 pub const BREAKER_THRESHOLD: u64 = 3;
@@ -214,7 +214,7 @@ zenpie_plugin::export!("router", "select-candidates", wasm_select);
 zenpie_plugin::export!("router", "on-outcome", wasm_on_outcome);
 zenpie_plugin::export!("ui-decl", "describe", wasm_describe);
 zenpie_plugin::export!("ui-decl", "render-view", wasm_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", wasm_unsupported);
+zenpie_plugin::export!("ui-decl", "invoke-action", wasm_invoke_action);
 
 #[cfg(target_arch = "wasm32")]
 struct WasmEnv;
@@ -321,10 +321,8 @@ fn wasm_describe(_: Value) -> Option<Value> {
     result(Ok(describe_with_status(&cfg, Some(&rt_status), demoted)))
 }
 
-fn wasm_unsupported(_: Value) -> Option<Value> {
-    result(Err(zenpie_plugin::PluginError::unsupported(
-        "router-core 没有界面动作",
-    )))
+fn wasm_invoke_action(args: Value) -> Option<Value> {
+    result(invoke_action(&args))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

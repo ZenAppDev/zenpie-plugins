@@ -375,10 +375,14 @@ pub fn load_asset(settings: &Value, id: &str, rel: &str) -> Result<Value, Plugin
     load_asset_with(settings, id, rel, &NoopProbe)
 }
 
-/// 设置页声明（MasterDetail）。
+/// 设置页声明（MasterDetail + `zenpie-decl 1.1` `status` / `actions`）。
 pub fn describe(settings: &Value) -> Value {
+    let all_skills = skills(settings);
+    let total = all_skills.len();
+    let remote = all_skills.iter().filter(|s| s.origin == "remote").count();
+    let local = total.saturating_sub(remote);
     let assigned = assignments_of(settings);
-    let rows: Vec<Value> = skills(settings)
+    let rows: Vec<Value> = all_skills
         .iter()
         .map(|s| {
             let (who, mode) = match assignment(&assigned, &s.id) {
@@ -404,7 +408,71 @@ pub fn describe(settings: &Value) -> Value {
         "layout": "master_detail",
         "nodes": [{"type": "section", "title": "已添加技能", "children": [
             {"type": "table", "columns": ["技能名称", "简介", "可用工具", "加载方式"], "rows": rows}
-        ]}]
+        ]}],
+        "status": {
+            "summary": format!("已管理 {total} 项技能 · 远程 {remote} · 本机 {local}"),
+            "tone": if total == 0 { "neutral" } else { "ok" },
+            "items": [
+                {
+                    "label": "技能总数",
+                    "value": total.to_string(),
+                    "tone": if total == 0 { "neutral" } else { "ok" },
+                    "mono": true
+                },
+                {
+                    "label": "远程技能",
+                    "value": remote.to_string(),
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "本机技能",
+                    "value": local.to_string(),
+                    "tone": "neutral",
+                    "mono": true
+                }
+            ],
+            "notices": []
+        },
+        "actions": [
+            {
+                "id": "paste_skill_import",
+                "label": "粘贴导入技能",
+                "description": "解析 GitHub 仓库简写、树路径链接或 CLI 安装命令并导入技能。",
+                "style": "default",
+                "inputs": [
+                    {
+                        "key": "raw",
+                        "label": "粘贴技能仓库地址或命令",
+                        "kind": { "type": "multiline_text" },
+                        "required": true,
+                        "placeholder": "例如 owner/repo、https://github.com/owner/repo 或 npx skills add owner/repo",
+                        "description": "支持 GitHub 仓库简写、完整树路径 URL 或 CLI 安装命令"
+                    }
+                ]
+            },
+            {
+                "id": "import_skill_repo",
+                "label": "导入 GitHub 技能仓库",
+                "description": "从指定 GitHub 仓库发现并审阅 SKILL.md 技能。",
+                "style": "primary",
+                "inputs": [
+                    {
+                        "key": "repository",
+                        "label": "GitHub 仓库",
+                        "kind": { "type": "text" },
+                        "required": true,
+                        "placeholder": "owner/repo 或 https://github.com/owner/repo"
+                    },
+                    {
+                        "key": "skill",
+                        "label": "指定技能名（可选）",
+                        "kind": { "type": "text" },
+                        "placeholder": "留空则浏览仓库内全部技能"
+                    }
+                ]
+            }
+        ]
     })
 }
 
@@ -634,5 +702,33 @@ mod tests {
         let l3 = load_asset_with(&meta_settings, "notes", "ref.md", &probe).expect("l3");
         assert_eq!(l3, json!(zenpie_plugins_kit::b64_encode(b"details")));
         assert!(load_asset_with(&meta_settings, "notes", "../pdf/SKILL.md", &probe).is_err());
+    }
+
+    #[test]
+    fn describe_validates_against_decl_1_1_status_and_actions() {
+        let cfg = json!({
+            "skills": [
+                {"id": "pdf", "name": "PDF", "summary": "读写 PDF", "origin": "remote", "path": "pdf"},
+                {"id": "notes", "name": "Notes", "summary": "私有笔记", "origin": "local", "path": "local/notes"}
+            ]
+        });
+        let raw = describe(&cfg);
+        let ui: zenpie_decl::PluginUiDescribe =
+            serde_json::from_value(raw).expect("parse PluginUiDescribe");
+        let status = ui.status.as_ref().expect("status");
+        zenpie_decl::validate_status_view(status).expect("valid status");
+        assert_eq!(
+            status.summary.as_deref(),
+            Some("已管理 2 项技能 · 远程 1 · 本机 1")
+        );
+        zenpie_decl::validate_actions(&ui.actions).expect("valid actions");
+        assert_eq!(ui.actions.len(), 2);
+        assert_eq!(ui.actions[0].id, "paste_skill_import");
+        assert_eq!(ui.actions[0].inputs.len(), 1);
+        assert_eq!(ui.actions[0].inputs[0].key, "raw");
+        assert_eq!(ui.actions[1].id, "import_skill_repo");
+        assert_eq!(ui.actions[1].inputs.len(), 2);
+        assert_eq!(ui.actions[1].inputs[0].key, "repository");
+        assert_eq!(ui.actions[1].inputs[1].key, "skill");
     }
 }

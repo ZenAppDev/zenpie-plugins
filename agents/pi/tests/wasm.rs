@@ -13,6 +13,13 @@ async fn stage4_pi_plan_sync_clamps_limits_preserves_efforts_and_unsyncs_cleanly
         .await
         .expect("list-agents");
     assert_eq!(agents[0]["id"], "pi");
+    assert_eq!(agents[0]["label"], "Pi Agent");
+    assert_eq!(agents[0]["short_label"], "Pi");
+    assert_eq!(
+        agents[0]["aliases"],
+        json!(["pi-agent", "pi_agent", "pi-coding-agent"])
+    );
+    assert_eq!(agents[0]["skills_dir"], "~/.pi/agent/skills");
     assert_eq!(agents[0]["scopes"], json!(["global", "workspace"]));
 
     let plan = fx

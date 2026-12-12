@@ -21,7 +21,7 @@ ZenPie Desktop builds a Global or Workspace Profile across four dimensions and i
    - Setting an explicit `Authorization` header disables OMP's automatic URL-keyed OAuth fallback for that server.
 3. **Skills (Static / Dynamic)**:
    - **Static (`static`)**: Maps enabled skills into `~/.omp/agent/skills/` or `$WORKSPACE/.omp/skills/` via hash-tracked managed copies (`SKILL.md` + supporting assets).
-   - **Dynamic (`dynamic`)**: Exposes only the lightweight L1 skill index and loads L2 `SKILL.md` bodies and L3 assets on demand through ZenPie's `/mcp` skills bridge.
+   - **Dynamic (`dynamic`)**: When the host passes optional `dynamic_skills[]`, synthesizes a single `zenpie-skills` progressive router skill (`SKILL.md` index + hidden `.skills/<name>/*` bodies loaded on demand) alongside ZenPie's `/mcp` skills bridge.
 4. **`AGENTS.md` Managed Block**:
    - Instruction snippets are placed inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `~/.omp/agent/AGENTS.md` or `$WORKSPACE/AGENTS.md`, preserving all handwritten instructions outside the block.
 

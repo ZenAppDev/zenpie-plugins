@@ -437,3 +437,93 @@ fn skills_discover_parses_repo_urls_branches_commits_and_preserves_symlink_mode(
     .expect_err("truncated rejected");
     assert!(err.message.contains("截断"));
 }
+
+#[test]
+fn parse_skill_import_supports_shorthand_urls_cli_and_rejects_invalid() {
+    let http = MockHttp::new();
+    let store = MemoryStore::new();
+
+    // 1. Bare owner/repo via wrapped WIT call envelope (`{"module":"default","call":{...}}`)
+    let r1 = invoke_action_with(
+        &json!({
+            "module": "default",
+            "call": {
+                "action": "parse_skill_import",
+                "input": {"raw": "anthropics/skills"}
+            }
+        }),
+        &http,
+        &store,
+    )
+    .expect("bare owner/repo");
+    assert_eq!(
+        r1,
+        json!({"repository": "anthropics/skills", "skill": null})
+    );
+
+    // 2. Full GitHub tree URL with query string
+    let r2 = parse_skill_import(
+        "https://github.com/anthropics/skills/tree/main/skills/frontend-design?tab=readme",
+    )
+    .expect("tree url");
+    assert_eq!(
+        r2,
+        json!({
+            "repository": "https://github.com/anthropics/skills/tree/main/skills/frontend-design",
+            "skill": null
+        })
+    );
+
+    // 3. GitHub blob SKILL.md URL normalizes to tree directory
+    let r3 =
+        parse_skill_import("https://github.com/anthropics/skills/blob/main/skills/pdf/SKILL.md")
+            .expect("blob SKILL.md url");
+    assert_eq!(
+        r3,
+        json!({
+            "repository": "https://github.com/anthropics/skills/tree/main/skills/pdf",
+            "skill": null
+        })
+    );
+
+    // 4. `npx skills add` CLI with --skill / -s / @skill
+    let r4 = parse_skill_import("npx -y skills add anthropics/skills --skill frontend-design")
+        .expect("npx --skill");
+    assert_eq!(
+        r4,
+        json!({"repository": "anthropics/skills", "skill": "frontend-design"})
+    );
+
+    let r5 = parse_skill_import(
+        "npx skills add https://github.com/anthropics/skills.git -s pdf -a claude",
+    )
+    .expect("npx -s");
+    assert_eq!(
+        r5,
+        json!({"repository": "anthropics/skills", "skill": "pdf"})
+    );
+
+    let r6 = parse_skill_import("npx skills add anthropics/skills@sql-tune").expect("@skill");
+    assert_eq!(
+        r6,
+        json!({"repository": "anthropics/skills", "skill": "sql-tune"})
+    );
+
+    // 5. Reject empty, non-GitHub hosts, http://, traversal, and random text
+    for bad in [
+        "",
+        "   ",
+        "not-a-repo",
+        "http://github.com/anthropics/skills",
+        "https://gitlab.com/anthropics/skills",
+        "https://github.com.evil.com/a/b",
+        "npx skills add anthropics/skills --skill ../evil",
+        "npx skills add anthropics/skills --skill",
+    ] {
+        assert!(
+            parse_skill_import(bad).is_err(),
+            "expected error for {bad:?}"
+        );
+    }
+    assert_eq!(http.call_count(), 0);
+}

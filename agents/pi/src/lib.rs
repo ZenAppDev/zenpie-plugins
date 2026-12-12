@@ -13,19 +13,17 @@
 //! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本，以及按需动态技能自动合成的
 //!   `zenpie-skills` 渐进式披露路由技能（`SKILL.md` + `.skills/<name>/*`）。
 
-use std::collections::BTreeSet;
-
 use serde_json::{Map, Value, json};
-use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, ResolvedModel, Scope, Structured, entry};
+use zenpie_plugins_kit::agent::{
+    Entry, Gateway, Profile, Scope, Structured, clamp_thinking_level, clamp_token_limits, entry,
+    has_reasoning_effort,
+};
 
 /// Pi `provider-composer.js` 在未声明 `maxTokens` 时使用的默认输出上限。
 const PI_DEFAULT_MAX_TOKENS: u64 = 16_384;
 
 /// Pi `mcp.json` 中 `mcpServers.<name>.description` 的紧凑摘要上限（供懒连接首轮提示直接展示）。
 const PI_MCP_DESCRIPTION_MAX_CHARS: usize = 250;
-
-/// Pi 1.x `EXTENDED_THINKING_LEVELS` 顺序。
-const PI_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Pi 对 `models.json` 的 `apiKey` 与 `mcp.json` 的 `headers` 统一使用同一套配置值解析器，
 /// 会把 `$NAME` / `${NAME}` 当作环境变量、把行首 `!cmd` 当作命令执行；
@@ -56,43 +54,20 @@ fn normalize_pi_thinking_level(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// 遵循「谁小为准」计算写入 Pi `models.json` 的 `(contextWindow, maxTokens)`：
-/// - `maxTokens` 绝不允许超过 `contextWindow`（例如强制上下文上限 `262144` 小于模型标称输出 `524288` 时
-///   自动收窄为 `262144`，反之模型输出 `131072` 小于上限 `262144` 时保持 `131072`）；
-/// - 若模型未声明 `max_output_tokens` 但 `contextWindow` 小于 Pi 默认的 `16384`，
-///   显式将 `maxTokens` 裁剪为 `contextWindow`，防止 Pi 默认输出上限越界。
-fn clamp_pi_limits(context: Option<u64>, output: Option<u64>) -> (Option<u64>, Option<u64>) {
-    let ctx = context.filter(|&v| v > 0);
-    let raw_out = output.filter(|&v| v > 0);
-    let out = match (raw_out, ctx) {
-        (Some(o), Some(c)) => Some(o.min(c)),
-        (Some(o), None) => Some(o),
-        (None, Some(c)) if c < PI_DEFAULT_MAX_TOKENS => Some(c),
-        (None, _) => None,
-    };
-    (ctx, out)
-}
-
-fn has_effort(efforts: &[String], target: &str) -> bool {
-    efforts
-        .iter()
-        .any(|e| e.trim().eq_ignore_ascii_case(target))
-}
-
 fn has_active_thinking_level(efforts: &[String]) -> bool {
     ["minimal", "low", "medium", "high", "xhigh", "max"]
         .iter()
-        .any(|lvl| has_effort(efforts, lvl))
+        .any(|lvl| has_reasoning_effort(efforts, lvl))
 }
 
 /// 按 Pi `getSupportedThinkingLevels` 语义列出该模型实际支持的 Pi 思考档位。
 fn supported_pi_thinking_levels(efforts: &[String]) -> Vec<&'static str> {
     let mut out = Vec::new();
-    if has_effort(efforts, "none") || has_effort(efforts, "off") {
+    if has_reasoning_effort(efforts, "none") || has_reasoning_effort(efforts, "off") {
         out.push("off");
     }
     for lvl in ["minimal", "low", "medium", "high", "xhigh", "max"] {
-        if has_effort(efforts, lvl) {
+        if has_reasoning_effort(efforts, lvl) {
             out.push(lvl);
         }
     }
@@ -107,24 +82,7 @@ fn clamp_pi_thinking_level(raw: &str, efforts: &[String]) -> Option<&'static str
         return Some(desired);
     }
     let supported = supported_pi_thinking_levels(efforts);
-    if supported.is_empty() {
-        return Some(desired);
-    }
-    if supported.contains(&desired) {
-        return Some(desired);
-    }
-    let idx = PI_THINKING_LEVELS.iter().position(|&l| l == desired)?;
-    for &cand in &PI_THINKING_LEVELS[idx..] {
-        if supported.contains(&cand) {
-            return Some(cand);
-        }
-    }
-    for &cand in PI_THINKING_LEVELS[..idx].iter().rev() {
-        if supported.contains(&cand) {
-            return Some(cand);
-        }
-    }
-    supported.first().copied()
+    clamp_thinking_level(desired, &supported)
 }
 
 /// 为 Pi 1.x `models.json` 构造单模型的 `thinkingLevelMap`：
@@ -134,16 +92,16 @@ fn clamp_pi_thinking_level(raw: &str, efforts: &[String]) -> Option<&'static str
 ///   未支持的档位显式写 `null`，避免 Pi 展示或发送模型不支持的思考强度。
 fn build_pi_thinking_level_map(efforts: &[String]) -> Value {
     let mut map = Map::new();
-    let off_val = if has_effort(efforts, "none") {
+    let off_val = if has_reasoning_effort(efforts, "none") {
         json!("none")
-    } else if has_effort(efforts, "off") {
+    } else if has_reasoning_effort(efforts, "off") {
         json!("off")
     } else {
         Value::Null
     };
     map.insert("off".to_string(), off_val);
     for lvl in ["minimal", "low", "medium", "high", "xhigh", "max"] {
-        if has_effort(efforts, lvl) {
+        if has_reasoning_effort(efforts, lvl) {
             map.insert(lvl.to_string(), json!(lvl));
         } else {
             map.insert(lvl.to_string(), Value::Null);
@@ -152,20 +110,12 @@ fn build_pi_thinking_level_map(efforts: &[String]) -> Value {
     Value::Object(map)
 }
 
-/// 按首次出现顺序去重归一化后的模型列表，防止重复模型 ID 污染 Pi 选择器。
-fn unique_resolved_models(gw: &Gateway) -> Vec<ResolvedModel> {
-    let mut seen = BTreeSet::new();
-    gw.resolved_models()
-        .into_iter()
-        .filter(|m| seen.insert(m.id.clone()))
-        .collect()
-}
-
 fn models(gw: &Gateway) -> Vec<Entry> {
     if !gw.sync_models {
         return Vec::new();
     }
-    let list: Vec<Value> = unique_resolved_models(gw)
+    let list: Vec<Value> = gw
+        .unique_resolved_models()
         .into_iter()
         .map(|m| {
             let mut obj = Map::new();
@@ -186,7 +136,8 @@ fn models(gw: &Gateway) -> Vec<Entry> {
                 json!(["text", "image"])
             };
             obj.insert("input".to_string(), input);
-            let (ctx, out) = clamp_pi_limits(m.max_tokens, m.max_output_tokens);
+            let (ctx, out) =
+                clamp_token_limits(m.max_tokens, m.max_output_tokens, PI_DEFAULT_MAX_TOKENS);
             if let Some(ctx) = ctx {
                 obj.insert("contextWindow".to_string(), json!(ctx));
             }
@@ -226,7 +177,7 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     if !gw.sync_models {
         return Vec::new();
     }
-    let resolved = unique_resolved_models(gw);
+    let resolved = gw.unique_resolved_models();
     let mut v = vec![entry(&["defaultProvider"], json!("zenpie"))];
     if let Some(m) = resolved.first() {
         v.push(entry(&["defaultModel"], json!(m.id)));
@@ -305,6 +256,8 @@ pub static PROFILE: Profile = Profile {
     plugin_id: "agent-pi",
     agent_id: "pi",
     label: "Pi Agent",
+    short_label: Some("Pi"),
+    aliases: &["pi-agent", "pi_agent", "pi-coding-agent"],
     binary: "pi",
     global: Scope {
         structured: &[
@@ -564,6 +517,13 @@ mod tests {
     fn metadata_lists_mcp_config_and_both_scopes() {
         let agents = list_agents(&PROFILE);
         assert_eq!(agents[0]["id"], "pi");
+        assert_eq!(agents[0]["label"], "Pi Agent");
+        assert_eq!(agents[0]["short_label"], "Pi");
+        assert_eq!(
+            agents[0]["aliases"],
+            json!(["pi-agent", "pi_agent", "pi-coding-agent"])
+        );
+        assert_eq!(agents[0]["skills_dir"], "~/.pi/agent/skills");
         assert_eq!(agents[0]["scopes"], json!(["global", "workspace"]));
         let ui = describe(&PROFILE);
         let rows = ui["nodes"][0]["children"][2]["rows"]

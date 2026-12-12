@@ -35,11 +35,11 @@ ZenPie Desktop builds a Global or Workspace Profile across four dimensions and i
 | Virtual Path | Scope | Format | `SyncPlan` Operation | Purpose |
 | --- | --- | --- | --- | --- |
 | `~/.pi/agent/models.json` | Global | `jsonc` | `EditStructured` | `providers.zenpie` base URL, API key, `compat` cache/affinity flags, and model catalog |
-| `~/.pi/agent/settings.json` | Global | `jsonc` | `EditStructured` | `defaultProvider` and `defaultModel` selection |
+| `~/.pi/agent/settings.json` | Global | `jsonc` | `EditStructured` | `defaultProvider`, `defaultModel`, and `defaultThinkingLevel` selection |
 | `~/.pi/agent/mcp.json` | Global | `jsonc` | `EditStructured` | Native Pi `mcpServers.zenpie` Streamable HTTP gateway entry |
 | `~/.pi/agent/AGENTS.md` | Global | `markdown` | `EditManagedMarkdown` | Global ZenPie managed instruction block |
 | `~/.pi/agent/skills/**` | Global | `markdown` | `SyncSkill` | Global static skill mappings (`SKILL.md` + assets) |
-| `$WORKSPACE/.pi/settings.json` | Workspace | `jsonc` | `EditStructured` | Project-level `defaultProvider` / `defaultModel` override |
+| `$WORKSPACE/.pi/settings.json` | Workspace | `jsonc` | `EditStructured` | Project-level `defaultProvider` / `defaultModel` / `defaultThinkingLevel` override |
 | `$WORKSPACE/.pi/mcp.json` | Workspace | `jsonc` | `EditStructured` | Project-level `mcpServers.zenpie` Streamable HTTP gateway entry |
 | `$WORKSPACE/.pi/skills/**` | Workspace | `markdown` | `SyncSkill` | Project-scoped static skill mappings |
 | `$WORKSPACE/AGENTS.md` | Workspace | `markdown` | `EditManagedMarkdown` | Project-level managed instruction block |

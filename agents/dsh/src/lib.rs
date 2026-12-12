@@ -34,6 +34,8 @@ pub static PROFILE: Profile = Profile {
     plugin_id: "agent-dsh",
     agent_id: "dsh",
     label: "Dsh",
+    short_label: Some("Dsh"),
+    aliases: &[],
     binary: "dsh",
     global: Scope {
         structured: &[Structured {
@@ -53,3 +55,37 @@ pub static PROFILE: Profile = Profile {
 };
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use zenpie_plugins_kit::agent::{list_agents, plan};
+
+    use super::PROFILE;
+
+    #[test]
+    fn list_agents_exports_metadata_and_sync_plan_writes_config() {
+        let agents = list_agents(&PROFILE);
+        assert_eq!(agents[0]["id"], "dsh");
+        assert_eq!(agents[0]["label"], "Dsh");
+        assert_eq!(agents[0]["short_label"], "Dsh");
+        assert_eq!(agents[0]["aliases"], json!([]));
+        assert_eq!(agents[0]["skills_dir"], "$CONFIG_DIR/dsh/skills");
+
+        let p = plan(
+            &PROFILE,
+            &json!({
+                "scope": "global",
+                "gateway": {
+                    "base_url": "http://127.0.0.1:3625",
+                    "api_key": "zpk_dsh",
+                    "models": ["claude-sonnet-4"]
+                }
+            }),
+            false,
+        )
+        .expect("dsh global plan");
+        assert_eq!(p["agent"], "agent-dsh");
+        assert_eq!(p["operations"][0]["path"], "$CONFIG_DIR/dsh/config.toml");
+    }
+}

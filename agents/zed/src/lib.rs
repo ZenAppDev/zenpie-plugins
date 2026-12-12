@@ -78,6 +78,8 @@ pub static PROFILE: Profile = Profile {
     plugin_id: "agent-zed",
     agent_id: "zed",
     label: "Zed Editor",
+    short_label: Some("Zed"),
+    aliases: &["zed-editor", "zed_editor"],
     binary: "zed",
     global: Scope {
         structured: &[Structured {
@@ -106,9 +108,19 @@ zenpie_plugins_kit::agent_plugin!(PROFILE);
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use zenpie_plugins_kit::agent::plan;
+    use zenpie_plugins_kit::agent::{list_agents, plan};
 
     use super::PROFILE;
+
+    #[test]
+    fn list_agents_exports_metadata_and_skills_dir() {
+        let agents = list_agents(&PROFILE);
+        assert_eq!(agents[0]["id"], "zed");
+        assert_eq!(agents[0]["label"], "Zed Editor");
+        assert_eq!(agents[0]["short_label"], "Zed");
+        assert_eq!(agents[0]["aliases"], json!(["zed-editor", "zed_editor"]));
+        assert_eq!(agents[0]["skills_dir"], "$CONFIG_DIR/zed/prompts");
+    }
 
     #[test]
     fn global_sync_and_unsync_manage_zed_global_agents_md() {
