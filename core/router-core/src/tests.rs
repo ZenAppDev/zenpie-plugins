@@ -1,6 +1,7 @@
 mod concurrency;
 mod decision_flow;
 mod static_routing;
+mod ui_decl;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};

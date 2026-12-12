@@ -279,17 +279,33 @@ fn invoke_action(_args: Value) -> Option<Value> {{
 }}
 "#
         ),
-        "agent" => format!(
-            r#"//! `{id}`：ZenPie Agent 适配器插件骨架（`agent` 多例槽位，Plan-Only）。
+        "agent" => {
+            let slug = id.strip_prefix("agent-").unwrap_or(id);
+            format!(
+                r#"//! `{id}`：ZenPie Agent 适配器插件骨架（`agent` 多例槽位，Plan-Only）。
 
-zenpie_plugins_kit::agent_plugin!({{
-    id: "{id}",
-    name: "{display_name}",
-    binary: "{id}",
-    config_paths: [],
-}});
+use zenpie_plugins_kit::agent::{{Profile, Scope}};
+
+/// {display_name} 接入描述。
+pub static PROFILE: Profile = Profile {{
+    plugin_id: "{id}",
+    agent_id: "{slug}",
+    label: "{display_name}",
+    short_label: Some("{display_name}"),
+    aliases: &[],
+    binary: "{slug}",
+    global: Scope {{
+        structured: &[],
+        rules: None,
+        skills: None,
+    }},
+    workspace: None,
+}};
+
+zenpie_plugins_kit::agent_plugin!(PROFILE);
 "#
-        ),
+            )
+        }
         "tools" => format!(
             r#"//! `{id}`：ZenPie 通用工具插件骨架（预留 `tools` 多例槽位，用于清理、迁移、维护等本地任务）。
 
@@ -443,6 +459,7 @@ mod tests {
     fn scaffold_templates_pass_rust_gate_and_parse_manifests() {
         for (slot, id) in [
             ("provider", "provider-demo"),
+            ("agent", "agent-demo"),
             ("middleware", "middleware-demo"),
             ("observer", "observer-demo"),
             ("tools", "tools-demo"),

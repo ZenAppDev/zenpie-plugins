@@ -75,10 +75,10 @@ A route group may mix local providers with **single-hop peer candidates** ([08-m
 | --- | --- |
 | Slot / Cardinality | `router` / `exclusive` |
 | Runtime Host | `zenpie` |
-| Version | `0.0.3` |
+| Version | `0.0.4` |
 | Minimum Host | `0.0.1` |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
-| UI Layout | `form_settings` (route group table, alias table, and `zenpie-decl 1.1` `StatusView` for open breakers, demoted candidates, and session affinity stats, mounted inside **Models & Routing**) |
+| UI Layout | `form_settings` (route group table, alias table, `zenpie-decl 1.1` `StatusView`, declarative `edit_route` / `edit_alias` / `set_default_route` actions, and pure `validate_route` / `validate_alias` validation actions mounted inside **Models & Routing**) |
 | Capabilities | `storage = true`, `http_allow_hosts = []`, `use_slots = []` |
 
 ## Build & Install

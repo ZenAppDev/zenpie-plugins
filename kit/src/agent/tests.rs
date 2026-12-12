@@ -1,0 +1,336 @@
+use super::*;
+
+fn entries(gw: &Gateway) -> Vec<Entry> {
+    let mut v = vec![entry(&["mcp", "zenpie", "url"], json!(gw.mcp))];
+    if let Some(b) = gw.bearer() {
+        v.push(entry(&["mcp", "zenpie", "auth"], json!(b)));
+    }
+    v
+}
+
+static P: Profile = Profile {
+    plugin_id: "agent-x",
+    agent_id: "x",
+    label: "X Tool",
+    short_label: Some("XT"),
+    aliases: &["x-tool", "x_tool"],
+    binary: "x",
+    global: Scope {
+        structured: &[Structured {
+            path: "~/.x/config.toml",
+            format: "toml",
+            entries,
+            owned: &[&["mcp", "zenpie"]],
+        }],
+        rules: Some("~/.x/AGENTS.md"),
+        skills: Some("~/.x/skills"),
+    },
+    workspace: None,
+};
+
+#[test]
+fn sync_plan_covers_config_rules_and_skills() {
+    let input = json!({
+        "gateway": {"base_url": "http://127.0.0.1:3625/", "api_key": "k"},
+        "rules": "r",
+        "skills": [{"name": "pdf", "files": {"SKILL.md": "# pdf"}}],
+        "remove_skills": ["old"],
+    });
+    let plan = plan(&P, &input, false).expect("plan");
+    assert_eq!(plan["agent"], "agent-x");
+    let ops = plan["operations"].as_array().expect("ops");
+    assert_eq!(ops[0]["edits"][0]["value"], "http://127.0.0.1:3625/mcp");
+    assert_eq!(ops[0]["edits"][1]["value"], "Bearer k");
+    assert_eq!(ops[1]["body"], "r");
+    assert_eq!(ops[2]["files"]["SKILL.md"], "# pdf");
+    assert_eq!(ops[3]["name"], "old");
+    assert!(ops[3]["files"].as_object().expect("files").is_empty());
+}
+
+#[test]
+fn unsync_removes_owned_keys_blocks_and_skills() {
+    let plan = plan(&P, &json!({"skills": ["pdf"]}), true).expect("plan");
+    let ops = plan["operations"].as_array().expect("ops");
+    assert_eq!(ops[0]["edits"][0], json!({"keys": ["mcp", "zenpie"]}));
+    assert!(ops[1]["body"].is_null());
+    assert_eq!(ops[2]["name"], "pdf");
+}
+
+#[test]
+fn whitelist_matching() {
+    let e = vec![
+        "~/.x/config.toml".to_string(),
+        "$HOME/.x/skills/**".to_string(),
+    ];
+    assert!(path_allowed("$HOME/.x/config.toml", &e));
+    assert!(path_allowed("~/.x/skills/a/SKILL.md", &e));
+    assert!(!path_allowed("~/.x/skills", &e));
+    assert!(!path_allowed("~/.x/other", &e));
+    let m = "id = \"agent-x\"\nagent_paths = [\n  \"~/.x/config.toml\",\n  \"~/.x/AGENTS.md\",\n  \"~/.x/skills/**\",\n]\n";
+    self_check(&P, m).expect("self check");
+    assert!(self_check(&P, "id = \"agent-y\"\n").is_err());
+}
+
+#[test]
+fn rejects_bad_input() {
+    for input in [
+        json!({}),
+        json!({"gateway": {"base_url": "file:///etc"}}),
+        json!({"gateway": {"base_url": "http://a"}, "scope": "workspace"}),
+        json!({"gateway": {"base_url": "http://a"}, "skills": [{"name": "a", "files": {}}]}),
+        json!({"gateway": {"base_url": "http://a"}, "rules": 1}),
+    ] {
+        assert!(plan(&P, &input, false).is_err(), "{input}");
+    }
+    // 规则缺省：不碰规则文件
+    let plan = plan(&P, &json!({"gateway": {"base_url": "http://a"}}), false).expect("ok");
+    assert_eq!(plan["operations"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn full_takeover_replaces_rules_and_prunes_only_scoped_skill_files() {
+    let input = json!({
+        "mode": "full_takeover",
+        "gateway": {"base_url": "http://127.0.0.1:3625"},
+        "rules": "# Takeover\r\nRule 1",
+        "prune_files": [
+            "~/.x/skills/private-a/SKILL.md",
+            "~/.x/skills/../escape.md",
+            "~/.other/secret.md"
+        ]
+    });
+    let p = plan(&P, &input, false).expect("takeover plan");
+    let ops = p["operations"].as_array().expect("ops");
+    assert_eq!(ops[1]["kind"], "manage_owned_file");
+    assert_eq!(ops[1]["path"], "~/.x/AGENTS.md");
+    assert_eq!(ops[1]["content"], "# Takeover\nRule 1\n");
+    assert_eq!(ops.len(), 3);
+    assert_eq!(ops[2]["kind"], "manage_owned_file");
+    assert_eq!(ops[2]["path"], "~/.x/skills/private-a/SKILL.md");
+    assert!(ops[2]["content"].is_null());
+}
+
+#[test]
+fn list_agents_exports_skills_dir_short_label_and_aliases() {
+    let listed = list_agents(&P);
+    assert_eq!(
+        listed,
+        json!([{
+            "id": "x",
+            "label": "X Tool",
+            "short_label": "XT",
+            "aliases": ["x-tool", "x_tool"],
+            "binary": "x",
+            "scopes": ["global"],
+            "skills": true,
+            "skills_dir": "~/.x/skills",
+        }])
+    );
+}
+
+#[test]
+fn list_agents_falls_back_cleanly_with_defaults_and_sanitizes_metadata() {
+    // 使用 ..Profile::DEFAULTS 仅填写基础字段：short_label 回退 label，aliases 为空，skills_dir 为 null
+    let minimal = Profile {
+        plugin_id: "agent-min",
+        agent_id: "min",
+        label: "Minimal Agent",
+        binary: "min",
+        ..Profile::DEFAULTS
+    };
+    let listed = list_agents(&minimal);
+    assert_eq!(listed[0]["id"], "min");
+    assert_eq!(listed[0]["label"], "Minimal Agent");
+    assert_eq!(listed[0]["short_label"], "Minimal Agent");
+    assert_eq!(listed[0]["aliases"], json!([]));
+    assert_eq!(listed[0]["skills"], false);
+    assert!(listed[0]["skills_dir"].is_null());
+
+    // 空白 short_label 回退 label；aliases 去除空白、自身 id 与大小写重复项
+    let noisy = Profile {
+        plugin_id: "agent-noisy",
+        agent_id: "omp",
+        label: "Oh My Pi",
+        short_label: Some("   "),
+        aliases: &["", "  ", "OMP", " oh-my-pi ", "OH-MY-PI", "oh_my_pi"],
+        binary: "omp",
+        global: Scope {
+            structured: &[],
+            rules: None,
+            skills: Some("~/.omp/agent/skills"),
+        },
+        workspace: Some(Scope {
+            structured: &[],
+            rules: None,
+            skills: None,
+        }),
+    };
+    let listed_noisy = list_agents(&noisy);
+    assert_eq!(listed_noisy[0]["short_label"], "Oh My Pi");
+    assert_eq!(listed_noisy[0]["aliases"], json!(["oh-my-pi", "oh_my_pi"]));
+    assert_eq!(listed_noisy[0]["skills"], true);
+    assert_eq!(listed_noisy[0]["skills_dir"], "~/.omp/agent/skills");
+    assert_eq!(listed_noisy[0]["scopes"], json!(["global", "workspace"]));
+}
+
+#[test]
+fn resolved_models_falls_back_to_legacy_models_and_enriches_from_model_details() {
+    let legacy = gateway(&json!({
+        "gateway": {
+            "base_url": "http://127.0.0.1:3625",
+            "models": ["claude-sonnet-4", "gpt-5"],
+        }
+    }))
+    .expect("legacy gateway");
+    assert!(legacy.model_details.is_empty());
+    let resolved_legacy = legacy.resolved_models();
+    assert_eq!(resolved_legacy.len(), 2);
+    assert_eq!(resolved_legacy[0].id, "claude-sonnet-4");
+    assert_eq!(resolved_legacy[0].label, "claude-sonnet-4");
+    assert_eq!(resolved_legacy[1].id, "gpt-5");
+    assert_eq!(resolved_legacy[1].label, "gpt-5");
+
+    let enriched = gateway(&json!({
+        "gateway": {
+            "base_url": "http://127.0.0.1:3625",
+            "models": [
+                "anthropic/claude-sonnet-4",
+                "zenmux-builder/claude-sonnet-4",
+                "plain-model"
+            ],
+            "model_details": [
+                {
+                    "id": "anthropic/claude-sonnet-4",
+                    "display_name": "claude-sonnet-4 (Anthropic)",
+                    "provider": "anthropic",
+                    "provider_label": "Anthropic",
+                    "max_tokens": 200000,
+                    "max_output_tokens": 64000
+                },
+                {
+                    "id": "zenmux-builder/claude-sonnet-4",
+                    "provider": "zenmux-builder",
+                    "provider_label": "ZenMux Builder"
+                },
+                {
+                    "id": "extra-only-in-details",
+                    "provider": "copilot",
+                    "provider_label": "GitHub Copilot"
+                }
+            ]
+        }
+    }))
+    .expect("enriched gateway");
+    let resolved = enriched.resolved_models();
+    assert_eq!(resolved.len(), 4);
+    assert_eq!(resolved[0].id, "anthropic/claude-sonnet-4");
+    assert_eq!(resolved[0].label, "claude-sonnet-4 (Anthropic)");
+    assert_eq!(resolved[0].provider.as_deref(), Some("anthropic"));
+    assert_eq!(resolved[0].max_tokens, Some(200000));
+    assert_eq!(resolved[0].max_output_tokens, Some(64000));
+
+    assert_eq!(resolved[1].id, "zenmux-builder/claude-sonnet-4");
+    assert_eq!(
+        resolved[1].label,
+        "zenmux-builder/claude-sonnet-4 (ZenMux Builder)"
+    );
+    assert_eq!(resolved[1].provider.as_deref(), Some("zenmux-builder"));
+
+    assert_eq!(resolved[2].id, "plain-model");
+    assert_eq!(resolved[2].label, "plain-model");
+
+    assert_eq!(resolved[3].id, "extra-only-in-details");
+    assert_eq!(resolved[3].label, "extra-only-in-details (GitHub Copilot)");
+
+    // Only `model_details` provided (omitting `models`): populates both cleanly
+    let details_only = gateway(&json!({
+        "gateway": {
+            "base_url": "http://127.0.0.1:3625",
+            "model_details": [
+                {"id": "claude-sonnet-4", "provider_label": "Anthropic"}
+            ]
+        }
+    }))
+    .expect("details-only gateway");
+    assert_eq!(details_only.models, vec!["claude-sonnet-4"]);
+    assert_eq!(
+        details_only.resolved_models()[0].label,
+        "claude-sonnet-4 (Anthropic)"
+    );
+}
+
+#[test]
+fn parses_reasoning_effort_and_model_reasoning_efforts() {
+    let gw = gateway(&json!({
+        "gateway": {
+            "base_url": "http://127.0.0.1:3625",
+            "reasoning_effort": "High",
+            "model_details": [
+                {
+                    "id": "anthropic/claude-sonnet-4",
+                    "provider_label": "Anthropic",
+                    "reasoning_efforts": ["Low", "medium", "high", "high", "max"],
+                    "supports_images": true
+                },
+                {
+                    "id": "deepseek/deepseek-r1",
+                    "provider_label": "DeepSeek",
+                    "supports_images": false
+                }
+            ]
+        }
+    }))
+    .expect("gateway with effort");
+    assert_eq!(gw.reasoning_effort.as_deref(), Some("high"));
+    let resolved = gw.resolved_models();
+    assert_eq!(
+        resolved[0].reasoning_efforts,
+        vec!["low", "medium", "high", "max"]
+    );
+    assert_eq!(resolved[0].supports_images, Some(true));
+    assert_eq!(resolved[1].supports_images, Some(false));
+}
+
+#[test]
+fn shared_model_dedup_limit_clamp_and_thinking_clamp_helpers() {
+    let gw = gateway(&json!({
+        "gateway": {
+            "base_url": "http://127.0.0.1:3625",
+            "models": ["m1", "m2", "m1"],
+        }
+    }))
+    .expect("gw");
+    let unique = gw.unique_resolved_models();
+    assert_eq!(unique.len(), 2);
+    assert_eq!(unique[0].id, "m1");
+    assert_eq!(unique[1].id, "m2");
+
+    assert_eq!(
+        clamp_token_limits(Some(262_144), Some(524_288), 16_384),
+        (Some(262_144), Some(262_144))
+    );
+    assert_eq!(
+        clamp_token_limits(Some(262_144), Some(131_072), 16_384),
+        (Some(262_144), Some(131_072))
+    );
+    assert_eq!(
+        clamp_token_limits(Some(8_192), None, 16_384),
+        (Some(8_192), Some(8_192))
+    );
+    assert_eq!(
+        clamp_token_limits(Some(128_000), None, 16_384),
+        (Some(128_000), None)
+    );
+
+    let efforts = vec![" None ".to_string(), "HIGH".to_string()];
+    assert!(has_reasoning_effort(&efforts, "none"));
+    assert!(has_reasoning_effort(&efforts, "high"));
+    assert!(!has_reasoning_effort(&efforts, "low"));
+
+    assert_eq!(
+        clamp_thinking_level("medium", &["off", "high"]),
+        Some("high")
+    );
+    assert_eq!(clamp_thinking_level("max", &["low", "high"]), Some("high"));
+    assert_eq!(clamp_thinking_level("high", &[]), Some("high"));
+}

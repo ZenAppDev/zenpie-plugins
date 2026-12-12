@@ -149,6 +149,8 @@ pub static PROFILE: Profile = Profile {
     plugin_id: "agent-opencode",
     agent_id: "opencode",
     label: "OpenCode",
+    short_label: Some("OpenCode"),
+    aliases: &["open-code", "open_code"],
     binary: "opencode",
     global: Scope {
         structured: &[Structured {
@@ -382,6 +384,10 @@ mod tests {
     fn metadata_uses_dot_config_path_across_platforms() {
         let agents = list_agents(&PROFILE);
         assert_eq!(agents[0]["id"], "opencode");
+        assert_eq!(agents[0]["label"], "OpenCode");
+        assert_eq!(agents[0]["short_label"], "OpenCode");
+        assert_eq!(agents[0]["aliases"], json!(["open-code", "open_code"]));
+        assert_eq!(agents[0]["skills_dir"], "~/.config/opencode/skills");
         assert_eq!(agents[0]["scopes"], json!(["global", "workspace"]));
         let ui = describe(&PROFILE);
         let rows = ui["nodes"][0]["children"][2]["rows"]

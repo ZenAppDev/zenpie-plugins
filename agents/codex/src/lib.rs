@@ -79,6 +79,8 @@ pub static PROFILE: Profile = Profile {
     plugin_id: "agent-codex",
     agent_id: "codex",
     label: "Codex CLI",
+    short_label: Some("Codex"),
+    aliases: &["codex-cli", "codex_cli", "openai-codex"],
     binary: "codex",
     global: Scope {
         structured: &[Structured {
@@ -107,9 +109,22 @@ zenpie_plugins_kit::agent_plugin!(PROFILE);
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use zenpie_plugins_kit::agent::plan;
+    use zenpie_plugins_kit::agent::{list_agents, plan};
 
     use super::PROFILE;
+
+    #[test]
+    fn list_agents_exports_metadata_and_skills_dir() {
+        let agents = list_agents(&PROFILE);
+        assert_eq!(agents[0]["id"], "codex");
+        assert_eq!(agents[0]["label"], "Codex CLI");
+        assert_eq!(agents[0]["short_label"], "Codex");
+        assert_eq!(
+            agents[0]["aliases"],
+            json!(["codex-cli", "codex_cli", "openai-codex"])
+        );
+        assert_eq!(agents[0]["skills_dir"], "~/.codex/skills");
+    }
 
     #[test]
     fn writes_model_reasoning_effort_in_profile_and_full_takeover() {

@@ -13,6 +13,10 @@ async fn stage4_omp_plan_sync_writes_yaml_models_roles_mcp_and_unsyncs_cleanly()
         .await
         .expect("list-agents");
     assert_eq!(agents[0]["id"], "omp");
+    assert_eq!(agents[0]["label"], "Oh My Pi");
+    assert_eq!(agents[0]["short_label"], "OMP");
+    assert_eq!(agents[0]["aliases"], json!(["oh-my-pi", "oh_my_pi"]));
+    assert_eq!(agents[0]["skills_dir"], "~/.omp/agent/skills");
     assert_eq!(agents[0]["scopes"], json!(["global", "workspace"]));
 
     let plan = fx

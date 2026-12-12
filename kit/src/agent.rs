@@ -36,6 +36,8 @@
 //! - `prune_files`：仅在 `full_takeover` 模式下清理目标技能目录内非 ZenPie 受管的私有文件（严格校验前缀）；
 //! - `plan-unsync` 只需要 `scope`、`skills`（要移除的技能名），删除本插件拥有的键、区块与技能副本。
 
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
@@ -199,6 +201,68 @@ impl Gateway {
         }
         out
     }
+
+    /// 按首次出现顺序去重归一化后的模型列表，防止重复模型 ID 污染 Agent 模型选择器。
+    pub fn unique_resolved_models(&self) -> Vec<ResolvedModel> {
+        let mut seen = BTreeSet::new();
+        self.resolved_models()
+            .into_iter()
+            .filter(|m| seen.insert(m.id.clone()))
+            .collect()
+    }
+}
+
+/// 遵循「谁小为准」计算写入 Agent 模型配置的 `(context_window, max_output_tokens)`：
+/// - `max_output_tokens` 绝不允许超过 `context_window`；
+/// - 模型未显式声明 `max_output_tokens` 但 `context_window` 小于 Agent 默认输出上限
+///   `default_output_cap` 时，显式将输出上限裁剪为 `context_window`。
+pub fn clamp_token_limits(
+    context: Option<u64>,
+    output: Option<u64>,
+    default_output_cap: u64,
+) -> (Option<u64>, Option<u64>) {
+    let ctx = context.filter(|&v| v > 0);
+    let raw_out = output.filter(|&v| v > 0);
+    let out = match (raw_out, ctx) {
+        (Some(o), Some(c)) => Some(o.min(c)),
+        (Some(o), None) => Some(o),
+        (None, Some(c)) if c < default_output_cap => Some(c),
+        (None, _) => None,
+    };
+    (ctx, out)
+}
+
+/// 判断思考强度列表是否包含目标档位（去空白、大小写不敏感）。
+pub fn has_reasoning_effort(efforts: &[String], target: &str) -> bool {
+    efforts
+        .iter()
+        .any(|e| e.trim().eq_ignore_ascii_case(target))
+}
+
+/// 标准线性思考强度档位顺序（从关闭到最高）。
+pub const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// 将目标思考强度按模型真实支持档位裁剪：
+/// 精确匹配优先，否则向上取最近支持档位，再否则向下取最近支持档位。
+pub fn clamp_thinking_level(
+    desired: &'static str,
+    supported: &[&'static str],
+) -> Option<&'static str> {
+    if supported.is_empty() || supported.contains(&desired) {
+        return Some(desired);
+    }
+    let idx = THINKING_LEVELS.iter().position(|&l| l == desired)?;
+    for &cand in &THINKING_LEVELS[idx..] {
+        if supported.contains(&cand) {
+            return Some(cand);
+        }
+    }
+    for &cand in THINKING_LEVELS[..idx].iter().rev() {
+        if supported.contains(&cand) {
+            return Some(cand);
+        }
+    }
+    supported.first().copied()
 }
 
 /// 一条键写入。
@@ -210,7 +274,7 @@ pub fn entry(keys: &'static [&'static str], value: Value) -> Entry {
 }
 
 /// 一个结构化配置文件。
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Structured {
     /// 虚拟路径。
     pub path: &'static str,
@@ -223,7 +287,7 @@ pub struct Structured {
 }
 
 /// 一个作用域（全局 / 项目）下的落点。
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Scope {
     /// 结构化配置。
     pub structured: &'static [Structured],
@@ -234,7 +298,7 @@ pub struct Scope {
 }
 
 /// 一个 Agent 的接入描述。
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Profile {
     /// 插件 id（受管区块的所有者，必须与 `plugin.toml` 一致）。
     pub plugin_id: &'static str,
@@ -242,12 +306,60 @@ pub struct Profile {
     pub agent_id: &'static str,
     /// 展示名。
     pub label: &'static str,
+    /// 紧凑短展示名（矩阵列头 / 窄标签用，可选；缺省或空白时在 `list_agents` 中回退 `label`）。
+    pub short_label: Option<&'static str>,
+    /// 历史或非规范别名列表（供宿主 / 桌面端归一化映射到 `agent_id`，如 `["oh-my-pi"]`）。
+    pub aliases: &'static [&'static str],
     /// 可执行文件名。
     pub binary: &'static str,
     /// 全局配置。
     pub global: Scope,
     /// 项目级配置（`$WORKSPACE`）。
     pub workspace: Option<Scope>,
+}
+
+impl Profile {
+    /// 安全的元数据默认值（供外部或社区插件通过 `..Profile::DEFAULTS` 仅填写核心字段）。
+    pub const DEFAULTS: Self = Self {
+        plugin_id: "",
+        agent_id: "",
+        label: "",
+        short_label: None,
+        aliases: &[],
+        binary: "",
+        global: Scope {
+            structured: &[],
+            rules: None,
+            skills: None,
+        },
+        workspace: None,
+    };
+
+    /// 返回生效的短展示名：优先采用去空白后的 `short_label`，否则回退 `label`。
+    pub fn effective_short_label(&self) -> &'static str {
+        self.short_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.label)
+    }
+
+    /// 返回清洗并去重后的别名列表（忽略空白以及与 `agent_id` 大小写相同的项）。
+    pub fn normalized_aliases(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = Vec::new();
+        for raw in self.aliases {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case(self.agent_id)
+                || out
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            {
+                continue;
+            }
+            out.push(trimmed);
+        }
+        out
+    }
 }
 
 fn invalid(msg: impl Into<String>) -> PluginError {
@@ -542,9 +654,12 @@ pub fn list_agents(p: &Profile) -> Value {
     json!([{
         "id": p.agent_id,
         "label": p.label,
+        "short_label": p.effective_short_label(),
+        "aliases": p.normalized_aliases(),
         "binary": p.binary,
         "scopes": if p.workspace.is_some() { json!(["global", "workspace"]) } else { json!(["global"]) },
         "skills": p.global.skills.is_some(),
+        "skills_dir": p.global.skills,
     }])
 }
 
@@ -758,232 +873,4 @@ macro_rules! agent_plugin {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entries(gw: &Gateway) -> Vec<Entry> {
-        let mut v = vec![entry(&["mcp", "zenpie", "url"], json!(gw.mcp))];
-        if let Some(b) = gw.bearer() {
-            v.push(entry(&["mcp", "zenpie", "auth"], json!(b)));
-        }
-        v
-    }
-
-    static P: Profile = Profile {
-        plugin_id: "agent-x",
-        agent_id: "x",
-        label: "X",
-        binary: "x",
-        global: Scope {
-            structured: &[Structured {
-                path: "~/.x/config.toml",
-                format: "toml",
-                entries,
-                owned: &[&["mcp", "zenpie"]],
-            }],
-            rules: Some("~/.x/AGENTS.md"),
-            skills: Some("~/.x/skills"),
-        },
-        workspace: None,
-    };
-
-    #[test]
-    fn sync_plan_covers_config_rules_and_skills() {
-        let input = json!({
-            "gateway": {"base_url": "http://127.0.0.1:3625/", "api_key": "k"},
-            "rules": "r",
-            "skills": [{"name": "pdf", "files": {"SKILL.md": "# pdf"}}],
-            "remove_skills": ["old"],
-        });
-        let plan = plan(&P, &input, false).expect("plan");
-        assert_eq!(plan["agent"], "agent-x");
-        let ops = plan["operations"].as_array().expect("ops");
-        assert_eq!(ops[0]["edits"][0]["value"], "http://127.0.0.1:3625/mcp");
-        assert_eq!(ops[0]["edits"][1]["value"], "Bearer k");
-        assert_eq!(ops[1]["body"], "r");
-        assert_eq!(ops[2]["files"]["SKILL.md"], "# pdf");
-        assert_eq!(ops[3]["name"], "old");
-        assert!(ops[3]["files"].as_object().expect("files").is_empty());
-    }
-
-    #[test]
-    fn unsync_removes_owned_keys_blocks_and_skills() {
-        let plan = plan(&P, &json!({"skills": ["pdf"]}), true).expect("plan");
-        let ops = plan["operations"].as_array().expect("ops");
-        assert_eq!(ops[0]["edits"][0], json!({"keys": ["mcp", "zenpie"]}));
-        assert!(ops[1]["body"].is_null());
-        assert_eq!(ops[2]["name"], "pdf");
-    }
-
-    #[test]
-    fn whitelist_matching() {
-        let e = vec![
-            "~/.x/config.toml".to_string(),
-            "$HOME/.x/skills/**".to_string(),
-        ];
-        assert!(path_allowed("$HOME/.x/config.toml", &e));
-        assert!(path_allowed("~/.x/skills/a/SKILL.md", &e));
-        assert!(!path_allowed("~/.x/skills", &e));
-        assert!(!path_allowed("~/.x/other", &e));
-        let m = "id = \"agent-x\"\nagent_paths = [\n  \"~/.x/config.toml\",\n  \"~/.x/AGENTS.md\",\n  \"~/.x/skills/**\",\n]\n";
-        self_check(&P, m).expect("self check");
-        assert!(self_check(&P, "id = \"agent-y\"\n").is_err());
-    }
-
-    #[test]
-    fn rejects_bad_input() {
-        for input in [
-            json!({}),
-            json!({"gateway": {"base_url": "file:///etc"}}),
-            json!({"gateway": {"base_url": "http://a"}, "scope": "workspace"}),
-            json!({"gateway": {"base_url": "http://a"}, "skills": [{"name": "a", "files": {}}]}),
-            json!({"gateway": {"base_url": "http://a"}, "rules": 1}),
-        ] {
-            assert!(plan(&P, &input, false).is_err(), "{input}");
-        }
-        // 规则缺省：不碰规则文件
-        let plan = plan(&P, &json!({"gateway": {"base_url": "http://a"}}), false).expect("ok");
-        assert_eq!(plan["operations"].as_array().map(Vec::len), Some(1));
-    }
-
-    #[test]
-    fn full_takeover_replaces_rules_and_prunes_only_scoped_skill_files() {
-        let input = json!({
-            "mode": "full_takeover",
-            "gateway": {"base_url": "http://127.0.0.1:3625"},
-            "rules": "# Takeover\r\nRule 1",
-            "prune_files": [
-                "~/.x/skills/private-a/SKILL.md",
-                "~/.x/skills/../escape.md",
-                "~/.other/secret.md"
-            ]
-        });
-        let p = plan(&P, &input, false).expect("takeover plan");
-        let ops = p["operations"].as_array().expect("ops");
-        assert_eq!(ops[1]["kind"], "manage_owned_file");
-        assert_eq!(ops[1]["path"], "~/.x/AGENTS.md");
-        assert_eq!(ops[1]["content"], "# Takeover\nRule 1\n");
-        assert_eq!(ops.len(), 3);
-        assert_eq!(ops[2]["kind"], "manage_owned_file");
-        assert_eq!(ops[2]["path"], "~/.x/skills/private-a/SKILL.md");
-        assert!(ops[2]["content"].is_null());
-    }
-
-    #[test]
-    fn resolved_models_falls_back_to_legacy_models_and_enriches_from_model_details() {
-        let legacy = gateway(&json!({
-            "gateway": {
-                "base_url": "http://127.0.0.1:3625",
-                "models": ["claude-sonnet-4", "gpt-5"],
-            }
-        }))
-        .expect("legacy gateway");
-        assert!(legacy.model_details.is_empty());
-        let resolved_legacy = legacy.resolved_models();
-        assert_eq!(resolved_legacy.len(), 2);
-        assert_eq!(resolved_legacy[0].id, "claude-sonnet-4");
-        assert_eq!(resolved_legacy[0].label, "claude-sonnet-4");
-        assert_eq!(resolved_legacy[1].id, "gpt-5");
-        assert_eq!(resolved_legacy[1].label, "gpt-5");
-
-        let enriched = gateway(&json!({
-            "gateway": {
-                "base_url": "http://127.0.0.1:3625",
-                "models": [
-                    "anthropic/claude-sonnet-4",
-                    "zenmux-builder/claude-sonnet-4",
-                    "plain-model"
-                ],
-                "model_details": [
-                    {
-                        "id": "anthropic/claude-sonnet-4",
-                        "display_name": "claude-sonnet-4 (Anthropic)",
-                        "provider": "anthropic",
-                        "provider_label": "Anthropic",
-                        "max_tokens": 200000,
-                        "max_output_tokens": 64000
-                    },
-                    {
-                        "id": "zenmux-builder/claude-sonnet-4",
-                        "provider": "zenmux-builder",
-                        "provider_label": "ZenMux Builder"
-                    },
-                    {
-                        "id": "extra-only-in-details",
-                        "provider": "copilot",
-                        "provider_label": "GitHub Copilot"
-                    }
-                ]
-            }
-        }))
-        .expect("enriched gateway");
-        let resolved = enriched.resolved_models();
-        assert_eq!(resolved.len(), 4);
-        assert_eq!(resolved[0].id, "anthropic/claude-sonnet-4");
-        assert_eq!(resolved[0].label, "claude-sonnet-4 (Anthropic)");
-        assert_eq!(resolved[0].provider.as_deref(), Some("anthropic"));
-        assert_eq!(resolved[0].max_tokens, Some(200000));
-        assert_eq!(resolved[0].max_output_tokens, Some(64000));
-
-        assert_eq!(resolved[1].id, "zenmux-builder/claude-sonnet-4");
-        assert_eq!(
-            resolved[1].label,
-            "zenmux-builder/claude-sonnet-4 (ZenMux Builder)"
-        );
-        assert_eq!(resolved[1].provider.as_deref(), Some("zenmux-builder"));
-
-        assert_eq!(resolved[2].id, "plain-model");
-        assert_eq!(resolved[2].label, "plain-model");
-
-        assert_eq!(resolved[3].id, "extra-only-in-details");
-        assert_eq!(resolved[3].label, "extra-only-in-details (GitHub Copilot)");
-
-        // Only `model_details` provided (omitting `models`): populates both cleanly
-        let details_only = gateway(&json!({
-            "gateway": {
-                "base_url": "http://127.0.0.1:3625",
-                "model_details": [
-                    {"id": "claude-sonnet-4", "provider_label": "Anthropic"}
-                ]
-            }
-        }))
-        .expect("details-only gateway");
-        assert_eq!(details_only.models, vec!["claude-sonnet-4"]);
-        assert_eq!(
-            details_only.resolved_models()[0].label,
-            "claude-sonnet-4 (Anthropic)"
-        );
-    }
-
-    #[test]
-    fn parses_reasoning_effort_and_model_reasoning_efforts() {
-        let gw = gateway(&json!({
-            "gateway": {
-                "base_url": "http://127.0.0.1:3625",
-                "reasoning_effort": "High",
-                "model_details": [
-                    {
-                        "id": "anthropic/claude-sonnet-4",
-                        "provider_label": "Anthropic",
-                        "reasoning_efforts": ["Low", "medium", "high", "high", "max"],
-                        "supports_images": true
-                    },
-                    {
-                        "id": "deepseek/deepseek-r1",
-                        "provider_label": "DeepSeek",
-                        "supports_images": false
-                    }
-                ]
-            }
-        }))
-        .expect("gateway with effort");
-        assert_eq!(gw.reasoning_effort.as_deref(), Some("high"));
-        let resolved = gw.resolved_models();
-        assert_eq!(
-            resolved[0].reasoning_efforts,
-            vec!["low", "medium", "high", "max"]
-        );
-        assert_eq!(resolved[0].supports_images, Some(true));
-        assert_eq!(resolved[1].supports_images, Some(false));
-    }
-}
+mod tests;
