@@ -20,11 +20,12 @@ ZenPie Desktop builds a Global or Workspace Profile across four dimensions and i
    - Pi 1.x reloads `~/.pi/agent/models.json` automatically whenever `/model` is opened or `/reload` is run in an interactive session; ZenPie Desktop triggers plan-sync to keep `models.json` updated whenever provider, key, model selection, or policy settings change.
 2. **MCP (Native `mcp.json`)**:
    - Registers `mcpServers.zenpie` (`"type": "http"`, `"url": "<base>/mcp"`, plus `"headers": {"Authorization": "Bearer <key>"}` when an API key is configured, with literal `$` escaped as `$$` for Pi's config-value header resolver) in Pi's built-in MCP config (`~/.pi/agent/mcp.json` globally and `$WORKSPACE/.pi/mcp.json` for project scope; schema: `https://pi.dev/schemas/mcp.schema.json`).
+   - When the host passes optional `gateway.mcp_description`, writes a compact (`<= 250` chars) `mcpServers.zenpie.description` so Pi's Turn 1 system prompt advertises ZenPie's MCP capabilities (such as `generate_image`, `generate_video`, `web_search`, `fetch`, and connected servers) even before lazy MCP connection.
    - Sending an `Authorization` header disables Pi's OAuth auto-discovery for that server. Note that Pi loads project-level `.pi/mcp.json` only after the workspace is granted project trust.
    - Tool exposure (static full schemas vs. dynamic discovery) is controlled server-side by ZenPie Core's built-in MCP hub and integrates with Pi's built-in MCP client (`builtin:mcp`, `/mcp`, `pi mcp list`).
 3. **Skills (Static / Dynamic)**:
    - **Static (`static`)**: Maps enabled skills into `~/.pi/agent/skills/` or `$WORKSPACE/.pi/skills/` via hash-tracked managed copies (`SKILL.md` + supporting assets).
-   - **Dynamic (`dynamic`)**: Exposes only the lightweight L1 skill index (name + trigger summary) and loads L2 `SKILL.md` bodies and L3 assets on demand through ZenPie's `/mcp` skills bridge.
+   - **Dynamic (`dynamic`)**: When the host passes optional `dynamic_skills[]`, synthesizes a single `magpie`-style `zenpie-skills` router skill (`SKILL.md` with an adaptive `<= 1024`-char frontmatter `description` indexing all dynamic skills, plus bundled full `SKILL.md`/assets tucked under hidden `.skills/<name>/...` so Pi never double-loads them at startup and reads the matching skill on demand).
 4. **`AGENTS.md` Managed Block**:
    - Web search is an MCP tool (`web_search` / `fetch`) served by ZenPie Core's built-in MCP hub; its visibility follows the MCP assignment matrix, not a separate switch.
    - Instruction snippets are placed inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `AGENTS.md`, preserving all handwritten instructions outside the block.

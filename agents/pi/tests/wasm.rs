@@ -25,6 +25,7 @@ async fn stage4_pi_plan_sync_clamps_limits_preserves_efforts_and_unsyncs_cleanly
                     "gateway": {
                         "base_url": "http://127.0.0.1:3625",
                         "api_key": "zpk_pi_wasm",
+                        "mcp_description": "ZenPie MCP: generate_image, generate_video, web_search, fetch",
                         "reasoning_effort": "xhigh",
                         "models": [
                             "meta/muse-ember-1.1",
@@ -64,7 +65,16 @@ async fn stage4_pi_plan_sync_clamps_limits_preserves_efforts_and_unsyncs_cleanly
                                 "supports_images": false
                             }
                         ]
-                    }
+                    },
+                    "dynamic_skills": [
+                        {
+                            "name": "img-guide",
+                            "description": "How to prompt image generation models.",
+                            "files": {
+                                "SKILL.md": "# img-guide\n"
+                            }
+                        }
+                    ]
                 }
             }),
         )
@@ -132,6 +142,18 @@ async fn stage4_pi_plan_sync_clamps_limits_preserves_efforts_and_unsyncs_cleanly
             {"keys": ["defaultModel"], "value": "meta/muse-ember-1.1"},
             {"keys": ["defaultThinkingLevel"], "value": "xhigh"}
         ])
+    );
+
+    // 5b. mcp.json carries compact mcpServers.zenpie.description and skills/ emits zenpie-skills router
+    assert_eq!(
+        ops[2]["edits"][0]["value"]["description"],
+        "ZenPie MCP: generate_image, generate_video, web_search, fetch"
+    );
+    assert_eq!(ops[3]["kind"], "sync_skill");
+    assert_eq!(ops[3]["name"], "zenpie-skills");
+    assert_eq!(
+        ops[3]["files"][".skills/img-guide/SKILL.md"],
+        "# img-guide\n"
     );
 
     // 6. plan-unsync removes only ZenPie-owned keys

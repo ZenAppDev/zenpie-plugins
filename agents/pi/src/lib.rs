@@ -8,8 +8,10 @@
 //!   有模型时同时设 `defaultModel`（无模型时清理陈旧 `defaultModel`），配置了思考强度时按默认模型
 //!   真实支持档位裁剪并同步 `defaultThinkingLevel`；
 //! - `~/.pi/agent/mcp.json` / `$WORKSPACE/.pi/mcp.json`：Pi 原生内置 MCP 配置，写 `mcpServers.zenpie`
-//!   指向网关 `/mcp`（Streamable HTTP；携带 `Authorization` 头时自动跳过 OAuth）；
-//! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本。
+//!   指向网关 `/mcp`（Streamable HTTP；携带 `Authorization` 头时自动跳过 OAuth；宿主传入可选
+//!   `gateway.mcp_description` 时按 `<= 250` 字符裁剪写入 `description` 供 Pi 首轮提示感知能力）；
+//! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本，以及按需动态技能自动合成的
+//!   `zenpie-skills` 渐进式披露路由技能（`SKILL.md` + `.skills/<name>/*`）。
 
 use std::collections::BTreeSet;
 
@@ -18,6 +20,9 @@ use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, ResolvedModel, Scope, S
 
 /// Pi `provider-composer.js` 在未声明 `maxTokens` 时使用的默认输出上限。
 const PI_DEFAULT_MAX_TOKENS: u64 = 16_384;
+
+/// Pi `mcp.json` 中 `mcpServers.<name>.description` 的紧凑摘要上限（供懒连接首轮提示直接展示）。
+const PI_MCP_DESCRIPTION_MAX_CHARS: usize = 250;
 
 /// Pi 1.x `EXTENDED_THINKING_LEVELS` 顺序。
 const PI_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -246,6 +251,22 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     v
 }
 
+fn clamp_pi_mcp_description(raw: &str) -> Option<String> {
+    let cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.chars().count() <= PI_MCP_DESCRIPTION_MAX_CHARS {
+        return Some(cleaned);
+    }
+    let mut out: String = cleaned
+        .chars()
+        .take(PI_MCP_DESCRIPTION_MAX_CHARS - 1)
+        .collect();
+    out.push('…');
+    Some(out)
+}
+
 fn mcp(gw: &Gateway) -> Vec<Entry> {
     if !gw.sync_mcp {
         return Vec::new();
@@ -254,6 +275,13 @@ fn mcp(gw: &Gateway) -> Vec<Entry> {
         "type": "http",
         "url": gw.mcp,
     });
+    if let Some(desc) = gw
+        .mcp_description
+        .as_deref()
+        .and_then(clamp_pi_mcp_description)
+    {
+        server["description"] = json!(desc);
+    }
     if let Some(b) = gw.bearer() {
         server["headers"] = json!({"Authorization": escape_pi_config_value(&b)});
     }
@@ -888,5 +916,62 @@ mod tests {
                 {"keys": ["defaultModel"], "value": null}
             ])
         );
+    }
+
+    #[test]
+    fn writes_clamped_mcp_description_and_dynamic_skills_router() {
+        let long_desc = format!(
+            "ZenPie MCP hub: generate_image, generate_video, web_search, fetch — {}",
+            "extra ".repeat(60)
+        );
+        let input = json!({
+            "scope": "global",
+            "gateway": {
+                "base_url": "http://127.0.0.1:3625",
+                "api_key": "zpk_pi",
+                "mcp_description": long_desc,
+                "models": ["claude-sonnet-4"],
+            },
+            "skills": [{"name": "static-one", "files": {"SKILL.md": "# static\n"}}],
+            "dynamic_skills": [
+                {
+                    "name": "media-helper",
+                    "description": "Generate images and videos with ZenPie media tools.",
+                    "files": {"SKILL.md": "# media-helper\n"}
+                }
+            ],
+            "remove_skills": ["zenpie-skills", "obsolete-skill"],
+        });
+        let p = plan(&PROFILE, &input, false).expect("progressive disclosure plan");
+        let ops = p["operations"].as_array().expect("ops");
+
+        let mcp_val = &ops[2]["edits"][0]["value"];
+        let written_desc = mcp_val["description"]
+            .as_str()
+            .expect("mcpServers.zenpie.description");
+        assert!(written_desc.starts_with("ZenPie MCP hub: generate_image"));
+        assert_eq!(written_desc.chars().count(), PI_MCP_DESCRIPTION_MAX_CHARS);
+        assert!(written_desc.ends_with('…'));
+
+        // Static skill + synthesized zenpie-skills router + obsolete-skill removal
+        // (zenpie-skills must NOT be removed while actively generated!)
+        let skill_ops: Vec<&Value> = ops.iter().filter(|op| op["kind"] == "sync_skill").collect();
+        assert_eq!(skill_ops.len(), 3);
+        assert_eq!(skill_ops[0]["name"], "static-one");
+        assert_eq!(skill_ops[1]["name"], "zenpie-skills");
+        assert_eq!(skill_ops[1]["target"], "~/.pi/agent/skills");
+        assert_eq!(
+            skill_ops[1]["files"][".skills/media-helper/SKILL.md"],
+            "# media-helper\n"
+        );
+        let router_md = skill_ops[1]["files"]["SKILL.md"]
+            .as_str()
+            .expect("router SKILL.md");
+        assert!(router_md.contains("media-helper — Generate images and videos"));
+        assert!(
+            router_md.contains("~/.pi/agent/skills/zenpie-skills/.skills/media-helper/SKILL.md")
+        );
+        assert_eq!(skill_ops[2]["name"], "obsolete-skill");
+        assert!(skill_ops[2]["files"].as_object().expect("files").is_empty());
     }
 }

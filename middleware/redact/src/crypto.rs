@@ -70,14 +70,14 @@ pub fn fake_word(key: &Key, original: &str) -> String {
     word
 }
 
-fn cipher(key: &Key, request_id: &str) -> (Aes256GcmSiv, [u8; 12]) {
+fn cipher(key: &Key, request_id: &str) -> (Aes256GcmSiv, Nonce) {
     let k = mac(key, &[b"seal-key"]);
     let n = mac(key, &[b"seal-nonce", request_id.as_bytes()]);
     let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&n[..12]);
     (
         Aes256GcmSiv::new_from_slice(&k).expect("32 字节密钥"),
-        nonce,
+        Nonce::from(nonce),
     )
 }
 
@@ -85,7 +85,7 @@ fn cipher(key: &Key, request_id: &str) -> (Aes256GcmSiv, [u8; 12]) {
 pub fn seal(key: &Key, request_id: &str, plain: &[u8]) -> Vec<u8> {
     let (c, nonce) = cipher(key, request_id);
     c.encrypt(
-        Nonce::from_slice(&nonce),
+        &nonce,
         Payload {
             msg: plain,
             aad: request_id.as_bytes(),
@@ -98,7 +98,7 @@ pub fn seal(key: &Key, request_id: &str, plain: &[u8]) -> Vec<u8> {
 pub fn open(key: &Key, request_id: &str, sealed: &[u8]) -> Option<Vec<u8>> {
     let (c, nonce) = cipher(key, request_id);
     c.decrypt(
-        Nonce::from_slice(&nonce),
+        &nonce,
         Payload {
             msg: sealed,
             aad: request_id.as_bytes(),

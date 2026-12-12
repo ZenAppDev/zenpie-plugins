@@ -7,6 +7,7 @@
 //! - `wasm`（仅 `wasm32`）：有界 `BodyHandle` 读写、HTTP/JSON 封装与 KeyPool 凭证领取。
 
 pub mod agent;
+pub mod agent_skills;
 pub mod media;
 pub mod net;
 pub mod provider;

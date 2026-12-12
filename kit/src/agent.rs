@@ -15,11 +15,13 @@
 //!   "gateway": {
 //!     "base_url": "http://127.0.0.1:3625",
 //!     "api_key": "zpk_...",
+//!     "mcp_description": "ZenPie MCP: generate_image, generate_video, web_search, fetch",
 //!     "models": ["claude-sonnet-4"],
 //!     "model_details": [{"id": "claude-sonnet-4", "provider": "anthropic", "provider_label": "Anthropic"}]
 //!   },
 //!   "rules": "Use ZenPie MCP.",
 //!   "skills": [{"name": "pdf", "files": {"SKILL.md": "..."}}],
+//!   "dynamic_skills": [{"name": "sql-tune", "description": "...", "files": {"SKILL.md": "..."}}],
 //!   "remove_skills": ["old-skill"],
 //!   "prune_files": ["~/.x/skills/private/SKILL.md"]
 //! }
@@ -29,12 +31,17 @@
 //!   `"full_takeover"`（由 ZenPie 接管已勾选维度的全部配置，落盘前仍展示完整 Diff 并自动创建回滚快照）；
 //! - `sync_models` / `sync_mcp`：缺省均为 `true`，关闭时对应结构化配置键完全跳过；
 //! - `rules` 缺省时不碰规则文件，显式 `null` 时移除本插件的受管区块；`full_takeover` 下覆盖整份规则文件；
-//! - `skills` 只包含静态模式（`static`）的技能，动态模式由网关 `/mcp` 按需暴露，不落盘；
+//! - `skills` 包含静态模式（`static`）技能；可选 `dynamic_skills` 包含按需模式（`dynamic`）技能，
+//!   非空时自动合成为单个 `zenpie-skills` 路由技能（`SKILL.md` 索引 + `.skills/<name>/*` 隐藏正文）；
 //! - `prune_files`：仅在 `full_takeover` 模式下清理目标技能目录内非 ZenPie 受管的私有文件（严格校验前缀）；
 //! - `plan-unsync` 只需要 `scope`、`skills`（要移除的技能名），删除本插件拥有的键、区块与技能副本。
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
+
+use crate::agent_skills::{
+    ROUTER_SKILL_NAME, build_dynamic_skills_router, collapse_whitespace, parse_dynamic_skills,
+};
 
 /// 模型元数据（可选，经 `gateway.model_details` 传入，供 Agent 展示供应商来源与上下文上限）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +153,8 @@ pub struct Gateway {
     pub model_details: Vec<ModelDetail>,
     /// 为该 Agent 配置的默认思考强度（可选，来自 `gateway.reasoning_effort`，缺省不写入）。
     pub reasoning_effort: Option<String>,
+    /// 可选的 MCP 能力摘要描述（来自 `gateway.mcp_description`，供 Pi 等支持服务器描述的 Agent 写入 `mcp.json`）。
+    pub mcp_description: Option<String>,
     /// 是否同步模型与路由配置（缺省 `true`）。
     pub sync_models: bool,
     /// 是否同步 MCP 聚合网关接入（缺省 `true`）。
@@ -348,6 +357,20 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
     {
         return Err(invalid("gateway.reasoning_effort 含控制字符"));
     }
+    let mcp_description = match gw.get("mcp_description") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => {
+            if raw
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            {
+                return Err(invalid("gateway.mcp_description 含控制字符"));
+            }
+            let norm = collapse_whitespace(raw);
+            (!norm.is_empty()).then_some(norm)
+        }
+        Some(_) => return Err(invalid("gateway.mcp_description 必须是字符串")),
+    };
     let sync_models = input
         .get("sync_models")
         .and_then(Value::as_bool)
@@ -369,6 +392,7 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
         models,
         model_details,
         reasoning_effort,
+        mcp_description,
         sync_models,
         sync_mcp,
         full_takeover,
@@ -450,6 +474,7 @@ pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginErr
     }
     if let Some(target) = scope.skills {
         let mut removed = skill_names(input, "remove_skills");
+        let mut active_names: Vec<String> = Vec::new();
         if unsync {
             removed.extend(skill_names(input, "skills"));
         } else {
@@ -468,9 +493,17 @@ pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginErr
                     .and_then(Value::as_object)
                     .filter(|f| !f.is_empty() && f.values().all(Value::is_string))
                     .ok_or_else(|| invalid(format!("技能 {name} 的 files 必须是非空的文本表")))?;
+                active_names.push(name.to_string());
                 ops.push(skill_op(target, name, files.clone()));
             }
+            let dynamic_skills = parse_dynamic_skills(input)?;
+            if !dynamic_skills.is_empty() && !active_names.iter().any(|n| n == ROUTER_SKILL_NAME) {
+                let router_files = build_dynamic_skills_router(target, &dynamic_skills);
+                active_names.push(ROUTER_SKILL_NAME.to_string());
+                ops.push(skill_op(target, ROUTER_SKILL_NAME, router_files));
+            }
         }
+        removed.retain(|name| !active_names.iter().any(|active| active == name));
         removed.sort();
         removed.dedup();
         for name in removed {
@@ -628,9 +661,15 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
             let input = json!({
                 "scope": scope,
                 "mode": mode,
-                "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "k", "models": ["m"]},
+                "gateway": {
+                    "base_url": "http://127.0.0.1:3625",
+                    "api_key": "k",
+                    "models": ["m"],
+                    "mcp_description": "ZenPie MCP: generate_image, web_search",
+                },
                 "rules": "r",
                 "skills": [{"name": "s", "files": {"SKILL.md": "x"}}],
+                "dynamic_skills": [{"name": "dyn", "description": "on-demand", "files": {"SKILL.md": "y"}}],
             });
             let plan = plan(p, &input, unsync).map_err(|e| e.message)?;
             for op in plan["operations"].as_array().into_iter().flatten() {

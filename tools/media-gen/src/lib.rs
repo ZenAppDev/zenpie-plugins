@@ -5,7 +5,9 @@
 //! 自身不保存密钥、不直连任何厂商域名，且采用 `<= 20s` 同步/异步混合轮询防止 MCP 客户端超时。
 
 pub mod engine;
+pub mod jobs;
 pub mod multimodal;
+pub mod telemetry;
 #[cfg(test)]
 mod tests;
 pub mod ui;
@@ -53,6 +55,7 @@ pub const META_PENDING: &str = "zenpie/pending";
 pub const META_MEDIA_BLOBS: &str = "zenpie/media_blobs";
 pub const META_FILES: &str = "zenpie/files";
 pub const META_VIDEO_STREAM: &str = "zenpie/video_stream";
+pub const META_TELEMETRY: &str = "zenpie/telemetry";
 
 /// 调用方可用媒体模型条目（由宿主经 `ctx.available_media_models` 下发）。
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -61,7 +61,7 @@ zenpie-plugins-kit = { path = "kit" }
 zenpie-plugins-test-support = { path = "test-support" }
 serde_json = "1"
 # middleware-redact：meta 内映射密封与自定义正则（纯 Rust，关掉 getrandom 以免引入 wasm-bindgen）
-aes-gcm-siv = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+aes-gcm-siv = { version = "0.12", default-features = false, features = ["aes", "alloc"] }
 # 自定义正则：其余 Unicode 特性关闭；unicode-perl、unicode-case 保留，否则 \w 与 (?i) 无法编译
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 tokio = "1"
