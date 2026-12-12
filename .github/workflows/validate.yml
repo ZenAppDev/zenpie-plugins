@@ -22,8 +22,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # 插件 SDK 与校验规则所在的主仓分支
-  ZENPIE_REF: ${{ inputs.zenpie_ref || 'main' }}
 
 jobs:
   validate:
@@ -31,11 +29,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Select matching ZenPie SDK ref
+        id: sdk-ref
+        shell: bash
+        env:
+          REQUESTED_REF: ${{ inputs.zenpie_ref }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ -n "$REQUESTED_REF" ]]; then
+            ref="$REQUESTED_REF"
+          elif [[ "$EVENT_NAME" == "pull_request" ]] && git ls-remote --exit-code --heads https://github.com/ZenAppDev/zenpie.git "refs/heads/$PR_HEAD_REF" >/dev/null 2>&1; then
+            ref="$PR_HEAD_REF"
+          else
+            ref="main"
+          fi
+          echo "Selected ZenPie SDK ref: $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout ZenPie SDK
         uses: actions/checkout@v4
         with:
           repository: ZenAppDev/zenpie
-          ref: ${{ env.ZENPIE_REF }}
+          ref: ${{ steps.sdk-ref.outputs.ref }}
           path: .zenpie-src
 
       - uses: dtolnay/rust-toolchain@master
