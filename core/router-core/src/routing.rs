@@ -34,8 +34,11 @@ fn find_route<'a>(all: &'a [Value], name: &str) -> Option<&'a Value> {
         .find(|r| r.get("name").and_then(Value::as_str) == Some(name))
 }
 
-/// 按「路由组名 → 别名 → 默认路由」解析出一个路由组（别名可指向 `<peer_id>/<model>`，此时合成单候选路由）。
-fn resolve_route(settings: &Value, all: &[Value], model: &str) -> Option<Value> {
+/// 精确解析一个路由组（不含 `default_route` 兜底）：
+/// 1. 精确路由组名；
+/// 2. 精确别名（指向路由组或 `<peer_id>/<model>`）；
+/// 3. 供应商限定模型 `{provider_id}/{model_id}`（从已配置候选中聚合去重）。
+fn resolve_route_exact(settings: &Value, all: &[Value], model: &str) -> Option<Value> {
     if let Some(r) = find_route(all, model) {
         return Some(r.clone());
     }
@@ -56,8 +59,53 @@ fn resolve_route(settings: &Value, all: &[Value], model: &str) -> Option<Value> 
             }));
         }
     }
+    if let Some((provider_prefix, upstream_model)) = model.split_once('/')
+        && !provider_prefix.is_empty()
+        && !upstream_model.is_empty()
+    {
+        let mut matched = Vec::new();
+        let mut seen = Vec::new();
+        for r in all {
+            let Some(cands) = r.get("candidates").and_then(Value::as_array) else {
+                continue;
+            };
+            for c in cands {
+                if !is_peer(c)
+                    && str_field(c, "provider") == Some(provider_prefix)
+                    && str_field(c, "model") == Some(upstream_model)
+                {
+                    let key = (
+                        str_field(c, "plugin").unwrap_or_default().to_string(),
+                        str_field(c, "provider").unwrap_or_default().to_string(),
+                        str_field(c, "pool").unwrap_or_default().to_string(),
+                        str_field(c, "model").unwrap_or_default().to_string(),
+                    );
+                    if !seen.contains(&key) {
+                        seen.push(key);
+                        matched.push(c.clone());
+                    }
+                }
+            }
+        }
+        if !matched.is_empty() {
+            return Some(json!({
+                "name": model,
+                "strategy": "failover",
+                "candidates": matched,
+            }));
+        }
+    }
+    None
+}
+
+fn resolve_default_route(settings: &Value, all: &[Value]) -> Option<Value> {
     let default = settings.get("default_route").and_then(Value::as_str)?;
     find_route(all, default).cloned()
+}
+
+/// 按「路由组名 → 别名 → 供应商限定模型 → 默认路由」解析出一个路由组。
+fn resolve_route(settings: &Value, all: &[Value], model: &str) -> Option<Value> {
+    resolve_route_exact(settings, all, model).or_else(|| resolve_default_route(settings, all))
 }
 
 /// 解析候选显式声明的协议列表（优先 `protocols` 数组，其次 `protocol` 字符串；均缺省返回空）。
@@ -426,7 +474,21 @@ pub fn select_with_env<E: DecisionEnv>(
             })
             .unwrap_or_default()
     };
-    let Some(route) = resolve_route(settings, &all, model) else {
+    let exact_only = ctx
+        .get("exact_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let default_only = ctx
+        .get("default_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let Some(route) = (if default_only {
+        resolve_default_route(settings, &all)
+    } else if exact_only {
+        resolve_route_exact(settings, &all, model)
+    } else {
+        resolve_route(settings, &all, model)
+    }) else {
         return empty_route_response();
     };
     let route_name = route

@@ -547,4 +547,67 @@ impl StreamEncoder {
             usage: None,
         })
     }
+
+    #[inline(never)]
+    pub(crate) fn snapshot(&self) -> Value {
+        let active = match self.active_block {
+            Some(ActiveBlock::Text(i)) => json!(["t", i]),
+            Some(ActiveBlock::Thinking(i)) => json!(["th", i]),
+            Some(ActiveBlock::Tool {
+                block_idx,
+                tool_idx,
+                sent_args,
+            }) => json!(["tool", block_idx, tool_idx, sent_args]),
+            None => Value::Null,
+        };
+        json!({
+            "id": self.id,
+            "model": self.model,
+            "started": self.started,
+            "finished": self.finished,
+            "had_tool": self.had_tool,
+            "next_idx": self.next_block_idx,
+            "active": active,
+            "citer": self.citer.to_json(),
+            "search_count": self.search_count,
+            "usage": self.usage.to_json(),
+        })
+    }
+
+    #[inline(never)]
+    pub(crate) fn from_snapshot(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let active_block = obj.get("active").and_then(Value::as_array).and_then(|a| {
+            match a.first()?.as_str()? {
+                "t" => Some(ActiveBlock::Text(a.get(1)?.as_u64()? as usize)),
+                "th" => Some(ActiveBlock::Thinking(a.get(1)?.as_u64()? as usize)),
+                "tool" => Some(ActiveBlock::Tool {
+                    block_idx: a.get(1)?.as_u64()? as usize,
+                    tool_idx: a.get(2)?.as_u64()? as usize,
+                    sent_args: a.get(3)?.as_bool()?,
+                }),
+                _ => None,
+            }
+        });
+        Some(Self {
+            id: obj.get("id")?.as_str()?.to_string(),
+            model: obj.get("model")?.as_str()?.to_string(),
+            started: obj.get("started")?.as_bool()?,
+            finished: obj.get("finished")?.as_bool()?,
+            had_tool: obj.get("had_tool")?.as_bool()?,
+            next_block_idx: obj.get("next_idx")?.as_u64()? as usize,
+            active_block,
+            queued_tools: BTreeMap::new(),
+            citer: obj
+                .get("citer")
+                .map(LineCiter::from_json)
+                .unwrap_or_default(),
+            pending_citations: Vec::new(),
+            search_count: obj.get("search_count").and_then(Value::as_u64).unwrap_or(0),
+            usage: obj
+                .get("usage")
+                .map(CanonicalUsage::from_json)
+                .unwrap_or_default(),
+        })
+    }
 }

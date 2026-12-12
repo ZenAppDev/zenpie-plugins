@@ -1,7 +1,7 @@
 schema_version = 1
 id = "router-core"
 name = "模型路由"
-version = "0.0.2"
+version = "0.0.3"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.1"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "管理多供应商模型路线、故障自动切换、模型别名、智能选路与远程服务器备用模型。"
+description = "独占模型路由插件：管理多供应商备用路线、故障自动切换、模型别名、动态决策选路、会话亲和与熔断器（停用或卸载后仅保留直接 provider/model 调用）。"
 
 [[modules]]
 slot = "router"

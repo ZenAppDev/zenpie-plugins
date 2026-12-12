@@ -207,6 +207,10 @@ fn generate_video_pending_at_20s_then_completed_via_generation_result() {
         json!("provider-volcengine")
     );
     assert_eq!(
+        done["_meta"][META_VIDEO_STREAM]["pool"],
+        json!("volcengine")
+    );
+    assert_eq!(
         done["_meta"][META_VIDEO_STREAM]["upstream_content_path"],
         json!("/v1/videos/cgt-2026-abc.v1/content")
     );
@@ -253,5 +257,145 @@ fn video_poll_handles_429_retry_after_and_failed_status() {
             .as_str()
             .unwrap_or_default()
             .contains("safety filter")
+    );
+}
+
+#[test]
+fn resolves_zenmux_nano_banana_by_full_upstream_and_bare_name_and_extracts_multimodal_images() {
+    let ctx = json!({
+        "available_media_models": [
+            {
+                "id": "zenmux-builder/google/gemini-nano-banana-3",
+                "provider_plugin_id": "provider-zenmux",
+                "provider_id": "zenmux-builder",
+                "pool": "zenmux-builder",
+                "upstream_model": "google/gemini-nano-banana-3",
+                "output_modalities": ["text", "image"]
+            }
+        ]
+    });
+
+    for wanted in [
+        "zenmux-builder/google/gemini-nano-banana-3",
+        "google/gemini-nano-banana-3",
+        "gemini-nano-banana-3",
+    ] {
+        let io = FakeMediaIo::new(vec![Ok(json!({
+            "status": 200,
+            "headers": [],
+            "body": {
+                "candidates": [{
+                    "content": {
+                        "parts": [
+                            {"text": "fresh nano banana"},
+                            {"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo="}}
+                        ]
+                    }
+                }]
+            }
+        }))]);
+        let res = execute_generate_image(
+            &io,
+            &json!({"prompt": "draw a banana", "model": wanted}),
+            &ctx,
+            &json!({}),
+        );
+        assert_eq!(res["isError"], false, "wanted={wanted}: {res}");
+        assert_eq!(
+            res["_meta"][META_MEDIA_BLOBS][0]["data_b64"],
+            json!("iVBORw0KGgo=")
+        );
+        let calls = io.calls.borrow();
+        assert_eq!(calls[0].0, "provider-zenmux");
+        assert_eq!(calls[0].1["provider-id"], "zenmux-builder");
+        assert_eq!(calls[0].1["cred"]["pool"], "zenmux-builder");
+        assert_eq!(
+            calls[0].1["req"]["body"]["model"],
+            "google/gemini-nano-banana-3"
+        );
+    }
+
+    // Also resolves via default_image_model setting ("google/gemini-nano-banana-3"),
+    // and OpenAI multimodal chat responses WITH `id: "chatcmpl-..."` must NOT enter async polling!
+    let io_def = FakeMediaIo::new(vec![Ok(json!({
+        "status": 200,
+        "headers": [],
+        "body": {
+            "id": "chatcmpl-nano-1",
+            "choices": [{
+                "message": {
+                    "content": "banana done",
+                    "images": [{"image_url": {"url": "data:image/jpeg;base64,/9j/4AAQ"}}]
+                }
+            }]
+        }
+    }))]);
+    let res_def = execute_generate_image(
+        &io_def,
+        &json!({"prompt": "default banana"}),
+        &ctx,
+        &json!({"default_image_model": "google/gemini-nano-banana-3"}),
+    );
+    assert_eq!(res_def["isError"], false);
+    assert!(res_def["_meta"].get(META_PENDING).is_none());
+    assert_eq!(
+        res_def["_meta"][META_MEDIA_BLOBS][0]["data_b64"],
+        json!("/9j/4AAQ")
+    );
+    assert_eq!(io_def.calls.borrow().len(), 1);
+
+    // When a non-ZenMux provider rejects /v1/images/generations, multimodal Gemini Nano Banana
+    // falls back to :generateContent and then /v1/chat/completions (modalities: ["text", "image"]).
+    let or_ctx = json!({
+        "available_media_models": [
+            {
+                "id": "openrouter/google/gemini-nano-banana-3",
+                "provider_plugin_id": "provider-openrouter",
+                "provider_id": "openrouter",
+                "pool": "openrouter",
+                "upstream_model": "google/gemini-nano-banana-3",
+                "output_modalities": ["text", "image"]
+            }
+        ]
+    });
+    let io_fb = FakeMediaIo::new(vec![
+        Err("[invalid-input] provider-openrouter 不支持推理路径 `/v1/images/generations`".into()),
+        Err("[invalid-input] provider-openrouter 不支持推理路径 `/v1beta/models/google/gemini-nano-banana-3:generateContent`".into()),
+        Ok(json!({
+            "status": 200,
+            "headers": [],
+            "body": {
+                "id": "chatcmpl-or-9",
+                "choices": [{
+                    "message": {
+                        "content": "rendered via chat",
+                        "images": [{"image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]
+                    }
+                }]
+            }
+        })),
+    ]);
+    let res_fb = execute_generate_image(
+        &io_fb,
+        &json!({"prompt": "banana on openrouter", "model": "google/gemini-nano-banana-3"}),
+        &or_ctx,
+        &json!({}),
+    );
+    assert_eq!(res_fb["isError"], false, "fallback failed: {res_fb}");
+    assert_eq!(
+        res_fb["_meta"][META_MEDIA_BLOBS][0]["data_b64"],
+        json!("iVBORw0KGgo=")
+    );
+    let fb_calls = io_fb.calls.borrow();
+    assert_eq!(fb_calls.len(), 3);
+    assert_eq!(fb_calls[0].1["req"]["url"], "/v1/images/generations");
+    assert_eq!(
+        fb_calls[1].1["req"]["url"],
+        "/v1beta/models/google/gemini-nano-banana-3:generateContent"
+    );
+    assert_eq!(fb_calls[2].1["req"]["url"], "/v1/chat/completions");
+    assert_eq!(
+        fb_calls[2].1["req"]["body"]["modalities"],
+        json!(["text", "image"])
     );
 }

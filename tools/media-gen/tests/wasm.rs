@@ -67,5 +67,6 @@ async fn stage4_discover_load_schema_ui_decl_and_validation() {
         .call("ui-decl", "describe", json!({}))
         .await
         .expect("ui describe");
+    assert_eq!(ui["layout"], "form_settings");
     assert!(ui["config_schema"]["fields"].as_array().is_some());
 }

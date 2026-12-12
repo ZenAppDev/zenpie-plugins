@@ -13,6 +13,7 @@
 use serde_json::Value;
 use zenpie_plugins_kit::{header, header_value, without_headers};
 
+use crate::media::{direct_media_upstream_url, parse_media_route};
 use crate::{
     ANTHROPIC_VERSION, CHAT_PATH, CHAT_URL, EMBEDDINGS_PATH, EMBEDDINGS_URL, GEMINI_BASE,
     MESSAGES_PATH, MESSAGES_URL, RATE_LIMIT_RETRY_MS, RERANK_PATH, RERANK_URL, RESPONSES_PATH,
@@ -89,6 +90,12 @@ pub fn upstream_url(gateway_path: &str) -> Option<String> {
         SYSTEMONE_PATH if query.is_none() => return Some(SYSTEMONE_URL.to_string()),
         _ => {}
     }
+    if query.is_none()
+        && let Some(route) =
+            parse_media_route("POST", path).or_else(|| parse_media_route("GET", path))
+    {
+        return Some(direct_media_upstream_url(&route));
+    }
 
     let parsed = if let Some(rest) = path.strip_prefix("/v1beta/models/") {
         parse_gemini_model_action(rest)
@@ -108,9 +115,9 @@ pub fn upstream_url(gateway_path: &str) -> Option<String> {
     Some(url)
 }
 
-/// 推理请求只允许 `POST`（与 `magpie-zenmux` 的 `KEYED_PATHS` 一致）。
+/// 推理与媒体接口允许 `POST` 与 `GET`（`GET` 仅放行 `/v1/videos/{id}` 与 `/v1/videos/{id}/content`）。
 pub fn is_allowed_inference_method(method: &str) -> bool {
-    method.eq_ignore_ascii_case("POST")
+    method.eq_ignore_ascii_case("POST") || method.eq_ignore_ascii_case("GET")
 }
 
 /// 转发给上游的请求头：去掉客户端自带凭据与宿主保留头，再挂上 ZenMux 的 Bearer Key。

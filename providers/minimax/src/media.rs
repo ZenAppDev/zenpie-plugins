@@ -2,55 +2,11 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
+pub use zenpie_plugins_kit::media::{MediaRoute, parse_media_route};
+use zenpie_plugins_kit::media::{
+    collect_image_urls, infer_image_mime as infer_mime, size_to_aspect_ratio,
+};
 use zenpie_plugins_kit::percent_encode;
-
-/// 已解析的规范媒体路由。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MediaRoute {
-    /// `POST /v1/images/generations`
-    ImageGenerations,
-    /// `POST /v1/images/edits`
-    ImageEdits,
-    /// `POST /v1/videos`
-    VideoCreate,
-    /// `GET /v1/videos/{id}`
-    VideoStatus(String),
-    /// `GET /v1/videos/{id}/content`
-    VideoContent(String),
-}
-
-fn valid_task_id(id: &str) -> bool {
-    !id.is_empty()
-        && !id.contains('/')
-        && !id.contains("..")
-        && !id.contains('#')
-        && !id.contains('?')
-        && !id.bytes().any(|b| b <= 0x20 || b == 0x7f)
-}
-
-/// 解析规范媒体方法与路径；非媒体路径返回 `None`。
-pub fn parse_media_route(method: &str, gateway_path: &str) -> Option<MediaRoute> {
-    if gateway_path.contains('#') || gateway_path.contains('?') {
-        return None;
-    }
-    if method.eq_ignore_ascii_case("POST") {
-        return match gateway_path {
-            "/v1/images/generations" => Some(MediaRoute::ImageGenerations),
-            "/v1/images/edits" => Some(MediaRoute::ImageEdits),
-            "/v1/videos" => Some(MediaRoute::VideoCreate),
-            _ => None,
-        };
-    }
-    if method.eq_ignore_ascii_case("GET")
-        && let Some(rest) = gateway_path.strip_prefix("/v1/videos/")
-    {
-        if let Some(id) = rest.strip_suffix("/content") {
-            return valid_task_id(id).then(|| MediaRoute::VideoContent(id.to_string()));
-        }
-        return valid_task_id(rest).then(|| MediaRoute::VideoStatus(rest.to_string()));
-    }
-    None
-}
 
 /// MiniMax 生图上游地址。
 pub fn image_generation_url(host: &str) -> String {
@@ -76,103 +32,6 @@ pub fn file_retrieve_url(host: &str, file_id: &str) -> String {
         "https://{host}/v1/files/retrieve?file_id={}",
         percent_encode(file_id)
     )
-}
-
-fn collect_image_urls(req: &Value) -> Vec<String> {
-    let mut urls = Vec::new();
-    for key in ["images", "reference_images"] {
-        if let Some(arr) = req.get(key).and_then(Value::as_array) {
-            for item in arr {
-                let u = item
-                    .as_str()
-                    .or_else(|| item.get("image_url").and_then(Value::as_str))
-                    .or_else(|| item.pointer("/image_url/url").and_then(Value::as_str))
-                    .or_else(|| item.get("url").and_then(Value::as_str))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(u) = u
-                    && !urls.iter().any(|x| x == u)
-                {
-                    urls.push(u.to_string());
-                }
-            }
-        }
-    }
-    if let Some(u) = req
-        .pointer("/input_reference/image_url")
-        .and_then(Value::as_str)
-        .or_else(|| req.get("image").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && !urls.iter().any(|x| x == u)
-    {
-        urls.insert(0, u.to_string());
-    }
-    urls
-}
-
-fn size_to_aspect_ratio(size: &str) -> Option<&'static str> {
-    let s = size.trim().to_ascii_lowercase();
-    match s.as_str() {
-        "1:1" => return Some("1:1"),
-        "16:9" => return Some("16:9"),
-        "9:16" => return Some("9:16"),
-        "4:3" => return Some("4:3"),
-        "3:4" => return Some("3:4"),
-        "3:2" => return Some("3:2"),
-        "2:3" => return Some("2:3"),
-        "21:9" => return Some("21:9"),
-        _ => {}
-    }
-    let (w_s, h_s) = s.split_once('x').or_else(|| s.split_once('*'))?;
-    let w: u64 = w_s.trim().parse().ok()?;
-    let h: u64 = h_s.trim().parse().ok()?;
-    if w == 0 || h == 0 {
-        return None;
-    }
-    if w == h {
-        return Some("1:1");
-    }
-    let r = w as f64 / h as f64;
-    if r >= 2.0 {
-        Some("21:9")
-    } else if r >= 1.65 {
-        Some("16:9")
-    } else if r >= 1.42 {
-        Some("3:2")
-    } else if r > 1.0 {
-        Some("4:3")
-    } else if r <= 0.62 {
-        Some("9:16")
-    } else if r <= 0.70 {
-        Some("2:3")
-    } else {
-        Some("3:4")
-    }
-}
-
-fn infer_mime(b64: Option<&str>, url: Option<&str>) -> &'static str {
-    if let Some(b) = b64 {
-        if b.starts_with("iVBOR") {
-            return "image/png";
-        }
-        if b.starts_with("UklGR") {
-            return "image/webp";
-        }
-        if b.starts_with("/9j/") {
-            return "image/jpeg";
-        }
-    }
-    if let Some(u) = url {
-        let p = u.split('?').next().unwrap_or(u).to_ascii_lowercase();
-        if p.ends_with(".png") {
-            return "image/png";
-        }
-        if p.ends_with(".webp") {
-            return "image/webp";
-        }
-    }
-    "image/jpeg"
 }
 
 /// 构造 MiniMax `/v1/image_generation` 请求体。

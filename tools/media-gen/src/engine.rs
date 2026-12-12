@@ -4,6 +4,11 @@ use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::net::safe_result_url;
 use zenpie_plugins_kit::{b64_decode, header, retry_after_ms, sha256_hex_prefix, str_of};
 
+use crate::multimodal::{
+    build_chat_multimodal_image_request, build_gemini_generate_content_image_request,
+    is_gemini_multimodal_image_model, is_multimodal_image_candidate,
+    normalize_multimodal_image_body, should_fallback_from_images_endpoint,
+};
 use crate::{
     AvailableMediaModel, GENERATE_IMAGE, GENERATE_VIDEO, GENERATION_RESULT, MAX_DRAWINGS,
     MAX_INLINE_IMAGE_BYTES, MAX_VIDEO_SECONDS, META_FILES, META_MEDIA_BLOBS, META_PENDING,
@@ -94,6 +99,11 @@ fn non_auto_setting(settings: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn bare_model_name(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed.rsplit_once('/').map_or(trimmed, |(_, tail)| tail)
+}
+
 fn resolve_media_model(
     is_video: bool,
     requested: Option<&str>,
@@ -131,9 +141,28 @@ fn resolve_media_model(
     });
 
     if let Some(wanted) = target {
-        if let Some(m) = candidates.iter().find(|m| {
-            m.id.eq_ignore_ascii_case(wanted) || m.upstream_model.eq_ignore_ascii_case(wanted)
-        }) {
+        let wanted_suffix = format!("/{}", wanted.to_ascii_lowercase());
+        let bare_wanted = bare_model_name(wanted);
+        if let Some(m) = candidates
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case(wanted))
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .find(|m| m.upstream_model.eq_ignore_ascii_case(wanted))
+            })
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .find(|m| m.id.to_ascii_lowercase().ends_with(&wanted_suffix))
+            })
+            .or_else(|| {
+                candidates.iter().find(|m| {
+                    bare_model_name(&m.upstream_model).eq_ignore_ascii_case(bare_wanted)
+                        || bare_model_name(&m.id).eq_ignore_ascii_case(bare_wanted)
+                })
+            })
+        {
             return Ok(m.clone());
         }
         // 显式指定模型找不到时明确报错，避免默默切到未预期模型；默认配置失效时回退到第一个可用模型
@@ -226,7 +255,16 @@ fn approx_b64_decoded_bytes(b64: &str) -> usize {
 }
 
 fn format_image_data_result(model_label: &str, body: &Value) -> Value {
-    let Some(items) = body.get("data").and_then(Value::as_array) else {
+    let normalized;
+    let body_ref = if body.get("data").and_then(Value::as_array).is_some() {
+        body
+    } else if let Some(n) = normalize_multimodal_image_body(body) {
+        normalized = n;
+        &normalized
+    } else {
+        body
+    };
+    let Some(items) = body_ref.get("data").and_then(Value::as_array) else {
         return mcp_err("no image came back from provider");
     };
     if items.is_empty() {
@@ -416,6 +454,7 @@ pub fn execute_generate_image(
     }
 
     let mut is_edit = false;
+    let mut validated_refs = Vec::new();
     if let Some(refs) = arguments.get("reference_images").and_then(Value::as_array)
         && !refs.is_empty()
     {
@@ -430,6 +469,7 @@ pub fn execute_generate_image(
                 Err(e) => return mcp_err(e),
             };
             images.push(json!({"image_url": checked}));
+            validated_refs.push(checked);
         }
         req["images"] = Value::Array(images);
     }
@@ -440,7 +480,13 @@ pub fn execute_generate_image(
         "/v1/images/generations"
     };
 
-    let (status, _, body) = match call_provider_http(
+    let size_ref = req.get("size").and_then(Value::as_str).map(str::to_string);
+    let res_ref = req
+        .get("resolution")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let first_call = call_provider_http(
         io,
         &model.provider_plugin_id,
         &model.provider_id,
@@ -448,9 +494,38 @@ pub fn execute_generate_image(
         "POST",
         path,
         Some(req),
-    ) {
-        Ok(r) => r,
-        Err(e) => return mcp_err(format!("image generation failed: {e}")),
+    );
+
+    let (status, body) = match first_call {
+        Ok((st, _, b))
+            if st < 400
+                || !is_multimodal_image_candidate(&model)
+                || !should_fallback_from_images_endpoint(Ok(st)) =>
+        {
+            (st, b)
+        }
+        Err(e)
+            if !is_multimodal_image_candidate(&model)
+                || !should_fallback_from_images_endpoint(Err(&e)) =>
+        {
+            return mcp_err(format!("image generation failed: {e}"));
+        }
+        first_failed => {
+            match try_multimodal_image_fallback(
+                io,
+                &model,
+                &prompt,
+                size_ref.as_deref(),
+                res_ref.as_deref(),
+                &validated_refs,
+            ) {
+                Ok((st, b)) => (st, b),
+                Err(fallback_err) => match first_failed {
+                    Ok((st, _, b)) => (st, b),
+                    Err(_) => return mcp_err(format!("image generation failed: {fallback_err}")),
+                },
+            }
+        }
     };
 
     if status >= 400 {
@@ -460,8 +535,12 @@ pub fn execute_generate_image(
         ));
     }
 
-    // 兼容异步生图厂商（如 DashScope Wanx 返回 task id）：进入 20s 混合轮询
-    if body.get("data").and_then(Value::as_array).is_none()
+    // 兼容异步生图厂商（如 DashScope Wanx 返回 task id）：排除多模态聊天/Gemini 同步体后再进入 20s 轮询
+    let is_multimodal_resp = normalize_multimodal_image_body(&body).is_some()
+        || body.get("choices").is_some()
+        || body.get("candidates").is_some();
+    if !is_multimodal_resp
+        && body.get("data").and_then(Value::as_array).is_none()
         && let Some(task_id) = body
             .get("id")
             .and_then(Value::as_str)
@@ -478,6 +557,72 @@ pub fn execute_generate_image(
     }
 
     format_image_data_result(&model.id, &body)
+}
+
+/// 当供应商不支持 `/v1/images/*` 时，对 Gemini Nano Banana / 多模态模型依次回退到
+/// `:generateContent`（`responseModalities: ["TEXT", "IMAGE"]`）与 `/v1/chat/completions`（`modalities: ["text", "image"]`）。
+fn try_multimodal_image_fallback(
+    io: &dyn MediaIo,
+    model: &AvailableMediaModel,
+    prompt: &str,
+    size: Option<&str>,
+    resolution: Option<&str>,
+    ref_images: &[String],
+) -> Result<(u16, Value), String> {
+    let mut last_err: Option<String> = None;
+    let mut last_resp: Option<(u16, Value)> = None;
+
+    let can_try_gemini = (is_gemini_multimodal_image_model(&model.upstream_model)
+        || is_gemini_multimodal_image_model(&model.id))
+        && (model.protocols.is_empty()
+            || model
+                .protocols
+                .iter()
+                .any(|p| matches!(p.as_str(), "gemini" | "google" | "google_gemini"))
+            || model.preferred_api.as_deref() == Some("gemini"));
+    if can_try_gemini {
+        let (gc_path, gc_body) = build_gemini_generate_content_image_request(
+            &model.upstream_model,
+            prompt,
+            size,
+            resolution,
+            ref_images,
+        );
+        match call_provider_http(
+            io,
+            &model.provider_plugin_id,
+            &model.provider_id,
+            &model.pool,
+            "POST",
+            &gc_path,
+            Some(gc_body),
+        ) {
+            Ok((st, _, b)) if st < 400 => return Ok((st, b)),
+            Ok((st, _, b)) if !should_fallback_from_images_endpoint(Ok(st)) => return Ok((st, b)),
+            Ok((st, _, b)) => last_resp = Some((st, b)),
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    let chat_body = build_chat_multimodal_image_request(&model.upstream_model, prompt, ref_images);
+    match call_provider_http(
+        io,
+        &model.provider_plugin_id,
+        &model.provider_id,
+        &model.pool,
+        "POST",
+        "/v1/chat/completions",
+        Some(chat_body),
+    ) {
+        Ok((st, _, b)) => Ok((st, b)),
+        Err(e) => {
+            if let Some(resp) = last_resp {
+                Ok(resp)
+            } else {
+                Err(last_err.unwrap_or(e))
+            }
+        }
+    }
 }
 
 fn save_job_record(
@@ -668,6 +813,8 @@ pub fn execute_generation_result(io: &dyn MediaIo, arguments: &Value, ctx: &Valu
                 },
                 upstream_model: String::new(),
                 output_modalities: vec![if parsed.is_video { "video" } else { "image" }.into()],
+                protocols: Vec::new(),
+                preferred_api: None,
             }
         } else {
             match recover_stateless_model(&parsed, ctx) {
@@ -846,6 +993,7 @@ fn completed_video_result(
         "id": job_id,
         "provider_plugin_id": model.provider_plugin_id,
         "provider_id": model.provider_id,
+        "pool": model.pool,
         "upstream_content_path": upstream_content_path,
         "mime_type": "video/mp4",
     });

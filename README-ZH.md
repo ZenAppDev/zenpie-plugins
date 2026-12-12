@@ -52,7 +52,7 @@ zenpie plugins enable provider-std
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 浏览、安全审阅并管理可复用的 AI 技能指令（`SKILL.md`，内置精选目录 [`skills-curated.json`](catalogs/skills-curated.json)），按需同步给各款 AI 编程工具。 |
 
 > [!NOTE]
-> ZenPie 主程序开箱自带基础路由和四种常见接口格式互转，并把加密密钥存储、域名白名单、配置安全同步和本地技能库留在核心里。安装 `mcp-hub`、`skills-hub` 或其他社区核心组件后，可随 [`registry.json`](registry.json) 独立升级；精选 MCP 工具与技能目录分别维护在 [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) 和 [`catalogs/skills-curated.json`](catalogs/skills-curated.json)。
+> ZenPie 主程序保留开箱即用的基础请求代理、加密密钥存储、域名白名单、配置安全同步与本地技能库等核心原语；多供应商智能选路（`router-core`）、四种接口格式互转与同协议规整（`protocol-bridge`）、MCP 聚合（`mcp-hub`）与技能商店（`skills-hub`）均以纯 Rust WebAssembly 插件交付，可随 [`registry.json`](registry.json) 独立热升级；精选 MCP 工具与技能目录分别维护在 [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) 和 [`catalogs/skills-curated.json`](catalogs/skills-curated.json)。
 
 ### 模型供应商（`providers/`）
 
@@ -107,8 +107,8 @@ ZenPie 将插件分成两大类，简单明了：
 
 | 类型 | 运行方式 | 对应分类 | 桌面端入口 |
 | --- | --- | --- | --- |
-| **核心组件（`exclusive`）** | 同类型可安装多个，但同时**只启用 1 个**，切换时平滑接管。 | `router`、`protocol`、`mcp`、`skills` | `router` 与 `protocol` 位于「模型与路由」；`mcp` 与 `skills` 启用后在左侧栏显示独立入口。 |
-| **扩展插件（`multi`）** | 同类型可同时启用 **0 个或多个**并行工作。 | `provider`、`agent`、`middleware`、`observer`、`tools` | 统一归类在「模型与路由」「AI 工具」「MCP 工具」（反射型工具）与「插件管理 → 已安装」中，不让侧边栏变得杂乱。 |
+| **核心组件（`exclusive`）** | 同类型可安装多个，但同时**只启用 1 个**，切换时平滑接管。 | `router`、`protocol`、`mcp`、`skills` | `router` 与 `protocol` 在「路由与转发」配置；`mcp` 与 `skills` 启用后在左侧栏显示独立入口。 |
+| **扩展插件（`multi`）** | 同类型可同时启用 **0 个或多个**并行工作。 | `provider`、`agent`、`middleware`、`observer`、`tools` | 统一归类在「模型供应商」「路由与转发」「AI 工具」「MCP 工具」（反射型工具）与「插件管理 → 已安装」中，不让侧边栏变得杂乱。 |
 
 插件彼此隔离，不能越权读写系统文件或直连网络。ZenPie 通过三道透明把关来保障安全：
 

@@ -5,7 +5,8 @@ use zenpie_plugin::guest::host;
 use zenpie_plugins_kit::{
     retry_after_ms, str_of,
     wasm::{
-        acquire_key as acquire, bearer_json_headers as bearer, http, report_send_failure, settings,
+        acquire_valid_key as kit_acquire_valid_key, bearer_json_headers as bearer, http,
+        http_status_error, pool_of as kit_pool_of, report_send_failure, settings,
     },
 };
 
@@ -15,23 +16,11 @@ const METADATA_TIMEOUT_MS: u32 = 15_000;
 const CALL_TIMEOUT_MS: u64 = 600_000;
 
 fn pool_of(args: &Value, spec: &ProviderSpec) -> String {
-    let pool = str_of(&args["cred"], "pool");
-    if pool.is_empty() {
-        spec.id.to_string()
-    } else {
-        pool.to_string()
-    }
+    kit_pool_of(args, spec.id)
 }
 
 fn acquire_valid_key(pool: &str) -> Result<(String, String), PluginError> {
-    let (key_id, secret) = acquire(pool)?;
-    match check_key(&secret) {
-        Ok(key) => Ok((key_id, key)),
-        Err(e) => {
-            host::keypool_report(pool, &key_id, "unauthorized", None);
-            Err(e)
-        }
-    }
+    kit_acquire_valid_key(pool, check_key)
 }
 
 pub fn models(args: Value) -> Option<Value> {
@@ -67,11 +56,7 @@ pub fn models(args: Value) -> Option<Value> {
         host::keypool_report(&pool, &key_id, outcome, retry);
         if status >= 400 {
             let msg = format!("获取 {} 模型列表失败：HTTP {status}", spec.label);
-            return Err(match outcome {
-                "unauthorized" => PluginError::new("unauthorized", msg),
-                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
-                _ => PluginError::internal(msg),
-            });
+            return Err(http_status_error(outcome, retry, msg));
         }
         let v: Value = serde_json::from_slice(&body)
             .map_err(|_| PluginError::internal("Moonshot Kimi 模型列表不是合法 JSON"))?;
@@ -144,11 +129,7 @@ pub fn quota(args: Value) -> Option<Value> {
         host::keypool_report(&pool, &key_id, outcome, retry);
         if status >= 400 {
             let msg = format!("查询 {} 配额失败：HTTP {status}", spec.label);
-            return Err(match outcome {
-                "unauthorized" => PluginError::new("unauthorized", msg),
-                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
-                _ => PluginError::internal(msg),
-            });
+            return Err(http_status_error(outcome, retry, msg));
         }
         let v: Value = serde_json::from_slice(&body)
             .map_err(|_| PluginError::internal("Moonshot Kimi 配额响应不是合法 JSON"))?;

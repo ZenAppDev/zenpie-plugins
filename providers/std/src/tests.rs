@@ -812,4 +812,49 @@ fn canonical_media_routes_and_gemini_imagen_veo_translations() {
     );
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["error"]["message"], "safety filter");
+
+    // Gemini Nano Banana / google/gemini-*-image multimodal routing & catalog reporting
+    let (nb_url, nb_body, is_gc) = build_gemini_image_request(
+        &gm,
+        &json!({
+            "model": "google/gemini-nano-banana-3",
+            "prompt": "a golden banana",
+            "resolution": "2k",
+            "size": "16:9",
+            "images": [{"image_url": "https://cdn.example.com/ref.png"}]
+        }),
+        true,
+    )
+    .expect("nano banana req");
+    assert!(is_gc);
+    assert_eq!(
+        nb_url,
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent"
+    );
+    assert_eq!(
+        nb_body["generationConfig"]["imageConfig"]["imageSize"],
+        "2K"
+    );
+    assert_eq!(
+        nb_body["contents"][0]["parts"][1]["fileData"]["fileUri"],
+        "https://cdn.example.com/ref.png"
+    );
+
+    let nb_models = parse_models_response(
+        &gm,
+        &json!({
+            "models": [{
+                "name": "models/gemini-nano-banana-3",
+                "displayName": "Gemini Nano Banana 3",
+                "supportedGenerationMethods": ["generateContent"]
+            }]
+        }),
+    )
+    .expect("gemini catalog");
+    assert_eq!(nb_models.len(), 1);
+    assert_eq!(
+        nb_models[0]["capabilities"]["output_modalities"],
+        json!(["text", "image"])
+    );
+    assert_eq!(nb_models[0]["capabilities"]["output"]["image"], true);
 }

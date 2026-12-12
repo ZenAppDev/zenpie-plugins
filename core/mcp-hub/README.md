@@ -1,6 +1,6 @@
 # MCP Hub (`mcp-hub`)
 
-Default **exclusive** Model Context Protocol control hub for ZenPie (`slot = "mcp"`, `cardinality = "exclusive"`). Runs inside `zenpie` with eager activation (`activation = "eager"`) and mounts directly into the left **Capability Center** sidebar (`ui.nav_slot = "capability"`).
+Default **exclusive** Model Context Protocol control hub for ZenPie (`slot = "mcp"`, `cardinality = "exclusive"`). Runs inside `zenpie` with eager activation (`activation = "eager"`) and mounts into the **Tools & Skills** sidebar group (`ui.nav_slot = "capability"`).
 
 ## Overview
 

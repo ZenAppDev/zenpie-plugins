@@ -247,30 +247,21 @@ mod wasm {
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
         key_outcome, retry_after_ms, str_of,
-        wasm::{acquire_key, bearer_json_headers, http, report_send_failure, settings},
+        wasm::{
+            acquire_valid_key, bearer_json_headers, http, pool_of as kit_pool_of,
+            report_send_failure, settings,
+        },
     };
 
     const METADATA_TIMEOUT_MS: u32 = 15_000;
     const CALL_TIMEOUT_MS: u64 = 600_000;
 
     fn pool_of(args: &Value) -> String {
-        let pool = str_of(&args["cred"], "pool");
-        if pool.is_empty() {
-            PROVIDER_ID.to_string()
-        } else {
-            pool.to_string()
-        }
+        kit_pool_of(args, PROVIDER_ID)
     }
 
     fn acquire_valid(pool: &str) -> Result<(String, String), PluginError> {
-        let (key_id, secret) = acquire_key(pool)?;
-        match check_key(&secret) {
-            Ok(key) => Ok((key_id, key)),
-            Err(e) => {
-                host::keypool_report(pool, &key_id, "unauthorized", None);
-                Err(e)
-            }
-        }
+        acquire_valid_key(pool, check_key)
     }
 
     pub fn models(args: Value) -> Option<Value> {

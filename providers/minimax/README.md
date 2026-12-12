@@ -1,6 +1,6 @@
 # MiniMax (`provider-minimax`)
 
-MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpie` 里运行，界面聚合在「模型与路由」工作区（插件 ABI 1.0）。
+MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpie` 里运行，界面在「模型供应商」页（插件 ABI 1.0）。
 
 支持 **国际站（Global）** 与 **国内站（China）** 区域选择，按量付费（Pay As You Go）与编程 / Token 套餐（Coding Plan，`sk-cp-`）Key 共用各自站点的接口地址：
 

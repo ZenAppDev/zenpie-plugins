@@ -5,7 +5,8 @@ use zenpie_plugin::guest::host;
 use zenpie_plugins_kit::{
     retry_after_ms, str_of,
     wasm::{
-        acquire_key as acquire, bearer_json_headers as bearer, http, report_send_failure, settings,
+        acquire_valid_key as kit_acquire_valid_key, bearer_json_headers as bearer, http,
+        pool_of as kit_pool_of, report_send_failure, settings,
     },
 };
 
@@ -15,23 +16,11 @@ const METADATA_TIMEOUT_MS: u32 = 15_000;
 const CALL_TIMEOUT_MS: u64 = 600_000;
 
 fn pool_of(args: &Value, spec: &ProviderSpec) -> String {
-    let pool = str_of(&args["cred"], "pool");
-    if pool.is_empty() {
-        spec.id.to_string()
-    } else {
-        pool.to_string()
-    }
+    kit_pool_of(args, spec.id)
 }
 
 fn acquire_valid_key(pool: &str) -> Result<(String, String), PluginError> {
-    let (key_id, secret) = acquire(pool)?;
-    match check_key(&secret) {
-        Ok(key) => Ok((key_id, key)),
-        Err(e) => {
-            host::keypool_report(pool, &key_id, "unauthorized", None);
-            Err(e)
-        }
-    }
+    kit_acquire_valid_key(pool, check_key)
 }
 
 pub fn models(args: Value) -> Option<Value> {

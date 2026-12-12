@@ -63,7 +63,7 @@ Open Design Cloud（`open-design.ai` / Design Plan）模型供应商插件（`sl
 
 ### 方式一：OAuth 设备码登录（推荐，支持完整 Design Plan 额度查询）
 
-1. 在管理面发起设备码登录（可通过桌面端「模型与路由」或管理面 HTTP API）：
+1. 在管理面发起设备码登录（可通过桌面端「模型供应商」或管理面 HTTP API）：
 
 ```bash
 curl -X POST http://127.0.0.1:3626/api/v1/providers/provider-opendesign/opendesign/authorize \

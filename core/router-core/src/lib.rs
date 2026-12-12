@@ -39,7 +39,8 @@ pub const BREAKER_THRESHOLD: u64 = 3;
 pub const CHAT_PROTOCOLS: &[&str] = &["openai_chat", "openai_responses", "anthropic", "gemini"];
 
 /// 非对话透传协议集合（严格限制 Tier-1 同协议直通，禁止跨协议转换与外部决策重入）。
-pub const PASSTHROUGH_PROTOCOLS: &[&str] = &["embeddings", "rerank", "systemone"];
+pub const PASSTHROUGH_PROTOCOLS: &[&str] =
+    &["embeddings", "rerank", "systemone", "images", "videos"];
 
 /// 网关原生支持的推理协议集合（未显式限制协议的 Peer 候选在 `list-models` 中保持向后兼容默认协议集）。
 pub const STANDARD_PROTOCOLS: &[&str] = &["openai", "anthropic", "gemini"];
@@ -62,11 +63,14 @@ pub fn normalize_protocol(raw: &str) -> String {
         "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
             "systemone".into()
         }
+        "images" | "image" | "openai_images" | "openai-images" | "images/generations"
+        | "images/edits" => "images".into(),
+        "videos" | "video" | "openai_videos" | "openai-videos" => "videos".into(),
         other => other.to_string(),
     }
 }
 
-/// 判断协议名是否归一化为非对话透传协议（`embeddings`、`rerank`、`systemone`）。
+/// 判断协议名是否归一化为非对话透传协议（`embeddings`、`rerank`、`systemone`、`images`、`videos`）。
 pub fn is_passthrough_only_protocol(raw: &str) -> bool {
     PASSTHROUGH_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
 }

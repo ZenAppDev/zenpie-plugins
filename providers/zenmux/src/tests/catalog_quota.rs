@@ -175,6 +175,8 @@ fn catalog_merges_models_with_frontend_details_and_plan_pricing() {
         [
             "google/gemini-4-neon",
             "openai/gpt-5.3-codex",
+            "alibaba/happywan",
+            "bfl/flux-3-image",
             "google/gemini-3-pro-image",
         ]
     );
@@ -214,10 +216,25 @@ fn catalog_merges_models_with_frontend_details_and_plan_pricing() {
         json!({"input": 1.25, "output": 10.0, "cache": {}})
     );
 
-    // 仅在前端详情里的 Gemini 图像对话模型：支持 gemini 协议、无 tool_call、因含媒体费不输出 cost
-    let img = &payg[2];
+    // 纯视频与纯图像模型分别上报 videos / images 协议与对应输出模态
+    let wan = &payg[2];
+    assert_eq!(wan["protocols"], json!(["videos"]));
+    assert_eq!(wan["preferred_protocol"], "videos");
+    assert_eq!(wan["capabilities"]["output_modalities"], json!(["video"]));
+    assert_eq!(wan["capabilities"]["output"]["video"], true);
+
+    let flux = &payg[3];
+    assert_eq!(flux["protocols"], json!(["images"]));
+    assert_eq!(flux["preferred_protocol"], "images");
+    assert_eq!(flux["capabilities"]["output_modalities"], json!(["image"]));
+    assert_eq!(flux["capabilities"]["output"]["image"], true);
+
+    // 仅在前端详情里的 Gemini 图像对话模型：支持 gemini 协议、无 tool_call、因含媒体费不输出 cost，且上报 image 输出模态
+    let img = &payg[4];
     assert_eq!(img["protocols"], json!(["gemini"]));
     assert_eq!(img["capabilities"]["tool_call"], false);
+    assert_eq!(img["capabilities"]["output"]["image"], true);
+    assert_eq!(img["capabilities"]["output"]["text"], true);
     assert!(img.get("cost").is_none());
 
     // Builder Plan 不输出单价
@@ -503,7 +520,7 @@ fn passthrough_paths_and_catalog_metadata_are_preserved() {
     });
 
     let out = catalog_models(&models_body, Some(&details_body), &PAYG, None);
-    assert_eq!(out.len(), 3);
+    assert_eq!(out.len(), 4);
     assert_eq!(out[0]["id"], "openai/text-embedding-3-large");
     assert_eq!(out[0]["protocols"], json!(["embeddings"]));
     assert_eq!(out[0]["supported_apis"], json!(["embeddings"]));
@@ -519,10 +536,126 @@ fn passthrough_paths_and_catalog_metadata_are_preserved() {
     assert_eq!(out[2]["protocols"], json!(["systemone"]));
     assert_eq!(out[2]["supported_apis"], json!(["decisions"]));
 
-    // 详情接口离线时仍保留 `/api/v1/models` 中的透传模型
+    assert_eq!(out[3]["id"], "alibaba/happywan");
+    assert_eq!(out[3]["protocols"], json!(["videos"]));
+    assert_eq!(out[3]["capabilities"]["output"]["video"], true);
+
+    // 详情接口离线时仍保留 `/api/v1/models` 中的透传与媒体模型
     let offline = catalog_models(&models_body, None, &BUILDER, None);
-    assert_eq!(offline.len(), 3);
+    assert_eq!(offline.len(), 4);
     assert_eq!(offline[0]["protocols"], json!(["embeddings"]));
     assert_eq!(offline[1]["protocols"], json!(["rerank"]));
     assert_eq!(offline[2]["protocols"], json!(["systemone"]));
+    assert_eq!(offline[3]["protocols"], json!(["videos"]));
+}
+
+#[test]
+fn media_classification_avoids_vision_false_positives_and_handles_vertex_refs() {
+    // Vision chat model with bare `modalities: ["text", "image"]` and `output_modalities: ["text"]`
+    // MUST NOT be misclassified as an image generation model.
+    let models_body = json!({
+        "data": [
+            {
+                "id": "openai/gpt-4o",
+                "modalities": ["text", "image"],
+                "output_modalities": ["text"]
+            },
+            {
+                "id": "acme/hybrid-img",
+                "output_modalities": ["text", "image"]
+            }
+        ]
+    });
+    let details_body = json!({
+        "success": true,
+        "data": [
+            {
+                "slug": "acme/hybrid-img",
+                "output_modalities": ["text", "image"],
+                "endpoints": [{"suitable_api": "images"}]
+            }
+        ]
+    });
+    let catalog = catalog_models(&models_body, Some(&details_body), &PAYG, None);
+    let gpt4o = catalog.iter().find(|m| m["id"] == "openai/gpt-4o").unwrap();
+    assert_eq!(gpt4o["capabilities"]["output"]["image"], false);
+    assert_eq!(gpt4o["capabilities"]["output_modalities"], json!(["text"]));
+
+    let hybrid = catalog
+        .iter()
+        .find(|m| m["id"] == "acme/hybrid-img")
+        .unwrap();
+    assert_eq!(hybrid["protocols"], json!(["images"]));
+    assert_eq!(hybrid["preferred_protocol"], "images");
+    assert_eq!(
+        hybrid["capabilities"]["output_modalities"],
+        json!(["text", "image"])
+    );
+
+    // Vertex request handles https:// reference image via fileData, lowercase resolution "2k", and rejects bad refs
+    let (url, body) = build_vertex_gemini_image_request(
+        &json!({
+            "model": "google/gemini-nano-banana-3",
+            "prompt": "edit this",
+            "resolution": "2k",
+            "size": "4:5",
+            "images": [
+                {"image_url": "https://cdn.example.com/in.jpg"},
+                {"image_url": "data:image/png;base64,AAAA"}
+            ]
+        }),
+        true,
+    )
+    .expect("vertex edit req");
+    assert!(url.ends_with("/publishers/google/models/gemini-nano-banana-3:generateContent"));
+    assert_eq!(body["generationConfig"]["imageConfig"]["imageSize"], "2K");
+    assert_eq!(
+        body["generationConfig"]["imageConfig"]["aspectRatio"],
+        "4:5"
+    );
+    assert_eq!(
+        body["contents"][0]["parts"][1]["fileData"]["fileUri"],
+        "https://cdn.example.com/in.jpg"
+    );
+    assert_eq!(
+        body["contents"][0]["parts"][1]["fileData"]["mimeType"],
+        "image/jpeg"
+    );
+    assert_eq!(
+        body["contents"][0]["parts"][2]["inlineData"]["data"],
+        "AAAA"
+    );
+    assert!(
+        build_vertex_gemini_image_request(
+            &json!({
+                "model": "google/gemini-nano-banana-3",
+                "prompt": "edit",
+                "images": ["/local/file.png"]
+            }),
+            true,
+        )
+        .is_err()
+    );
+
+    // Response translation keeps revised_prompt even when inlineData precedes text
+    let translated = translate_vertex_gemini_image_response(
+        "google/gemini-nano-banana-3",
+        &json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        {"inlineData": {"mimeType": "image/webp", "data": "UklGRg=="}},
+                        {"text": "Trailing description"}
+                    ]
+                }
+            }]
+        }),
+    )
+    .expect("translate");
+    assert_eq!(translated["data"][0]["b64_json"], "UklGRg==");
+    assert_eq!(translated["data"][0]["mime_type"], "image/webp");
+    assert_eq!(
+        translated["data"][0]["revised_prompt"],
+        "Trailing description"
+    );
 }

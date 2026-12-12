@@ -1,6 +1,6 @@
 //! OpenAI Chat Completions (`POST /v1/chat/completions`) 编解码器与增量 SSE 状态机。
 
-mod models;
+pub(crate) mod models;
 mod request_decode;
 mod request_encode;
 mod response;

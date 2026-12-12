@@ -16,12 +16,7 @@ const CALL_TIMEOUT_MS: u64 = 600_000;
 const STREAM_CHUNK: usize = 8 * 1024;
 
 fn pool_of(args: &Value) -> String {
-    let pool = str_of(&args["cred"], "pool");
-    if pool.is_empty() {
-        PROVIDER_ID.to_string()
-    } else {
-        pool.to_string()
-    }
+    zenpie_plugins_kit::wasm::pool_of(args, PROVIDER_ID)
 }
 
 fn bearer_headers(token: &str) -> Vec<Value> {

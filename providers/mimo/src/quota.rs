@@ -2,18 +2,11 @@
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
-use zenpie_plugins_kit::format_unix_secs_rfc3339;
+use zenpie_plugins_kit::{
+    days_from_civil, format_unix_secs_rfc3339, parse_json_f64 as parse_num, provider::non_empty_str,
+};
 
 use crate::ProviderSpec;
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = y - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
 
 /// 将 UTC 时间字符串（`"YYYY-MM-DD HH:MM:SS"` 或 RFC3339）转为标准 RFC3339 UTC 字符串。
 pub fn parse_utc_timestamp(raw: &str) -> Option<String> {
@@ -47,21 +40,6 @@ pub fn parse_utc_timestamp(raw: &str) -> Option<String> {
     }
     let secs = days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss;
     Some(format_unix_secs_rfc3339(secs))
-}
-
-fn parse_num(v: Option<&Value>) -> Option<f64> {
-    match v? {
-        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
-        Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
-        _ => None,
-    }
-}
-
-fn non_empty_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
 }
 
 fn format_money(amount: f64, currency: &str) -> String {

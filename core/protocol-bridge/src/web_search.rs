@@ -183,6 +183,45 @@ pub struct CanonicalSearchHit {
     pub page_age: Option<String>,
 }
 
+impl CanonicalSearchHit {
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("title".into(), json!(self.title));
+        obj.insert("url".into(), json!(self.url));
+        obj.insert("snippet".into(), json!(self.snippet));
+        if let Some(pa) = &self.page_age {
+            obj.insert("page_age".into(), json!(pa));
+        }
+        Value::Object(obj)
+    }
+
+    pub fn from_json(v: &Value) -> Self {
+        Self {
+            title: v
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            url: v
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            snippet: v
+                .get("snippet")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            page_age: v
+                .get("page_age")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        }
+    }
+}
+
 /// Normalized inline URL citation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CanonicalCitation {
@@ -383,14 +422,16 @@ pub fn is_synthetic_search_id(id: &str) -> bool {
 ///   from `text` blocks; drops messages whose content becomes empty.
 /// - OpenAI Responses `input[]`: removes synthetic `web_search_call` items (`ws_zp_*` / `srvtoolu_zp_*`)
 ///   and synthetic `function_call`/`function_call_output` pairs if any carry `srvtoolu_zp_*`.
-pub fn sanitize_synthetic_search_history(proto: ProtocolKind, body: &mut Value) {
+#[inline(never)]
+pub fn sanitize_synthetic_search_history(proto: ProtocolKind, body: &mut Value) -> bool {
     let Some(obj) = body.as_object_mut() else {
-        return;
+        return false;
     };
+    let mut changed = false;
     match proto {
         ProtocolKind::Anthropic => {
             let Some(messages) = obj.get_mut("messages").and_then(Value::as_array_mut) else {
-                return;
+                return false;
             };
             let mut stripped_ids: BTreeSet<String> = BTreeSet::new();
             for msg in messages.iter() {
@@ -417,12 +458,17 @@ pub fn sanitize_synthetic_search_history(proto: ProtocolKind, body: &mut Value) 
             if stripped_ids.is_empty() {
                 // Still strip synthetic empty-encrypted_index citations if present.
                 for msg in messages.iter_mut() {
-                    strip_synthetic_citations_in_message(msg);
+                    if strip_synthetic_citations_in_message(msg) {
+                        changed = true;
+                    }
                 }
-                return;
+                return changed;
             }
+            let before_msgs = messages.len();
             messages.retain_mut(|msg| {
-                strip_synthetic_citations_in_message(msg);
+                if strip_synthetic_citations_in_message(msg) {
+                    changed = true;
+                }
                 let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) else {
                     return true;
                 };
@@ -441,11 +487,18 @@ pub fn sanitize_synthetic_search_history(proto: ProtocolKind, body: &mut Value) 
                         _ => true,
                     }
                 });
+                if blocks.len() != orig_len {
+                    changed = true;
+                }
                 !(orig_len > 0 && blocks.is_empty())
             });
+            if messages.len() != before_msgs {
+                changed = true;
+            }
         }
         ProtocolKind::OpenAiResponses => {
             if let Some(items) = obj.get_mut("input").and_then(Value::as_array_mut) {
+                let before = items.len();
                 items.retain(|item| {
                     let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
                     match ty {
@@ -460,16 +513,22 @@ pub fn sanitize_synthetic_search_history(proto: ProtocolKind, body: &mut Value) 
                         _ => true,
                     }
                 });
+                if items.len() != before {
+                    changed = true;
+                }
             }
         }
         ProtocolKind::OpenAiChat | ProtocolKind::Gemini => {}
     }
+    changed
 }
 
-fn strip_synthetic_citations_in_message(msg: &mut Value) {
+#[inline(never)]
+fn strip_synthetic_citations_in_message(msg: &mut Value) -> bool {
     let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) else {
-        return;
+        return false;
     };
+    let mut changed = false;
     for b in blocks.iter_mut() {
         let Some(bobj) = b.as_object_mut() else {
             continue;
@@ -479,20 +538,26 @@ fn strip_synthetic_citations_in_message(msg: &mut Value) {
         }
         let remove_field =
             if let Some(cits) = bobj.get_mut("citations").and_then(Value::as_array_mut) {
+                let before = cits.len();
                 cits.retain(|c| {
                     !(c.get("type").and_then(Value::as_str) == Some("web_search_result_location")
                         && c.get("encrypted_index")
                             .and_then(Value::as_str)
                             .is_some_and(str::is_empty))
                 });
+                if cits.len() != before {
+                    changed = true;
+                }
                 cits.is_empty()
             } else {
                 false
             };
         if remove_field {
             bobj.remove("citations");
+            changed = true;
         }
     }
+    changed
 }
 
 /// Clip `text` to at most `max_chars` Unicode scalar values.
@@ -535,6 +600,14 @@ pub struct LineCiter {
 }
 
 impl LineCiter {
+    pub fn from_state(hits: Vec<CanonicalSearchHit>, pending: String, offset: usize) -> Self {
+        Self {
+            hits,
+            pending,
+            offset,
+        }
+    }
+
     pub fn is_armed(&self) -> bool {
         !self.hits.is_empty()
     }
@@ -557,6 +630,37 @@ impl LineCiter {
 
     pub fn hits(&self) -> &[CanonicalSearchHit] {
         &self.hits
+    }
+
+    pub fn pending(&self) -> &str {
+        &self.pending
+    }
+
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "hits": self.hits.iter().map(CanonicalSearchHit::to_json).collect::<Vec<_>>(),
+            "pending": self.pending,
+            "offset": self.offset,
+        })
+    }
+
+    pub fn from_json(v: &Value) -> Self {
+        let hits = v
+            .get("hits")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(CanonicalSearchHit::from_json).collect())
+            .unwrap_or_default();
+        let pending = v
+            .get("pending")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let offset = v.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        Self::from_state(hits, pending, offset)
     }
 
     /// Feed incremental text and return zero or more `(chunk_text, citations_for_chunk)` slices.
@@ -590,6 +694,7 @@ impl LineCiter {
         Some((line, cits))
     }
 
+    #[inline(never)]
     fn match_line(&self, line: &str, base_offset: usize) -> Vec<CanonicalCitation> {
         if line.trim().is_empty() || self.hits.is_empty() {
             return Vec::new();
@@ -608,13 +713,13 @@ impl LineCiter {
                 .find(&needle_exact)
                 .or_else(|| lower_line.find(&key));
             if let Some(pos) = found_pos
-                && seen_urls.insert(key)
+                && seen_urls.insert(key.clone())
             {
                 let cited = clip_chars(line.trim(), MAX_CITED_TEXT_CHARS);
                 let match_len = if lower_line[pos..].starts_with(&needle_exact) {
                     needle_exact.len()
                 } else {
-                    url_trim.len().min(line.len().saturating_sub(pos))
+                    key.len().min(line.len().saturating_sub(pos))
                 };
                 matched.push(CanonicalCitation {
                     url: url_trim.to_string(),

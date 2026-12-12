@@ -255,17 +255,27 @@ fn parse_structured_sources(arr: &[Value], global_mix: bool) -> Vec<Source> {
             if !obj.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
                 return None;
             }
-            let id = obj.get("id")?.as_str()?.trim().to_string();
-            if id.is_empty() {
-                return None;
-            }
-            let kind = obj
+            let kind_raw = obj
                 .get("kind")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|k| !k.is_empty())
-                .unwrap_or(&id)
-                .to_ascii_lowercase();
+                .map(str::to_ascii_lowercase);
+            let id_raw = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let (id, kind) = match (id_raw, kind_raw) {
+                (Some(id), Some(kind)) => (id, kind),
+                (Some(id), None) => {
+                    let kind = id.to_ascii_lowercase();
+                    (id, kind)
+                }
+                (None, Some(kind)) => (kind.clone(), kind),
+                (None, None) => return None,
+            };
             let base_url = obj
                 .get("base_url")
                 .and_then(Value::as_str)
@@ -300,26 +310,25 @@ fn parse_structured_sources(arr: &[Value], global_mix: bool) -> Vec<Source> {
         .collect()
 }
 
-/// 解析已启用的搜索源列表（同时兼容结构化 `sources` / `search.sources` 数组与扁平 `ui-decl` 表单字段）。
-pub fn sources(settings: &Value) -> Vec<Source> {
-    let global_mix = global_mix_enabled(settings);
-    if let Some(arr) = settings
-        .get("sources")
-        .or_else(|| settings.pointer("/search/sources"))
-        .and_then(Value::as_array)
-    {
-        return parse_structured_sources(arr, global_mix);
-    }
+const FLAT_SOURCE_PRESETS: [(&str, bool); 5] = [
+    ("anysearch", true),
+    ("tavily", true),
+    ("exa", true),
+    ("brave", true),
+    ("searxng", false),
+];
 
+fn has_flat_source_toggles(settings: &Value) -> bool {
+    FLAT_SOURCE_PRESETS.iter().any(|(kind, _)| {
+        settings
+            .get(format!("{kind}_enabled"))
+            .is_some_and(Value::is_boolean)
+    })
+}
+
+fn parse_flat_sources(settings: &Value, global_mix: bool) -> Vec<Source> {
     let mut out = Vec::new();
-    let presets: [(&str, bool); 5] = [
-        ("anysearch", true),
-        ("tavily", true),
-        ("exa", true),
-        ("brave", true),
-        ("searxng", false),
-    ];
-    for (kind, has_pool) in presets {
+    for (kind, has_pool) in FLAT_SOURCE_PRESETS {
         let enabled = settings
             .get(format!("{kind}_enabled"))
             .and_then(Value::as_bool)
@@ -347,6 +356,35 @@ pub fn sources(settings: &Value) -> Vec<Source> {
         });
     }
     out
+}
+
+/// 解析已启用的搜索源列表（同时兼容结构化 `sources` / `search.sources` 数组与扁平 `ui-decl` 表单字段）。
+///
+/// 优先级规则：
+/// - 若设置中显式存在任意扁平 `*_enabled` 布尔字段（用户已通过声明式配置表单保存过开关），
+///   则以扁平字段为准，避免残留的旧版 `sources` 数组静默遮蔽或覆盖表单修改；
+/// - 否则依次检查非空顶层 `sources` 与旧版 `search.sources`。
+pub fn sources(settings: &Value) -> Vec<Source> {
+    let global_mix = global_mix_enabled(settings);
+    if has_flat_source_toggles(settings) {
+        return parse_flat_sources(settings, global_mix);
+    }
+
+    let structured_arr = settings
+        .get("sources")
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+        .or_else(|| {
+            settings
+                .pointer("/search/sources")
+                .and_then(Value::as_array)
+                .filter(|arr| !arr.is_empty())
+        });
+    if let Some(arr) = structured_arr {
+        return parse_structured_sources(arr, global_mix);
+    }
+
+    Vec::new()
 }
 
 /// URL 查询参数编码。

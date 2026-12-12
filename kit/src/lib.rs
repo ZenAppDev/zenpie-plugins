@@ -1,7 +1,17 @@
-//! 官方插件共享的小工具。纯函数部分可在原生目标上单测；`wasm` 模块只在 `wasm32` 上编译。
+//! 官方插件共享工具库：
+//! - 根模块：纯 Rust SHA-256 / HMAC-SHA256 / Base64 / RFC 3339 / 金额 / HTTP 头与目录协议归一化；
+//! - [`agent`]：Agent 配置同步宏与合并原语；
+//! - [`media`]：规范媒体路由、参考图提取、宽高比映射、`data:` URL、MIME 推断与 Gemini 多模态生图编解码；
+//! - [`net`]：URL 安全校验、重定向防降级与有界 LRU 缓存；
+//! - [`provider`]：供应商路由、鉴权头、白名单与目录字段归一化；
+//! - `wasm`（仅 `wasm32`）：有界 `BodyHandle` 读写、HTTP/JSON 封装与 KeyPool 凭证领取。
 
 pub mod agent;
+pub mod media;
 pub mod net;
+pub mod provider;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
 
 use serde_json::{Value, json};
 
@@ -270,7 +280,8 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (y, m, d)
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+/// Howard Hinnant `days_from_civil`：公历 `(year, month, day)` 转 Unix 纪元天数（纯整数，Wasm 安全）。
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = y - i64::from(m <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -803,98 +814,6 @@ pub fn extract_model_protocols_and_apis(
     }
 
     (protocols, preserved_apis)
-}
-
-/// wasm 端的宿主调用便捷封装。
-#[cfg(target_arch = "wasm32")]
-pub mod wasm {
-    use serde_json::{Value, json};
-    use zenpie_plugin::PluginError;
-    use zenpie_plugin::guest::host;
-
-    /// 发请求并读完整个响应体，返回 `(status, headers, body bytes)`。
-    pub fn http(
-        method: &str,
-        url: &str,
-        headers: Vec<Value>,
-        body: Option<&[u8]>,
-        timeout_ms: u32,
-    ) -> Result<(u16, Value, Vec<u8>), PluginError> {
-        let handle = body.map(host::body_from_bytes);
-        let resp = host::http_send(&json!({
-            "method": method, "url": url, "headers": headers, "body": handle, "timeout-ms": timeout_ms,
-        }))?;
-        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-        let body =
-            host::body_read_all(resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32)?;
-        Ok((
-            status,
-            resp.get("headers").cloned().unwrap_or(Value::Null),
-            body,
-        ))
-    }
-
-    /// 发 JSON 请求并把响应解析成 JSON（非 JSON 时返回原文字符串）。
-    pub fn http_json(
-        method: &str,
-        url: &str,
-        mut headers: Vec<Value>,
-        body: Option<&Value>,
-        timeout_ms: u32,
-    ) -> Result<(u16, Value, Value), PluginError> {
-        let bytes = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
-        if bytes.is_some() {
-            headers.push(super::header("content-type", "application/json"));
-        }
-        headers.push(super::header("accept", "application/json"));
-        let (status, h, raw) = http(method, url, headers, bytes.as_deref(), timeout_ms)?;
-        let v = serde_json::from_slice(&raw)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned()));
-        Ok((status, h, v))
-    }
-
-    /// 读本插件某个模块的设置。
-    pub fn settings(module: &str) -> Value {
-        host::settings(module, None).unwrap_or_else(|_| json!({}))
-    }
-
-    /// 读存储里的 JSON（不存在或损坏时为 `null`）。
-    pub fn load_json(key: &str) -> Value {
-        host::storage_read(key)
-            .ok()
-            .flatten()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or(Value::Null)
-    }
-
-    /// 写存储 JSON。
-    pub fn save_json(key: &str, v: &Value) -> Result<(), PluginError> {
-        host::storage_write(key, &serde_json::to_vec(v).unwrap_or_default())
-    }
-
-    /// 从指定 KeyPool 领一把凭据，保留宿主的错误码并注明池名。
-    pub fn acquire_key(pool: &str) -> Result<(String, String), PluginError> {
-        host::keypool_acquire(pool)
-            .map_err(|e| PluginError::new(&e.code, format!("KeyPool `{pool}`：{}", e.message)))
-    }
-
-    /// 带 Bearer Key 与 JSON Accept 的元数据请求头。
-    pub fn bearer_json_headers(key: &str) -> Vec<Value> {
-        vec![
-            super::header("accept", "application/json"),
-            super::header("authorization", &format!("Bearer {key}")),
-        ]
-    }
-
-    /// `http-send` 传输层失败时向宿主回报 `transient-error`（宿主仅记录观测指标，不拉黑 Key，允许安全重试）。
-    pub fn report_send_failure(pool: &str, key_id: &str, e: &PluginError) {
-        if matches!(
-            e.code.as_str(),
-            "timeout" | "device-unavailable" | "internal"
-        ) {
-            host::keypool_report(pool, key_id, "transient-error", None);
-        }
-    }
 }
 
 #[cfg(test)]

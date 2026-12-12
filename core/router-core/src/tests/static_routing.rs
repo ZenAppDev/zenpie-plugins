@@ -37,6 +37,29 @@ fn failover_protocol_filter_and_default_route() {
         select(&json!({}), &mut st, &json!({"model": "x"})),
         json!({"candidates": [], "decision": null})
     );
+
+    // exact_only skips default_route fallback while still matching {provider}/{model},
+    // and default_only evaluates only default_route.
+    let no_default = select(
+        &settings(),
+        &mut st,
+        &json!({"op": "route", "model": "unknown", "protocol": "openai", "exact_only": true}),
+    );
+    assert_eq!(providers(&no_default), Vec::<String>::new());
+
+    let qual = select(
+        &settings(),
+        &mut st,
+        &json!({"op": "route", "model": "b/m2", "protocol": "openai", "exact_only": true}),
+    );
+    assert_eq!(providers(&qual), ["b"]);
+
+    let def_only = select(
+        &settings(),
+        &mut st,
+        &json!({"op": "route", "model": "rr", "protocol": "openai", "default_only": true}),
+    );
+    assert_eq!(providers(&def_only), ["a", "b"]);
 }
 
 #[test]
@@ -452,6 +475,14 @@ fn normalizes_all_passthrough_and_chat_protocol_aliases() {
         ("decisions", "systemone"),
         ("DECISION", "systemone"),
         ("jev", "systemone"),
+        ("images", "images"),
+        ("image", "images"),
+        ("openai_images", "images"),
+        ("images/generations", "images"),
+        ("images/edits", "images"),
+        ("videos", "videos"),
+        ("video", "videos"),
+        ("openai_videos", "videos"),
     ] {
         assert_eq!(normalize_protocol(raw), expected, "alias `{raw}`");
     }
@@ -463,6 +494,10 @@ fn normalizes_all_passthrough_and_chat_protocol_aliases() {
         "cohere_rerank",
         "systemone",
         "jev",
+        "images",
+        "image",
+        "videos",
+        "video",
     ] {
         assert!(is_passthrough_only_protocol(p), "{p}");
         assert!(!is_chat_protocol(p), "{p}");

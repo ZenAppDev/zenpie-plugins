@@ -13,23 +13,17 @@
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::join_url;
+pub use zenpie_plugins_kit::media::{
+    MediaRoute, is_gemini_multimodal_image_model, parse_data_url, percent_decode,
+    size_to_aspect_ratio,
+};
+use zenpie_plugins_kit::media::{
+    build_gemini_generate_content_image_body, collect_image_urls,
+    extract_gemini_generate_content_images, parse_media_route_with_operation_id,
+    valid_media_operation_id as valid_video_id,
+};
 
 use crate::Instance;
-
-/// 已解析的规范媒体路由。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MediaRoute {
-    /// `POST /v1/images/generations`
-    ImageGenerations,
-    /// `POST /v1/images/edits`
-    ImageEdits,
-    /// `POST /v1/videos`
-    VideoCreate,
-    /// `GET /v1/videos/{id}`
-    VideoStatus(String),
-    /// `GET /v1/videos/{id}/content`
-    VideoContent(String),
-}
 
 /// 判断给定 HTTP 方法是否允许访问指定网关路径。
 ///
@@ -49,70 +43,9 @@ pub fn is_allowed_inference_method(method: &str, gateway_path: &str) -> bool {
     method.eq_ignore_ascii_case("POST") || method.eq_ignore_ascii_case("GET")
 }
 
-/// 简单 RFC 3986 百分号解码（用于解析 URL 编码的 Veo operation 名称）。
-pub fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn valid_video_id(id: &str) -> bool {
-    !id.is_empty()
-        && !id.starts_with('/')
-        && !id.ends_with('/')
-        && !id.contains("..")
-        && !id.contains('#')
-        && !id.contains('?')
-        && !id.bytes().any(|b| b <= 0x20 || b == 0x7f)
-}
-
 /// 解析规范媒体方法与路径；非媒体路径返回 `None`。
 pub fn parse_media_route(method: &str, gateway_path: &str) -> Option<MediaRoute> {
-    if gateway_path.contains('#') {
-        return None;
-    }
-    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
-    if method.eq_ignore_ascii_case("POST") {
-        return match path {
-            "/v1/images/generations" => Some(MediaRoute::ImageGenerations),
-            "/v1/images/edits" => Some(MediaRoute::ImageEdits),
-            "/v1/videos" => Some(MediaRoute::VideoCreate),
-            _ => None,
-        };
-    }
-    if method.eq_ignore_ascii_case("GET")
-        && let Some(rest) = path.strip_prefix("/v1/videos/")
-    {
-        if let Some(raw_id) = rest.strip_suffix("/content") {
-            let decoded = percent_decode(raw_id);
-            return valid_video_id(&decoded).then_some(MediaRoute::VideoContent(decoded));
-        }
-        let decoded = percent_decode(rest);
-        return valid_video_id(&decoded).then_some(MediaRoute::VideoStatus(decoded));
-    }
-    None
+    parse_media_route_with_operation_id(method, gateway_path, true)
 }
 
 /// 取 Gemini 原生根地址（剥离尾部的 `/v1beta/openai`、`/v1beta` 或 `/v1`）。
@@ -123,88 +56,6 @@ pub fn gemini_api_root(base_url: &str) -> &str {
         .or_else(|| trimmed.strip_suffix("/v1beta"))
         .or_else(|| trimmed.strip_suffix("/v1"))
         .unwrap_or(trimmed)
-}
-
-/// 将 `1024x1024` / `1280x720` / `16:9` 尺寸规范化为常见宽高比字符串。
-pub fn size_to_aspect_ratio(size: &str) -> Option<&'static str> {
-    let s = size.trim().to_ascii_lowercase();
-    match s.as_str() {
-        "1:1" => return Some("1:1"),
-        "16:9" => return Some("16:9"),
-        "9:16" => return Some("9:16"),
-        "4:3" => return Some("4:3"),
-        "3:4" => return Some("3:4"),
-        "3:2" => return Some("3:2"),
-        "2:3" => return Some("2:3"),
-        _ => {}
-    }
-    let (w_s, h_s) = s.split_once('x').or_else(|| s.split_once('*'))?;
-    let w: u64 = w_s.trim().parse().ok()?;
-    let h: u64 = h_s.trim().parse().ok()?;
-    if w == 0 || h == 0 {
-        return None;
-    }
-    if w == h {
-        return Some("1:1");
-    }
-    let ratio = w as f64 / h as f64;
-    if ratio >= 1.65 {
-        Some("16:9")
-    } else if ratio >= 1.42 {
-        Some("3:2")
-    } else if ratio > 1.0 {
-        Some("4:3")
-    } else if ratio <= 0.62 {
-        Some("9:16")
-    } else if ratio <= 0.70 {
-        Some("2:3")
-    } else {
-        Some("3:4")
-    }
-}
-
-/// 解析 `data:<mime>;base64,<payload>` 返回 `(mime_type, base64_data)`。
-pub fn parse_data_url(raw: &str) -> Option<(&str, &str)> {
-    let rest = raw.trim().strip_prefix("data:")?;
-    let (meta, data) = rest.split_once(',')?;
-    let mime = meta.strip_suffix(";base64")?.trim();
-    if mime.is_empty() || data.trim().is_empty() {
-        return None;
-    }
-    Some((mime, data.trim()))
-}
-
-fn collect_image_urls(req: &Value) -> Vec<String> {
-    let mut urls = Vec::new();
-    for key in ["images", "reference_images"] {
-        if let Some(arr) = req.get(key).and_then(Value::as_array) {
-            for item in arr {
-                let u = item
-                    .as_str()
-                    .or_else(|| item.get("image_url").and_then(Value::as_str))
-                    .or_else(|| item.pointer("/image_url/url").and_then(Value::as_str))
-                    .or_else(|| item.get("url").and_then(Value::as_str))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(u) = u
-                    && !urls.iter().any(|x| x == u)
-                {
-                    urls.push(u.to_string());
-                }
-            }
-        }
-    }
-    if let Some(u) = req
-        .pointer("/input_reference/image_url")
-        .and_then(Value::as_str)
-        .or_else(|| req.get("image").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && !urls.iter().any(|x| x == u)
-    {
-        urls.insert(0, u.to_string());
-    }
-    urls
 }
 
 /// 构造 Gemini Imagen (`:predict`) 或 Gemini 多模态生图 (`:generateContent`) 上游请求。
@@ -221,7 +72,10 @@ pub fn build_gemini_image_request(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("imagen-3.0-generate-002");
-    let model = raw_model.strip_prefix("models/").unwrap_or(raw_model);
+    let without_models = raw_model.strip_prefix("models/").unwrap_or(raw_model);
+    let model = without_models
+        .strip_prefix("google/")
+        .unwrap_or(without_models);
     let prompt = req
         .get("prompt")
         .and_then(Value::as_str)
@@ -231,27 +85,25 @@ pub fn build_gemini_image_request(
     let root = gemini_api_root(&inst.base_url);
     let ref_urls = collect_image_urls(req);
 
-    if model.to_ascii_lowercase().starts_with("gemini-") {
-        let mut parts = vec![json!({"text": prompt})];
-        for url in &ref_urls {
-            if let Some((mime, b64)) = parse_data_url(url) {
-                parts.push(json!({"inlineData": {"mimeType": mime, "data": b64}}));
-            }
-        }
-        let mut gen_cfg = Map::new();
-        gen_cfg.insert("responseModalities".into(), json!(["IMAGE", "TEXT"]));
-        if let Some(ratio) = req
-            .get("size")
-            .and_then(Value::as_str)
-            .and_then(size_to_aspect_ratio)
-        {
-            gen_cfg.insert("imageConfig".into(), json!({"aspectRatio": ratio}));
-        }
+    if is_gemini_multimodal_image_model(model) {
+        let size = req
+            .get("aspect_ratio")
+            .or_else(|| req.get("size"))
+            .and_then(Value::as_str);
+        let resolution = req
+            .get("image_size")
+            .or_else(|| req.get("resolution"))
+            .and_then(Value::as_str);
+        let body = build_gemini_generate_content_image_body(
+            prompt,
+            &ref_urls,
+            size,
+            resolution,
+            ["IMAGE", "TEXT"],
+            None,
+            false,
+        )?;
         let url = join_url(root, &format!("/v1beta/models/{model}:generateContent"));
-        let body = json!({
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": Value::Object(gen_cfg),
-        });
         return Ok((url, body, true));
     }
 
@@ -303,46 +155,14 @@ pub fn translate_gemini_image_response(
     upstream: &Value,
     is_generate_content: bool,
 ) -> Result<Value, PluginError> {
-    let mut data = Vec::new();
-    if is_generate_content {
-        if let Some(cands) = upstream.get("candidates").and_then(Value::as_array) {
-            for cand in cands {
-                let mut revised: Option<String> = None;
-                let Some(parts) = cand.pointer("/content/parts").and_then(Value::as_array) else {
-                    continue;
-                };
-                for part in parts {
-                    if let Some(t) = part
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        revised = Some(t.to_string());
-                    }
-                    let inline = part.get("inlineData").or_else(|| part.get("inline_data"));
-                    if let Some(inl) = inline
-                        && let Some(b64) = inl
-                            .get("data")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                    {
-                        let mime = inl
-                            .get("mimeType")
-                            .or_else(|| inl.get("mime_type"))
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("image/png");
-                        let mut item = json!({"b64_json": b64, "mime_type": mime});
-                        if let Some(ref r) = revised {
-                            item["revised_prompt"] = json!(r);
-                        }
-                        data.push(item);
-                    }
-                }
-            }
-        }
-    } else if let Some(preds) = upstream.get("predictions").and_then(Value::as_array) {
+    let mut data = if is_generate_content {
+        extract_gemini_generate_content_images(upstream)
+    } else {
+        Vec::new()
+    };
+    if !is_generate_content
+        && let Some(preds) = upstream.get("predictions").and_then(Value::as_array)
+    {
         for pred in preds {
             let Some(b64) = pred
                 .get("bytesBase64Encoded")

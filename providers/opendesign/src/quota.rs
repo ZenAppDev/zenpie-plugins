@@ -98,11 +98,7 @@ pub fn parse_reset_cards(body: &Value) -> Option<ResetCardsSummary> {
 
 /// 从数字或数字字符串解析有限浮点数（`amr-api` 经常把金额和 credits 以字符串返回，如 `"1.5000"`、`"16251"`）。
 pub fn parse_number(v: Option<&Value>) -> Option<f64> {
-    let val = v?;
-    let n = val
-        .as_f64()
-        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<f64>().ok()))?;
-    n.is_finite().then_some(n)
+    zenpie_plugins_kit::parse_json_f64(v)
 }
 
 /// 将 credits 格式化为紧凑展示形式（与 Magpie `credits()` 一致）。

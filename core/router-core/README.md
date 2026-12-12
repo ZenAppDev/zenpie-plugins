@@ -1,6 +1,6 @@
 # Router Core (`router-core`)
 
-Default **exclusive** routing control plugin for ZenPie (`slot = "router"`, `cardinality = "exclusive"`). Runs inside `zenpie` with eager activation (`activation = "eager"`) so inference traffic routes with minimal overhead on startup.
+**Exclusive** routing engine plugin for ZenPie (`slot = "router"`, `cardinality = "exclusive"`). Runs inside `zenpie` with eager activation (`activation = "eager"`) to provide multi-provider fallback routes, logical aliases, smart decision routing, session affinity, and circuit breakers. When uninstalled or disabled, `zenpie` keeps direct `{provider}/{model}` and `{peer}/{model}` calls working; fallback route groups and aliases go inactive but saved rules are kept for re-installation.
 
 ## Overview
 
@@ -75,7 +75,7 @@ A route group may mix local providers with **single-hop peer candidates** ([08-m
 | --- | --- |
 | Slot / Cardinality | `router` / `exclusive` |
 | Runtime Host | `zenpie` |
-| Version | `0.0.1` |
+| Version | `0.0.3` |
 | Minimum Host | `0.0.1` |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
 | UI Layout | `form_settings` (route group table, alias table, and `zenpie-decl 1.1` `StatusView` for open breakers, demoted candidates, and session affinity stats, mounted inside **Models & Routing**) |

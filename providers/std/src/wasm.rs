@@ -1,6 +1,14 @@
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
-use zenpie_plugins_kit::{key_outcome, retry_after_ms, str_of, wasm::settings};
+use zenpie_plugins_kit::{
+    key_outcome,
+    media::MAX_MEDIA_REQ_BYTES,
+    retry_after_ms, str_of,
+    wasm::{
+        drop_req_body, json_response, pool_of as kit_pool_of, read_req_json as kit_read_req_json,
+        settings,
+    },
+};
 
 use super::*;
 
@@ -13,12 +21,7 @@ pub fn list_providers(_: Value) -> Option<Value> {
 }
 
 fn pool_of(args: &Value) -> String {
-    let p = str_of(&args["cred"], "pool");
-    if p.is_empty() {
-        str_of(args, "provider-id").to_string()
-    } else {
-        p.to_string()
-    }
+    kit_pool_of(args, str_of(args, "provider-id"))
 }
 
 pub fn models(args: Value) -> Option<Value> {
@@ -61,29 +64,13 @@ pub fn models(args: Value) -> Option<Value> {
     result(outcome)
 }
 
-fn json_response(status: u16, body: &Value) -> Value {
-    let bytes = serde_json::to_vec(body).unwrap_or_default();
-    let handle = host::body_from_bytes(&bytes);
-    json!({
-        "status": status,
-        "headers": [header("content-type", "application/json")],
-        "body": handle,
-    })
-}
-
-fn drop_req_body(req: &Value) {
-    if let Some(handle) = req.get("body").and_then(Value::as_u64) {
-        host::body_drop(handle as u32);
-    }
-}
-
 fn read_req_json(req: &Value) -> Result<Value, PluginError> {
-    let Some(handle) = req.get("body").and_then(Value::as_u64) else {
-        return Ok(json!({}));
-    };
-    let raw = host::body_read_all(handle as u32)?;
-    serde_json::from_slice(&raw)
-        .map_err(|_| PluginError::invalid_input("媒体请求体必须是合法 JSON"))
+    kit_read_req_json(
+        req,
+        MAX_MEDIA_REQ_BYTES,
+        "媒体请求体超过 32 MiB 上限",
+        "媒体请求体必须是合法 JSON",
+    )
 }
 
 fn send_gemini_json(

@@ -20,12 +20,13 @@
 //!   请求体与响应体句柄原样直通（字节不进 Wasm 内存），流式 SSE 与工具调用不受影响；
 //!   上游状态码按 ZenMux 错误码表回报 KeyPool，见 [`key_outcome`]。
 //! - `models`：合并 `GET /api/v1/models`（带推理 Key）与 `GET /api/frontend/model/available/list`（无鉴权），
-//!   只保留本插件可服务的文本/多模态对话模型，附带 `supported_apis`、`protocols`、`preferred_api`、
-//!   `limit`、归一化 `capabilities` 与 PAYG `cost`；支持模块设置里的可选按计划模型白名单。
+//!   保留对话模型、透传模型与生图/生视频模型，附带 `supported_apis`、`protocols`、`preferred_api`、
+//!   `limit`、归一化 `capabilities`（含 `output_modalities` 与 `output.{text,image,video}`）及 PAYG `cost`。
 //! - `quota`：用管理 Key（`sk-mg-v1-` 或 `sk-mgmt-`，放在独立 KeyPool `zenmux-management`）查 Builder 订阅额度或 PAYG 余额；
 //!   不配管理 Key 不影响推理。
 
 pub mod catalog;
+pub mod media;
 pub mod pricing;
 pub mod quota;
 pub mod routing;
@@ -42,6 +43,11 @@ use zenpie_plugin::{PluginError, result};
 pub use catalog::{
     api_to_protocol, catalog_models, chat_models, family_preferred_api, is_model_id,
     parse_allowlist, protocols_for_apis, select_preferred_api,
+};
+pub use media::{
+    IMAGES_EDITS_PATH, IMAGES_GENERATIONS_PATH, MediaKind, MediaRoute, VIDEOS_PATH,
+    build_vertex_gemini_image_request, classify_media_model, direct_media_upstream_url,
+    is_gemini_multimodal_image_model, parse_media_route, translate_vertex_gemini_image_response,
 };
 pub use pricing::{FlatPrices, model_cost};
 pub use quota::quota_view;

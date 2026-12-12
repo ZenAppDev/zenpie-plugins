@@ -3,9 +3,12 @@
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugins_kit::{
+    media::MAX_MEDIA_REQ_BYTES,
     retry_after_ms, str_of,
     wasm::{
-        acquire_key as acquire, bearer_json_headers as bearer, http, report_send_failure, settings,
+        acquire_valid_key as kit_acquire_valid_key, bearer_json_headers as bearer, drop_req_body,
+        http, http_status_error, json_response, pool_of as kit_pool_of,
+        read_req_json as kit_read_req_json, report_send_failure, settings,
     },
 };
 
@@ -15,23 +18,11 @@ const METADATA_TIMEOUT_MS: u32 = 15_000;
 const CALL_TIMEOUT_MS: u64 = 600_000;
 
 fn pool_of(args: &Value, spec: &ProviderSpec) -> String {
-    let pool = str_of(&args["cred"], "pool");
-    if pool.is_empty() {
-        spec.id.to_string()
-    } else {
-        pool.to_string()
-    }
+    kit_pool_of(args, spec.id)
 }
 
 fn acquire_valid_key(pool: &str) -> Result<(String, String), PluginError> {
-    let (key_id, secret) = acquire(pool)?;
-    match check_key(&secret) {
-        Ok(key) => Ok((key_id, key)),
-        Err(e) => {
-            host::keypool_report(pool, &key_id, "unauthorized", None);
-            Err(e)
-        }
-    }
+    kit_acquire_valid_key(pool, check_key)
 }
 
 pub fn models(args: Value) -> Option<Value> {
@@ -70,11 +61,7 @@ pub fn models(args: Value) -> Option<Value> {
         host::keypool_report(&pool, &key_id, outcome, retry);
         if status >= 400 {
             let msg = format!("获取 {} 模型列表失败：HTTP {status}", spec.label);
-            return Err(match outcome {
-                "unauthorized" => PluginError::new("unauthorized", msg),
-                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
-                _ => PluginError::internal(msg),
-            });
+            return Err(http_status_error(outcome, retry, msg));
         }
         let v: Value = serde_json::from_slice(&body)
             .map_err(|_| PluginError::internal("Volcengine Ark 模型列表不是合法 JSON"))?;
@@ -89,29 +76,13 @@ pub fn models(args: Value) -> Option<Value> {
     })())
 }
 
-fn json_response(status: u16, body: &Value) -> Value {
-    let bytes = serde_json::to_vec(body).unwrap_or_default();
-    let handle = host::body_from_bytes(&bytes);
-    json!({
-        "status": status,
-        "headers": [zenpie_plugins_kit::header("content-type", "application/json")],
-        "body": handle,
-    })
-}
-
-fn drop_req_body(req: &Value) {
-    if let Some(handle) = req.get("body").and_then(Value::as_u64) {
-        host::body_drop(handle as u32);
-    }
-}
-
 fn read_req_json(req: &Value) -> Result<Value, PluginError> {
-    let Some(handle) = req.get("body").and_then(Value::as_u64) else {
-        return Ok(json!({}));
-    };
-    let raw = host::body_read_all(handle as u32)?;
-    serde_json::from_slice(&raw)
-        .map_err(|_| PluginError::invalid_input("媒体请求体必须是合法 JSON"))
+    kit_read_req_json(
+        req,
+        MAX_MEDIA_REQ_BYTES,
+        "媒体请求体超过 32 MiB 上限",
+        "媒体请求体必须是合法 JSON",
+    )
 }
 
 fn send_ark_json(
