@@ -1,0 +1,36 @@
+schema_version = 1
+id = "tools-browser"
+name = "浏览器控制"
+version = "0.0.1"
+abi_version = "1.2"
+decl_version = "1.0"
+min_host_version = "0.0.5"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "通过 Slot::Tools 反射 browser 单工具（27 项操作）为标准 MCP 工具，经宿主受控扩展中继操作用户浏览器标签页、无障碍快照、截图与 GIF/MP4 录屏。"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "浏览器控制"
+icon = "icon.svg"
+
+[capabilities]
+# 零直连域名：全部浏览器指令与扩展部署均经宿主受控 browser_relay 通道完成
+http_allow_hosts = []
+use_slots = []
+storage = true
+browser_relay = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+max_memory_mb = 256
+call_timeout_ms = 100000

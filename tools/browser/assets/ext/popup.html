@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>ZenPie Browser</title>
+  <style>
+    body {
+      width: 310px;
+      margin: 0;
+      padding: 14px;
+      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #18181b;
+      background: #fafafa;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .title { font-weight: 600; font-size: 14px; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .ok { background: #dcfce7; color: #166534; }
+    .off { background: #fee2e2; color: #991b1b; }
+    label { display: block; font-size: 11px; color: #52525b; margin: 8px 0 3px; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      border: 1px solid #d4d4d8;
+      border-radius: 6px;
+      font-size: 12px;
+      background: #fff;
+    }
+    .meta { font-size: 11px; color: #52525b; margin: 6px 0; word-break: break-all; }
+    .actions { display: flex; gap: 8px; margin-top: 12px; }
+    button {
+      flex: 1;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid #d4d4d8;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    button.primary { background: #18181b; color: #fafafa; border-color: #18181b; }
+    .err { color: #b91c1c; font-size: 11px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <span class="title">ZenPie Browser</span>
+    <span id="badge" class="badge off">离线</span>
+  </div>
+  <div id="conn" class="meta">连接 ID: —</div>
+  <label for="wsUrl">Gateway WebSocket URL</label>
+  <input id="wsUrl" type="text" placeholder="ws://127.0.0.1:3625/v1/browser/extension">
+  <label for="keyId">Key ID</label>
+  <input id="keyId" type="text" placeholder="key_...">
+  <label for="key">Browser Key</label>
+  <input id="key" type="password" placeholder="zpb_...">
+  <div id="err" class="err"></div>
+  <div class="actions">
+    <button id="save" class="primary">保存并重连</button>
+    <button id="reconnect">重连</button>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

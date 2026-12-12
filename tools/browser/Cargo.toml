@@ -1,0 +1,30 @@
+[package]
+name = "tools-browser"
+description = "ZenPie tools 插件：受控浏览器自动化工具（经宿主 browser_relay 中继反射为 MCP browser 单工具）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gif = { version = "0.14", default-features = false, features = ["std", "raii_no_panic", "color_quant"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+mp4 = "0.14"
+rusty_h264-common = { version = "0.17", default-features = false, features = ["std", "global-alloc"] }
+rusty_h264-encoder = { version = "0.17", default-features = false, features = ["std", "global-alloc"] }
+serde_json.workspace = true
+zenpie-decl.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[dev-dependencies]
+zenpie-core.workspace = true
+zenpie-host.workspace = true
+zenpie-plugins-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

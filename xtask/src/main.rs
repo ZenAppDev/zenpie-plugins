@@ -42,6 +42,8 @@ fn wasm_size_budget_bytes(manifest: &Manifest) -> u64 {
         "protocol-bridge" => 1_450_000,
         // 多源 MCP 黄页 + 混合 WebSearch + 远程 MCP 代理
         "mcp-hub" => 580_000,
+        // 纯 Rust 截图缩放 + GIF + 零汇编 H.264 MP4 编码
+        "tools-browser" => 1_600_000,
         _ => match manifest.primary_slot().map(|s| s.as_str()) {
             Some("agent") => 220_000,
             Some("observer") => 300_000,

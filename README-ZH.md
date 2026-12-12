@@ -102,6 +102,7 @@ zenpie plugins enable provider-std
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | 将模型调用耗时、Token 指标与链路追踪批量导出到 Grafana、Jaeger、Tempo 或 Langfuse 等 OTLP 服务。 |
 | [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | 通过 `Slot::Tools` 将 `web_search` 与 `fetch` 反射为标准 MCP 工具，支持多源回退、Mix 融合去重、域名过滤与声明式 `ui-decl` 密钥池（AnySearch / Tavily / Exa / Brave / SearXNG）。 |
 | [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | 通过 `Slot::Tools` 将 `generate_image`、`generate_video` 与 `generation_result` 反射为标准 MCP 工具，支持 20 秒同步/异步混合轮询并复用已有供应商密钥池。 |
+| [`tools-browser`](tools/browser) | `tools` | `lazy` | `zenpie` | 通过 `Slot::Tools` 将 `browser` 单工具（27 项操作）反射为标准 MCP 工具，经宿主受控 `browser_relay` 中继控制用户浏览器，支持隔离标签组、无障碍快照、JPEG 截图与纯 Rust GIF / H.264 MP4 录屏。 |
 
 ## 插件分类与安全机制
 

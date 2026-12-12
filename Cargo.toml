@@ -39,6 +39,7 @@ members = [
   "observers/otel",
   "tools/web-search",
   "tools/media-gen",
+  "tools/browser",
   "xtask",
 ]
 # CI 把主仓检出到这里作为 SDK 来源（validate.yml）

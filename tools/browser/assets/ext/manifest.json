@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "ZenPie Browser",
+  "version": "0.1.0",
+  "description": "Connects your browser tabs to ZenPie via a scoped gateway WebSocket relay for isolated agent sessions.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "tabGroups",
+    "storage",
+    "alarms",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "ZenPie Browser",
+    "default_popup": "popup.html"
+  }
+}

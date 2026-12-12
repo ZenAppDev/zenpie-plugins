@@ -102,6 +102,7 @@ Official AI tool plugins never edit your files directly: they read existing sett
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | Exports request traces, latency, and token metrics in batches to Grafana, Jaeger, Tempo, Langfuse, or any OTLP/HTTP collector. |
 | [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | Reflects `web_search` and `fetch` as standard MCP tools with multi-source failover, mix/dedup, domain filters, and declarative `ui-decl` KeyPool settings (`AnySearch`, `Tavily`, `Exa`, `Brave`, `SearXNG`). |
 | [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | Reflects `generate_image`, `generate_video`, and `generation_result` as standard MCP tools with 20s sync/async hybrid polling and zero duplicated keys (delegates via `Slot::Provider`). |
+| [`tools-browser`](tools/browser) | `tools` | `lazy` | `zenpie` | Reflects a single `browser` MCP tool (27 actions) over the host-controlled `browser_relay` WebSocket channel, with isolated tab groups, accessibility snapshots, JPEG screenshots, and pure-Rust GIF / H.264 MP4 recordings. |
 
 ## How plugin slots work
 
