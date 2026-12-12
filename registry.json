@@ -106,6 +106,32 @@
     },
     {
       "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-codex-v0.0.1",
+      "decl_version": "1.0",
+      "description": "通过 ChatGPT OAuth（设备码或浏览器 PKCE）复用你的 ChatGPT Plus / Pro / Team 订阅模型（Codex Responses 接口），支持令牌自动刷新、动态模型目录与多窗口配额查询。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-codex-v0.0.1/provider-codex-0.0.1.zenpie-plugin",
+      "id": "provider-codex",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "ChatGPT Codex",
+      "path": "providers/codex",
+      "published_at": "2026-12-12T11:07:56Z",
+      "sha256": "7144b6bc864868306696e4054451fbb1626eb1b57eedfc1baeaf217a98d2f6a4",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-codex-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
       "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-copilot-v0.0.1",
       "decl_version": "1.0",
       "description": "通过 GitHub 设备码登录复用你的 GitHub Copilot 订阅模型，自动刷新登录令牌并同步可用模型列表。",
@@ -210,29 +236,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kimi-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kimi-v0.0.3",
       "decl_version": "1.0",
-      "description": "接入 Moonshot Kimi 开放平台与 Kimi Coding Plan（国内与国际站），支持多窗口配额与账户余额查询。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kimi-v0.0.2/provider-kimi-0.0.2.zenpie-plugin",
+      "description": "接入 Moonshot Kimi 开放平台与 Kimi Coding Plan（国内与国际站），支持 Kimi Code OAuth 设备码登录与 API 密钥，提供多窗口配额与账户余额查询。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kimi-v0.0.3/provider-kimi-0.0.3.zenpie-plugin",
       "id": "provider-kimi",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.1",
       "name": "Moonshot Kimi",
       "path": "providers/kimi",
-      "published_at": "2026-12-11T14:54:38Z",
-      "sha256": "0df76902394bbbf5ccfdd284bbf94956b1e55b39a0654b7a0c73935a2f5356b3",
+      "published_at": "2026-12-12T11:07:56Z",
+      "sha256": "7a4a42ed6698657d8df28632c684943e06e341949e091bead7cb3bfe7388b4ee",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-kimi-v0.0.2",
+      "tag": "provider-kimi-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
@@ -678,6 +704,32 @@
     },
     {
       "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-omp-v0.0.1",
+      "decl_version": "1.0",
+      "description": "为 Oh My Pi (omp) 同步 YAML 模型配置、modelRoles 路由、原生 mcp.json 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-omp-v0.0.1/agent-omp-0.0.1.zenpie-plugin",
+      "id": "agent-omp",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.5",
+      "name": "Oh My Pi",
+      "path": "agents/omp",
+      "published_at": "2026-12-12T11:07:56Z",
+      "sha256": "930c361aa337b7e92748b3030acbd93958fe1184851ae8ab1511ee88ed54c3fe",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-omp-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
       "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-opencode-v0.0.1",
       "decl_version": "1.0",
       "description": "为 OpenCode 同步模型列表、MCP 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
@@ -886,7 +938,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 6,
+  "revision": 7,
   "schema_version": 1,
-  "updated_at": "2026-12-12T09:35:46Z"
+  "updated_at": "2026-12-12T11:07:56Z"
 }
