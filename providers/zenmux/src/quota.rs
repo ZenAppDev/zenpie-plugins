@@ -6,6 +6,7 @@
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::provider::non_empty_str;
 
 use crate::{PAYG, Plan};
 
@@ -15,13 +16,6 @@ fn finite_number(v: &Value, key: &str) -> Option<f64> {
 
 fn non_negative_number(v: &Value, key: &str) -> Option<f64> {
     finite_number(v, key).filter(|n| *n >= 0.0)
-}
-
-fn non_empty_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
 }
 
 fn non_empty_timestamp(v: &Value, key: &str) -> Value {

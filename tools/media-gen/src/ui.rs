@@ -2,8 +2,8 @@
 
 use serde_json::{Value, json};
 use zenpie_decl::{
-    ConfigSchema, FieldKind, FieldSpec, PluginUiDescribe, SelectOption, StatusItem, StatusTone,
-    StatusView,
+    ConfigSchema, FieldKind, FieldSpec, PageLayout, PluginUiDescribe, SelectOption, StatusItem,
+    StatusTone, StatusView,
 };
 
 fn select_opts(items: &[(&str, &str)]) -> Vec<SelectOption> {
@@ -145,6 +145,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
     };
 
     PluginUiDescribe {
+        layout: Some(PageLayout::FormSettings),
         config_schema: Some(ConfigSchema {
             title: Some("生图与生视频工具".into()),
             description: Some(

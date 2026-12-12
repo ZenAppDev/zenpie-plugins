@@ -1,0 +1,191 @@
+//! Wasm 端宿主能力封装（仅在 `wasm32` 目标编译）。
+//!
+//! 统一承载 HTTP 请求、有界 BodyHandle 读写（防句柄泄漏与 OOM）、KeyPool 凭证领取与校验、
+//! JSON 响应封装及存储读写，消除多插件之间的 Wasm 胶水代码重复。
+
+use serde_json::{Value, json};
+use zenpie_plugin::PluginError;
+use zenpie_plugin::guest::host;
+
+use crate::str_of;
+
+const READ_CHUNK_BYTES: usize = 16 * 1024;
+
+/// 增量读完 `BodyHandle` 并在所有退出路径（EOF / 超限 / 读取出错）强制释放句柄，防止句柄泄漏与 OOM。
+pub fn read_body_bounded(
+    handle: u32,
+    limit: usize,
+    over_msg: &str,
+) -> Result<Vec<u8>, PluginError> {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; READ_CHUNK_BYTES];
+    loop {
+        match host::body_read_chunk(handle, &mut buf) {
+            Ok(Some(n)) => {
+                if bytes.len().saturating_add(n) > limit {
+                    host::body_drop(handle);
+                    return Err(PluginError::internal(over_msg));
+                }
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            Ok(None) => {
+                host::body_drop(handle);
+                return Ok(bytes);
+            }
+            Err(e) => {
+                host::body_drop(handle);
+                return Err(e);
+            }
+        }
+    }
+}
+
+/// 释放请求对象中的 `body` 句柄（若存在）。
+pub fn drop_req_body(req: &Value) {
+    if let Some(handle) = req.get("body").and_then(Value::as_u64) {
+        host::body_drop(handle as u32);
+    }
+}
+
+/// 以字节上限读取请求中的 `body` 句柄并解析为 JSON（无 `body` 时返回 `{}`），始终安全释放句柄。
+pub fn read_req_json(
+    req: &Value,
+    max_bytes: usize,
+    over_msg: &str,
+    invalid_msg: &str,
+) -> Result<Value, PluginError> {
+    let Some(handle) = req.get("body").and_then(Value::as_u64) else {
+        return Ok(json!({}));
+    };
+    let raw = read_body_bounded(handle as u32, max_bytes, over_msg)?;
+    serde_json::from_slice(&raw).map_err(|_| PluginError::invalid_input(invalid_msg))
+}
+
+/// 构造 `application/json` 的 WIT HTTP 响应载荷。
+pub fn json_response(status: u16, body: &Value) -> Value {
+    let bytes = serde_json::to_vec(body).unwrap_or_default();
+    let handle = host::body_from_bytes(&bytes);
+    json!({
+        "status": status,
+        "headers": [crate::header("content-type", "application/json")],
+        "body": handle,
+    })
+}
+
+/// 发请求并读完整个响应体，返回 `(status, headers, body bytes)`；读取出错也会释放响应句柄。
+pub fn http(
+    method: &str,
+    url: &str,
+    headers: Vec<Value>,
+    body: Option<&[u8]>,
+    timeout_ms: u32,
+) -> Result<(u16, Value, Vec<u8>), PluginError> {
+    let handle = body.map(host::body_from_bytes);
+    let resp = host::http_send(&json!({
+        "method": method, "url": url, "headers": headers, "body": handle, "timeout-ms": timeout_ms,
+    }))?;
+    let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+    let body_handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let body = read_body_bounded(body_handle, usize::MAX, "响应体过大")?;
+    Ok((
+        status,
+        resp.get("headers").cloned().unwrap_or(Value::Null),
+        body,
+    ))
+}
+
+/// 发 JSON 请求并把响应解析成 JSON（非 JSON 时返回原文字符串）。
+pub fn http_json(
+    method: &str,
+    url: &str,
+    mut headers: Vec<Value>,
+    body: Option<&Value>,
+    timeout_ms: u32,
+) -> Result<(u16, Value, Value), PluginError> {
+    let bytes = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
+    if bytes.is_some() {
+        headers.push(crate::header("content-type", "application/json"));
+    }
+    headers.push(crate::header("accept", "application/json"));
+    let (status, h, raw) = http(method, url, headers, bytes.as_deref(), timeout_ms)?;
+    let v = serde_json::from_slice(&raw)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned()));
+    Ok((status, h, v))
+}
+
+/// 读本插件某个模块的设置。
+pub fn settings(module: &str) -> Value {
+    host::settings(module, None).unwrap_or_else(|_| json!({}))
+}
+
+/// 读存储里的 JSON（不存在或损坏时为 `null`）。
+pub fn load_json(key: &str) -> Value {
+    host::storage_read(key)
+        .ok()
+        .flatten()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// 写存储 JSON。
+pub fn save_json(key: &str, v: &Value) -> Result<(), PluginError> {
+    host::storage_write(key, &serde_json::to_vec(v).unwrap_or_default())
+}
+
+/// 从调用参数 `cred.pool` 提取 KeyPool 名称，缺失或为空时回退到 `default_pool`。
+pub fn pool_of(args: &Value, default_pool: &str) -> String {
+    let pool = str_of(&args["cred"], "pool");
+    if pool.is_empty() {
+        default_pool.to_string()
+    } else {
+        pool.to_string()
+    }
+}
+
+/// 从指定 KeyPool 领一把凭据，保留宿主的错误码并注明池名。
+pub fn acquire_key(pool: &str) -> Result<(String, String), PluginError> {
+    host::keypool_acquire(pool)
+        .map_err(|e| PluginError::new(&e.code, format!("KeyPool `{pool}`：{}", e.message)))
+}
+
+/// 从指定 KeyPool 领一把凭据并执行格式校验；格式非法时立即向宿主回报 `unauthorized`。
+pub fn acquire_valid_key(
+    pool: &str,
+    check: impl FnOnce(&str) -> Result<String, PluginError>,
+) -> Result<(String, String), PluginError> {
+    let (key_id, secret) = acquire_key(pool)?;
+    match check(&secret) {
+        Ok(key) => Ok((key_id, key)),
+        Err(e) => {
+            host::keypool_report(pool, &key_id, "unauthorized", None);
+            Err(e)
+        }
+    }
+}
+
+/// 将上游失败的 KeyPool `outcome` 映射为统一的 [`PluginError`]。
+pub fn http_status_error(outcome: &str, retry: Option<u64>, msg: String) -> PluginError {
+    match outcome {
+        "unauthorized" => PluginError::new("unauthorized", msg),
+        "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
+        _ => PluginError::internal(msg),
+    }
+}
+
+/// 带 Bearer Key 与 JSON Accept 的元数据请求头。
+pub fn bearer_json_headers(key: &str) -> Vec<Value> {
+    vec![
+        crate::header("accept", "application/json"),
+        crate::header("authorization", &format!("Bearer {key}")),
+    ]
+}
+
+/// `http-send` 传输层失败时向宿主回报 `transient-error`（宿主仅记录观测指标，不拉黑 Key，允许安全重试）。
+pub fn report_send_failure(pool: &str, key_id: &str, e: &PluginError) {
+    if matches!(
+        e.code.as_str(),
+        "timeout" | "device-unavailable" | "internal"
+    ) {
+        host::keypool_report(pool, key_id, "transient-error", None);
+    }
+}

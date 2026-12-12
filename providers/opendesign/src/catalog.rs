@@ -15,26 +15,13 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{
     canonical_supported_api, extract_model_protocols_and_apis, is_passthrough_protocol,
+    provider::protocols_for_apis,
 };
 
 const DEFAULT_CONTEXT_LIMIT: u64 = 200_000;
 const DEFAULT_OUTPUT_LIMIT: u64 = 32_000;
 const INPUT_MODALITIES: &[&str] = &["text", "image", "audio", "video", "file"];
 const SERVED_APIS: [&str; 3] = ["chat.completions", "responses", "messages"];
-
-fn protocols_for_apis(apis: &[&str]) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if apis.contains(&"chat.completions") {
-        out.push("openai");
-    }
-    if apis.contains(&"responses") {
-        out.push("openai_responses");
-    }
-    if apis.contains(&"messages") {
-        out.push("anthropic");
-    }
-    out
-}
 
 /// 内置种子模型元数据（来自 Magpie `models.mjs`）。
 #[derive(Debug, Clone, Copy)]

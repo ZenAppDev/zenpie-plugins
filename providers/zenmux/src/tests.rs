@@ -237,8 +237,17 @@ fn gateway_paths_map_to_zenmux_endpoints() {
 
     assert!(is_allowed_inference_method("POST"));
     assert!(is_allowed_inference_method("post"));
-    assert!(!is_allowed_inference_method("GET"));
+    assert!(is_allowed_inference_method("GET"));
     assert!(!is_allowed_inference_method("DELETE"));
+    assert_eq!(
+        upstream_url("/v1/images/generations").as_deref(),
+        Some("https://zenmux.ai/api/v1/images/generations")
+    );
+    assert_eq!(
+        upstream_url("/v1/videos/job-1/content").as_deref(),
+        Some("https://zenmux.ai/api/v1/videos/job-1/content")
+    );
+    assert_eq!(upstream_url("/v1/videos/../etc/passwd"), None);
 }
 
 #[test]

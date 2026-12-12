@@ -2,24 +2,11 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
-use zenpie_plugins_kit::format_unix_secs_rfc3339;
+use zenpie_plugins_kit::{
+    format_unix_secs_rfc3339, parse_json_f64 as parse_num, provider::non_empty_str,
+};
 
 use crate::ProviderSpec;
-
-fn parse_num(v: Option<&Value>) -> Option<f64> {
-    match v? {
-        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
-        Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
-        _ => None,
-    }
-}
-
-fn non_empty_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
 
 fn extract_reset_time(v: &Value) -> Option<String> {
     for key in [

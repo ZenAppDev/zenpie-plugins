@@ -96,9 +96,8 @@ fn known_model(id: &str) -> Option<KnownModel> {
 }
 
 /// 校验模型 ID 格式（非空、不含空白或控制字符）。
-pub fn is_model_id(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic())
-}
+/// 校验非空且仅含可见 ASCII 字符的模型 ID。
+pub use zenpie_plugins_kit::provider::is_valid_model_id as is_model_id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MediaKind {
@@ -191,43 +190,7 @@ pub fn parse_allowlist(settings: &Value, site: &Site) -> Result<Option<Vec<Strin
     Ok(Some(allowlist))
 }
 
-fn positive_u64(value: Option<&Value>, fallback: u64) -> u64 {
-    value
-        .and_then(Value::as_u64)
-        .filter(|&n| n > 0)
-        .unwrap_or(fallback)
-}
-
-fn normalize_efforts(val: Option<&Value>) -> Vec<String> {
-    let Some(arr) = val.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in arr {
-        let Some(raw) = item.as_str() else {
-            continue;
-        };
-        let norm = raw.trim().to_ascii_lowercase();
-        if !norm.is_empty() && !out.contains(&norm) {
-            out.push(norm);
-        }
-    }
-    out
-}
-
-fn protocols_for_apis(apis: &[&str]) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if apis.contains(&"chat.completions") {
-        out.push("openai");
-    }
-    if apis.contains(&"responses") {
-        out.push("openai_responses");
-    }
-    if apis.contains(&"messages") {
-        out.push("anthropic");
-    }
-    out
-}
+use zenpie_plugins_kit::provider::{normalize_efforts, positive_u64, protocols_for_apis};
 
 /// 将 `/v1/models` 响应转换为归一化对话模型目录，保留上游顺序与原始字段。
 pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {

@@ -412,6 +412,8 @@ pub(crate) fn raw_looks_like_sse(raw: &[u8]) -> bool {
     trimmed_start.starts_with(b"data:")
         || trimmed_start.starts_with(b"event:")
         || trimmed_start.starts_with(b":")
+        || trimmed_start.starts_with(b"id:")
+        || trimmed_start.starts_with(b"retry:")
 }
 
 /// 纯函数流式 SSE 转换（按任意分块序列模拟真实流式增量处理，供单测与 Golden Tests 校验）。

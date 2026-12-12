@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-zenmux"
 name = "ZenMux"
-version = "0.0.2"
+version = "0.0.3"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.1"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "接入 ZenMux Builder Plan 订阅与按量付费（Pay As You Go），自动同步模型目录、价格与账户额度。"
+description = "接入 ZenMux Builder Plan 订阅与按量付费（Pay As You Go），自动同步对话、多模态生图及生视频模型目录、价格与账户额度。"
 
 [[modules]]
 slot = "provider"

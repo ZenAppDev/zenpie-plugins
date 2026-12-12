@@ -42,12 +42,7 @@ fn spec_of(args: &Value) -> Result<&'static ProviderSpec, PluginError> {
 }
 
 fn pool_of(spec: &ProviderSpec, args: &Value) -> String {
-    let pool = str_of(&args["cred"], "pool");
-    if pool.is_empty() {
-        spec.id.to_string()
-    } else {
-        pool.to_string()
-    }
+    zenpie_plugins_kit::wasm::pool_of(args, spec.id)
 }
 
 fn unconfigured_pool_err(spec: &ProviderSpec, pool: &str, e: PluginError) -> PluginError {

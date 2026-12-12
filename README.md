@@ -52,7 +52,7 @@ Released packages are published to [GitHub Releases](https://github.com/ZenAppDe
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Browses, reviews, and manages reusable AI skill instructions (`SKILL.md`, with bundled [`skills-curated.json`](catalogs/skills-curated.json)), syncing them on demand to each AI coding tool. |
 
 > [!NOTE]
-> ZenPie ships built-in fallback routing and four-format conversion out of the box, while keeping security primitives (encrypted API keys, host allowlists, safe config sync, local skills store) inside the core app. Installing `mcp-hub`, `skills-hub`, or any community core component lets those features update independently through [`registry.json`](registry.json). Curated directories live in [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) and [`catalogs/skills-curated.json`](catalogs/skills-curated.json).
+> ZenPie's core app provides zero-dependency request proxying, encrypted API keys, host allowlists, safe config sync, and the local skills store out of the box. Advanced multi-provider routing (`router-core`), four-format conversion & same-protocol normalization (`protocol-bridge`), MCP aggregation (`mcp-hub`), and curated skills management (`skills-hub`) run as WebAssembly plugins and update independently through [`registry.json`](registry.json). Curated directories live in [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) and [`catalogs/skills-curated.json`](catalogs/skills-curated.json).
 
 ### Model providers (`providers/`)
 
@@ -107,8 +107,8 @@ ZenPie organizes plugins into two simple categories:
 
 | Category | How it works | Slots | Where it appears |
 | --- | --- | --- | --- |
-| **Core components (`exclusive`)** | You can install multiple options, but **only one is active at a time**; switching swaps seamlessly. | `router`, `protocol`, `mcp`, `skills` | `router` and `protocol` appear under **Models & Routing**; `mcp` and `skills` each add a sidebar section once enabled. |
-| **Extensions (`multi`)** | **Zero or more plugins** run side by side at the same time. | `provider`, `agent`, `middleware`, `observer`, `tools` | Grouped into **Models & Routing**, **AI Tools**, **MCP Tools** (for reflected `tools`), and **Plugins → Installed** without cluttering the sidebar. |
+| **Core components (`exclusive`)** | You can install multiple options, but **only one is active at a time**; switching swaps seamlessly. | `router`, `protocol`, `mcp`, `skills` | `router` and `protocol` are configured under **Routing**; `mcp` and `skills` each add a sidebar section once enabled. |
+| **Extensions (`multi`)** | **Zero or more plugins** run side by side at the same time. | `provider`, `agent`, `middleware`, `observer`, `tools` | Grouped into **Providers**, **Routing**, **AI Tools**, **MCP Tools** (for reflected `tools`), and **Plugins → Installed** without cluttering the sidebar. |
 
 Plugins are isolated from each other and from your system. Every cross-plugin action and network request goes through ZenPie after passing three transparent checks:
 

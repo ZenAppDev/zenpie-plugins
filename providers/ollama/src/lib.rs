@@ -293,12 +293,7 @@ mod wasm {
     const CALL_TIMEOUT_MS: u64 = 600_000;
 
     fn pool_of(args: &Value) -> String {
-        let pool = str_of(&args["cred"], "pool");
-        if pool.is_empty() {
-            PROVIDER_ID.to_string()
-        } else {
-            pool.to_string()
-        }
+        zenpie_plugins_kit::wasm::pool_of(args, PROVIDER_ID)
     }
 
     fn optional_key(pool: &str) -> Option<(String, String)> {

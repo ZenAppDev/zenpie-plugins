@@ -57,9 +57,11 @@ impl ProtocolKind {
     /// 宽容解析协议别名。
     pub fn parse(raw: &str) -> Result<Self, PluginError> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "openai" | "openai_chat" | "openai-chat" | "chat_completions" => Ok(Self::OpenAiChat),
+            "openai" | "openai_chat" | "openai-chat" | "chat_completions" | "chat" => {
+                Ok(Self::OpenAiChat)
+            }
             "responses" | "openai_responses" | "openai-responses" => Ok(Self::OpenAiResponses),
-            "anthropic" | "anthropic_messages" | "anthropic-messages" | "messages" => {
+            "anthropic" | "claude" | "anthropic_messages" | "anthropic-messages" | "messages" => {
                 Ok(Self::Anthropic)
             }
             "gemini" | "google" | "google_gemini" => Ok(Self::Gemini),

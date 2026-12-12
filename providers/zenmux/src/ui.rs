@@ -1,10 +1,10 @@
 use serde_json::{Value, json};
 
 use crate::{
-    BUILDER, CHAT_PATH, CHAT_URL, EMBEDDINGS_PATH, EMBEDDINGS_URL, GEMINI_BASE,
-    MANAGEMENT_CONSOLE_URL, MANAGEMENT_KEY_PREFIXES, MANAGEMENT_POOL, MESSAGES_PATH, MESSAGES_URL,
-    PAYG, PAYG_CONSOLE_URL, RERANK_PATH, RERANK_URL, RESPONSES_PATH, RESPONSES_URL,
-    SUBSCRIPTION_CONSOLE_URL, SYSTEMONE_PATH, SYSTEMONE_URL,
+    API_BASE, BUILDER, CHAT_PATH, CHAT_URL, EMBEDDINGS_PATH, EMBEDDINGS_URL, GEMINI_BASE,
+    IMAGES_GENERATIONS_PATH, MANAGEMENT_CONSOLE_URL, MANAGEMENT_KEY_PREFIXES, MANAGEMENT_POOL,
+    MESSAGES_PATH, MESSAGES_URL, PAYG, PAYG_CONSOLE_URL, RERANK_PATH, RERANK_URL, RESPONSES_PATH,
+    RESPONSES_URL, SUBSCRIPTION_CONSOLE_URL, SYSTEMONE_PATH, SYSTEMONE_URL, VIDEOS_PATH,
 };
 
 /// 设置页声明（`form_settings` 1.0 视图 + `zenpie-decl 1.1` 增量 `config_schema`）：
@@ -31,6 +31,8 @@ pub fn describe() -> Value {
                     [EMBEDDINGS_PATH, "embeddings", EMBEDDINGS_URL],
                     [RERANK_PATH, "rerank", RERANK_URL],
                     [SYSTEMONE_PATH, "systemone", SYSTEMONE_URL],
+                    [IMAGES_GENERATIONS_PATH, "images", format!("{API_BASE}/images/generations（Gemini 多模态自动转 Vertex）")],
+                    [VIDEOS_PATH, "videos", format!("{API_BASE}/videos")],
                     ["/v1beta/models/{vendor}/{model}:{action}", "gemini", format!("{GEMINI_BASE}/publishers/{{vendor}}/models/{{model}}:{{action}}")]
                 ]}
             ]},
@@ -105,7 +107,7 @@ pub fn describe() -> Value {
                 },
                 {
                     "label": "支持格式",
-                    "value": "OpenAI · Responses · Anthropic · Gemini · Embeddings · Rerank · SystemOne",
+                    "value": "OpenAI · Responses · Anthropic · Gemini · Images · Videos · Embeddings · Rerank · SystemOne",
                     "tone": "neutral",
                     "mono": false
                 }

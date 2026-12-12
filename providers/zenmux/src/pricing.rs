@@ -41,19 +41,7 @@ pub struct FlatPrices {
 
 /// 解析数字或数字字符串（ZenMux 前端接口常把价格与 `feeRate` 序列化为字符串）。
 fn parse_finite_number(value: Option<&Value>) -> Option<f64> {
-    let v = value?;
-    let n = match v {
-        Value::Number(num) => num.as_f64()?,
-        Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            trimmed.parse::<f64>().ok()?
-        }
-        _ => return None,
-    };
-    n.is_finite().then_some(n)
+    zenpie_plugins_kit::parse_json_f64(value)
 }
 
 /// 前端接口对没有价格的字段会写 `"0"` / `0`，只在严格大于 0 时采纳。

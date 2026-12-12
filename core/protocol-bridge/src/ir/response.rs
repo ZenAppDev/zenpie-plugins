@@ -130,6 +130,36 @@ impl CanonicalUsage {
                 Some(self.web_search_requests.map_or(ws, |prev| prev.max(ws)));
         }
     }
+
+    pub fn to_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "input": self.input_tokens,
+            "output": self.output_tokens,
+            "total": self.total_tokens,
+            "cached": self.cached_tokens,
+            "cache_write": self.cache_write_tokens,
+            "reasoning": self.reasoning_tokens,
+            "ws": self.web_search_requests,
+        })
+    }
+
+    pub fn from_json(v: &serde_json::Value) -> Self {
+        Self {
+            input_tokens: v
+                .get("input")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            output_tokens: v
+                .get("output")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            total_tokens: v.get("total").and_then(serde_json::Value::as_u64),
+            cached_tokens: v.get("cached").and_then(serde_json::Value::as_u64),
+            cache_write_tokens: v.get("cache_write").and_then(serde_json::Value::as_u64),
+            reasoning_tokens: v.get("reasoning").and_then(serde_json::Value::as_u64),
+            web_search_requests: v.get("ws").and_then(serde_json::Value::as_u64),
+        }
+    }
 }
 
 /// 面向「总 Prompt 口径」流式响应（OpenAI Chat / Gemini）的多帧 Usage 合并器，

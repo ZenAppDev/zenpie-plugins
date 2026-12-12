@@ -721,4 +721,44 @@ impl StreamEncoder {
             usage: None,
         })
     }
+
+    #[inline(never)]
+    pub(crate) fn snapshot(&self) -> Value {
+        json!({
+            "id": self.id,
+            "model": self.model,
+            "sent_role": self.sent_role,
+            "had_tool": self.had_tool,
+            "finished": self.finished,
+            "citer": self.citer.to_json(),
+            "annotations": self.annotations,
+            "usage": self.usage.to_json(),
+        })
+    }
+
+    #[inline(never)]
+    pub(crate) fn from_snapshot(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        Some(Self {
+            id: obj.get("id")?.as_str()?.to_string(),
+            model: obj.get("model")?.as_str()?.to_string(),
+            sent_role: obj.get("sent_role")?.as_bool()?,
+            had_tool: obj.get("had_tool")?.as_bool()?,
+            finished: obj.get("finished")?.as_bool()?,
+            tool_sent_args: BTreeMap::new(),
+            citer: obj
+                .get("citer")
+                .map(LineCiter::from_json)
+                .unwrap_or_default(),
+            annotations: obj
+                .get("annotations")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            usage: obj
+                .get("usage")
+                .map(CanonicalUsage::from_json)
+                .unwrap_or_default(),
+        })
+    }
 }

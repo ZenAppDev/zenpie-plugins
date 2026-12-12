@@ -67,14 +67,7 @@ fn unix_secs_to_rfc3339(secs: i64) -> String {
     zenpie_plugins_kit::format_unix_secs_rfc3339(secs)
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = y - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
+use zenpie_plugins_kit::days_from_civil;
 
 /// 解析智谱/Z.ai 订阅接口的北京时间字符串（`YYYY-MM-DD` 或 `YYYY-MM-DD HH:MM:SS`）→ RFC 3339 UTC。
 pub fn parse_beijing_timestamp(raw: &str) -> Option<String> {

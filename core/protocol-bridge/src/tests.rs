@@ -535,3 +535,115 @@ fn describe_includes_valid_status_view() {
     zenpie_decl::validate_status_view(status).expect("valid status");
     assert_eq!(status.tone, zenpie_decl::StatusTone::Ok);
 }
+
+#[test]
+fn capabilities_endpoints_and_dispatch_ops_cover_reasoning_and_refusal() {
+    let caps = capabilities_json();
+    let endpoints = caps["endpoints"].as_array().expect("endpoints array");
+    assert_eq!(endpoints.len(), 4);
+    for ep in endpoints {
+        let id = ep["id"].as_str().unwrap();
+        let expected_style = if id == "gemini" {
+            "google_rpc"
+        } else {
+            "openai"
+        };
+        assert_eq!(ep["error_style"], expected_style, "endpoint {id}");
+        for alias in ep["aliases"].as_array().unwrap() {
+            assert!(
+                ir::ProtocolKind::parse(alias.as_str().unwrap()).is_ok(),
+                "declared alias must parse: {alias}"
+            );
+        }
+    }
+    let gem = endpoints.iter().find(|e| e["id"] == "gemini").unwrap();
+    assert_eq!(gem["supports_native_web_search_with_function_tools"], false);
+    assert_eq!(gem["stream_action_suffix"], ":streamGenerateContent");
+    assert_eq!(
+        gem["path_prefixes"],
+        json!([
+            "/v1beta/models/",
+            "/v1/models/",
+            "/v1beta/publishers/",
+            "/v1/publishers/"
+        ])
+    );
+
+    let req = serde_json::to_vec(&json!({
+        "model": "gpt-5.2",
+        "max_tokens": 8192,
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let translated = dispatch_translate_request_pure(
+        &json!({
+            "from_protocol": "chat",
+            "to_protocol": "claude",
+            "inbound_model": "gpt-5.2",
+            "upstream_model": "claude-sonnet-4-6",
+            "reasoning_effort": "xhigh",
+            "model_max_output": 4096,
+        }),
+        &json!([]),
+        &req,
+        "",
+    )
+    .unwrap();
+    let out_body: Value = serde_json::from_slice(&translated.body).unwrap();
+    assert_eq!(out_body["max_tokens"], 4096);
+    assert_eq!(out_body["output_config"]["effort"], "high");
+    assert_eq!(translated.meta["applied_reasoning_effort"], "xhigh");
+
+    // Legacy Anthropic with effective_context_cap <= 1024 must clamp BEFORE inject so
+    // temperature is preserved and applied_reasoning_effort is not falsely marked.
+    let legacy_req = serde_json::to_vec(&json!({
+        "model": "gpt-5.2",
+        "max_tokens": 8192,
+        "temperature": 0.6,
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let clamped_legacy = dispatch_translate_request_pure(
+        &json!({
+            "from_protocol": "openai_chat",
+            "to_protocol": "anthropic",
+            "inbound_model": "gpt-5.2",
+            "upstream_model": "claude-3-7-sonnet",
+            "reasoning_effort": "high",
+            "effective_context_cap": 1024,
+        }),
+        &json!([]),
+        &legacy_req,
+        "",
+    )
+    .unwrap();
+    let legacy_body: Value = serde_json::from_slice(&clamped_legacy.body).unwrap();
+    assert_eq!(legacy_body["max_tokens"], 1024);
+    assert!(legacy_body.get("thinking").is_none());
+    assert_eq!(legacy_body["temperature"], 0.6);
+    assert!(
+        clamped_legacy
+            .meta
+            .get("applied_reasoning_effort")
+            .is_none()
+    );
+
+    // inspect-inbound defaults empty default_url defensively to "/"
+    let insp = dispatch_translate_request_pure(
+        &json!({"op": "inspect-inbound", "protocol": "chat"}),
+        &json!([]),
+        &req,
+        "",
+    )
+    .unwrap();
+    assert_eq!(insp.url, "/");
+
+    let refusal_out = dispatch_response_control_op(
+        &json!({"op": "parse-effort-refusal", "sent_effort": "xhigh"}),
+        br#"{"error":{"message":"Unsupported reasoning effort 'xhigh'. Allowed values: low, medium, high"}}"#,
+    )
+    .unwrap()
+    .unwrap();
+    let parsed_refusal: Value = serde_json::from_slice(&refusal_out).unwrap();
+    assert_eq!(parsed_refusal["accepted"], json!(["low", "medium", "high"]));
+}

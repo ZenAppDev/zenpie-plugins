@@ -277,3 +277,183 @@ fn provider_shared_helpers_work_across_formats() {
         "unauthorized"
     );
 }
+
+#[test]
+fn media_shared_helpers_cover_routes_refs_ratios_and_gemini() {
+    use crate::media::*;
+
+    assert_eq!(
+        parse_media_route("POST", "/v1/images/generations"),
+        Some(MediaRoute::ImageGenerations)
+    );
+    assert_eq!(
+        parse_media_route("GET", "/v1/videos/task_123/content"),
+        Some(MediaRoute::VideoContent("task_123".into()))
+    );
+    assert_eq!(parse_media_route("GET", "/v1/videos/a/b"), None);
+    assert_eq!(parse_media_route("POST", "/v1/videos?x=1"), None);
+
+    assert_eq!(
+        parse_media_route_with_operation_id(
+            "GET",
+            "/v1/videos/models%2Fveo-3%2Foperations%2Fop1/content?foo=1",
+            true
+        ),
+        Some(MediaRoute::VideoContent(
+            "models/veo-3/operations/op1".into()
+        ))
+    );
+    assert_eq!(
+        parse_media_route_with_operation_id("GET", "/v1/videos/../etc", true),
+        None
+    );
+
+    let refs = collect_image_urls(&json!({
+        "image": "https://cdn.example/first.png",
+        "images": ["https://cdn.example/second.webp", {"image_url": {"url": "https://cdn.example/second.webp"}}],
+        "reference_images": [{"url": "data:image/png;base64,iVBOR"}]
+    }));
+    assert_eq!(
+        refs,
+        vec![
+            "https://cdn.example/first.png",
+            "https://cdn.example/second.webp",
+            "data:image/png;base64,iVBOR",
+        ]
+    );
+
+    assert_eq!(size_to_aspect_ratio("4:5"), Some("4:5"));
+    assert_eq!(size_to_aspect_ratio("2560x1080"), Some("21:9"));
+    assert_eq!(size_to_aspect_ratio("1920x1080"), Some("16:9"));
+    assert_eq!(size_to_aspect_ratio("1024*1024"), Some("1:1"));
+    assert_eq!(size_to_aspect_ratio("0x100"), None);
+
+    assert_eq!(
+        parse_data_url("data:image/webp;base64,UklGR=="),
+        Some(("image/webp", "UklGR=="))
+    );
+    assert_eq!(parse_data_url("https://example.com/a.png"), None);
+    assert_eq!(guess_image_mime("https://a.test/x.JPG?v=1"), "image/jpeg");
+    assert_eq!(infer_image_mime(Some("iVBORw0"), None), "image/png");
+    assert_eq!(
+        infer_image_mime(None, Some("https://a.test/pic.webp")),
+        "image/webp"
+    );
+
+    assert!(is_gemini_multimodal_image_model(
+        "google/gemini-nano-banana-3"
+    ));
+    assert!(!is_gemini_multimodal_image_model("imagen-3.0-generate-002"));
+
+    let body = build_gemini_generate_content_image_body(
+        "draw a cat",
+        &[
+            "data:image/png;base64,AAA".into(),
+            "https://cdn.example/ref.webp".into(),
+        ],
+        Some("16:9"),
+        Some("2k"),
+        ["TEXT", "IMAGE"],
+        Some("bad ref"),
+        false,
+    )
+    .expect("build gemini body");
+    assert_eq!(
+        body["generationConfig"]["imageConfig"]["aspectRatio"],
+        "16:9"
+    );
+    assert_eq!(body["generationConfig"]["imageConfig"]["imageSize"], "2K");
+    assert_eq!(
+        body["contents"][0]["parts"][2]["fileData"]["mimeType"],
+        "image/webp"
+    );
+    assert!(
+        build_gemini_generate_content_image_body(
+            "draw",
+            &["ftp://bad".into()],
+            None,
+            None,
+            ["TEXT", "IMAGE"],
+            Some("bad ref"),
+            false,
+        )
+        .is_err()
+    );
+
+    let imgs = extract_gemini_generate_content_images(&json!({
+        "candidates": [{
+            "content": {
+                "parts": [
+                    {"inlineData": {"mimeType": "image/jpeg", "data": "BBB"}},
+                    {"text": "refined prompt"}
+                ]
+            }
+        }]
+    }));
+    assert_eq!(imgs.len(), 1);
+    assert_eq!(imgs[0]["b64_json"], "BBB");
+    assert_eq!(imgs[0]["mime_type"], "image/jpeg");
+    assert_eq!(imgs[0]["revised_prompt"], "refined prompt");
+}
+
+#[test]
+fn provider_shared_helpers_cover_headers_allowlist_and_efforts() {
+    use crate::provider::*;
+
+    assert!(is_post_only("post"));
+    assert!(!is_post_only("GET"));
+    assert!(is_anthropic_path("/v1/messages?beta=true"));
+    assert!(is_anthropic_path("/v1/messages/count_tokens"));
+    assert!(!is_anthropic_path("/v1/chat/completions"));
+
+    let base = json!([
+        header("authorization", "Bearer old"),
+        header("user-agent", "test-ua")
+    ]);
+    let anth = auth_headers_for_path(&base, "sk-1", "/v1/messages", DEFAULT_ANTHROPIC_VERSION);
+    assert_eq!(
+        header_value(&Value::Array(anth.clone()), "x-api-key").as_deref(),
+        Some("sk-1")
+    );
+    assert_eq!(
+        header_value(&Value::Array(anth.clone()), "anthropic-version").as_deref(),
+        Some("2023-06-01")
+    );
+    assert_eq!(
+        header_value(&Value::Array(anth), "user-agent").as_deref(),
+        Some("test-ua")
+    );
+
+    let oai = bearer_auth_headers(&base, "sk-2");
+    assert_eq!(
+        header_value(&Value::Array(oai), "authorization").as_deref(),
+        Some("Bearer sk-2")
+    );
+
+    assert_eq!(
+        key_outcome_with_default_retry(429, None, 30_000),
+        ("rate-limited", Some(30_000))
+    );
+    assert_eq!(
+        non_empty_str(&json!({"a": " hi ", "b": "   "}), "a"),
+        Some("hi")
+    );
+    assert_eq!(non_empty_str(&json!({"b": "   "}), "b"), None);
+    assert_eq!(positive_u64(Some(&json!(0)), 42), 42);
+    assert_eq!(positive_u64(Some(&json!(100)), 42), 100);
+    assert!(is_valid_model_id("gpt-5.2"));
+    assert!(!is_valid_model_id("bad id"));
+    assert_eq!(
+        normalize_efforts(Some(&json!(["High", "high", " ", "low"]))),
+        vec!["high", "low"]
+    );
+    assert_eq!(
+        protocols_for_apis(&["chat.completions", "messages"]),
+        vec!["openai", "anthropic"]
+    );
+    assert_eq!(
+        parse_simple_allowlist(&json!({"models": [" a ", "", "b"]})),
+        Some(vec!["a".into(), "b".into()])
+    );
+    assert_eq!(parse_simple_allowlist(&json!({"models": []})), None);
+}

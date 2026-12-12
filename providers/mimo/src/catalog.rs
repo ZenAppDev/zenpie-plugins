@@ -55,9 +55,8 @@ const SEED_MODELS: &[SeedModel] = &[
 ];
 
 /// 校验模型 ID 格式。
-pub fn is_model_id(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic())
-}
+/// 校验非空且仅含可见 ASCII 字符的模型 ID。
+pub use zenpie_plugins_kit::provider::is_valid_model_id as is_model_id;
 
 fn find_seed(id: &str) -> Option<&'static SeedModel> {
     let lower = id.trim().to_ascii_lowercase();

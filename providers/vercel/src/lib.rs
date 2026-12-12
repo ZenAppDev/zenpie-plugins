@@ -71,26 +71,12 @@ pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -
 
 /// 校验 API Key 非空且不含空白或控制字符。
 pub fn check_key(secret: &str) -> Result<String, PluginError> {
-    let key = secret.trim();
-    if key.is_empty() || key.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return Err(PluginError::new(
-            "unauthorized",
-            "Vercel AI Gateway API Key 格式无效（不能为空或包含空白字符）",
-        ));
-    }
-    Ok(key.to_string())
+    zenpie_plugins_kit::check_non_blank_key(secret, "Vercel AI Gateway")
 }
 
 /// 解析模型白名单设置。
 pub fn parse_allowlist(settings_val: &Value) -> Option<Vec<String>> {
-    let arr = settings_val.get("models").and_then(Value::as_array)?;
-    let list: Vec<String> = arr
-        .iter()
-        .filter_map(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    (!list.is_empty()).then_some(list)
+    zenpie_plugins_kit::provider::parse_simple_allowlist(settings_val)
 }
 
 fn parse_per_1m(v: Option<&Value>) -> Option<f64> {
@@ -203,12 +189,7 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
 }
 
 fn parse_finite_number(v: Option<&Value>) -> Option<f64> {
-    let n = match v? {
-        Value::Number(num) => num.as_f64()?,
-        Value::String(s) => s.trim().parse::<f64>().ok()?,
-        _ => return None,
-    };
-    n.is_finite().then_some(n)
+    zenpie_plugins_kit::parse_json_f64(v)
 }
 
 fn parse_timestamp(v: Option<&Value>) -> Option<String> {
@@ -409,30 +390,21 @@ mod wasm {
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
         key_outcome, retry_after_ms, str_of,
-        wasm::{acquire_key, bearer_json_headers, http, report_send_failure, settings},
+        wasm::{
+            acquire_valid_key, bearer_json_headers, http, pool_of as kit_pool_of,
+            report_send_failure, settings,
+        },
     };
 
     const METADATA_TIMEOUT_MS: u32 = 15_000;
     const CALL_TIMEOUT_MS: u64 = 600_000;
 
     fn pool_of(args: &Value) -> String {
-        let pool = str_of(&args["cred"], "pool");
-        if pool.is_empty() {
-            PROVIDER_ID.to_string()
-        } else {
-            pool.to_string()
-        }
+        kit_pool_of(args, PROVIDER_ID)
     }
 
     fn acquire_valid(pool: &str) -> Result<(String, String), PluginError> {
-        let (key_id, secret) = acquire_key(pool)?;
-        match check_key(&secret) {
-            Ok(key) => Ok((key_id, key)),
-            Err(e) => {
-                host::keypool_report(pool, &key_id, "unauthorized", None);
-                Err(e)
-            }
-        }
+        acquire_valid_key(pool, check_key)
     }
 
     pub fn models(args: Value) -> Option<Value> {

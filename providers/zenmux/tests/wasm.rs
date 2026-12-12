@@ -658,7 +658,7 @@ async fn models_merges_catalog_and_details_without_leaking_key_to_frontend() {
 
     let models = fx.provider("models", args(PAYG)).await.expect("models");
     let arr = models.as_array().expect("array");
-    assert_eq!(arr.len(), 3);
+    assert_eq!(arr.len(), 4);
     assert_eq!(arr[0]["id"], "anthropic/claude-sonnet-4.5");
     assert_eq!(arr[0]["preferred_api"], "messages");
     assert_eq!(arr[0]["preferred_protocol"], "anthropic");
@@ -668,13 +668,20 @@ async fn models_merges_catalog_and_details_without_leaking_key_to_frontend() {
         arr[0]["cost"],
         json!({"input": 3.0, "output": 15.0, "cache": {}})
     );
-    assert_eq!(arr[1]["id"], "google/gemini-3-pro-image");
-    assert_eq!(arr[1]["preferred_api"], "gemini");
-    assert_eq!(arr[1]["protocols"], json!(["gemini"]));
-    assert_eq!(arr[2]["id"], "openai/gpt-5.3-codex");
-    assert_eq!(arr[2]["preferred_api"], "responses");
-    assert_eq!(arr[2]["preferred_protocol"], "openai_responses");
-    assert_eq!(arr[2]["protocols"], json!(["openai", "openai_responses"]));
+    assert_eq!(arr[1]["id"], "alibaba/happywan");
+    assert_eq!(arr[1]["protocols"], json!(["videos"]));
+    assert_eq!(
+        arr[1]["capabilities"]["output_modalities"],
+        json!(["video"])
+    );
+    assert_eq!(arr[2]["id"], "google/gemini-3-pro-image");
+    assert_eq!(arr[2]["preferred_api"], "gemini");
+    assert_eq!(arr[2]["protocols"], json!(["gemini"]));
+    assert_eq!(arr[2]["capabilities"]["output"]["image"], true);
+    assert_eq!(arr[3]["id"], "openai/gpt-5.3-codex");
+    assert_eq!(arr[3]["preferred_api"], "responses");
+    assert_eq!(arr[3]["preferred_protocol"], "openai_responses");
+    assert_eq!(arr[3]["protocols"], json!(["openai", "openai_responses"]));
 
     let sent = fx.http.sent();
     assert_eq!(sent.len(), 2);

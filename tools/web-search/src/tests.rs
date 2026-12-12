@@ -123,18 +123,55 @@ fn sources_support_both_flat_ui_decl_and_structured_array() {
     assert!(flat.iter().all(|s| s.mix));
     assert_eq!(flat[2].pool, None);
 
-    // Explicit structured array overrides flat defaults (including empty array)
+    // Empty structured array must NOT shadow flat ui-decl switches
     assert!(sources(&json!({"sources": []})).is_empty());
+    let flat_with_empty_sources = sources(&json!({
+        "sources": [],
+        "tavily_enabled": true
+    }));
+    assert_eq!(flat_with_empty_sources.len(), 1);
+    assert_eq!(flat_with_empty_sources[0].id, "tavily");
+
+    // Empty `sources: []` falls back to non-empty `search.sources` when no flat toggles exist
+    let nested_fallback = sources(&json!({
+        "sources": [],
+        "search": {
+            "sources": [{"kind": "exa"}]
+        }
+    }));
+    assert_eq!(nested_fallback.len(), 1);
+    assert_eq!(nested_fallback[0].id, "exa");
+
+    // Flat ui-decl switches take precedence over stale legacy `sources`
+    let flat_overrides_stale = sources(&json!({
+        "sources": [{"id": "brave", "kind": "brave", "enabled": false}],
+        "tavily_enabled": true
+    }));
+    assert_eq!(flat_overrides_stale.len(), 1);
+    assert_eq!(flat_overrides_stale[0].id, "tavily");
+
+    let flat_overrides_active_legacy = sources(&json!({
+        "sources": [{"id": "brave", "kind": "brave"}],
+        "brave_enabled": false,
+        "exa_enabled": true
+    }));
+    assert_eq!(flat_overrides_active_legacy.len(), 1);
+    assert_eq!(flat_overrides_active_legacy[0].id, "exa");
+
+    // Missing `id` in structured source falls back to `kind`
     let legacy = sources(&json!({
         "search": {
             "sources": [
                 {"id": "brave", "kind": "brave"},
+                {"kind": "exa"},
                 {"id": "off", "kind": "tavily", "enabled": false}
             ]
         }
     }));
-    assert_eq!(legacy.len(), 1);
+    assert_eq!(legacy.len(), 2);
     assert_eq!(legacy[0].id, "brave");
+    assert_eq!(legacy[1].id, "exa");
+    assert_eq!(legacy[1].kind, "exa");
 }
 
 #[test]
@@ -143,7 +180,11 @@ fn ui_describe_declares_secret_pools_and_allow_hosts_for_all_sources() {
         "anysearch_enabled": true,
         "tavily_enabled": true
     }));
+    assert_eq!(desc.layout, Some(zenpie_decl::PageLayout::FormSettings));
+    assert_eq!(desc.actions.len(), 1);
+    assert_eq!(desc.actions[0].id, "test_search");
     let schema = desc.config_schema.expect("config schema");
+    assert!(schema.actions.is_empty(), "test_search must not duplicate");
     assert!(
         zenpie_decl::validate_config_schema(&schema).is_ok(),
         "ConfigSchema must pass zenpie-decl validation"
@@ -157,14 +198,31 @@ fn ui_describe_declares_secret_pools_and_allow_hosts_for_all_sources() {
         })
         .collect();
     assert_eq!(pools, ["anysearch", "tavily", "exa", "brave"]);
-    assert!(
-        schema
+    for kind in ["anysearch", "tavily", "exa", "brave", "searxng"] {
+        let base_field = schema
             .fields
             .iter()
-            .any(|f| matches!(f.kind, FieldKind::AllowHosts))
-    );
+            .find(|f| f.key == format!("{kind}_base_url"))
+            .expect("base_url field");
+        let vis = base_field.visible_when.as_ref().expect("visible_when");
+        assert_eq!(vis.field, format!("{kind}_enabled"));
+        assert_eq!(vis.equals, json!(true));
+    }
+    let hosts_field = schema
+        .fields
+        .iter()
+        .find(|f| matches!(f.kind, FieldKind::AllowHosts))
+        .expect("AllowHosts field");
+    assert!(!hosts_field.advanced);
     let specs = source_specs_json();
     assert_eq!(specs["sources"].as_array().map(Vec::len), Some(5));
+
+    let warn_desc = describe_ui(&json!({
+        "searxng_enabled": true,
+        "searxng_base_url": ""
+    }));
+    let warn_status = warn_desc.status.expect("status");
+    assert!(!warn_status.notices.is_empty());
 }
 
 #[test]

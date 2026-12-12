@@ -490,4 +490,46 @@ impl StreamEncoder {
             usage: None,
         })
     }
+
+    #[inline(never)]
+    pub(crate) fn snapshot(&self) -> Value {
+        json!({
+            "id": self.id,
+            "model": self.model,
+            "finished": self.finished,
+            "queries": self.grounding_queries,
+            "hits": self.grounding_hits.iter().map(CanonicalSearchHit::to_json).collect::<Vec<_>>(),
+            "usage": self.usage.to_json(),
+        })
+    }
+
+    #[inline(never)]
+    pub(crate) fn from_snapshot(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        Some(Self {
+            id: obj.get("id")?.as_str()?.to_string(),
+            model: obj.get("model")?.as_str()?.to_string(),
+            finished: obj.get("finished")?.as_bool()?,
+            pending_tools: BTreeMap::new(),
+            grounding_queries: obj
+                .get("queries")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            grounding_hits: obj
+                .get("hits")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().map(CanonicalSearchHit::from_json).collect())
+                .unwrap_or_default(),
+            usage: obj
+                .get("usage")
+                .map(CanonicalUsage::from_json)
+                .unwrap_or_default(),
+        })
+    }
 }

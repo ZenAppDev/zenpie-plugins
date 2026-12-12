@@ -1,9 +1,12 @@
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugins_kit::{
+    media::MAX_MEDIA_REQ_BYTES,
     retry_after_ms, str_of,
     wasm::{
-        acquire_key as acquire, bearer_json_headers as bearer, http, report_send_failure, settings,
+        acquire_key as acquire, acquire_valid_key as kit_acquire_valid_key,
+        bearer_json_headers as bearer, drop_req_body, http, http_status_error, json_response,
+        pool_of as kit_pool_of, read_req_json as kit_read_req_json, report_send_failure, settings,
     },
 };
 
@@ -21,24 +24,12 @@ const CHUNK: usize = 8 * 1024;
 /// 在 `region = "cn"` 模式下，即使调用方传 `provider-id = "minimax"`，解析后的 `site.id` 也是
 /// `"minimax-cn"`，从而统一使用国内站 KeyPool，避免把残留的国际站 Key 发往国内站而被误判失效。
 fn pool_of(args: &Value, site: &Site) -> String {
-    let pool = str_of(&args["cred"], "pool");
-    if !pool.is_empty() {
-        pool.to_string()
-    } else {
-        site.id.to_string()
-    }
+    kit_pool_of(args, site.id)
 }
 
 /// 领一把格式合法的 MiniMax API Key；格式非法时标记失效，不发任何网络请求。
 fn acquire_valid_key(pool: &str) -> Result<(String, String), PluginError> {
-    let (key_id, secret) = acquire(pool)?;
-    match check_key(&secret) {
-        Ok(key) => Ok((key_id, key)),
-        Err(e) => {
-            host::keypool_report(pool, &key_id, "unauthorized", None);
-            Err(e)
-        }
-    }
+    kit_acquire_valid_key(pool, check_key)
 }
 
 pub fn list_providers(_: Value) -> Option<Value> {
@@ -115,11 +106,7 @@ pub fn models(args: Value) -> Option<Value> {
                 })
                 .unwrap_or_else(|| format!("上游返回 {status}"));
             let message = format!("获取 {} 模型列表失败：{detail}", site.label);
-            return Err(match outcome {
-                "unauthorized" => PluginError::new("unauthorized", message),
-                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(message, retry),
-                _ => PluginError::internal(message),
-            });
+            return Err(http_status_error(outcome, retry, message));
         }
         let v: Value = serde_json::from_slice(&body)
             .map_err(|_| PluginError::internal("MiniMax 模型列表不是合法 JSON"))?;
@@ -138,11 +125,22 @@ fn inspect_body(mut resp: Value) -> Result<(Value, Option<i64>, Option<String>),
     let handle = handle as u32;
     let mut bytes = Vec::new();
     let mut buf = [0u8; CHUNK];
-    while let Some(n) = host::body_read_chunk(handle, &mut buf)? {
-        let keep = n.min(ERROR_BODY_CAP.saturating_sub(bytes.len()));
-        bytes.extend_from_slice(&buf[..keep]);
+    loop {
+        match host::body_read_chunk(handle, &mut buf) {
+            Ok(Some(n)) => {
+                let keep = n.min(ERROR_BODY_CAP.saturating_sub(bytes.len()));
+                bytes.extend_from_slice(&buf[..keep]);
+            }
+            Ok(None) => {
+                host::body_drop(handle);
+                break;
+            }
+            Err(e) => {
+                host::body_drop(handle);
+                return Err(e);
+            }
+        }
     }
-    host::body_drop(handle);
     let rebuilt = host::body_from_bytes(&bytes);
     if let Some(obj) = resp.as_object_mut() {
         obj.insert("body".into(), json!(rebuilt));
@@ -152,29 +150,13 @@ fn inspect_body(mut resp: Value) -> Result<(Value, Option<i64>, Option<String>),
     Ok((resp, base_code, err_ty))
 }
 
-fn json_response(status: u16, body: &Value) -> Value {
-    let bytes = serde_json::to_vec(body).unwrap_or_default();
-    let handle = host::body_from_bytes(&bytes);
-    json!({
-        "status": status,
-        "headers": [zenpie_plugins_kit::header("content-type", "application/json")],
-        "body": handle,
-    })
-}
-
-fn drop_req_body(req: &Value) {
-    if let Some(handle) = req.get("body").and_then(Value::as_u64) {
-        host::body_drop(handle as u32);
-    }
-}
-
 fn read_req_json(req: &Value) -> Result<Value, PluginError> {
-    let Some(handle) = req.get("body").and_then(Value::as_u64) else {
-        return Ok(json!({}));
-    };
-    let raw = host::body_read_all(handle as u32)?;
-    serde_json::from_slice(&raw)
-        .map_err(|_| PluginError::invalid_input("媒体请求体必须是合法 JSON"))
+    kit_read_req_json(
+        req,
+        MAX_MEDIA_REQ_BYTES,
+        "媒体请求体超过 32 MiB 上限",
+        "媒体请求体必须是合法 JSON",
+    )
 }
 
 fn send_minimax_json(

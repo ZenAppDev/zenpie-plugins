@@ -380,4 +380,32 @@ impl StreamEncoder {
             Self::Gemini(e) => e.finish(),
         }
     }
+
+    pub(crate) fn snapshot(&self, proto: ProtocolKind) -> Value {
+        let state = match self {
+            Self::OpenAiChat(e) => e.snapshot(),
+            Self::OpenAiResponses(e) => e.snapshot(),
+            Self::Anthropic(e) => e.snapshot(),
+            Self::Gemini(e) => e.snapshot(),
+        };
+        serde_json::json!({ "proto": proto.as_str(), "inner": state })
+    }
+
+    pub(crate) fn from_snapshot(v: &Value) -> Option<(ProtocolKind, Self)> {
+        let proto = ProtocolKind::parse(v.get("proto")?.as_str()?).ok()?;
+        let inner = v.get("inner")?;
+        let enc = match proto {
+            ProtocolKind::OpenAiChat => {
+                Self::OpenAiChat(openai_chat::StreamEncoder::from_snapshot(inner)?)
+            }
+            ProtocolKind::OpenAiResponses => {
+                Self::OpenAiResponses(openai_responses::StreamEncoder::from_snapshot(inner)?)
+            }
+            ProtocolKind::Anthropic => {
+                Self::Anthropic(anthropic::StreamEncoder::from_snapshot(inner)?)
+            }
+            ProtocolKind::Gemini => Self::Gemini(gemini::StreamEncoder::from_snapshot(inner)?),
+        };
+        Some((proto, enc))
+    }
 }

@@ -4,26 +4,10 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{
     extract_model_protocols_and_apis, infer_passthrough_protocol_from_id, is_passthrough_protocol,
+    provider::normalize_efforts,
 };
 
 use crate::Instance;
-
-fn normalize_efforts(val: Option<&Value>) -> Vec<String> {
-    let Some(arr) = val.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in arr {
-        let Some(raw) = item.as_str() else {
-            continue;
-        };
-        let norm = raw.trim().to_ascii_lowercase();
-        if !norm.is_empty() && !out.contains(&norm) {
-            out.push(norm);
-        }
-    }
-    out
-}
 
 fn parse_claude_version(bare: &str) -> Option<(&'static str, u32, u32)> {
     if !bare.contains("claude") {
@@ -403,6 +387,42 @@ fn classify_media_model(id: &str, obj: &Map<String, Value>) -> Option<MediaKind>
     None
 }
 
+fn is_multimodal_image_model(id: &str, obj: &Map<String, Value>) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
+    if bare.contains("nano-banana")
+        || bare.contains("banana")
+        || (bare.starts_with("gemini-") && (bare.contains("-image") || bare.contains("image-")))
+    {
+        return true;
+    }
+    obj.get("output_modalities")
+        .or_else(|| {
+            obj.get("architecture")
+                .and_then(|a| a.get("output_modalities"))
+        })
+        .and_then(Value::as_array)
+        .is_some_and(|mods| {
+            mods.iter()
+                .filter_map(Value::as_str)
+                .any(|m| m.eq_ignore_ascii_case("image"))
+        })
+}
+
+fn attach_multimodal_image_capability(entry: &mut Map<String, Value>) {
+    entry.insert("output_modalities".into(), json!(["text", "image"]));
+    let caps = entry
+        .entry("capabilities".to_string())
+        .or_insert_with(|| json!({}));
+    if let Some(c) = caps.as_object_mut() {
+        c.insert("output_modalities".into(), json!(["text", "image"]));
+        c.insert(
+            "output".into(),
+            json!({"text": true, "image": true, "video": false}),
+        );
+    }
+}
+
 fn apply_media_metadata(entry: &mut Map<String, Value>, kind: MediaKind) {
     let (proto, modality, is_image, is_video) = match kind {
         MediaKind::Image => ("images", "image", true, false),
@@ -530,6 +550,9 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
                 };
                 entry.insert("protocols".into(), json!(merged_protos));
                 attach_reasoning_metadata(id, obj, &mut entry);
+                if is_multimodal_image_model(id, obj) {
+                    attach_multimodal_image_capability(&mut entry);
+                }
                 if !entry.contains_key("web_search")
                     && let Some(ws) = infer_web_search_capability(inst, id)
                 {
@@ -612,6 +635,9 @@ pub fn parse_models_response(inst: &Instance, body: &Value) -> Result<Vec<Value>
                     entry.insert("limit".into(), Value::Object(limit));
                 }
                 attach_reasoning_metadata(id, obj, &mut entry);
+                if is_multimodal_image_model(id, obj) {
+                    attach_multimodal_image_capability(&mut entry);
+                }
                 if let Some(ws) = infer_web_search_capability(inst, id) {
                     entry.insert("web_search".into(), ws);
                 }

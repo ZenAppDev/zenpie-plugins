@@ -100,36 +100,29 @@ pub(super) fn is_glm_model(model: &str) -> bool {
         || bare.starts_with("zai-glm-")
 }
 
-/// `glm-5.3*` / `glm-5.4*` 始终开启思考，传 `thinking.type = "disabled"` 会触发智谱 HTTP 400（code `1210`）。
-pub(super) fn is_glm_always_thinking_model(model: &str) -> bool {
+/// `glm-5.3+`（含 `glm-5.3*` / `glm-5.4*` / `glm-6*`）始终开启思考，传 `thinking.type = "disabled"` 会触发智谱 HTTP 400（code `1210`）。
+pub(crate) fn is_glm_always_thinking_model(model: &str) -> bool {
     let bare = bare_model_lower(model);
     let stripped = bare.strip_prefix("zai-").unwrap_or(&bare);
-    stripped.starts_with("glm-5.3")
-        || stripped.starts_with("glm-5-3")
-        || stripped.starts_with("glm-5.4")
-        || stripped.starts_with("glm-5-4")
+    parse_glm_version(stripped).is_some_and(|(maj, min)| maj > 5 || (maj == 5 && min >= 3))
+}
+
+fn parse_glm_version(stripped: &str) -> Option<(u32, u32)> {
+    let rest = stripped.strip_prefix("glm-")?;
+    let mut parts = rest.split(['.', '-']);
+    let maj = parts.next()?.parse::<u32>().ok()?;
+    let min = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    Some((maj, min))
 }
 
 /// `glm-5.2+`（含 `glm-5.3*` / `glm-5.4*` / `glm-6*`）支持显式 `reasoning_effort` 档位。
-pub(super) fn is_glm_effort_model(model: &str) -> bool {
+pub(crate) fn is_glm_effort_model(model: &str) -> bool {
     let bare = bare_model_lower(model);
     let stripped = bare.strip_prefix("zai-").unwrap_or(&bare);
-    let Some(rest) = stripped.strip_prefix("glm-") else {
-        return false;
-    };
-    let mut parts = rest.split(['.', '-']);
-    let Some(maj) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
-        return false;
-    };
-    if maj >= 6 {
-        return true;
-    }
-    if maj == 5
-        && let Some(min) = parts.next().and_then(|s| s.parse::<u32>().ok())
-    {
-        return min >= 2;
-    }
-    false
+    parse_glm_version(stripped).is_some_and(|(maj, min)| maj > 5 || (maj == 5 && min >= 2))
 }
 
 pub(super) fn is_minimax_model(model: &str) -> bool {
@@ -264,7 +257,7 @@ fn is_gemini_2_5_pro(model: &str) -> bool {
     bare_model_lower(model).contains("gemini-2.5-pro")
 }
 
-fn is_gemini_4_xhigh_model(model: &str) -> bool {
+pub(crate) fn is_gemini_4_xhigh_model(model: &str) -> bool {
     let bare = bare_model_lower(model);
     bare.starts_with("gemini-4-neon") || bare.starts_with("gemini-4-hydrogen")
 }

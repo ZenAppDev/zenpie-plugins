@@ -176,9 +176,8 @@ fn find_known(id: &str) -> Option<&'static SeedModel> {
 }
 
 /// 校验模型 ID 格式。
-pub fn is_model_id(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic())
-}
+/// 校验非空且仅含可见 ASCII 字符的模型 ID。
+pub use zenpie_plugins_kit::provider::is_valid_model_id as is_model_id;
 
 /// 从模块设置解析该渠道的可选模型白名单。
 pub fn parse_allowlist(
@@ -220,11 +219,7 @@ pub fn parse_allowlist(
     Ok(Some(out))
 }
 
-fn positive_u64(val: Option<&Value>, fallback: u64) -> u64 {
-    val.and_then(Value::as_u64)
-        .filter(|&n| n > 0)
-        .unwrap_or(fallback)
-}
+use zenpie_plugins_kit::provider::positive_u64;
 
 fn enrich_entry(spec: &ProviderSpec, mut obj: Map<String, Value>) -> Value {
     let id = obj

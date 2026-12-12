@@ -5,8 +5,8 @@
 
 use serde_json::{Value, json};
 use zenpie_decl::{
-    ActionSpec, ActionStyle, ConfigSchema, FieldKind, FieldSpec, PluginUiDescribe, StatusItem,
-    StatusTone, StatusView, VisibleWhen,
+    ActionSpec, ActionStyle, ConfigSchema, FieldKind, FieldSpec, PageLayout, PluginUiDescribe,
+    StatusItem, StatusTone, StatusView, VisibleWhen,
 };
 
 use crate::{Source, default_base, global_mix_enabled, sources};
@@ -70,6 +70,20 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
     let mix = global_mix_enabled(settings);
     let extract_count = active.iter().filter(|s| s.supports_extract()).count();
 
+    let searxng_enabled = settings
+        .get("searxng_enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let searxng_base_url = settings
+        .get("searxng_base_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let searxng_missing_url = searxng_enabled && searxng_base_url.is_empty();
+    let searxng_invalid_scheme = searxng_enabled
+        && !searxng_base_url.is_empty()
+        && !(searxng_base_url.starts_with("https://") || searxng_base_url.starts_with("http://"));
+
     let fields = vec![
         FieldSpec {
             key: "mix".into(),
@@ -77,7 +91,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
             description: Some(
                 "启用 2 个及以上搜索源时，轮转融合各源结果并按规范化 URL 去重。".into(),
             ),
-            group: Some("通用策略".into()),
+            group: Some("常规策略".into()),
             kind: FieldKind::Bool,
             default: Some(json!(false)),
             ..FieldSpec::default()
@@ -86,7 +100,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
             key: "anysearch_enabled".into(),
             label: "启用 AnySearch".into(),
             description: Some("支持搜索与正文抓取；未配置 Key 时可匿名回退访问。".into()),
-            group: Some("AnySearch".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Bool,
             default: Some(json!(false)),
             ..FieldSpec::default()
@@ -95,7 +109,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
             key: "anysearch_pool".into(),
             label: "AnySearch API Key（可选）".into(),
             description: Some("留空可匿名使用；配置多把 Key 时支持自动轮换。".into()),
-            group: Some("AnySearch".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Secret {
                 pool: "anysearch".into(),
             },
@@ -108,17 +122,21 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         FieldSpec {
             key: "anysearch_base_url".into(),
             label: "AnySearch 接口地址".into(),
-            group: Some("AnySearch".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Text,
             placeholder: Some(default_base("anysearch").into()),
             advanced: true,
+            visible_when: Some(VisibleWhen {
+                field: "anysearch_enabled".into(),
+                equals: json!(true),
+            }),
             ..FieldSpec::default()
         },
         FieldSpec {
             key: "tavily_enabled".into(),
             label: "启用 Tavily".into(),
-            description: Some("支持原生域名过滤与网页正文抓取（extract）。".into()),
-            group: Some("Tavily".into()),
+            description: Some("支持原生域名过滤与网页正文抓取（extract）；需配合下方 API Key 使用。".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Bool,
             default: Some(json!(false)),
             ..FieldSpec::default()
@@ -126,7 +144,8 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         FieldSpec {
             key: "tavily_pool".into(),
             label: "Tavily API Key".into(),
-            group: Some("Tavily".into()),
+            description: Some("添加或修改密钥后请点击底部「保存设置」以启用 Tavily 开关。".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Secret {
                 pool: "tavily".into(),
             },
@@ -139,17 +158,21 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         FieldSpec {
             key: "tavily_base_url".into(),
             label: "Tavily 接口地址".into(),
-            group: Some("Tavily".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Text,
             placeholder: Some(default_base("tavily").into()),
             advanced: true,
+            visible_when: Some(VisibleWhen {
+                field: "tavily_enabled".into(),
+                equals: json!(true),
+            }),
             ..FieldSpec::default()
         },
         FieldSpec {
             key: "exa_enabled".into(),
             label: "启用 Exa".into(),
-            description: Some("支持神经搜索、原生域名过滤与正文抓取（contents）。".into()),
-            group: Some("Exa".into()),
+            description: Some("支持神经搜索、原生域名过滤与正文抓取（contents）；需配合 API Key 使用。".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Bool,
             default: Some(json!(false)),
             ..FieldSpec::default()
@@ -157,7 +180,8 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         FieldSpec {
             key: "exa_pool".into(),
             label: "Exa API Key".into(),
-            group: Some("Exa".into()),
+            description: Some("支持多把 Key 自动轮换；添加或修改开关后请点击底部「保存设置」。".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Secret { pool: "exa".into() },
             visible_when: Some(VisibleWhen {
                 field: "exa_enabled".into(),
@@ -168,17 +192,21 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         FieldSpec {
             key: "exa_base_url".into(),
             label: "Exa 接口地址".into(),
-            group: Some("Exa".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Text,
             placeholder: Some(default_base("exa").into()),
             advanced: true,
+            visible_when: Some(VisibleWhen {
+                field: "exa_enabled".into(),
+                equals: json!(true),
+            }),
             ..FieldSpec::default()
         },
         FieldSpec {
             key: "brave_enabled".into(),
             label: "启用 Brave Search".into(),
-            description: Some("高速网页搜索，不含正文抓取接口。".into()),
-            group: Some("Brave Search".into()),
+            description: Some("高速网页搜索，不含正文抓取接口；需配合 API Key 使用。".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Bool,
             default: Some(json!(false)),
             ..FieldSpec::default()
@@ -186,7 +214,8 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         FieldSpec {
             key: "brave_pool".into(),
             label: "Brave Search API Key".into(),
-            group: Some("Brave Search".into()),
+            description: Some("支持多把 Key 自动轮换；添加或修改开关后请点击底部「保存设置」。".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Secret {
                 pool: "brave".into(),
             },
@@ -199,17 +228,21 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         FieldSpec {
             key: "brave_base_url".into(),
             label: "Brave 接口地址".into(),
-            group: Some("Brave Search".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Text,
             placeholder: Some(default_base("brave").into()),
             advanced: true,
+            visible_when: Some(VisibleWhen {
+                field: "brave_enabled".into(),
+                equals: json!(true),
+            }),
             ..FieldSpec::default()
         },
         FieldSpec {
             key: "searxng_enabled".into(),
             label: "启用自建 SearXNG".into(),
             description: Some("填写自建 HTTPS 实例地址并在下方授权外网域名即可匿名搜索。".into()),
-            group: Some("SearXNG（自建）".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Bool,
             default: Some(json!(false)),
             ..FieldSpec::default()
@@ -217,7 +250,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         FieldSpec {
             key: "searxng_base_url".into(),
             label: "SearXNG 实例地址".into(),
-            group: Some("SearXNG（自建）".into()),
+            group: Some("搜索源与密钥".into()),
             kind: FieldKind::Text,
             placeholder: Some("https://searx.example.org".into()),
             visible_when: Some(VisibleWhen {
@@ -228,11 +261,10 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         },
         FieldSpec {
             key: "granted_hosts".into(),
-            label: "额外授权的搜索主机".into(),
-            description: Some("为自建 SearXNG 或自定义搜索代理放行 HTTPS 主机名。".into()),
-            group: Some("网络授权".into()),
+            label: "自定义搜索域名授权".into(),
+            description: Some("为自建 SearXNG 或自定义搜索代理放行主机名（例如 searx.example.org，无需填写 https://）。".into()),
+            group: Some("自定义域名授权".into()),
             kind: FieldKind::AllowHosts,
-            advanced: true,
             ..FieldSpec::default()
         },
     ];
@@ -261,6 +293,12 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let mut notices = Vec::new();
+    if searxng_missing_url {
+        notices.push("已开启 SearXNG，但尚未填写「SearXNG 实例地址」，当前不会生效。".into());
+    } else if searxng_invalid_scheme {
+        notices.push("「SearXNG 实例地址」需以 https:// 或 http:// 开头。".into());
+    }
 
     let status = StatusView {
         summary: Some(if active.is_empty() {
@@ -272,7 +310,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
                 extract_count
             )
         }),
-        tone: if active.is_empty() {
+        tone: if active.is_empty() || searxng_missing_url || searxng_invalid_scheme {
             StatusTone::Warn
         } else {
             StatusTone::Ok
@@ -305,19 +343,20 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
                 mono: false,
             },
         ],
-        notices: Vec::new(),
+        notices,
     };
 
     PluginUiDescribe {
+        layout: Some(PageLayout::FormSettings),
         config_schema: Some(ConfigSchema {
             title: Some("联网搜索与正文抓取".into()),
             description: Some(
-                "配置搜索源密钥池与融合策略；在「MCP 工具」二维矩阵中勾选对应 AI 工具即可将 web_search 与 fetch 反射为标准 MCP 工具。"
+                "先开启搜索源开关并填写 API Key，再点击底部「保存设置」；在「MCP 工具」页面勾选 AI 工具即可同时启用 web_search 与 fetch。"
                     .into(),
             ),
             module: Some("default".into()),
             fields,
-            actions: actions.clone(),
+            actions: Vec::new(),
         }),
         actions,
         status: Some(status),

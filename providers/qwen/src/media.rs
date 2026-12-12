@@ -2,56 +2,10 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
+pub use zenpie_plugins_kit::media::{MediaRoute, parse_media_route};
+use zenpie_plugins_kit::media::{collect_image_urls, guess_image_mime as infer_mime_from_url};
 
 use crate::ProviderSpec;
-
-/// 已解析的规范媒体路由。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MediaRoute {
-    /// `POST /v1/images/generations`
-    ImageGenerations,
-    /// `POST /v1/images/edits`
-    ImageEdits,
-    /// `POST /v1/videos`
-    VideoCreate,
-    /// `GET /v1/videos/{id}`
-    VideoStatus(String),
-    /// `GET /v1/videos/{id}/content`
-    VideoContent(String),
-}
-
-fn valid_task_id(id: &str) -> bool {
-    !id.is_empty()
-        && !id.contains('/')
-        && !id.contains("..")
-        && !id.contains('#')
-        && !id.contains('?')
-        && !id.bytes().any(|b| b <= 0x20 || b == 0x7f)
-}
-
-/// 解析规范媒体方法与路径；非媒体路径返回 `None`。
-pub fn parse_media_route(method: &str, gateway_path: &str) -> Option<MediaRoute> {
-    if gateway_path.contains('#') || gateway_path.contains('?') {
-        return None;
-    }
-    if method.eq_ignore_ascii_case("POST") {
-        return match gateway_path {
-            "/v1/images/generations" => Some(MediaRoute::ImageGenerations),
-            "/v1/images/edits" => Some(MediaRoute::ImageEdits),
-            "/v1/videos" => Some(MediaRoute::VideoCreate),
-            _ => None,
-        };
-    }
-    if method.eq_ignore_ascii_case("GET")
-        && let Some(rest) = gateway_path.strip_prefix("/v1/videos/")
-    {
-        if let Some(id) = rest.strip_suffix("/content") {
-            return valid_task_id(id).then(|| MediaRoute::VideoContent(id.to_string()));
-        }
-        return valid_task_id(rest).then(|| MediaRoute::VideoStatus(rest.to_string()));
-    }
-    None
-}
 
 /// DashScope 异步任务轮询地址（`GET /api/v1/tasks/{id}`）。
 pub fn dashscope_task_url(spec: &ProviderSpec, task_id: &str) -> String {
@@ -74,50 +28,6 @@ pub fn dashscope_size(size: &str) -> Option<String> {
         return Some(format!("{}*{}", w.trim(), h.trim()));
     }
     None
-}
-
-fn collect_image_urls(req: &Value) -> Vec<String> {
-    let mut urls = Vec::new();
-    for key in ["images", "reference_images"] {
-        if let Some(arr) = req.get(key).and_then(Value::as_array) {
-            for item in arr {
-                let u = item
-                    .as_str()
-                    .or_else(|| item.get("image_url").and_then(Value::as_str))
-                    .or_else(|| item.pointer("/image_url/url").and_then(Value::as_str))
-                    .or_else(|| item.get("url").and_then(Value::as_str))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(u) = u
-                    && !urls.iter().any(|x| x == u)
-                {
-                    urls.push(u.to_string());
-                }
-            }
-        }
-    }
-    if let Some(u) = req
-        .pointer("/input_reference/image_url")
-        .and_then(Value::as_str)
-        .or_else(|| req.get("image").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && !urls.iter().any(|x| x == u)
-    {
-        urls.insert(0, u.to_string());
-    }
-    urls
-}
-
-fn infer_mime_from_url(url: &str) -> &'static str {
-    let path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
-    if path.ends_with(".jpg") || path.ends_with(".jpeg") {
-        "image/jpeg"
-    } else if path.ends_with(".webp") {
-        "image/webp"
-    } else {
-        "image/png"
-    }
 }
 
 /// 构造 DashScope 生图 / 图像编辑上游请求。

@@ -1,9 +1,13 @@
 use zenpie_plugin::guest::host;
 use zenpie_plugins_kit::{
-    header, retry_after_ms, str_of,
+    header,
+    media::{MAX_MEDIA_REQ_BYTES, MAX_MEDIA_RESP_BYTES},
+    retry_after_ms, str_of,
     wasm::{
-        acquire_key as acquire, bearer_json_headers as bearer, http, report_send_failure, settings,
+        acquire_key as acquire, acquire_valid_key, bearer_json_headers as bearer, http,
+        json_response, pool_of as kit_pool_of, read_body_bounded, report_send_failure, settings,
     },
+    without_headers,
 };
 
 use super::*;
@@ -17,12 +21,7 @@ const CHUNK: usize = 8 * 1024;
 
 /// 请求要用哪个 KeyPool：网关在 `cred.pool` 里指定了就用它，否则用 provider 同名的池。
 fn pool_of(args: &Value) -> String {
-    let pool = str_of(&args["cred"], "pool");
-    if pool.is_empty() {
-        str_of(args, "provider-id").to_string()
-    } else {
-        pool.to_string()
-    }
+    kit_pool_of(args, str_of(args, "provider-id"))
 }
 
 /// 请求对应的计费方式；不认识的 provider id 是入参错误。
@@ -38,14 +37,7 @@ fn plan_of(args: &Value) -> Result<&'static Plan, PluginError> {
 
 /// 领一把该计费方式的推理 Key；前缀或格式不符就标记失效，不发任何请求。
 fn acquire_plan_key(plan: &Plan, pool: &str) -> Result<(String, String), PluginError> {
-    let (key_id, secret) = acquire(pool)?;
-    match check_key(plan, &secret) {
-        Ok(key) => Ok((key_id, key)),
-        Err(e) => {
-            host::keypool_report(pool, &key_id, "unauthorized", None);
-            Err(e)
-        }
-    }
+    acquire_valid_key(pool, |secret| check_key(plan, secret))
 }
 
 /// 拉取公开模型详情接口（不发送 API Key）；失败或响应异常时返回 `None`，不影响基础模型目录。
@@ -143,35 +135,157 @@ fn inspect_body(mut resp: Value) -> Result<(Value, Option<String>), PluginError>
     Ok((resp, error_type(&bytes)))
 }
 
+/// 处理图像生成/编辑调用：Gemini 多模态模型转 Vertex `:generateContent` 并翻译响应，其余直通 `/api/v1/images/*`。
+fn call_media_image(
+    args: &Value,
+    route: &MediaRoute,
+    gateway_path: &str,
+    pool: &str,
+    key_id: &str,
+    key: &str,
+) -> Result<Value, PluginError> {
+    let raw_bytes = match args["req"].get("body").and_then(Value::as_u64) {
+        Some(h) => read_body_bounded(
+            h as u32,
+            MAX_MEDIA_REQ_BYTES,
+            "ZenMux 生图请求体超过 32 MiB 上限",
+        )?,
+        None => Vec::new(),
+    };
+    let req_json: Value = serde_json::from_slice(&raw_bytes)
+        .map_err(|e| PluginError::invalid_input(format!("生图请求体不是合法 JSON：{e}")))?;
+    let model = str_of(&req_json, "model").trim();
+    let timeout_ms = args["req"]
+        .get("timeout-ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(CALL_TIMEOUT_MS);
+
+    if is_gemini_multimodal_image_model(model) {
+        let is_edit = matches!(route, MediaRoute::ImageEdits);
+        let (vertex_url, vertex_body) = build_vertex_gemini_image_request(&req_json, is_edit)?;
+        let payload = serde_json::to_vec(&vertex_body)
+            .map_err(|e| PluginError::internal(format!("序列化生图请求失败：{e}")))?;
+        let handle = host::body_from_bytes(&payload);
+        let mut hdrs = without_headers(
+            &Value::Array(auth_headers(&args["req"]["headers"], key, gateway_path)),
+            &["content-type"],
+        );
+        hdrs.push(header("content-type", "application/json"));
+        let resp = match host::http_send(&json!({
+            "method": "POST",
+            "url": vertex_url,
+            "headers": hdrs,
+            "body": handle,
+            "timeout-ms": timeout_ms,
+        })) {
+            Ok(r) => r,
+            Err(e) => {
+                report_send_failure(pool, key_id, &e);
+                return Err(e);
+            }
+        };
+        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+        let resp_body = match resp.get("body").and_then(Value::as_u64) {
+            Some(h) => read_body_bounded(
+                h as u32,
+                MAX_MEDIA_RESP_BYTES,
+                "ZenMux 生图响应体超过 64 MiB 上限",
+            )?,
+            None => Vec::new(),
+        };
+        let err_ty = if status >= 400 {
+            error_type(&resp_body)
+        } else {
+            None
+        };
+        let (outcome, retry) =
+            key_outcome(status, err_ty.as_deref(), retry_after_ms(&resp["headers"]));
+        host::keypool_report(pool, key_id, outcome, retry);
+        if status >= 400 {
+            let err_handle = host::body_from_bytes(&resp_body);
+            return Ok(json!({
+                "status": status,
+                "headers": resp.get("headers").cloned().unwrap_or(json!([])),
+                "body": err_handle,
+            }));
+        }
+        let upstream_json: Value = serde_json::from_slice(&resp_body)
+            .map_err(|_| PluginError::internal("ZenMux Gemini 生图响应不是合法 JSON"))?;
+        let normalized = translate_vertex_gemini_image_response(model, &upstream_json)?;
+        return Ok(json_response(200, &normalized));
+    }
+
+    let rebuilt = host::body_from_bytes(&raw_bytes);
+    let url = direct_media_upstream_url(route);
+    let resp = match host::http_send(&json!({
+        "method": "POST",
+        "url": url,
+        "headers": auth_headers(&args["req"]["headers"], key, gateway_path),
+        "body": rebuilt,
+        "timeout-ms": timeout_ms,
+    })) {
+        Ok(r) => r,
+        Err(e) => {
+            report_send_failure(pool, key_id, &e);
+            return Err(e);
+        }
+    };
+    let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+    let (resp, err_ty) = if status == BODY_INSPECTED_STATUS {
+        inspect_body(resp)?
+    } else {
+        (resp, None)
+    };
+    let (outcome, retry) = key_outcome(status, err_ty.as_deref(), retry_after_ms(&resp["headers"]));
+    host::keypool_report(pool, key_id, outcome, retry);
+    Ok(resp)
+}
+
 pub fn call(args: Value) -> Option<Value> {
     result((|| {
         let plan = plan_of(&args)?;
         let req = &args["req"];
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
-        if !is_allowed_inference_method(method) {
+        let gateway_path = str_of(req, "url");
+        let media_route = parse_media_route(method, gateway_path);
+        let is_get_video = matches!(
+            media_route,
+            Some(MediaRoute::VideoStatus(_) | MediaRoute::VideoContent(_))
+        );
+        if method.eq_ignore_ascii_case("GET") && !is_get_video {
             return Err(PluginError::invalid_input(format!(
-                "provider-zenmux 推理接口只支持 POST，收到 `{method}`"
+                "provider-zenmux 对 `{gateway_path}` 不支持 GET 方法"
             )));
         }
-        let gateway_path = str_of(req, "url");
-        let url = upstream_url(gateway_path).ok_or_else(|| {
-            PluginError::invalid_input(format!(
-                "provider-zenmux 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH}、{SYSTEMONE_PATH} 与 /v1beta/models/{{vendor}}/{{model}}:{{generateContent|streamGenerateContent}}）"
-            ))
-        })?;
+        if !is_allowed_inference_method(method) {
+            return Err(PluginError::invalid_input(format!(
+                "provider-zenmux 不支持方法 `{method}`"
+            )));
+        }
         let pool = pool_of(&args);
         let (key_id, key) = acquire_plan_key(plan, &pool)?;
+        if let Some(route @ (MediaRoute::ImageGenerations | MediaRoute::ImageEdits)) =
+            media_route.as_ref()
+        {
+            return call_media_image(&args, route, gateway_path, &pool, &key_id, &key);
+        }
+        let url = upstream_url(gateway_path).ok_or_else(|| {
+            PluginError::invalid_input(format!(
+                "provider-zenmux 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH}、{SYSTEMONE_PATH}、{IMAGES_GENERATIONS_PATH}、{VIDEOS_PATH} 与 /v1beta/models/{{vendor}}/{{model}}:{{generateContent|streamGenerateContent}}）"
+            ))
+        })?;
+        let upstream_method = if is_get_video { "GET" } else { "POST" };
         let resp = match host::http_send(&json!({
-            "method": "POST",
+            "method": upstream_method,
             "url": url,
             "headers": auth_headers(&req["headers"], &key, gateway_path),
             // 句柄直通：客户端请求体不进 Wasm 内存
-            "body": req.get("body").cloned().unwrap_or(Value::Null),
+            "body": if is_get_video { Value::Null } else { req.get("body").cloned().unwrap_or(Value::Null) },
             "timeout-ms": req.get("timeout-ms").and_then(Value::as_u64).unwrap_or(CALL_TIMEOUT_MS),
         })) {
             Ok(r) => r,
             Err(e) => {
-                report_send_failure(&pool, &key_id, &e);
+                report_send_failure(pool.as_str(), &key_id, &e);
                 return Err(e);
             }
         };

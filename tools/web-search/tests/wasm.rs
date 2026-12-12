@@ -111,7 +111,15 @@ async fn stage4_tools_contract_search_cache_fetch_and_ui_decl() {
         .call("ui-decl", "describe", json!({}))
         .await
         .expect("ui describe");
+    assert_eq!(ui["layout"], "form_settings");
     assert!(ui["config_schema"]["fields"].as_array().is_some());
+    assert_eq!(ui["actions"].as_array().map(Vec::len), Some(1));
+    assert!(
+        ui["config_schema"].get("actions").is_none()
+            || ui["config_schema"]["actions"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    );
     let specs = fx
         .call(
             "ui-decl",
@@ -121,4 +129,38 @@ async fn stage4_tools_contract_search_cache_fetch_and_ui_decl() {
         .await
         .expect("source-specs");
     assert_eq!(specs["sources"].as_array().map(Vec::len), Some(5));
+
+    // 6. Empty `sources: []` does not shadow flat ui-decl toggle
+    let fx_flat = Fixture::with_settings(
+        &[("tavily", "tv-secret")],
+        json!({
+            "sources": [],
+            "tavily_enabled": true
+        }),
+    );
+    fx_flat.http.push(Reply::json(
+        200,
+        &json!({
+            "results": [{"title": "Tavily Hit", "url": "https://tavily.com/docs", "content": "ok"}]
+        }),
+    ));
+    let tv_res = fx_flat
+        .call(
+            "tools",
+            "call-tool",
+            json!({
+                "tool": "web_search",
+                "arguments": {"query": "zenpie"},
+                "ctx": {}
+            }),
+        )
+        .await
+        .expect("tavily call with empty sources array");
+    assert_eq!(tv_res["isError"], false);
+    assert!(
+        tv_res["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Tavily Hit")
+    );
 }

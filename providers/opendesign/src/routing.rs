@@ -74,12 +74,7 @@ pub enum Endpoint {
 }
 
 fn valid_video_id(id: &str) -> bool {
-    !id.is_empty()
-        && !id.contains('/')
-        && !id.contains("..")
-        && !id.contains('#')
-        && !id.contains('?')
-        && !id.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    zenpie_plugins_kit::media::valid_media_segment_id(id)
 }
 
 impl Endpoint {

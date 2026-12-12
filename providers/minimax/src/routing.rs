@@ -37,10 +37,7 @@ pub const CODE_INPUT_SENSITIVE: i64 = 1026;
 pub const CODE_OUTPUT_SENSITIVE: i64 = 1027;
 
 /// 判断路径是否为 Anthropic 兼容接口。
-pub fn is_anthropic_path(gateway_path: &str) -> bool {
-    let path_only = gateway_path.split('?').next().unwrap_or(gateway_path);
-    matches!(path_only, MESSAGES_PATH | COUNT_TOKENS_PATH)
-}
+pub use zenpie_plugins_kit::provider::is_anthropic_path;
 
 /// 推理与媒体接口允许 `POST` 与 `GET`（具体路径方法合法性由路由表校验）。
 pub fn is_allowed_inference_method(method: &str) -> bool {

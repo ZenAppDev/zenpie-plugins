@@ -5,6 +5,7 @@
 //! 自身不保存密钥、不直连任何厂商域名，且采用 `<= 20s` 同步/异步混合轮询防止 MCP 客户端超时。
 
 pub mod engine;
+pub mod multimodal;
 #[cfg(test)]
 mod tests;
 pub mod ui;
@@ -66,8 +67,12 @@ pub struct AvailableMediaModel {
     pub pool: String,
     /// 发给上游供应商的实际模型名（剥离 `<provider>/` 前缀）。
     pub upstream_model: String,
-    /// 输出模态（`image` / `video`）。
+    /// 输出模态（`image` / `video` / `text`）。
     pub output_modalities: Vec<String>,
+    /// 宿主可选透传的模型支持协议（如 `["gemini"]`、`["openai"]`、`["images"]`）。
+    pub protocols: Vec<String>,
+    /// 宿主可选透传的首选协议/API 提示。
+    pub preferred_api: Option<String>,
 }
 
 impl AvailableMediaModel {
@@ -138,6 +143,24 @@ pub fn parse_available_media_models(ctx: &Value) -> Vec<AvailableMediaModel> {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let protocols: Vec<String> = item
+                        .get("protocols")
+                        .and_then(Value::as_array)
+                        .map(|ps| {
+                            ps.iter()
+                                .filter_map(|v| {
+                                    v.as_str()
+                                        .map(|s| s.trim().to_ascii_lowercase())
+                                        .filter(|s| !s.is_empty())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let preferred_api = item
+                        .get("preferred_api")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty());
                     Some(AvailableMediaModel {
                         id,
                         provider_plugin_id,
@@ -145,6 +168,8 @@ pub fn parse_available_media_models(ctx: &Value) -> Vec<AvailableMediaModel> {
                         pool,
                         upstream_model,
                         output_modalities,
+                        protocols,
+                        preferred_api,
                     })
                 })
                 .collect()
