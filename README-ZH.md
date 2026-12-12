@@ -88,6 +88,7 @@ zenpie plugins enable provider-std
 | [`agent-codex`](agents/codex) | `agent` | `lazy` | `zenpie-agent` | 为 OpenAI Codex CLI 同步模型、MCP 工具、技能库与 `AGENTS.md` 规则（写入前可预览变更并自动备份）。 |
 | [`agent-opencode`](agents/opencode) | `agent` | `lazy` | `zenpie-agent` | 为 OpenCode 同步模型列表、MCP 工具、技能库与 `AGENTS.md` 规则（写入前可预览变更并自动备份）。 |
 | [`agent-pi`](agents/pi) | `agent` | `lazy` | `zenpie-agent` | 为 Pi 同步模型配置、原生 `mcp.json` 工具、技能库与 `AGENTS.md` 规则（写入前可预览变更并自动备份）。 |
+| [`agent-omp`](agents/omp) | `agent` | `lazy` | `zenpie-agent` | 为 Oh My Pi (`omp`) 同步 YAML 模型配置（`models.yml`）、`modelRoles`（`config.yml`）、原生 `mcp.json` 工具、技能库与 `AGENTS.md` 规则（写入前可预览变更并自动备份）。 |
 | [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | 为 Dsh 同步模型、MCP 工具、技能库与 `AGENTS.md` 规则（写入前可预览变更并自动备份）。 |
 | [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | 为 Zed 编辑器同步模型、系统钥匙串密钥、MCP 工具、技能指令与规则文件（写入前可预览变更并自动备份）。 |
 
@@ -193,7 +194,7 @@ cargo xtask lint-gate
 | 核心组件 | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) · [`core/mcp-hub`](core/mcp-hub) · [`core/skills-hub`](core/skills-hub) |
 | 精选目录 | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) · [`catalogs/skills-curated.json`](catalogs/skills-curated.json) |
 | 模型供应商 | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) · [`providers/mimo`](providers/mimo) · [`providers/stepfun`](providers/stepfun) · [`providers/kimi`](providers/kimi) · [`providers/qwen`](providers/qwen) · [`providers/volcengine`](providers/volcengine) · [`providers/siliconflow`](providers/siliconflow) · [`providers/xai`](providers/xai) · [`providers/vercel`](providers/vercel) · [`providers/groq`](providers/groq) · [`providers/mistral`](providers/mistral) |
-| AI 工具接入 | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
+| AI 工具接入 | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/omp`](agents/omp) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
 | 请求处理、用量统计与工具 | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/`](tools) |
 | 共享工具、测试夹具、构建脚本与 CI | [`kit`](kit) · [`test-support`](test-support) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |
 

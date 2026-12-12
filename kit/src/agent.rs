@@ -214,7 +214,7 @@ pub fn entry(keys: &'static [&'static str], value: Value) -> Entry {
 pub struct Structured {
     /// 虚拟路径。
     pub path: &'static str,
-    /// `toml` / `jsonc`。
+    /// `toml` / `jsonc` / `yaml`。
     pub format: &'static str,
     /// 同步时写入的键。
     pub entries: fn(&Gateway) -> Vec<Entry>,

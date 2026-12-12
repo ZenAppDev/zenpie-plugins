@@ -1,0 +1,46 @@
+schema_version = 1
+id = "agent-omp"
+name = "Oh My Pi"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.5"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 Oh My Pi (omp) 同步 YAML 模型配置、modelRoles 路由、原生 mcp.json 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。"
+
+[[modules]]
+slot = "agent"
+name = "omp"
+cardinality = "multi"
+
+[ui]
+# Multi-instance agent plugin: aggregated into the Agents workspace (never mounts a sidebar entry)
+nav_slot = "none"
+layout = "grid_cards"
+label = "Oh My Pi"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = []
+use_slots = []
+storage = false
+agent_paths = [
+  "~/.omp/agent/models.yml",
+  "~/.omp/agent/config.yml",
+  "~/.omp/agent/mcp.json",
+  "~/.omp/agent/AGENTS.md",
+  "~/.omp/agent/skills/**",
+  "$WORKSPACE/.omp/**",
+  "$WORKSPACE/AGENTS.md",
+]
+probe_binaries = ["omp"]
+
+# [sync] metadata (informational; all writes execute Plan-Only via host zenpie-edit):
+# formats = ["yaml", "jsonc", "markdown"]
+# structured_configs = ["~/.omp/agent/models.yml", "~/.omp/agent/config.yml", "~/.omp/agent/mcp.json", "$WORKSPACE/.omp/**"]
+# managed_markdown = ["~/.omp/agent/AGENTS.md", "$WORKSPACE/AGENTS.md"]
+# skills_dirs = ["~/.omp/agent/skills/**", "$WORKSPACE/.omp/**"]
+# write_engine = "plan-only:zenpie-edit+managed-block"

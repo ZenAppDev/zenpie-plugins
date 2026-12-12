@@ -11,6 +11,7 @@ members = [
   "agents/claude",
   "agents/opencode",
   "agents/pi",
+  "agents/omp",
   "agents/zed",
   "agents/dsh",
   "providers/std",
