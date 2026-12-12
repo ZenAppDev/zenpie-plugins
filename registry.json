@@ -704,29 +704,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-pi-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-pi-v0.0.3",
       "decl_version": "1.0",
       "description": "为 Pi 同步模型配置、原生 mcp.json 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-pi-v0.0.2/agent-pi-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-pi-v0.0.3/agent-pi-0.0.3.zenpie-plugin",
       "id": "agent-pi",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.1",
       "name": "Pi",
       "path": "agents/pi",
-      "published_at": "2026-12-11T14:54:38Z",
-      "sha256": "c1796291b1b76f96ff07b7db3dbc23f0ffbb7b1bbccbd725d204fed6c9c63f24",
+      "published_at": "2026-12-12T09:35:46Z",
+      "sha256": "a79141ac383b50ab67cc286af9a4550188c3211d74bbfd34a5e751cf9b344b64",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-pi-v0.0.2",
+      "tag": "agent-pi-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
@@ -834,29 +834,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-media-gen-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-media-gen-v0.0.3",
       "decl_version": "1.0",
       "description": "通过 Slot::Tools 反射 generate_image、generate_video 与 generation_result 为标准 MCP 工具，复用已配置的供应商密钥池，不重复存密钥。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-media-gen-v0.0.2/tools-media-gen-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-media-gen-v0.0.3/tools-media-gen-0.0.3.zenpie-plugin",
       "id": "tools-media-gen",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.1",
       "name": "生图与生视频工具",
       "path": "tools/media-gen",
-      "published_at": "2026-12-12T07:18:24Z",
-      "sha256": "33ea948bef3195706f201f72daae88775b2a6082009dec864e28e1260017ae73",
+      "published_at": "2026-12-12T09:35:46Z",
+      "sha256": "9aff6cbbdc6b8f2244b98ea4f06ee0f5e7a98c61d6592f1d734bab66907aaeba",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-media-gen-v0.0.2",
+      "tag": "tools-media-gen-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
@@ -886,7 +886,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 5,
+  "revision": 6,
   "schema_version": 1,
-  "updated_at": "2026-12-12T07:18:24Z"
+  "updated_at": "2026-12-12T09:35:46Z"
 }
