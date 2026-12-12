@@ -131,6 +131,19 @@ fn generate_image_sync_blobs_edits_and_ref_validation() {
         json!("iVBORw0KGgo=")
     );
     assert_eq!(res["_meta"][META_MEDIA_BLOBS][0]["inline"], json!(true));
+    assert_eq!(
+        res["_meta"][META_TELEMETRY],
+        json!({
+            "provider_plugin_id": "provider-std",
+            "provider_id": "openai",
+            "actual_model": "openai/gpt-image-1",
+            "upstream_model": "gpt-image-1",
+            "served_model": "gpt-image-1",
+            "protocol": "images_edits",
+            "upstream_status": 200,
+            "stop_reason": "completed",
+        })
+    );
 
     let calls = io.calls.borrow();
     assert_eq!(calls.len(), 1);
@@ -179,6 +192,19 @@ fn generate_video_pending_at_20s_then_completed_via_generation_result() {
         &json!({}),
     );
     assert_eq!(pending["isError"], false);
+    assert_eq!(
+        pending["_meta"][META_TELEMETRY],
+        json!({
+            "provider_plugin_id": "provider-volcengine",
+            "provider_id": "volcengine",
+            "actual_model": "volcengine/doubao-seedance-1-0-pro-250528",
+            "upstream_model": "doubao-seedance-1-0-pro-250528",
+            "served_model": "doubao-seedance-1-0-pro-250528",
+            "protocol": "videos",
+            "upstream_status": 200,
+            "stop_reason": "pending",
+        })
+    );
     let vid_id = pending["_meta"][META_PENDING]
         .as_str()
         .expect("pending id")
@@ -201,6 +227,19 @@ fn generate_video_pending_at_20s_then_completed_via_generation_result() {
     // Same caller polls and receives video_stream metadata
     let done = execute_generation_result(&io, &json!({"id": vid_id}), &ctx);
     assert_eq!(done["isError"], false);
+    assert_eq!(
+        done["_meta"][META_TELEMETRY],
+        json!({
+            "provider_plugin_id": "provider-volcengine",
+            "provider_id": "volcengine",
+            "actual_model": "volcengine/doubao-seedance-1-0-pro-250528",
+            "upstream_model": "doubao-seedance-1-0-pro-250528",
+            "served_model": "doubao-seedance-1-0-pro-250528",
+            "protocol": "videos",
+            "upstream_status": 200,
+            "stop_reason": "completed",
+        })
+    );
     assert_eq!(done["_meta"][META_VIDEO_STREAM]["id"], json!(vid_id));
     assert_eq!(
         done["_meta"][META_VIDEO_STREAM]["provider_plugin_id"],
@@ -398,4 +437,185 @@ fn resolves_zenmux_nano_banana_by_full_upstream_and_bare_name_and_extracts_multi
         fb_calls[2].1["req"]["body"]["modalities"],
         json!(["text", "image"])
     );
+    assert_eq!(
+        res_fb["_meta"][META_TELEMETRY],
+        json!({
+            "provider_plugin_id": "provider-openrouter",
+            "provider_id": "openrouter",
+            "actual_model": "openrouter/google/gemini-nano-banana-3",
+            "upstream_model": "google/gemini-nano-banana-3",
+            "served_model": "google/gemini-nano-banana-3",
+            "protocol": "openai_chat",
+            "upstream_status": 200,
+            "stop_reason": "completed",
+        })
+    );
+}
+
+#[test]
+fn telemetry_captures_gemini_and_openai_chat_fallback_usage_and_upstream_errors() {
+    let ctx = json!({
+        "available_media_models": [
+            {
+                "id": "zenmux-builder/google/gemini-nano-banana-3",
+                "provider_plugin_id": "provider-zenmux",
+                "provider_id": "zenmux-builder",
+                "pool": "zenmux-builder",
+                "upstream_model": "google/gemini-nano-banana-3",
+                "output_modalities": ["text", "image"]
+            }
+        ]
+    });
+
+    // 1. Gemini :generateContent fallback extracts modelVersion, finishReason, and usageMetadata
+    let io_gemini = FakeMediaIo::new(vec![
+        Ok(json!({"status": 404, "headers": [], "body": {"error": {"message": "not found"}}})),
+        Ok(json!({
+            "status": 200,
+            "headers": [],
+            "body": {
+                "modelVersion": "gemini-nano-banana-3-001",
+                "candidates": [{
+                    "finishReason": "STOP",
+                    "content": {
+                        "parts": [
+                            {"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo="}}
+                        ]
+                    }
+                }],
+                "usageMetadata": {
+                    "promptTokenCount": 42,
+                    "candidatesTokenCount": 1200,
+                    "thoughtsTokenCount": 80
+                }
+            }
+        })),
+    ]);
+    let res_g = execute_generate_image(
+        &io_gemini,
+        &json!({"prompt": "neon skyline"}),
+        &ctx,
+        &json!({}),
+    );
+    assert_eq!(res_g["isError"], false);
+    assert_eq!(
+        res_g["_meta"][META_TELEMETRY],
+        json!({
+            "provider_plugin_id": "provider-zenmux",
+            "provider_id": "zenmux-builder",
+            "actual_model": "zenmux-builder/google/gemini-nano-banana-3",
+            "upstream_model": "google/gemini-nano-banana-3",
+            "served_model": "gemini-nano-banana-3-001",
+            "protocol": "gemini",
+            "upstream_status": 200,
+            "stop_reason": "STOP",
+            "input_tokens": 42,
+            "output_tokens": 1280,
+        })
+    );
+
+    // 2. OpenAI /v1/chat/completions fallback extracts model, finish_reason, and usage tokens
+    let io_chat = FakeMediaIo::new(vec![
+        Ok(json!({"status": 404, "headers": [], "body": {}})),
+        Ok(json!({"status": 405, "headers": [], "body": {}})),
+        Ok(json!({
+            "status": 200,
+            "headers": [],
+            "body": {
+                "id": "chatcmpl-2",
+                "model": "google/gemini-nano-banana-3-live",
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {
+                        "images": [{"image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]
+                    }
+                }],
+                "usage": {
+                    "prompt_tokens": 18,
+                    "completion_tokens": 512
+                }
+            }
+        })),
+    ]);
+    let res_c = execute_generate_image(
+        &io_chat,
+        &json!({"prompt": "watercolor forest"}),
+        &ctx,
+        &json!({}),
+    );
+    assert_eq!(res_c["isError"], false);
+    assert_eq!(
+        res_c["_meta"][META_TELEMETRY],
+        json!({
+            "provider_plugin_id": "provider-zenmux",
+            "provider_id": "zenmux-builder",
+            "actual_model": "zenmux-builder/google/gemini-nano-banana-3",
+            "upstream_model": "google/gemini-nano-banana-3",
+            "served_model": "google/gemini-nano-banana-3-live",
+            "protocol": "openai_chat",
+            "upstream_status": 200,
+            "stop_reason": "stop",
+            "input_tokens": 18,
+            "output_tokens": 512,
+        })
+    );
+
+    // 3. Post-resolve upstream HTTP error preserves telemetry with stop_reason = "error"
+    let io_http_err = FakeMediaIo::new(vec![Ok(json!({
+        "status": 502,
+        "headers": [],
+        "body": {"error": {"message": "upstream overloaded"}}
+    }))]);
+    let res_err = execute_generate_image(
+        &io_http_err,
+        &json!({"prompt": "stormy sea"}),
+        &ctx,
+        &json!({}),
+    );
+    assert_eq!(res_err["isError"], true);
+    assert_eq!(
+        res_err["_meta"][META_TELEMETRY],
+        json!({
+            "provider_plugin_id": "provider-zenmux",
+            "provider_id": "zenmux-builder",
+            "actual_model": "zenmux-builder/google/gemini-nano-banana-3",
+            "upstream_model": "google/gemini-nano-banana-3",
+            "served_model": "google/gemini-nano-banana-3",
+            "protocol": "images_generations",
+            "upstream_status": 502,
+            "stop_reason": "error",
+        })
+    );
+
+    // 4. Post-resolve provider invoke failure attaches telemetry without upstream_status
+    let io_transport_err = FakeMediaIo::new(vec![Err("connection reset".into())]);
+    let res_t = execute_generate_image(
+        &io_transport_err,
+        &json!({"prompt": "mountain dawn"}),
+        &sample_ctx(),
+        &json!({}),
+    );
+    assert_eq!(res_t["isError"], true);
+    assert_eq!(
+        res_t["_meta"][META_TELEMETRY],
+        json!({
+            "provider_plugin_id": "provider-std",
+            "provider_id": "openai",
+            "actual_model": "openai/gpt-image-1",
+            "upstream_model": "gpt-image-1",
+            "served_model": "gpt-image-1",
+            "protocol": "images_generations",
+            "stop_reason": "error",
+        })
+    );
+
+    // 5. Pre-resolve validation errors do NOT fabricate telemetry
+    let pre_err = execute_generate_image(
+        &FakeMediaIo::new(vec![]),
+        &json!({"prompt": "   "}),
+        &ctx,
+        &json!({}),
+    );
+    assert_eq!(pre_err["isError"], true);
+    assert!(pre_err.get("_meta").is_none());
 }

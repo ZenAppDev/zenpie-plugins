@@ -2,19 +2,22 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::net::safe_result_url;
-use zenpie_plugins_kit::{b64_decode, header, retry_after_ms, sha256_hex_prefix, str_of};
+use zenpie_plugins_kit::{b64_decode, header, str_of};
 
+use crate::jobs::{format_job_id, poll_generation_job, save_job_record};
 use crate::multimodal::{
     build_chat_multimodal_image_request, build_gemini_generate_content_image_request,
     is_gemini_multimodal_image_model, is_multimodal_image_candidate,
     normalize_multimodal_image_body, should_fallback_from_images_endpoint,
 };
+use crate::telemetry::{build_telemetry, mcp_err_with_telemetry, refine_image_protocol};
 use crate::{
-    AvailableMediaModel, GENERATE_IMAGE, GENERATE_VIDEO, GENERATION_RESULT, MAX_DRAWINGS,
-    MAX_INLINE_IMAGE_BYTES, MAX_VIDEO_SECONDS, META_FILES, META_MEDIA_BLOBS, META_PENDING,
-    META_VIDEO_STREAM, MIN_VIDEO_SECONDS, POLL_INTERVAL_MS, WAIT_BUDGET_MS,
+    AvailableMediaModel, GENERATE_IMAGE, GENERATE_VIDEO, MAX_DRAWINGS, MAX_INLINE_IMAGE_BYTES,
+    MAX_VIDEO_SECONDS, META_FILES, META_MEDIA_BLOBS, META_TELEMETRY, MIN_VIDEO_SECONDS,
     parse_available_media_models, validate_media_ref,
 };
+
+pub use crate::jobs::{ParsedJobId, execute_generation_result, parse_video_job_id};
 
 /// `tools-media-gen` 运行期 I/O 抽象（Wasm 侧绑定 `bus-invoke` / `sleep-ms` / `storage-*`）。
 pub trait MediaIo {
@@ -28,54 +31,7 @@ pub trait MediaIo {
     fn storage_write(&self, key: &str, data: &[u8]);
 }
 
-/// 解析后的无状态媒体任务 ID（`vid_<provider>.<upstream_id>.<started>` 或 `img_...`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedJobId {
-    /// 是否为视频任务（`vid_` 为真，`img_` 为假）。
-    pub is_video: bool,
-    /// 供应商 ID。
-    pub provider_id: String,
-    /// 上游厂商任务 ID。
-    pub upstream_id: String,
-    /// 创建时的 Unix 秒时间戳。
-    pub started_unix_secs: u64,
-}
-
-fn format_job_id(is_video: bool, provider_id: &str, upstream_id: &str, started: u64) -> String {
-    let prefix = if is_video { "vid_" } else { "img_" };
-    format!("{prefix}{provider_id}.{upstream_id}.{started}")
-}
-
-/// 解析无状态任务 ID（`vid_<provider>.<upstream_id>.<started>` 或 `img_<provider>.<upstream_id>.<started>`）。
-///
-/// 允许 `upstream_id` 本身包含 `.`（例如 OpenAI / Google 某些长操作 ID）：首段为 `provider`，末段为数字 `started`。
-pub fn parse_video_job_id(raw: &str) -> Option<ParsedJobId> {
-    let trimmed = raw.trim();
-    let (is_video, rest) = if let Some(r) = trimmed.strip_prefix("vid_") {
-        (true, r)
-    } else {
-        let r = trimmed.strip_prefix("img_")?;
-        (false, r)
-    };
-    let (provider, tail) = rest.split_once('.')?;
-    let (upstream_id, started_str) = tail.rsplit_once('.')?;
-    if provider.is_empty() || upstream_id.is_empty() {
-        return None;
-    }
-    let started_unix_secs = started_str.parse::<u64>().ok()?;
-    Some(ParsedJobId {
-        is_video,
-        provider_id: provider.to_string(),
-        upstream_id: upstream_id.to_string(),
-        started_unix_secs,
-    })
-}
-
-fn job_storage_key(job_id: &str) -> String {
-    format!("mem.media.{}", sha256_hex_prefix(job_id))
-}
-
-fn mcp_result(text: String, is_error: bool, meta: Option<Value>) -> Value {
+pub(crate) fn mcp_result(text: String, is_error: bool, meta: Option<Value>) -> Value {
     let mut out = json!({
         "content": [{"type": "text", "text": text}],
         "isError": is_error,
@@ -86,7 +42,7 @@ fn mcp_result(text: String, is_error: bool, meta: Option<Value>) -> Value {
     out
 }
 
-fn mcp_err(msg: impl Into<String>) -> Value {
+pub(crate) fn mcp_err(msg: impl Into<String>) -> Value {
     mcp_result(msg.into(), true, None)
 }
 
@@ -204,7 +160,7 @@ fn unpack_provider_reply(raw: Value) -> Result<(u16, Value, Value), String> {
     Ok((200, Value::Null, raw))
 }
 
-fn provider_error_message(body: &Value, status: u16) -> String {
+pub(crate) fn provider_error_message(body: &Value, status: u16) -> String {
     if let Some(msg) = body
         .pointer("/error/message")
         .or_else(|| body.get("message"))
@@ -220,7 +176,7 @@ fn provider_error_message(body: &Value, status: u16) -> String {
     format!("HTTP {status}")
 }
 
-fn call_provider_http(
+pub(crate) fn call_provider_http(
     io: &dyn MediaIo,
     provider_plugin_id: &str,
     provider_id: &str,
@@ -254,7 +210,13 @@ fn approx_b64_decoded_bytes(b64: &str) -> usize {
     (trimmed.len() / 4).saturating_mul(3).saturating_sub(pad)
 }
 
-fn format_image_data_result(model_label: &str, body: &Value) -> Value {
+pub(crate) fn format_image_data_result(
+    model: &AvailableMediaModel,
+    model_label: &str,
+    protocol: &str,
+    upstream_status: u16,
+    body: &Value,
+) -> Value {
     let normalized;
     let body_ref = if body.get("data").and_then(Value::as_array).is_some() {
         body
@@ -265,10 +227,16 @@ fn format_image_data_result(model_label: &str, body: &Value) -> Value {
         body
     };
     let Some(items) = body_ref.get("data").and_then(Value::as_array) else {
-        return mcp_err("no image came back from provider");
+        return mcp_err_with_telemetry(
+            "no image came back from provider",
+            build_telemetry(model, protocol, Some(upstream_status), Some(body), "error"),
+        );
     };
     if items.is_empty() {
-        return mcp_err("no image came back from provider");
+        return mcp_err_with_telemetry(
+            "no image came back from provider",
+            build_telemetry(model, protocol, Some(upstream_status), Some(body), "error"),
+        );
     }
 
     let mut blobs = Vec::new();
@@ -322,7 +290,10 @@ fn format_image_data_result(model_label: &str, body: &Value) -> Value {
 
     let total = blobs.len() + files.len();
     if total == 0 {
-        return mcp_err("provider returned no usable image data or safe URL");
+        return mcp_err_with_telemetry(
+            "provider returned no usable image data or safe URL",
+            build_telemetry(model, protocol, Some(upstream_status), Some(body), "error"),
+        );
     }
 
     let mut text = format!(
@@ -359,6 +330,16 @@ fn format_image_data_result(model_label: &str, body: &Value) -> Value {
     if !files.is_empty() {
         meta.insert(META_FILES.into(), Value::Array(files));
     }
+    meta.insert(
+        META_TELEMETRY.into(),
+        build_telemetry(
+            model,
+            protocol,
+            Some(upstream_status),
+            Some(body),
+            "completed",
+        ),
+    );
     mcp_result(text, false, Some(Value::Object(meta)))
 }
 
@@ -474,10 +455,10 @@ pub fn execute_generate_image(
         req["images"] = Value::Array(images);
     }
 
-    let path = if is_edit {
-        "/v1/images/edits"
+    let (path, base_protocol) = if is_edit {
+        ("/v1/images/edits", "images_edits")
     } else {
-        "/v1/images/generations"
+        ("/v1/images/generations", "images_generations")
     };
 
     let size_ref = req.get("size").and_then(Value::as_str).map(str::to_string);
@@ -496,19 +477,22 @@ pub fn execute_generate_image(
         Some(req),
     );
 
-    let (status, body) = match first_call {
+    let (status, body, used_protocol) = match first_call {
         Ok((st, _, b))
             if st < 400
                 || !is_multimodal_image_candidate(&model)
                 || !should_fallback_from_images_endpoint(Ok(st)) =>
         {
-            (st, b)
+            (st, b, base_protocol)
         }
         Err(e)
             if !is_multimodal_image_candidate(&model)
                 || !should_fallback_from_images_endpoint(Err(&e)) =>
         {
-            return mcp_err(format!("image generation failed: {e}"));
+            return mcp_err_with_telemetry(
+                format!("image generation failed: {e}"),
+                build_telemetry(&model, base_protocol, None, None, "error"),
+            );
         }
         first_failed => {
             match try_multimodal_image_fallback(
@@ -519,20 +503,26 @@ pub fn execute_generate_image(
                 res_ref.as_deref(),
                 &validated_refs,
             ) {
-                Ok((st, b)) => (st, b),
-                Err(fallback_err) => match first_failed {
-                    Ok((st, _, b)) => (st, b),
-                    Err(_) => return mcp_err(format!("image generation failed: {fallback_err}")),
+                Ok((st, b, proto)) => (st, b, proto),
+                Err((fallback_err, fb_proto)) => match first_failed {
+                    Ok((st, _, b)) => (st, b, base_protocol),
+                    Err(_) => {
+                        return mcp_err_with_telemetry(
+                            format!("image generation failed: {fallback_err}"),
+                            build_telemetry(&model, fb_proto, None, None, "error"),
+                        );
+                    }
                 },
             }
         }
     };
 
+    let protocol = refine_image_protocol(used_protocol, &body);
     if status >= 400 {
-        return mcp_err(format!(
-            "no image: {}",
-            provider_error_message(&body, status)
-        ));
+        return mcp_err_with_telemetry(
+            format!("no image: {}", provider_error_message(&body, status)),
+            build_telemetry(&model, protocol, Some(status), Some(&body), "error"),
+        );
     }
 
     // 兼容异步生图厂商（如 DashScope Wanx 返回 task id）：排除多模态聊天/Gemini 同步体后再进入 20s 轮询
@@ -552,11 +542,11 @@ pub fn execute_generate_image(
             .and_then(Value::as_u64)
             .unwrap_or(0);
         let job_id = format_job_id(false, &model.provider_id, task_id, started);
-        save_job_record(io, &job_id, &model, task_id, started, ctx);
-        return poll_generation_job(io, &job_id, false, &model, task_id, ctx);
+        save_job_record(io, &job_id, &model, protocol, task_id, started, ctx);
+        return poll_generation_job(io, &job_id, false, &model, protocol, task_id, ctx);
     }
 
-    format_image_data_result(&model.id, &body)
+    format_image_data_result(&model, &model.id, protocol, status, &body)
 }
 
 /// 当供应商不支持 `/v1/images/*` 时，对 Gemini Nano Banana / 多模态模型依次回退到
@@ -568,9 +558,9 @@ fn try_multimodal_image_fallback(
     size: Option<&str>,
     resolution: Option<&str>,
     ref_images: &[String],
-) -> Result<(u16, Value), String> {
-    let mut last_err: Option<String> = None;
-    let mut last_resp: Option<(u16, Value)> = None;
+) -> Result<(u16, Value, &'static str), (String, &'static str)> {
+    let mut last_err: Option<(String, &'static str)> = None;
+    let mut last_resp: Option<(u16, Value, &'static str)> = None;
 
     let can_try_gemini = (is_gemini_multimodal_image_model(&model.upstream_model)
         || is_gemini_multimodal_image_model(&model.id))
@@ -597,10 +587,12 @@ fn try_multimodal_image_fallback(
             &gc_path,
             Some(gc_body),
         ) {
-            Ok((st, _, b)) if st < 400 => return Ok((st, b)),
-            Ok((st, _, b)) if !should_fallback_from_images_endpoint(Ok(st)) => return Ok((st, b)),
-            Ok((st, _, b)) => last_resp = Some((st, b)),
-            Err(e) => last_err = Some(e),
+            Ok((st, _, b)) if st < 400 => return Ok((st, b, "gemini")),
+            Ok((st, _, b)) if !should_fallback_from_images_endpoint(Ok(st)) => {
+                return Ok((st, b, "gemini"));
+            }
+            Ok((st, _, b)) => last_resp = Some((st, b, "gemini")),
+            Err(e) => last_err = Some((e, "gemini")),
         }
     }
 
@@ -614,43 +606,15 @@ fn try_multimodal_image_fallback(
         "/v1/chat/completions",
         Some(chat_body),
     ) {
-        Ok((st, _, b)) => Ok((st, b)),
+        Ok((st, _, b)) => Ok((st, b, "openai_chat")),
         Err(e) => {
             if let Some(resp) = last_resp {
                 Ok(resp)
             } else {
-                Err(last_err.unwrap_or(e))
+                Err(last_err.unwrap_or((e, "openai_chat")))
             }
         }
     }
-}
-
-fn save_job_record(
-    io: &dyn MediaIo,
-    job_id: &str,
-    model: &AvailableMediaModel,
-    upstream_id: &str,
-    started: u64,
-    ctx: &Value,
-) {
-    let rec = json!({
-        "provider_plugin_id": model.provider_plugin_id,
-        "provider_id": model.provider_id,
-        "pool": model.pool,
-        "model": model.id,
-        "upstream_id": upstream_id,
-        "started": started,
-        "caller_key_id": str_of(ctx, "caller_key_id"),
-    });
-    io.storage_write(
-        &job_storage_key(job_id),
-        &serde_json::to_vec(&rec).unwrap_or_default(),
-    );
-}
-
-fn load_job_record(io: &dyn MediaIo, job_id: &str) -> Option<Value> {
-    let raw = io.storage_read(&job_storage_key(job_id))?;
-    serde_json::from_slice(&raw).ok()
 }
 
 /// 执行 `generate_video`（提交异步任务 + 最多等待 20 秒，每 5 秒轮询一次）。
@@ -740,21 +704,29 @@ pub fn execute_generate_video(
         Some(req),
     ) {
         Ok(r) => r,
-        Err(e) => return mcp_err(format!("video generation failed: {e}")),
+        Err(e) => {
+            return mcp_err_with_telemetry(
+                format!("video generation failed: {e}"),
+                build_telemetry(&model, "videos", None, None, "error"),
+            );
+        }
     };
 
     if status >= 400 {
-        return mcp_err(format!(
-            "no video: {}",
-            provider_error_message(&body, status)
-        ));
+        return mcp_err_with_telemetry(
+            format!("no video: {}", provider_error_message(&body, status)),
+            build_telemetry(&model, "videos", Some(status), Some(&body), "error"),
+        );
     }
     let upstream_id = str_of(&body, "id").trim().to_string();
     if upstream_id.is_empty() {
-        return mcp_err(format!(
-            "no video: provider response missing task id ({})",
-            provider_error_message(&body, status)
-        ));
+        return mcp_err_with_telemetry(
+            format!(
+                "no video: provider response missing task id ({})",
+                provider_error_message(&body, status)
+            ),
+            build_telemetry(&model, "videos", Some(status), Some(&body), "error"),
+        );
     }
 
     let started = ctx
@@ -762,265 +734,7 @@ pub fn execute_generate_video(
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let vid_id = format_job_id(true, &model.provider_id, &upstream_id, started);
-    save_job_record(io, &vid_id, &model, &upstream_id, started, ctx);
+    save_job_record(io, &vid_id, &model, "videos", &upstream_id, started, ctx);
 
-    poll_generation_job(io, &vid_id, true, &model, &upstream_id, ctx)
-}
-
-/// 执行 `generation_result`（凭无状态 `vid_` / `img_` ID 继续轮询最多 20 秒）。
-pub fn execute_generation_result(io: &dyn MediaIo, arguments: &Value, ctx: &Value) -> Value {
-    let job_id = str_of(arguments, "id").trim().to_string();
-    if job_id.is_empty() {
-        return mcp_err(format!(
-            "{GENERATION_RESULT} needs the id returned by {GENERATE_IMAGE} or {GENERATE_VIDEO}"
-        ));
-    }
-    let Some(parsed) = parse_video_job_id(&job_id) else {
-        return mcp_err(format!(
-            "invalid generation job id `{job_id}` (expected vid_<provider>.<id>.<ts> or img_<provider>.<id>.<ts>)"
-        ));
-    };
-
-    let caller_key = str_of(ctx, "caller_key_id").trim();
-    let stored = load_job_record(io, &job_id);
-    if let Some(rec) = &stored {
-        let owner = str_of(rec, "caller_key_id").trim();
-        if !owner.is_empty() && !caller_key.is_empty() && owner != caller_key {
-            return mcp_err(format!(
-                "no generation job found for id `{job_id}` under this API key"
-            ));
-        }
-    }
-
-    // 优先使用已记录的元数据，重启丢失易失缓存时按无状态 provider_id 从 ctx.available_media_models 恢复
-    let model = if let Some(rec) = stored {
-        let plugin_id = str_of(&rec, "provider_plugin_id").trim().to_string();
-        let pool = str_of(&rec, "pool").trim().to_string();
-        let id = str_of(&rec, "model").trim().to_string();
-        if !plugin_id.is_empty() {
-            AvailableMediaModel {
-                id: if id.is_empty() {
-                    parsed.provider_id.clone()
-                } else {
-                    id
-                },
-                provider_plugin_id: plugin_id,
-                provider_id: parsed.provider_id.clone(),
-                pool: if pool.is_empty() {
-                    parsed.provider_id.clone()
-                } else {
-                    pool
-                },
-                upstream_model: String::new(),
-                output_modalities: vec![if parsed.is_video { "video" } else { "image" }.into()],
-                protocols: Vec::new(),
-                preferred_api: None,
-            }
-        } else {
-            match recover_stateless_model(&parsed, ctx) {
-                Ok(m) => m,
-                Err(e) => return mcp_err(e),
-            }
-        }
-    } else {
-        match recover_stateless_model(&parsed, ctx) {
-            Ok(m) => m,
-            Err(e) => return mcp_err(e),
-        }
-    };
-
-    poll_generation_job(
-        io,
-        &job_id,
-        parsed.is_video,
-        &model,
-        &parsed.upstream_id,
-        ctx,
-    )
-}
-
-fn recover_stateless_model(
-    parsed: &ParsedJobId,
-    ctx: &Value,
-) -> Result<AvailableMediaModel, String> {
-    let all = parse_available_media_models(ctx);
-    if let Some(m) = all
-        .into_iter()
-        .find(|m| m.provider_id.eq_ignore_ascii_case(&parsed.provider_id))
-    {
-        return Ok(m);
-    }
-    Err(format!(
-        "provider `{}` is not available for this API key to poll job `{}`",
-        parsed.provider_id, parsed.upstream_id
-    ))
-}
-
-fn poll_generation_job(
-    io: &dyn MediaIo,
-    job_id: &str,
-    is_video: bool,
-    model: &AvailableMediaModel,
-    upstream_id: &str,
-    ctx: &Value,
-) -> Value {
-    let poll_path = format!("/v1/videos/{upstream_id}");
-    let mut waited_ms: u64 = 0;
-
-    loop {
-        let (status, resp_headers, body) = match call_provider_http(
-            io,
-            &model.provider_plugin_id,
-            &model.provider_id,
-            &model.pool,
-            "GET",
-            &poll_path,
-            None,
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                return mcp_err(format!("polling generation job `{job_id}` failed: {e}"));
-            }
-        };
-
-        if status == 429 {
-            let next_wait = retry_after_ms(&resp_headers)
-                .unwrap_or(POLL_INTERVAL_MS)
-                .max(POLL_INTERVAL_MS);
-            if waited_ms.saturating_add(next_wait) > WAIT_BUDGET_MS {
-                return pending_result(
-                    job_id,
-                    is_video,
-                    "rate_limited",
-                    waited_ms / 1000,
-                    Some(next_wait.div_ceil(1000)),
-                );
-            }
-            io.sleep_ms(next_wait);
-            waited_ms = waited_ms.saturating_add(next_wait);
-            continue;
-        }
-
-        if status >= 400 {
-            return mcp_err(format!(
-                "asking after generation ({job_id}): {}",
-                provider_error_message(&body, status)
-            ));
-        }
-
-        let job_status = str_of(&body, "status").trim().to_ascii_lowercase();
-        match job_status.as_str() {
-            "completed" | "succeeded" | "success" => {
-                if !is_video && body.get("data").and_then(Value::as_array).is_some() {
-                    let used_model = body
-                        .get("model")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&model.id);
-                    return format_image_data_result(used_model, &body);
-                }
-                return completed_video_result(job_id, model, upstream_id, &body, ctx);
-            }
-            "failed" | "error" | "canceled" | "cancelled" => {
-                let msg = body
-                    .pointer("/error/message")
-                    .or_else(|| body.get("message"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("the provider reported failure without a reason");
-                return mcp_err(format!(
-                    "the {} failed: {msg}",
-                    if is_video { "video" } else { "image" }
-                ));
-            }
-            _ => {}
-        }
-
-        if waited_ms.saturating_add(POLL_INTERVAL_MS) > WAIT_BUDGET_MS {
-            let label = if job_status.is_empty() {
-                "queued"
-            } else {
-                job_status.as_str()
-            };
-            return pending_result(job_id, is_video, label, waited_ms / 1000, None);
-        }
-        io.sleep_ms(POLL_INTERVAL_MS);
-        waited_ms = waited_ms.saturating_add(POLL_INTERVAL_MS);
-    }
-}
-
-fn completed_video_result(
-    job_id: &str,
-    model: &AvailableMediaModel,
-    upstream_id: &str,
-    body: &Value,
-    ctx: &Value,
-) -> Value {
-    let used_model = body
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&model.id);
-    let seconds_prefix = body
-        .get("seconds")
-        .and_then(|v| {
-            v.as_str()
-                .map(str::to_string)
-                .or_else(|| v.as_u64().map(|n| n.to_string()))
-        })
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("{s}-second "))
-        .unwrap_or_default();
-
-    let upstream_content_path = format!("/v1/videos/{upstream_id}/content");
-    let base_url = str_of(ctx, "base_url").trim().trim_end_matches('/');
-    let upstream_video_url = body
-        .get("video_url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|u| safe_result_url(u));
-
-    let download_url = if !base_url.is_empty() {
-        format!("{base_url}/v1/videos/{job_id}/content")
-    } else if let Some(u) = upstream_video_url {
-        u.to_string()
-    } else {
-        upstream_content_path.clone()
-    };
-
-    let mut stream_meta = json!({
-        "id": job_id,
-        "provider_plugin_id": model.provider_plugin_id,
-        "provider_id": model.provider_id,
-        "pool": model.pool,
-        "upstream_content_path": upstream_content_path,
-        "mime_type": "video/mp4",
-    });
-    if let Some(u) = upstream_video_url {
-        stream_meta["video_url"] = json!(u);
-    }
-
-    let text = format!(
-        "Generated a {seconds_prefix}video with {used_model}. Download the mp4 from:\n- {download_url}\n"
-    );
-    mcp_result(text, false, Some(json!({ META_VIDEO_STREAM: stream_meta })))
-}
-
-fn pending_result(
-    job_id: &str,
-    is_video: bool,
-    status: &str,
-    elapsed_secs: u64,
-    retry_after_secs: Option<u64>,
-) -> Value {
-    let noun = if is_video { "video" } else { "image" };
-    let wait_hint = match retry_after_secs {
-        Some(s) => format!("in {s}s, call {GENERATION_RESULT} with id \"{job_id}\""),
-        None => format!("call {GENERATION_RESULT} with id \"{job_id}\""),
-    };
-    let text = format!(
-        "The {noun} is still being made ({status}, {elapsed_secs}s waited in this call; generation can take a few minutes). It continues on the provider without this call. Don't ask for it again: {wait_hint} to wait for it and get the result."
-    );
-    mcp_result(text, false, Some(json!({ META_PENDING: job_id })))
+    poll_generation_job(io, &vid_id, true, &model, "videos", &upstream_id, ctx)
 }
