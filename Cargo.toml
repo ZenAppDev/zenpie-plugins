@@ -16,6 +16,7 @@ members = [
   "agents/dsh",
   "providers/std",
   "providers/copilot",
+  "providers/codex",
   "providers/zenmux",
   "providers/minimax",
   "providers/opendesign",

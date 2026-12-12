@@ -33,9 +33,20 @@ fn base64_roundtrip() {
             b64_decode(&b64_encode(s.as_bytes())).expect("decode"),
             s.as_bytes()
         );
+        assert_eq!(
+            b64url_decode(&b64url_encode(s.as_bytes())).expect("b64url decode"),
+            s.as_bytes()
+        );
     }
     assert_eq!(b64_encode(b"text/event-stream"), "dGV4dC9ldmVudC1zdHJlYW0=");
+    assert_eq!(b64url_encode(&[0xfb, 0xff, 0xfe]), "-__-");
+    assert_eq!(b64url_decode("-__-"), Some(vec![0xfb, 0xff, 0xfe]));
     assert!(b64_decode("@@@@").is_none());
+    assert!(b64url_decode("a").is_none());
+    assert_eq!(
+        form_urlencoded(&[("a", "x y"), ("grant_type", "urn:ietf:params:oauth")]),
+        "a=x+y&grant_type=urn%3Aietf%3Aparams%3Aoauth"
+    );
 }
 
 #[test]
