@@ -394,6 +394,7 @@ impl WasmFixture {
             settings: Some(settings.clone()),
             storage: Some(Arc::new(storage.clone())),
             host_grants: Some(Arc::new(host_grants.clone())),
+            allow_stdio_mcp: true,
             ..HostServices::default()
         };
         let plugin = runtime.plugin(module, &manifest, services);

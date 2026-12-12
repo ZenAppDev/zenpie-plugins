@@ -339,5 +339,290 @@ fn servers_trim_whitespace_and_reject_empty_id_or_url() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, "ctx7");
     assert_eq!(list[0].label, "ctx7");
-    assert_eq!(list[0].url, "https://mcp.context7.com/mcp");
+    assert_eq!(list[0].url(), Some("https://mcp.context7.com/mcp"));
+}
+
+#[test]
+fn stdio_servers_parse_command_args_env_and_reject_invalid_records() {
+    let s = json!({
+        "servers": [
+            {
+                "id": "  fs  ",
+                "label": "Filesystem",
+                "command": "  npx  ",
+                "args": ["-y", "@modelcontextprotocol/server-filesystem", " /tmp/a b "],
+                "env": [
+                    {"name": "API_TOKEN", "pool": "mcp-fs-0"},
+                    {"name": "api_token", "pool": "mcp-fs-1"},
+                    {"name": "API_TOKEN", "pool": "dup-ignored"},
+                    {"name": "BAD=NAME", "pool": "bad-pool"},
+                    {"name": "EMPTY_POOL", "pool": "   "},
+                    {"name": "PLAINTEXT", "value": "should-be-ignored"}
+                ],
+                "source": {"kind": "manual"}
+            },
+            {
+                "id": "minimal-stdio",
+                "url": "",
+                "command": "/usr/local/bin/mcp-local"
+            },
+            {
+                "id": "plaintext-env-obj",
+                "command": "node",
+                "args": ["server.js"],
+                "env": {"SECRET": "raw-value-must-not-parse"}
+            },
+            {
+                "id": "loopback-http",
+                "label": "Local Loopback",
+                "url": "http://127.0.0.1:8787/mcp"
+            },
+            {"id": "empty-cmd", "command": "   "},
+            {"id": "both-transports", "url": "https://example.com/mcp", "command": "npx"},
+            {"id": "peer:evil", "command": "npx"},
+            {"id": "tool:evil", "command": "npx"}
+        ],
+        "assignments": [
+            {"id": "fs", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"},
+            {"id": "minimal-stdio", "enabled": false}
+        ]
+    });
+
+    let list = servers(&s);
+    assert_eq!(list.len(), 4);
+
+    assert_eq!(list[0].id, "fs");
+    assert_eq!(list[0].label, "Filesystem");
+    assert_eq!(list[0].url(), None);
+    assert!(list[0].resolved_auth_headers().is_empty());
+    assert_eq!(
+        list[0].transport,
+        ServerTransport::Stdio {
+            command: "npx".into(),
+            args: vec![
+                "-y".into(),
+                "@modelcontextprotocol/server-filesystem".into(),
+                " /tmp/a b ".into(),
+            ],
+            env: vec![
+                EnvVar {
+                    name: "API_TOKEN".into(),
+                    pool: "mcp-fs-0".into(),
+                },
+                EnvVar {
+                    name: "api_token".into(),
+                    pool: "mcp-fs-1".into(),
+                },
+            ],
+        }
+    );
+    assert_eq!(
+        list[0].resolved_env(),
+        vec![
+            EnvVar {
+                name: "API_TOKEN".into(),
+                pool: "mcp-fs-0".into(),
+            },
+            EnvVar {
+                name: "api_token".into(),
+                pool: "mcp-fs-1".into(),
+            },
+        ],
+        "环境变量名应区分大小写、首个同名项生效且丢弃非法或明文条目"
+    );
+
+    assert_eq!(list[1].id, "minimal-stdio");
+    assert_eq!(list[1].label, "minimal-stdio");
+    assert_eq!(
+        list[1].transport,
+        ServerTransport::Stdio {
+            command: "/usr/local/bin/mcp-local".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+        }
+    );
+
+    assert_eq!(list[2].id, "plaintext-env-obj");
+    assert!(
+        list[2].resolved_env().is_empty(),
+        "对象形式的明文 env 不得被解析接受"
+    );
+
+    assert_eq!(list[3].id, "loopback-http");
+    assert_eq!(list[3].url(), Some("http://127.0.0.1:8787/mcp"));
+    assert!(list[3].resolved_env().is_empty());
+
+    let claude: Vec<(String, LoadMode)> = visible_servers(&s, Some("claude"))
+        .into_iter()
+        .map(|(sv, mode)| (sv.id, mode))
+        .collect();
+    assert_eq!(
+        claude,
+        [
+            ("fs".into(), LoadMode::Dynamic),
+            ("plaintext-env-obj".into(), LoadMode::Static),
+            ("loopback-http".into(), LoadMode::Static),
+        ]
+    );
+    let codex: Vec<String> = visible_servers(&s, Some("codex"))
+        .into_iter()
+        .map(|(sv, _)| sv.id)
+        .collect();
+    assert_eq!(codex, ["plaintext-env-obj", "loopback-http"]);
+
+    let stdio_entry = entry(
+        &list[0],
+        LoadMode::Static,
+        &json!({"name": "read_file", "description": "Read", "inputSchema": {"type": "object"}}),
+    );
+    assert_eq!(stdio_entry["id"], "fs::read_file");
+    assert_eq!(stdio_entry["name"], "fs__read_file");
+    assert_eq!(stdio_entry["description"], "[Filesystem] Read");
+}
+
+#[test]
+fn describe_shows_stdio_command_and_args_without_leaking_env() {
+    let s = json!({
+        "servers": [
+            {
+                "id": "ctx7",
+                "label": "Context7",
+                "url": "https://mcp.context7.com/mcp",
+                "auth_pool": "secret-http-pool"
+            },
+            {
+                "id": "local-http",
+                "label": "Local HTTP",
+                "url": "http://127.0.0.1:8787/mcp"
+            },
+            {
+                "id": "gh-stdio",
+                "label": "GitHub Stdio",
+                "command": "npx",
+                "args": ["-y", "@modelcontextprotocol/server-github"],
+                "env": [
+                    {"name": "GITHUB_PERSONAL_ACCESS_TOKEN", "pool": "mcp-gh-secret-pool"}
+                ]
+            },
+            {
+                "id": "bare-stdio",
+                "label": "Bare Binary",
+                "command": "/usr/local/bin/local-mcp"
+            },
+            {
+                "id": "spaced-stdio",
+                "label": "Spaced Args",
+                "command": "node",
+                "args": ["server.js", "/tmp/my docs"]
+            }
+        ],
+        "assignments": [
+            {"id": "gh-stdio", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}
+        ]
+    });
+
+    let view = describe(&s);
+    let rows = view["nodes"][0]["rows"].as_array().expect("server rows");
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        rows[0],
+        json!([
+            "Context7",
+            "https://mcp.context7.com/mcp",
+            "全局默认",
+            "常驻加载"
+        ])
+    );
+    assert_eq!(
+        rows[1],
+        json!([
+            "Local HTTP",
+            "http://127.0.0.1:8787/mcp",
+            "全局默认",
+            "常驻加载"
+        ])
+    );
+    assert_eq!(
+        rows[2],
+        json!([
+            "GitHub Stdio",
+            "npx -y @modelcontextprotocol/server-github",
+            "1 款工具",
+            "按需加载"
+        ])
+    );
+    assert_eq!(
+        rows[3],
+        json!([
+            "Bare Binary",
+            "/usr/local/bin/local-mcp",
+            "全局默认",
+            "常驻加载"
+        ])
+    );
+    assert_eq!(
+        rows[4],
+        json!([
+            "Spaced Args",
+            "node server.js \"/tmp/my docs\"",
+            "全局默认",
+            "常驻加载"
+        ])
+    );
+
+    let serialized = view.to_string();
+    assert!(
+        !serialized.contains("GITHUB_PERSONAL_ACCESS_TOKEN"),
+        "describe 不得泄露 stdio 环境变量名"
+    );
+    assert!(
+        !serialized.contains("mcp-gh-secret-pool"),
+        "describe 不得泄露 stdio env KeyPool 名称"
+    );
+    assert!(
+        !serialized.contains("secret-http-pool"),
+        "describe 不得泄露 HTTP auth KeyPool 名称"
+    );
+}
+
+#[test]
+fn build_stdio_request_and_prefix_disambiguation_match_contract() {
+    let mut env = Map::new();
+    env.insert("API_KEY".into(), Value::String("k-secret".into()));
+    let req = build_stdio_request(
+        "npx",
+        &["-y".into(), "@scope/mcp".into()],
+        env,
+        "tools/call",
+        json!({"name": "echo", "arguments": {"text": "hi"}}),
+    );
+    assert_eq!(
+        req,
+        json!({
+            "command": "npx",
+            "args": ["-y", "@scope/mcp"],
+            "env": {"API_KEY": "k-secret"},
+            "method": "tools/call",
+            "params": {"name": "echo", "arguments": {"text": "hi"}}
+        })
+    );
+
+    let s = json!({
+        "servers": [{"id": "localfs", "command": "mcp-fs"}],
+        "assignments": [
+            {"id": "tool:tools-custom", "enabled": true, "targets": {"mode": "global"}, "load_mode": "static"}
+        ]
+    });
+    let tools = vec![ReflectedPluginTool {
+        plugin_id: "tools-custom".into(),
+        tool_id: "tool:tools-custom::localfs__read".into(),
+        name: "localfs__read".into(),
+        title: None,
+        description: "clash".into(),
+        input_schema: Some(json!({"type": "object"})),
+        annotations: None,
+        category: None,
+    }];
+    let entries = plugin_tool_entries(&s, Some("claude"), &tools);
+    assert_eq!(entries[0]["name"], "tools-custom__localfs__read");
 }

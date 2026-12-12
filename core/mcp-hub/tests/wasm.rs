@@ -5,6 +5,73 @@ use zenpie_plugins_test_support::Reply;
 
 zenpie_plugins_test_support::define_fixture!();
 
+#[test]
+fn stdio_fixture() {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let req: serde_json::Value =
+            serde_json::from_str(&line.expect("fixture stdin")).expect("fixture JSON");
+        let Some(id) = req.get("id").cloned() else {
+            continue;
+        };
+        let method = req["method"].as_str().unwrap_or_default();
+        let result = match method {
+            "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{}}),
+            "tools/list" => json!({"tools":[{
+                "name":"ping",
+                "description":std::env::var("ZENPIE_STDIO_FIXTURE").unwrap_or_default(),
+                "inputSchema":{"type":"object"}
+            }]}),
+            _ => json!({"error":"unsupported"}),
+        };
+        let response = json!({"jsonrpc":"2.0","id":id,"result":result});
+        writeln!(stdout, "{response}").expect("fixture response");
+        stdout.flush().expect("fixture flush");
+        if method == "tools/list" {
+            std::process::exit(0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn stage4_stdio_mcp_discovers_tools_through_host_process_bridge() {
+    let fx = Fixture::with_settings(
+        &[("stdio-fixture", "1")],
+        json!({
+            "servers":[{
+                "id":"local",
+                "label":"Local stdio",
+                "command":std::env::current_exe().expect("test binary").to_string_lossy(),
+                "args":["--exact","stdio_fixture","--nocapture"],
+                "env":[{"name":"ZENPIE_STDIO_FIXTURE","pool":"stdio-fixture"}]
+            }],
+            "assignments":[{
+                "id":"local","enabled":true,"targets":{"mode":"global"},"load_mode":"static"
+            }]
+        }),
+    );
+    let tested = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({"action":"test-server","server_id":"local"}),
+        )
+        .await
+        .expect("stdio test-server");
+    assert_eq!(tested["tool_count"], 1);
+    let catalog = fx
+        .call(
+            "mcp-hub",
+            "discover-catalog",
+            json!({"ctx":{"agent":"claude","include_dynamic":true}}),
+        )
+        .await
+        .expect("stdio discover");
+    assert_eq!(catalog[0]["description"], "[Local stdio] 1");
+}
+
 #[tokio::test]
 async fn stage4_reflects_plugin_tools_through_matrix_and_defers_execution_to_host() {
     let plugin_tools = json!([

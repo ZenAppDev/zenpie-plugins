@@ -1,15 +1,15 @@
 schema_version = 1
 id = "mcp-hub"
 name = "MCP 工具中心"
-version = "0.0.3"
+version = "0.0.4"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.2"
+min_host_version = "0.0.6"
 kind = "wasm"
 activation = "eager"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "连接远程 MCP 工具服务、聚合 Slot::Tools 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。"
+description = "连接远程与本机（回环 HTTP / stdio）MCP 工具服务、聚合 Slot::Tools 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。"
 
 [[modules]]
 slot = "mcp"
@@ -29,6 +29,10 @@ http_allow_hosts = [
   "glama.ai",
   "api.smithery.ai",
 ]
+# 仅允许向用户显式配置的本机回环 IP（127.0.0.0/8、::1）发起明文 HTTP MCP 请求；升级时由宿主向用户重新确认
+allow_local_http = true
+# 允许经宿主受控派生本机 stdio MCP 子进程执行 JSON-RPC 调用；升级时由宿主向用户重新确认
+mcp_stdio = true
 use_slots = []
 storage = true
 agent_paths = []
