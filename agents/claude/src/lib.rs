@@ -71,6 +71,8 @@ pub static PROFILE: Profile = Profile {
     plugin_id: "agent-claude",
     agent_id: "claude",
     label: "Claude Code",
+    short_label: Some("Claude"),
+    aliases: &["claude-code", "claude_code"],
     binary: "claude",
     global: Scope {
         structured: &[
@@ -115,9 +117,19 @@ zenpie_plugins_kit::agent_plugin!(PROFILE);
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use zenpie_plugins_kit::agent::plan;
+    use zenpie_plugins_kit::agent::{list_agents, plan};
 
     use super::PROFILE;
+
+    #[test]
+    fn list_agents_exports_metadata_and_skills_dir() {
+        let agents = list_agents(&PROFILE);
+        assert_eq!(agents[0]["id"], "claude");
+        assert_eq!(agents[0]["label"], "Claude Code");
+        assert_eq!(agents[0]["short_label"], "Claude");
+        assert_eq!(agents[0]["aliases"], json!(["claude-code", "claude_code"]));
+        assert_eq!(agents[0]["skills_dir"], "~/.claude/skills");
+    }
 
     #[test]
     fn syncs_effort_level_via_settings_or_env_for_max() {

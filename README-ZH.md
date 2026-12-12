@@ -48,7 +48,7 @@ zenpie plugins enable provider-std
 | --- | --- | --- | --- | --- |
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | 管理多供应商模型路线、故障自动切换、模型别名、智能选路与远程服务器备用模型。 |
 | [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | 在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。 |
-| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | 连接远程 MCP 工具服务、聚合 `Slot::Tools` 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。 |
+| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | 连接远程与本机（回环 HTTP / stdio）MCP 工具服务、聚合 `Slot::Tools` 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。 |
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 浏览、安全审阅并管理可复用的 AI 技能指令（`SKILL.md`，内置精选目录 [`skills-curated.json`](catalogs/skills-curated.json)），按需同步给各款 AI 编程工具。 |
 
 > [!NOTE]
@@ -116,7 +116,7 @@ ZenPie 将插件分成两大类，简单明了：
 
 1. **来源可追溯** — 每个插件源直接对应公开的 GitHub 仓库地址。
 2. **SHA-256 校验** — 每个 `.zenpie-plugin` 安装包和 Wasm 文件都有确定性的校验码。
-3. **权限透明确认** — 安装或升级前，ZenPie 会逐项列出 `plugin.toml` 中声明的权限（允许访问的域名、是否访问局域网、本地存储、可读取的 AI 工具配置路径等）；无需新增权限的更新可直接完成，只要新增权限就必须弹窗确认。
+3. **权限透明确认** — 安装或升级前，ZenPie 会逐项列出 `plugin.toml` 中声明的权限（允许访问的域名、是否访问局域网或本机回环 HTTP、是否派生本机 stdio MCP 进程、本地存储、可读取的 AI 工具配置路径等）；无需新增权限的更新可直接完成，只要新增权限就必须弹窗确认。
 
 ## 开发指引
 

@@ -339,5 +339,436 @@ fn servers_trim_whitespace_and_reject_empty_id_or_url() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, "ctx7");
     assert_eq!(list[0].label, "ctx7");
-    assert_eq!(list[0].url, "https://mcp.context7.com/mcp");
+    assert_eq!(list[0].url(), Some("https://mcp.context7.com/mcp"));
+}
+
+#[test]
+fn stdio_servers_parse_command_args_env_and_reject_invalid_records() {
+    let s = json!({
+        "servers": [
+            {
+                "id": "  fs  ",
+                "label": "Filesystem",
+                "command": "  npx  ",
+                "args": ["-y", "@modelcontextprotocol/server-filesystem", " /tmp/a b "],
+                "env": [
+                    {"name": "GitHub_Token", "pool": "mcp-fs-0"},
+                    {"name": "github_token", "pool": "case-dup-ignored"},
+                    {"name": "GitHub_Token", "pool": "dup-ignored"},
+                    {"name": "_PRIVATE_2", "pool": "mcp-fs-1"},
+                    {"name": "1BAD", "pool": "bad-digit"},
+                    {"name": "BAD-NAME", "pool": "bad-dash"},
+                    {"name": "BAD=NAME", "pool": "bad-pool"},
+                    {"name": "EMPTY_POOL", "pool": "   "},
+                    {"name": "PLAINTEXT", "value": "should-be-ignored"}
+                ],
+                "source": {"kind": "manual"}
+            },
+            {
+                "id": "minimal-stdio",
+                "url": "",
+                "command": "/usr/local/bin/mcp-local"
+            },
+            {
+                "id": "plaintext-env-obj",
+                "command": "node",
+                "args": ["server.js"],
+                "env": {"SECRET": "raw-value-must-not-parse"}
+            },
+            {
+                "id": "loopback-http",
+                "label": "Local Loopback",
+                "url": "http://127.0.0.1:8787/mcp"
+            },
+            {"id": "fs", "command": "duplicate-id-ignored"},
+            {"id": "bad-args-type", "command": "npx", "args": "--not-array"},
+            {"id": "bad-args-item", "command": "npx", "args": ["--port", 8080]},
+            {"id": "bad-args-nul", "command": "npx", "args": ["a\0b"]},
+            {"id": "bad-cmd-nul", "command": "npx\0evil"},
+            {"id": "empty-cmd", "command": "   "},
+            {"id": "both-transports", "url": "https://example.com/mcp", "command": "npx"},
+            {"id": "peer:evil", "command": "npx"},
+            {"id": "tool:evil", "command": "npx"}
+        ],
+        "assignments": [
+            {"id": "fs", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"},
+            {"id": "minimal-stdio", "enabled": false}
+        ]
+    });
+
+    let list = servers(&s);
+    assert_eq!(list.len(), 4);
+
+    assert_eq!(list[0].id, "fs");
+    assert_eq!(list[0].label, "Filesystem");
+    assert_eq!(list[0].url(), None);
+    assert!(list[0].resolved_auth_headers().is_empty());
+    assert_eq!(
+        list[0].transport,
+        ServerTransport::Stdio {
+            command: "npx".into(),
+            args: vec![
+                "-y".into(),
+                "@modelcontextprotocol/server-filesystem".into(),
+                " /tmp/a b ".into(),
+            ],
+            env: vec![
+                EnvVar {
+                    name: "GitHub_Token".into(),
+                    pool: "mcp-fs-0".into(),
+                },
+                EnvVar {
+                    name: "_PRIVATE_2".into(),
+                    pool: "mcp-fs-1".into(),
+                },
+            ],
+            timeout_ms: None,
+        }
+    );
+    assert_eq!(
+        list[0].resolved_env(),
+        vec![
+            EnvVar {
+                name: "GitHub_Token".into(),
+                pool: "mcp-fs-0".into(),
+            },
+            EnvVar {
+                name: "_PRIVATE_2".into(),
+                pool: "mcp-fs-1".into(),
+            },
+        ],
+        "环境变量名应保留首次声明大小写、按大小写不敏感去重且丢弃非法或明文条目"
+    );
+
+    assert_eq!(list[1].id, "minimal-stdio");
+    assert_eq!(list[1].label, "minimal-stdio");
+    assert_eq!(
+        list[1].transport,
+        ServerTransport::Stdio {
+            command: "/usr/local/bin/mcp-local".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            timeout_ms: None,
+        }
+    );
+
+    assert_eq!(list[2].id, "plaintext-env-obj");
+    assert!(
+        list[2].resolved_env().is_empty(),
+        "对象形式的明文 env 不得被解析接受"
+    );
+
+    assert_eq!(list[3].id, "loopback-http");
+    assert_eq!(list[3].url(), Some("http://127.0.0.1:8787/mcp"));
+    assert!(list[3].resolved_env().is_empty());
+
+    let claude: Vec<(String, LoadMode)> = visible_servers(&s, Some("claude"))
+        .into_iter()
+        .map(|(sv, mode)| (sv.id, mode))
+        .collect();
+    assert_eq!(
+        claude,
+        [
+            ("fs".into(), LoadMode::Dynamic),
+            ("plaintext-env-obj".into(), LoadMode::Static),
+            ("loopback-http".into(), LoadMode::Static),
+        ]
+    );
+    let codex: Vec<String> = visible_servers(&s, Some("codex"))
+        .into_iter()
+        .map(|(sv, _)| sv.id)
+        .collect();
+    assert_eq!(codex, ["plaintext-env-obj", "loopback-http"]);
+
+    let stdio_entry = entry(
+        &list[0],
+        LoadMode::Static,
+        &json!({"name": "read_file", "description": "Read", "inputSchema": {"type": "object"}}),
+    );
+    assert_eq!(stdio_entry["id"], "fs::read_file");
+    assert_eq!(stdio_entry["name"], "fs__read_file");
+    assert_eq!(stdio_entry["description"], "[Filesystem] Read");
+}
+
+#[test]
+fn describe_shows_stdio_command_and_args_without_leaking_env() {
+    let s = json!({
+        "servers": [
+            {
+                "id": "ctx7",
+                "label": "Context7",
+                "url": "https://mcp.context7.com/mcp",
+                "auth_pool": "secret-http-pool"
+            },
+            {
+                "id": "local-http",
+                "label": "Local HTTP",
+                "url": "http://127.0.0.1:8787/mcp"
+            },
+            {
+                "id": "gh-stdio",
+                "label": "GitHub Stdio",
+                "command": "npx",
+                "args": ["-y", "@modelcontextprotocol/server-github"],
+                "env": [
+                    {"name": "GITHUB_PERSONAL_ACCESS_TOKEN", "pool": "mcp-gh-secret-pool"}
+                ]
+            },
+            {
+                "id": "bare-stdio",
+                "label": "Bare Binary",
+                "command": "/usr/local/bin/local-mcp"
+            },
+            {
+                "id": "spaced-stdio",
+                "label": "Spaced Args",
+                "command": "node",
+                "args": ["server.js", "/tmp/my docs"]
+            }
+        ],
+        "assignments": [
+            {"id": "gh-stdio", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}
+        ]
+    });
+
+    let view = describe(&s);
+    let rows = view["nodes"][0]["rows"].as_array().expect("server rows");
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        rows[0],
+        json!([
+            "Context7",
+            "https://mcp.context7.com/mcp",
+            "全局默认",
+            "常驻加载"
+        ])
+    );
+    assert_eq!(
+        rows[1],
+        json!([
+            "Local HTTP",
+            "http://127.0.0.1:8787/mcp",
+            "全局默认",
+            "常驻加载"
+        ])
+    );
+    assert_eq!(
+        rows[2],
+        json!([
+            "GitHub Stdio",
+            "npx -y @modelcontextprotocol/server-github",
+            "1 款工具",
+            "按需加载"
+        ])
+    );
+    assert_eq!(
+        rows[3],
+        json!([
+            "Bare Binary",
+            "/usr/local/bin/local-mcp",
+            "全局默认",
+            "常驻加载"
+        ])
+    );
+    assert_eq!(
+        rows[4],
+        json!([
+            "Spaced Args",
+            "node server.js \"/tmp/my docs\"",
+            "全局默认",
+            "常驻加载"
+        ])
+    );
+
+    let serialized = view.to_string();
+    assert!(
+        !serialized.contains("GITHUB_PERSONAL_ACCESS_TOKEN"),
+        "describe 不得泄露 stdio 环境变量名"
+    );
+    assert!(
+        !serialized.contains("mcp-gh-secret-pool"),
+        "describe 不得泄露 stdio env KeyPool 名称"
+    );
+    assert!(
+        !serialized.contains("secret-http-pool"),
+        "describe 不得泄露 HTTP auth KeyPool 名称"
+    );
+}
+
+#[test]
+fn build_stdio_request_and_prefix_disambiguation_match_contract() {
+    let mut env = Map::new();
+    env.insert("API_KEY".into(), Value::String("k-secret".into()));
+    let req = build_stdio_request(
+        "npx",
+        &["-y".into(), "@scope/mcp".into()],
+        env.clone(),
+        "tools/call",
+        json!({"name": "echo", "arguments": {"text": "hi"}}),
+        None,
+    );
+    assert_eq!(req["command"], "npx");
+    assert_eq!(req["args"], json!(["-y", "@scope/mcp"]));
+    assert_eq!(req["env"], json!({"API_KEY": "k-secret"}));
+    assert!(req.get("timeout_ms").is_none());
+    let steps = req["steps"].as_array().expect("3 protocol steps");
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0]["write"]["method"], "initialize");
+    assert_eq!(
+        steps[0]["write"]["params"]["protocolVersion"],
+        MCP_PROTOCOL_VERSION
+    );
+    assert_eq!(steps[0]["expect_id"], 0);
+    assert_eq!(steps[1]["write"]["method"], "notifications/initialized");
+    assert!(steps[1].get("expect_id").is_none());
+    assert_eq!(steps[2]["write"]["method"], "tools/call");
+    assert_eq!(
+        steps[2]["write"]["params"],
+        json!({"name": "echo", "arguments": {"text": "hi"}})
+    );
+    assert_eq!(steps[2]["expect_id"], 1);
+
+    let timed = build_stdio_request(
+        "npx",
+        &["-y".into(), "@scope/mcp".into()],
+        env,
+        "tools/list",
+        json!({}),
+        Some(500),
+    );
+    assert_eq!(timed["timeout_ms"], 500);
+
+    // Response unpacking
+    let ok = parse_stdio_rpc_responses(
+        "fs",
+        &json!({
+            "responses": [
+                {"jsonrpc": "2.0", "id": 0, "result": {}, "error": null},
+                {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}
+            ]
+        }),
+    )
+    .expect("valid responses");
+    assert_eq!(ok, json!({"tools": []}));
+    assert!(
+        parse_stdio_rpc_responses(
+            "fs",
+            &json!({"responses": [{"jsonrpc": "2.0", "id": 0, "error": {"message": "init bad"}}, {"id": 1, "result": {}}]})
+        )
+        .unwrap_err()
+        .contains("init bad")
+    );
+    assert!(
+        parse_stdio_rpc_responses("fs", &json!({"responses": [{"id": 0, "result": {}}]})).is_err()
+    );
+
+    let s = json!({
+        "servers": [{"id": "localfs", "command": "mcp-fs"}],
+        "assignments": [
+            {"id": "tool:tools-custom", "enabled": true, "targets": {"mode": "global"}, "load_mode": "static"}
+        ]
+    });
+    let tools = vec![ReflectedPluginTool {
+        plugin_id: "tools-custom".into(),
+        tool_id: "tool:tools-custom::localfs__read".into(),
+        name: "localfs__read".into(),
+        title: None,
+        description: "clash".into(),
+        input_schema: Some(json!({"type": "object"})),
+        annotations: None,
+        category: None,
+    }];
+    let entries = plugin_tool_entries(&s, Some("claude"), &tools);
+    assert_eq!(entries[0]["name"], "tools-custom__localfs__read");
+}
+
+#[test]
+fn describe_produces_valid_zenpie_decl_1_1_status_and_actions() {
+    let raw = describe(&json!({
+        "servers": [
+            {"id": "ctx7", "url": "https://mcp.context7.com/mcp"},
+            {"id": "gh", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]}
+        ]
+    }));
+    let parsed: zenpie_decl::PluginUiDescribe =
+        serde_json::from_value(raw).expect("valid PluginUiDescribe");
+    zenpie_decl::validate_layout(&parsed.layout.expect("layout")).expect("valid layout");
+    let status = parsed.status.as_ref().expect("status view");
+    zenpie_decl::validate_status_view(status).expect("valid status");
+    assert!(
+        status
+            .summary
+            .as_deref()
+            .unwrap_or_default()
+            .contains("2 个 MCP 服务")
+    );
+    zenpie_decl::validate_actions(&parsed.actions).expect("valid actions");
+    let action_ids: Vec<&str> = parsed.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(
+        action_ids,
+        ["paste_mcp_import", "add_mcp_server", "edit_mcp_server"]
+    );
+    let add = &parsed.actions[1];
+    let add_keys: Vec<&str> = add.inputs.iter().map(|f| f.key.as_str()).collect();
+    assert_eq!(
+        add_keys,
+        ["transport", "label", "id", "url", "command", "args"]
+    );
+}
+
+#[test]
+fn rpc_helpers_handle_null_error_missing_schema_and_policy_codes() {
+    assert_eq!(
+        rpc_error_message(&json!({"jsonrpc": "2.0", "id": 1, "result": {}, "error": null})),
+        None
+    );
+    assert_eq!(
+        rpc_error_message(&json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000}})),
+        Some("未知 JSON-RPC 错误".into())
+    );
+    assert_eq!(
+        rpc_error_message(
+            &json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "boom"}})
+        ),
+        Some("boom".into())
+    );
+    assert!(!should_report_keypool_error("capability-denied"));
+    assert!(!should_report_keypool_error("unsupported"));
+    assert!(!should_report_keypool_error("invalid-input"));
+    assert!(should_report_keypool_error("timeout"));
+    assert!(should_report_keypool_error("internal"));
+
+    assert_eq!(
+        tool_input_schema(&json!({"name": "ping"})),
+        json!({"type": "object"})
+    );
+    assert_eq!(
+        tool_input_schema(
+            &json!({"name": "ping", "input_schema": {"type": "object", "required": ["x"]}})
+        ),
+        json!({"type": "object", "required": ["x"]})
+    );
+
+    let too_long_env = "A".repeat(129);
+    let s = json!({
+        "servers": [
+            {
+                "id": "dup-headers",
+                "url": "https://mcp.example.com/mcp",
+                "auth_headers": [
+                    {"name": "X-Api-Key", "pool": "p1", "bearer": false},
+                    {"name": "x-api-key", "pool": "p2", "bearer": true}
+                ]
+            },
+            {
+                "id": "long-env",
+                "command": "npx",
+                "env": [{"name": too_long_env, "pool": "p-long"}]
+            }
+        ]
+    });
+    let list = servers(&s);
+    assert_eq!(list[0].resolved_auth_headers().len(), 1);
+    assert_eq!(list[0].resolved_auth_headers()[0].pool, "p1");
+    assert!(list[1].resolved_env().is_empty());
 }

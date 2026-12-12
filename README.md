@@ -48,7 +48,7 @@ Released packages are published to [GitHub Releases](https://github.com/ZenAppDe
 | --- | --- | --- | --- | --- |
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | Manages multi-provider model routes, automatic failover, model aliases, smart routing, and remote-server fallback models. |
 | [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | Automatically converts requests and streaming replies across OpenAI Chat, OpenAI Responses, Anthropic Claude, and Google Gemini formats. |
-| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | Connects remote MCP tool servers, aggregates `Slot::Tools` reflected plugins and federated peer tools, and controls tool access per AI tool. |
+| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | Connects remote HTTPS and local (loopback HTTP / stdio) MCP tool servers, aggregates `Slot::Tools` reflected plugins and federated peer tools, and controls tool access per AI tool. |
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Browses, reviews, and manages reusable AI skill instructions (`SKILL.md`, with bundled [`skills-curated.json`](catalogs/skills-curated.json)), syncing them on demand to each AI coding tool. |
 
 > [!NOTE]
@@ -116,7 +116,7 @@ Plugins are isolated from each other and from your system. Every cross-plugin ac
 
 1. **Source provenance** — every plugin source points directly to a public GitHub repository.
 2. **SHA-256 verification** — every `.zenpie-plugin` package and Wasm binary is locked to a deterministic checksum.
-3. **Explicit permission review** — before activation (and whenever a new version requests extra access), ZenPie shows every permission declared in `plugin.toml` (`http_allow_hosts`, `allow_private_network`, `use_slots`, `storage`, `agent_paths`, `probe_binaries`) for your approval.
+3. **Explicit permission review** — before activation (and whenever a new version requests extra access), ZenPie shows every permission declared in `plugin.toml` (`http_allow_hosts`, `allow_private_network`, `allow_local_http`, `mcp_stdio`, `use_slots`, `storage`, `agent_paths`, `probe_binaries`) for your approval.
 
 ## Development guide
 

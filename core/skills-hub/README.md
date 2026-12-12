@@ -8,7 +8,7 @@ Default **exclusive** skills management hub for ZenPie (`slot = "skills"`, `card
 
 ### User-Controlled Assignment & 3-Stage Disclosure
 
-Configured in ZenPie Desktop via `MasterDetail` layout with native `zenpie-decl` controls:
+Configured in ZenPie Desktop via `MasterDetail` layout with native `zenpie-decl 1.1` controls (`status` summary + `paste_skill_import` / `import_skill_repo` declarative actions + `parse_skill_import` action):
 
 - **Skill discovery & selection**: Toggle individual local, Git, or bundled skills; empty-query discovery and `source = "curated"` immediately surface categorized recommendations bundled from [`catalogs/skills-curated.json`](../../catalogs/skills-curated.json) (`rust`, `frontend`, `review`, `testing`, `writing`) with zero extra network permissions.
 - **Target agents (`SettingType::AgentTargets`)**: Choose globally or per agent (`opencode`, `claude`, `codex`, `pi`, `dsh`, `zed`, and community agents) which agents receive each skill.
@@ -24,7 +24,7 @@ Configured in ZenPie Desktop via `MasterDetail` layout with native `zenpie-decl`
 | Runtime Host | `zenpie-agent` |
 | Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `lazy` |
 | UI Navigation / Layout | `capability` / `master_detail` |
-| Capabilities | `storage = true`, `agent_paths = ["$ZENPIE_SKILLS/**"]` (read-only lazy skill reads, zero direct external hosts) |
+| Capabilities | `http_allow_hosts = ["skills.sh", "api.github.com"]`, `storage = true`, `agent_paths = ["$ZENPIE_SKILLS/**"]` (read-only lazy skill reads; raw file review stays in host `zenpie-agent`) |
 
 ## Build & Install
 

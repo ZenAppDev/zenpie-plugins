@@ -7,6 +7,7 @@
 mod cache;
 mod curated;
 mod github;
+mod import;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +24,7 @@ pub use cache::{
 };
 pub use curated::{CuratedSkill, parse_curated_skills, valid_curated_category};
 pub use github::{is_commit_sha, portable_part, portable_path};
+pub use import::parse_skill_import;
 
 fn skills_search_url(query: &str) -> Result<Option<String>, PluginError> {
     let normalized = query
@@ -297,7 +299,8 @@ pub fn invoke_action_with(
     http: &impl HttpClient,
     store: &impl CacheStore,
 ) -> Result<Value, PluginError> {
-    let action = args
+    let call = args.get("call").filter(|v| v.is_object()).unwrap_or(args);
+    let action = call
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or_default();
@@ -307,8 +310,16 @@ pub fn invoke_action_with(
             "sources": ["curated", "skills_sh", "github"],
             "categories": CURATED_CATEGORIES,
         })),
-        "skills-search" => skills_search(args, http, store),
-        "skills-discover" => skills_discover(args, http, store),
+        "skills-search" => skills_search(call, http, store),
+        "skills-discover" => skills_discover(call, http, store),
+        "parse_skill_import" => {
+            let input = call
+                .get("input")
+                .or_else(|| call.get("inputs"))
+                .unwrap_or(call);
+            let raw = input.get("raw").and_then(Value::as_str).unwrap_or_default();
+            parse_skill_import(raw)
+        }
         _ => Err(PluginError::unsupported(format!(
             "skills-hub 不支持界面动作 `{action}`"
         ))),
