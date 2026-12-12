@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-qwen"
 name = "Alibaba Qwen"
-version = "0.0.3"
+version = "0.0.4"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.1"
