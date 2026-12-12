@@ -11,26 +11,41 @@ use zenpie_plugins_kit::{header, header_value, key_outcome, retry_after_ms, str_
 
 use crate::{
     EnvVar, PEER_PREFIX, Server, ServerTransport, TOOL_PREFIX, build_stdio_request, describe,
-    entry, parse_peers, parse_plugin_tools, parse_rpc_body, peer_entries, plugin_tool_entries,
-    registry, servers, split_id, visible_servers,
+    entry, import, initialize_request, initialized_notification, parse_peers, parse_plugin_tools,
+    parse_rpc_body, parse_stdio_rpc_responses, peer_entries, plugin_tool_entries, registry,
+    rpc_error_message, servers, should_report_keypool_error, split_id, tool_input_schema,
+    visible_servers,
 };
 
-/// 一次 JSON-RPC 往返（HTTP 含 initialize 会话；stdio 由宿主完成握手与生命周期管理）。
+/// 一次 JSON-RPC 往返（HTTP 与 stdio 均由本插件完成 initialize 握手与响应解析）。
 fn rpc(server: &Server, method: &str, params: Value) -> Result<Value, PluginError> {
     match &server.transport {
         ServerTransport::Http { url, .. } => rpc_http(server, url, method, params),
-        ServerTransport::Stdio { command, args, .. } => {
-            rpc_stdio(command, args, server.resolved_env(), method, params)
-        }
+        ServerTransport::Stdio {
+            command,
+            args,
+            timeout_ms,
+            ..
+        } => rpc_stdio(
+            &server.id,
+            command,
+            args,
+            server.resolved_env(),
+            method,
+            params,
+            *timeout_ms,
+        ),
     }
 }
 
 fn rpc_stdio(
+    server_id: &str,
     command: &str,
     args: &[String],
     env_vars: Vec<EnvVar>,
     method: &str,
     params: Value,
+    timeout_ms: Option<u64>,
 ) -> Result<Value, PluginError> {
     let mut env = Map::with_capacity(env_vars.len());
     let mut leases: Vec<(String, String)> = Vec::with_capacity(env_vars.len());
@@ -39,13 +54,29 @@ fn rpc_stdio(
         env.insert(var.name, Value::String(secret));
         leases.push((var.pool, key_id));
     }
-    let req = build_stdio_request(command, args, env, method, params);
-    let res = host::mcp_stdio_call(&req);
-    let outcome = if res.is_ok() { "ok" } else { "transient-error" };
-    for (pool, key_id) in &leases {
-        host::keypool_report(pool, key_id, outcome, None);
+    let req = build_stdio_request(command, args, env, method, params, timeout_ms);
+    let raw = host::mcp_stdio_call(&req);
+    let res =
+        raw.and_then(|v| parse_stdio_rpc_responses(server_id, &v).map_err(PluginError::internal));
+    let outcome = match &res {
+        Ok(_) => Some("ok"),
+        Err(e) if should_report_keypool_error(&e.code) => Some("transient-error"),
+        Err(_) => None,
+    };
+    if let Some(outcome) = outcome {
+        for (pool, key_id) in &leases {
+            host::keypool_report(pool, key_id, outcome, None);
+        }
     }
     res
+}
+
+fn http_status_error(server_id: &str, stage: &str, status: u16) -> PluginError {
+    let code = match status {
+        401 | 403 => "unauthorized",
+        _ => "internal",
+    };
+    PluginError::new(code, format!("{server_id} {stage} 返回 {status}"))
 }
 
 fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<Value, PluginError> {
@@ -79,63 +110,53 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
             30_000,
         )
     };
-    let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "zenpie-mcp-hub", "version": env!("CARGO_PKG_VERSION")}
-    }});
-    let (status, h, _) = match send(base.clone(), init) {
+    let init = initialize_request();
+    let (status, h, init_raw) = match send(base.clone(), init) {
         Ok(resp) => resp,
         Err(e) => {
-            report_leases(503, &Value::Null);
+            if should_report_keypool_error(&e.code) {
+                report_leases(503, &Value::Null);
+            }
             return Err(e);
         }
     };
     if status >= 400 {
         report_leases(status, &h);
-        return Err(PluginError::new(
-            if status == 401 || status == 403 {
-                "unauthorized"
-            } else {
-                "internal"
-            },
-            format!("{} initialize 返回 {status}", server.id),
-        ));
+        return Err(http_status_error(&server.id, "initialize", status));
+    }
+    if let Some(init_body) = parse_rpc_body(&init_raw)
+        && let Some(msg) = rpc_error_message(&init_body)
+    {
+        report_leases(502, &h);
+        return Err(PluginError::internal(format!(
+            "{} initialize: {msg}",
+            server.id
+        )));
     }
     let mut headers = base;
     if let Some(sid) = header_value(&h, "mcp-session-id") {
         headers.push(header("mcp-session-id", &sid));
     }
-    let _ = send(
-        headers.clone(),
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-    );
+    let _ = send(headers.clone(), initialized_notification());
     let (status, resp_h, raw) = match send(
         headers,
         json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
     ) {
         Ok(resp) => resp,
         Err(e) => {
-            report_leases(503, &Value::Null);
+            if should_report_keypool_error(&e.code) {
+                report_leases(503, &Value::Null);
+            }
             return Err(e);
         }
     };
     report_leases(status, &resp_h);
     if status >= 400 {
-        return Err(PluginError::new(
-            if status == 401 || status == 403 {
-                "unauthorized"
-            } else {
-                "internal"
-            },
-            format!("{} {method} 返回 {status}", server.id),
-        ));
+        return Err(http_status_error(&server.id, method, status));
     }
     let v = parse_rpc_body(&raw).ok_or_else(|| PluginError::internal("上游响应不是 JSON-RPC"))?;
-    if let Some(err) = v.get("error") {
-        return Err(PluginError::internal(format!(
-            "{}: {}",
-            server.id,
-            str_of(err, "message")
-        )));
+    if let Some(msg) = rpc_error_message(&v) {
+        return Err(PluginError::internal(format!("{}: {msg}", server.id)));
     }
     Ok(v.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -171,6 +192,9 @@ pub fn discover_catalog(args: Value) -> Option<Value> {
                     .cloned()
                     .unwrap_or_default()
                 {
+                    if str_of(&t, "name").trim().is_empty() {
+                        continue;
+                    }
                     out.push(entry(&server, mode, &t));
                 }
             }
@@ -229,7 +253,7 @@ pub fn load_tool_schema(args: Value) -> Option<Value> {
         r.get("tools")
             .and_then(Value::as_array)
             .and_then(|a| a.iter().find(|t| str_of(t, "name") == tool))
-            .and_then(|t| t.get("inputSchema").cloned())
+            .map(tool_input_schema)
             .ok_or_else(|| PluginError::invalid_input(format!("工具 {tool} 不存在")))
     })())
 }
@@ -244,10 +268,15 @@ pub fn call_tool(args: Value) -> Option<Value> {
     }
     result((|| {
         let (server, tool) = find(&args)?;
+        let tool_args = args
+            .get("args")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
         rpc(
             &server,
             "tools/call",
-            json!({"name": tool, "arguments": args["args"]}),
+            json!({"name": tool, "arguments": tool_args}),
         )
     })())
 }
@@ -257,14 +286,25 @@ pub fn ui_describe(_: Value) -> Option<Value> {
 }
 
 pub fn invoke_action(args: Value) -> Option<Value> {
-    let action = str_of(&args, "action");
+    let call = args.get("call").filter(|v| v.is_object()).unwrap_or(&args);
+    let action = str_of(call, "action");
+    let input = call
+        .get("input")
+        .or_else(|| call.get("inputs"))
+        .unwrap_or(call);
     match action {
         "registry-capabilities" => result(Ok(registry::capabilities_json())),
         "registry-sources" => result(registry::wasm::sources_info()),
-        "registry-search" => result(registry::wasm::search(&args)),
-        "registry-preview" => result(registry::wasm::preview(&args)),
-        "test-server" => {
-            let server_id = str_of(&args, "server_id");
+        "registry-search" => result(registry::wasm::search(call)),
+        "registry-preview" => result(registry::wasm::preview(call)),
+        "parse_mcp_import" => {
+            result(import::parse_mcp_import(input).map_err(PluginError::invalid_input))
+        }
+        "prepare_mcp_server" => {
+            result(import::prepare_mcp_server(input).map_err(PluginError::invalid_input))
+        }
+        "test-server" | "test_server" => {
+            let server_id = str_of(call, "server_id");
             let s = settings("default");
             let Some(server) = servers(&s).into_iter().find(|sv| sv.id == server_id) else {
                 return result(Err(PluginError::invalid_input(format!(

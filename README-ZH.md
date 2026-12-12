@@ -48,7 +48,7 @@ zenpie plugins enable provider-std
 | --- | --- | --- | --- | --- |
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | 管理多供应商模型路线、故障自动切换、模型别名、智能选路与远程服务器备用模型。 |
 | [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | 在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。 |
-| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | 连接远程 MCP 工具服务、聚合 `Slot::Tools` 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。 |
+| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | 连接远程与本机（回环 HTTP / stdio）MCP 工具服务、聚合 `Slot::Tools` 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。 |
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 浏览、安全审阅并管理可复用的 AI 技能指令（`SKILL.md`，内置精选目录 [`skills-curated.json`](catalogs/skills-curated.json)），按需同步给各款 AI 编程工具。 |
 
 > [!NOTE]
@@ -60,6 +60,7 @@ zenpie plugins enable provider-std
 | --- | --- | --- | --- | --- |
 | [`provider-std`](providers/std) | `provider` | `lazy` | `zenpie` | 接入 OpenAI、Anthropic、Google Gemini 官方密钥，以及任意兼容这三种格式的第三方或局域网模型接口。 |
 | [`provider-copilot`](providers/copilot) | `provider` | `lazy` | `zenpie` | 通过 GitHub 设备码登录复用你的 GitHub Copilot 订阅模型，自动刷新登录令牌并同步可用模型列表。 |
+| [`provider-codex`](providers/codex) | `provider` | `lazy` | `zenpie` | 通过 ChatGPT OAuth（设备码或浏览器 PKCE）复用你的 ChatGPT Plus / Pro / Team 订阅模型（OpenAI Responses），支持令牌自动刷新、动态模型目录与多窗口配额查询。 |
 | [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | 接入 ZenMux Builder Plan 订阅与按量付费（Pay As You Go），自动同步模型目录、价格与账户额度。 |
 | [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | 接入 MiniMax 国内站与国际站模型（支持按量 API 密钥与 Coding / Token Plan 套餐额度查询）。 |
 | [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | 接入 Open Design Cloud（Design Plan），支持网页设备码登录或 API 密钥，并显示套餐余额与窗口额度。 |
@@ -69,7 +70,7 @@ zenpie plugins enable provider-std
 | [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | 接入局域网自建 Ollama 服务或 Ollama Cloud 云端模型，自动发现已拉取模型并支持免密调用。 |
 | [`provider-mimo`](providers/mimo) | `provider` | `lazy` | `zenpie` | 接入小米 MiMo（`Token Plan` CN/SGP/AMS 套餐与按量付费），支持 OpenAI、Responses 与 Anthropic（含 `count_tokens`），并提供额度与每日用量查询。 |
 | [`provider-stepfun`](providers/stepfun) | `provider` | `lazy` | `zenpie` | 接入阶跃星辰 StepFun 国内与国际站（`Step Plan` 套餐与按量付费），支持 OpenAI 与 Anthropic 协议，提供配额窗口与账户余额查询。 |
-| [`provider-kimi`](providers/kimi) | `provider` | `lazy` | `zenpie` | 接入 Moonshot Kimi 开放平台与 Kimi Coding Plan（国内与国际站），支持 OpenAI 与 Anthropic 协议、多窗口配额与余额查询。 |
+| [`provider-kimi`](providers/kimi) | `provider` | `lazy` | `zenpie` | 接入 Moonshot Kimi 开放平台与 Kimi Coding Plan（国内与国际站，支持 OAuth 设备码登录与 API 密钥），支持 OpenAI 与 Anthropic 协议、多窗口配额与余额查询。 |
 | [`provider-qwen`](providers/qwen) | `provider` | `lazy` | `zenpie` | 接入阿里云百炼 DashScope 与 Qwen Token Plan 五套渠道，支持 OpenAI、Anthropic、Embeddings、Rerank 与 SystemOne 透传。 |
 | [`provider-volcengine`](providers/volcengine) | `provider` | `lazy` | `zenpie` | 接入火山引擎方舟 Volcengine Ark（`Coding Plan`、`Agent Plan` 与按量付费），支持 OpenAI、Responses（含原生搜索）与 Anthropic 协议。 |
 | [`provider-siliconflow`](providers/siliconflow) | `provider` | `lazy` | `zenpie` | 接入硅基流动 SiliconFlow 国内与国际站，支持 OpenAI 对话、向量嵌入、文档重排、实时模型目录与余额查询。 |
@@ -115,7 +116,7 @@ ZenPie 将插件分成两大类，简单明了：
 
 1. **来源可追溯** — 每个插件源直接对应公开的 GitHub 仓库地址。
 2. **SHA-256 校验** — 每个 `.zenpie-plugin` 安装包和 Wasm 文件都有确定性的校验码。
-3. **权限透明确认** — 安装或升级前，ZenPie 会逐项列出 `plugin.toml` 中声明的权限（允许访问的域名、是否访问局域网、本地存储、可读取的 AI 工具配置路径等）；无需新增权限的更新可直接完成，只要新增权限就必须弹窗确认。
+3. **权限透明确认** — 安装或升级前，ZenPie 会逐项列出 `plugin.toml` 中声明的权限（允许访问的域名、是否访问局域网或本机回环 HTTP、是否派生本机 stdio MCP 进程、本地存储、可读取的 AI 工具配置路径等）；无需新增权限的更新可直接完成，只要新增权限就必须弹窗确认。
 
 ## 开发指引
 
@@ -193,7 +194,7 @@ cargo xtask lint-gate
 | --- | --- |
 | 核心组件 | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) · [`core/mcp-hub`](core/mcp-hub) · [`core/skills-hub`](core/skills-hub) |
 | 精选目录 | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) · [`catalogs/skills-curated.json`](catalogs/skills-curated.json) |
-| 模型供应商 | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) · [`providers/mimo`](providers/mimo) · [`providers/stepfun`](providers/stepfun) · [`providers/kimi`](providers/kimi) · [`providers/qwen`](providers/qwen) · [`providers/volcengine`](providers/volcengine) · [`providers/siliconflow`](providers/siliconflow) · [`providers/xai`](providers/xai) · [`providers/vercel`](providers/vercel) · [`providers/groq`](providers/groq) · [`providers/mistral`](providers/mistral) |
+| 模型供应商 | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/codex`](providers/codex) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) · [`providers/mimo`](providers/mimo) · [`providers/stepfun`](providers/stepfun) · [`providers/kimi`](providers/kimi) · [`providers/qwen`](providers/qwen) · [`providers/volcengine`](providers/volcengine) · [`providers/siliconflow`](providers/siliconflow) · [`providers/xai`](providers/xai) · [`providers/vercel`](providers/vercel) · [`providers/groq`](providers/groq) · [`providers/mistral`](providers/mistral) |
 | AI 工具接入 | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/omp`](agents/omp) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
 | 请求处理、用量统计与工具 | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/`](tools) |
 | 共享工具、测试夹具、构建脚本与 CI | [`kit`](kit) · [`test-support`](test-support) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |

@@ -52,7 +52,14 @@ use zenpie_plugins_kit::str_of;
 
 pub use zenpie_plugins_kit::net;
 
+pub mod import;
 pub mod registry;
+pub mod ui;
+
+pub use ui::describe;
+
+/// MCP 协议版本（HTTP 与 stdio 统一复用）。
+pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// 上游 MCP 服务的一条鉴权请求头声明（引用的 KeyPool 由宿主加密保管）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +101,8 @@ pub enum ServerTransport {
         args: Vec<String>,
         /// 环境变量 KeyPool 引用声明。
         env: Vec<EnvVar>,
+        /// 可选单次调用超时（毫秒，由宿主钳制至 `1..=30_000`）。
+        timeout_ms: Option<u64>,
     },
 }
 
@@ -117,7 +126,7 @@ impl Server {
         }
     }
 
-    /// 归一化后的全部 HTTP 鉴权请求头（同时兼容 `auth_headers` 与旧版 `auth_pool`，且不重复发送 `authorization`）。
+    /// 归一化后的全部 HTTP 鉴权请求头（同时兼容 `auth_headers` 与旧版 `auth_pool`，按小写头名去重且首项生效）。
     /// stdio 服务返回空列表。
     pub fn resolved_auth_headers(&self) -> Vec<AuthHeader> {
         let ServerTransport::Http {
@@ -128,58 +137,16 @@ impl Server {
         else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        let mut has_authorization = false;
-        for h in auth_headers {
-            let name = h.name.trim().to_ascii_lowercase();
-            let pool = h.pool.trim();
-            if name.is_empty() || pool.is_empty() {
-                continue;
-            }
-            if name == "authorization" {
-                has_authorization = true;
-            }
-            out.push(AuthHeader {
-                name,
-                pool: pool.to_string(),
-                bearer: h.bearer,
-            });
-        }
-        if let Some(pool) = auth_pool
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            && !has_authorization
-        {
-            out.push(AuthHeader {
-                name: "authorization".to_string(),
-                pool: pool.to_string(),
-                bearer: true,
-            });
-        }
-        out
+        normalize_auth_headers(auth_headers, auth_pool.as_deref())
     }
 
-    /// 归一化后的全部 stdio 环境变量 KeyPool 引用（保留大小写、去重且首个同名项生效）。
+    /// 归一化后的全部 stdio 环境变量 KeyPool 引用（保留首次声明的大小写，按大小写不敏感去重以兼容 Windows）。
     /// HTTP 服务返回空列表。
     pub fn resolved_env(&self) -> Vec<EnvVar> {
         let ServerTransport::Stdio { env, .. } = &self.transport else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        let mut seen = BTreeSet::new();
-        for item in env {
-            let name = item.name.trim();
-            let pool = item.pool.trim();
-            if !is_valid_env_name(name) || pool.is_empty() || !seen.insert(name.to_string()) {
-                continue;
-            }
-            out.push(EnvVar {
-                name: name.to_string(),
-                pool: pool.to_string(),
-            });
-        }
-        out
+        normalize_env_vars(env)
     }
 
     /// 设置页「地址」列展示文案：HTTP 展示 `url`，stdio 展示 `command + args`，绝不暴露 `env` 密钥或池名。
@@ -191,8 +158,58 @@ impl Server {
     }
 }
 
-fn is_valid_env_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains(['=', '\0', '\r', '\n'])
+/// 校验环境变量名：与宿主 `mcp_stdio` 及网关配置一致（`[A-Za-z_][A-Za-z0-9_]*`，最长 128 字节）。
+pub(crate) fn is_valid_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= 128
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn normalize_auth_headers(headers: &[AuthHeader], auth_pool: Option<&str>) -> Vec<AuthHeader> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for h in headers {
+        let name = h.name.trim().to_ascii_lowercase();
+        let pool = h.pool.trim();
+        if name.is_empty() || pool.is_empty() || !seen.insert(name.clone()) {
+            continue;
+        }
+        out.push(AuthHeader {
+            name,
+            pool: pool.to_string(),
+            bearer: h.bearer,
+        });
+    }
+    if let Some(pool) = auth_pool.map(str::trim).filter(|p| !p.is_empty())
+        && seen.insert("authorization".to_string())
+    {
+        out.push(AuthHeader {
+            name: "authorization".to_string(),
+            pool: pool.to_string(),
+            bearer: true,
+        });
+    }
+    out
+}
+
+fn normalize_env_vars(items: &[EnvVar]) -> Vec<EnvVar> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in items {
+        let name = item.name.trim();
+        let pool = item.pool.trim();
+        if !is_valid_env_name(name) || pool.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        out.push(EnvVar {
+            name: name.to_string(),
+            pool: pool.to_string(),
+        });
+    }
+    out
 }
 
 fn format_cli_token(token: &str) -> String {
@@ -213,38 +230,89 @@ fn format_stdio_command(command: &str, args: &[String]) -> String {
     parts.join(" ")
 }
 
-/// 构造传给宿主 `host::mcp_stdio_call` 的 JSON 请求载荷（纯函数）。
+/// 构造 MCP `initialize` JSON-RPC 请求（HTTP 与 stdio 统一复用）。
+pub fn initialize_request() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": "zenpie-mcp-hub",
+                "version": env!("CARGO_PKG_VERSION"),
+            }
+        }
+    })
+}
+
+/// 构造 MCP `notifications/initialized` 通知（HTTP 与 stdio 统一复用）。
+pub fn initialized_notification() -> Value {
+    json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+}
+
+/// 构造传给宿主协议无关 `host::mcp_stdio_call` 的三步交互请求载荷（纯函数）：
+/// 1. 发送 `initialize` 并等待 `id == 0` 响应；
+/// 2. 发送 `notifications/initialized` 通知；
+/// 3. 发送目标 `method`/`params` 并等待 `id == 1` 响应。
 pub fn build_stdio_request(
     command: &str,
     args: &[String],
     env: Map<String, Value>,
     method: &str,
     params: Value,
+    timeout_ms: Option<u64>,
 ) -> Value {
-    json!({
+    let mut req = json!({
         "command": command,
         "args": args,
         "env": Value::Object(env),
-        "method": method,
-        "params": params,
-    })
+        "steps": [
+            {"write": initialize_request(), "expect_id": 0},
+            {"write": initialized_notification()},
+            {
+                "write": {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": method,
+                    "params": params,
+                },
+                "expect_id": 1
+            }
+        ],
+    });
+    if let Some(ms) = timeout_ms {
+        req["timeout_ms"] = json!(ms);
+    }
+    req
+}
+
+/// 解析宿主 `host::mcp_stdio_call` 返回的 `{"responses": [init_resp, call_resp]}`（纯函数）。
+pub fn parse_stdio_rpc_responses(server_id: &str, payload: &Value) -> Result<Value, String> {
+    let responses = payload
+        .get("responses")
+        .and_then(Value::as_array)
+        .filter(|list| list.len() >= 2)
+        .ok_or_else(|| format!("{server_id}: stdio 桥接响应缺少完整结果"))?;
+    if let Some(msg) = rpc_error_message(&responses[0]) {
+        return Err(format!("{server_id} initialize: {msg}"));
+    }
+    if let Some(msg) = rpc_error_message(&responses[1]) {
+        return Err(format!("{server_id}: {msg}"));
+    }
+    Ok(responses[1].get("result").cloned().unwrap_or(Value::Null))
 }
 
 fn parse_auth_headers(s: &Value) -> Vec<AuthHeader> {
-    s.get("auth_headers")
+    let raw: Vec<AuthHeader> = s
+        .get("auth_headers")
         .and_then(Value::as_array)
         .map(|list| {
             list.iter()
                 .filter_map(|item| {
-                    let name = item
-                        .get("name")
-                        .and_then(Value::as_str)?
-                        .trim()
-                        .to_ascii_lowercase();
-                    let pool = item.get("pool").and_then(Value::as_str)?.trim().to_string();
-                    if name.is_empty() || pool.is_empty() {
-                        return None;
-                    }
+                    let name = item.get("name").and_then(Value::as_str)?.to_string();
+                    let pool = item.get("pool").and_then(Value::as_str)?.to_string();
                     Some(AuthHeader {
                         name,
                         pool,
@@ -253,40 +321,43 @@ fn parse_auth_headers(s: &Value) -> Vec<AuthHeader> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    normalize_auth_headers(&raw, None)
 }
 
 fn parse_env_vars(s: &Value) -> Vec<EnvVar> {
-    let Some(list) = s.get("env").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    for item in list {
-        let Some(name) = item
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|n| is_valid_env_name(n))
-        else {
-            continue;
-        };
-        let Some(pool) = item
-            .get("pool")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-        else {
-            continue;
-        };
-        if seen.insert(name.to_string()) {
-            out.push(EnvVar {
-                name: name.to_string(),
-                pool: pool.to_string(),
-            });
+    let raw: Vec<EnvVar> = s
+        .get("env")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    let name = item.get("name").and_then(Value::as_str)?.to_string();
+                    let pool = item.get("pool").and_then(Value::as_str)?.to_string();
+                    Some(EnvVar { name, pool })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    normalize_env_vars(&raw)
+}
+
+fn parse_stdio_args(s: &Value) -> Option<Vec<String>> {
+    match s.get("args") {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(list)) => {
+            let mut out = Vec::with_capacity(list.len());
+            for item in list {
+                let arg = item.as_str()?;
+                if arg.contains('\0') {
+                    return None;
+                }
+                out.push(arg.to_string());
+            }
+            Some(out)
         }
+        Some(_) => None,
     }
-    out
 }
 
 /// 对等节点分配记录 id 的前缀。
@@ -309,73 +380,80 @@ pub fn plugin_tool_id(plugin_id: &str, tool: &str) -> String {
     format!("{TOOL_PREFIX}{plugin_id}::{tool}")
 }
 
-/// 全部上游 MCP 服务（纯函数，支持 Streamable HTTP 与 stdio）。占用 `peer:` 或 `tool:` 保留前缀的条目被忽略。
+/// 全部上游 MCP 服务（纯函数，支持 Streamable HTTP 与 stdio）。
+/// 占用 `peer:` / `tool:` 保留前缀、重复 `id` 或字段非法的条目被忽略。
 pub fn servers(settings: &Value) -> Vec<Server> {
-    settings
-        .get("servers")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| {
-                    let id = s.get("id")?.as_str()?.trim().to_string();
-                    if id.is_empty() || id.starts_with(PEER_PREFIX) || id.starts_with(TOOL_PREFIX) {
-                        return None;
-                    }
-                    let url = s
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|u| !u.is_empty());
-                    let command = s
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|c| !c.is_empty());
-                    let transport = match (url, command) {
-                        (Some(url), None) => ServerTransport::Http {
-                            url: url.to_string(),
-                            auth_pool: s
-                                .get("auth_pool")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|p| !p.is_empty())
-                                .map(str::to_string),
-                            auth_headers: parse_auth_headers(s),
-                        },
-                        (None, Some(command)) => {
-                            let args = s
-                                .get("args")
-                                .and_then(Value::as_array)
-                                .map(|list| {
-                                    list.iter()
-                                        .filter_map(|item| item.as_str().map(str::to_string))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            ServerTransport::Stdio {
-                                command: command.to_string(),
-                                args,
-                                env: parse_env_vars(s),
-                            }
-                        }
-                        _ => return None,
-                    };
-                    let label = s
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .unwrap_or(&id)
-                        .to_string();
-                    Some(Server {
-                        id,
-                        label,
-                        transport,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(list) = settings.get("servers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen_ids = BTreeSet::new();
+    let mut out = Vec::with_capacity(list.len());
+    for s in list {
+        let Some(id) = s
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        if id.starts_with(PEER_PREFIX) || id.starts_with(TOOL_PREFIX) {
+            continue;
+        }
+        let url = s
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| !u.is_empty());
+        let command = s
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty() && !c.chars().any(char::is_control));
+        let transport = match (url, command) {
+            (Some(url), None) => ServerTransport::Http {
+                url: url.to_string(),
+                auth_pool: s
+                    .get("auth_pool")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string),
+                auth_headers: parse_auth_headers(s),
+            },
+            (None, Some(command)) => {
+                let Some(args) = parse_stdio_args(s) else {
+                    continue;
+                };
+                ServerTransport::Stdio {
+                    command: command.to_string(),
+                    args,
+                    env: parse_env_vars(s),
+                    timeout_ms: s
+                        .get("timeout_ms")
+                        .and_then(Value::as_u64)
+                        .filter(|&ms| ms > 0),
+                }
+            }
+            _ => continue,
+        };
+        if !seen_ids.insert(id.to_string()) {
+            continue;
+        }
+        let label = s
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .unwrap_or(id)
+            .to_string();
+        out.push(Server {
+            id: id.to_string(),
+            label,
+            transport,
+        });
+    }
+    out
 }
 
 /// 某个远程服务的分配；未配置时为「全局默认、静态常驻」。
@@ -722,10 +800,35 @@ pub fn parse_rpc_body(raw: &[u8]) -> Option<Value> {
     text.lines()
         .filter_map(|l| l.strip_prefix("data:").map(str::trim))
         .filter_map(|d| serde_json::from_str::<Value>(d).ok())
-        .find(|v| v.get("result").is_some() || v.get("error").is_some())
+        .find(|v| v.get("result").is_some() || v.get("error").is_some_and(|e| !e.is_null()))
 }
 
-/// 远程 MCP 服务目录条目（纯函数）。
+/// 提取 JSON-RPC 响应中的错误文案；无错误或 `"error": null` 时返回 `None`。
+pub fn rpc_error_message(resp: &Value) -> Option<String> {
+    let err = resp.get("error").filter(|e| !e.is_null())?;
+    let msg = str_of(err, "message").trim();
+    Some(if msg.is_empty() {
+        "未知 JSON-RPC 错误".to_string()
+    } else {
+        msg.to_string()
+    })
+}
+
+/// 判断宿主错误码是否属于已触达上游后的运行时故障（未发往上游的本地策略拒绝不记作 KeyPool 故障）。
+pub fn should_report_keypool_error(code: &str) -> bool {
+    !matches!(code, "capability-denied" | "unsupported" | "invalid-input")
+}
+
+/// 提取工具定义的输入 Schema（兼容 `inputSchema` / `input_schema`，缺失时回退空对象 Schema）。
+pub fn tool_input_schema(tool: &Value) -> Value {
+    tool.get("inputSchema")
+        .or_else(|| tool.get("input_schema"))
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({"type": "object"}))
+}
+
+/// 上游 MCP 服务目录条目（纯函数）。
 pub fn entry(server: &Server, mode: LoadMode, tool: &Value) -> Value {
     let name = str_of(tool, "name");
     let mut e = json!({
@@ -735,72 +838,9 @@ pub fn entry(server: &Server, mode: LoadMode, tool: &Value) -> Value {
         "load_mode": mode,
     });
     if mode == LoadMode::Static {
-        e["input_schema"] = tool
-            .get("inputSchema")
-            .cloned()
-            .unwrap_or_else(|| json!({"type": "object"}));
+        e["input_schema"] = tool_input_schema(tool);
     }
     e
-}
-
-fn assignment_rows_with_prefix(settings: &Value, prefix: &str) -> Vec<Value> {
-    assignments_of(settings)
-        .into_iter()
-        .filter_map(|a| {
-            let stripped = a.id.strip_prefix(prefix)?.to_string();
-            let who = match &a.targets {
-                Targets::Global => "全局默认".to_string(),
-                Targets::Specific { agents } => format!("{} 款工具", agents.len()),
-                _ => "—".to_string(),
-            };
-            Some(json!([
-                stripped,
-                if a.enabled { "已启用" } else { "未启用" },
-                who,
-                if a.load_mode == LoadMode::Dynamic {
-                    "按需加载"
-                } else {
-                    "常驻加载"
-                }
-            ]))
-        })
-        .collect()
-}
-
-/// 设置页（MasterDetail：上游 MCP 服务、插件反射工具、联邦对等节点）。
-pub fn describe(settings: &Value) -> Value {
-    let rows: Vec<Value> = servers(settings)
-        .iter()
-        .map(|s| {
-            let a = assignment(settings, &s.id);
-            let who = match &a.targets {
-                Targets::Global => "全局默认".to_string(),
-                Targets::Specific { agents } => format!("{} 款工具", agents.len()),
-                _ => "—".to_string(),
-            };
-            json!([
-                s.label,
-                s.display_address(),
-                who,
-                if a.load_mode == LoadMode::Dynamic {
-                    "按需加载"
-                } else {
-                    "常驻加载"
-                }
-            ])
-        })
-        .collect();
-    let tool_rows = assignment_rows_with_prefix(settings, TOOL_PREFIX);
-    let peer_rows = assignment_rows_with_prefix(settings, PEER_PREFIX);
-    json!({"layout": "master_detail", "nodes": [
-        {"type": "table", "columns": ["服务", "地址", "可用工具", "加载方式"], "rows": rows},
-        {"type": "section", "title": "插件反射工具（Slot::Tools，未勾选默认不加载）", "children": [
-            {"type": "table", "columns": ["插件工具", "状态", "可用工具", "加载方式"], "rows": tool_rows}
-        ]},
-        {"type": "section", "title": "远程服务器工具（未勾选的服务器默认不加载）", "children": [
-            {"type": "table", "columns": ["远程服务器", "状态", "可用工具", "加载方式"], "rows": peer_rows}
-        ]}
-    ]})
 }
 
 zenpie_plugin::abi_section!("mcp-hub-plugin");

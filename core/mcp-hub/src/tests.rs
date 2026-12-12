@@ -352,9 +352,12 @@ fn stdio_servers_parse_command_args_env_and_reject_invalid_records() {
                 "command": "  npx  ",
                 "args": ["-y", "@modelcontextprotocol/server-filesystem", " /tmp/a b "],
                 "env": [
-                    {"name": "API_TOKEN", "pool": "mcp-fs-0"},
-                    {"name": "api_token", "pool": "mcp-fs-1"},
-                    {"name": "API_TOKEN", "pool": "dup-ignored"},
+                    {"name": "GitHub_Token", "pool": "mcp-fs-0"},
+                    {"name": "github_token", "pool": "case-dup-ignored"},
+                    {"name": "GitHub_Token", "pool": "dup-ignored"},
+                    {"name": "_PRIVATE_2", "pool": "mcp-fs-1"},
+                    {"name": "1BAD", "pool": "bad-digit"},
+                    {"name": "BAD-NAME", "pool": "bad-dash"},
                     {"name": "BAD=NAME", "pool": "bad-pool"},
                     {"name": "EMPTY_POOL", "pool": "   "},
                     {"name": "PLAINTEXT", "value": "should-be-ignored"}
@@ -377,6 +380,11 @@ fn stdio_servers_parse_command_args_env_and_reject_invalid_records() {
                 "label": "Local Loopback",
                 "url": "http://127.0.0.1:8787/mcp"
             },
+            {"id": "fs", "command": "duplicate-id-ignored"},
+            {"id": "bad-args-type", "command": "npx", "args": "--not-array"},
+            {"id": "bad-args-item", "command": "npx", "args": ["--port", 8080]},
+            {"id": "bad-args-nul", "command": "npx", "args": ["a\0b"]},
+            {"id": "bad-cmd-nul", "command": "npx\0evil"},
             {"id": "empty-cmd", "command": "   "},
             {"id": "both-transports", "url": "https://example.com/mcp", "command": "npx"},
             {"id": "peer:evil", "command": "npx"},
@@ -406,29 +414,30 @@ fn stdio_servers_parse_command_args_env_and_reject_invalid_records() {
             ],
             env: vec![
                 EnvVar {
-                    name: "API_TOKEN".into(),
+                    name: "GitHub_Token".into(),
                     pool: "mcp-fs-0".into(),
                 },
                 EnvVar {
-                    name: "api_token".into(),
+                    name: "_PRIVATE_2".into(),
                     pool: "mcp-fs-1".into(),
                 },
             ],
+            timeout_ms: None,
         }
     );
     assert_eq!(
         list[0].resolved_env(),
         vec![
             EnvVar {
-                name: "API_TOKEN".into(),
+                name: "GitHub_Token".into(),
                 pool: "mcp-fs-0".into(),
             },
             EnvVar {
-                name: "api_token".into(),
+                name: "_PRIVATE_2".into(),
                 pool: "mcp-fs-1".into(),
             },
         ],
-        "环境变量名应区分大小写、首个同名项生效且丢弃非法或明文条目"
+        "环境变量名应保留首次声明大小写、按大小写不敏感去重且丢弃非法或明文条目"
     );
 
     assert_eq!(list[1].id, "minimal-stdio");
@@ -439,6 +448,7 @@ fn stdio_servers_parse_command_args_env_and_reject_invalid_records() {
             command: "/usr/local/bin/mcp-local".into(),
             args: Vec::new(),
             env: Vec::new(),
+            timeout_ms: None,
         }
     );
 
@@ -592,19 +602,64 @@ fn build_stdio_request_and_prefix_disambiguation_match_contract() {
     let req = build_stdio_request(
         "npx",
         &["-y".into(), "@scope/mcp".into()],
-        env,
+        env.clone(),
         "tools/call",
         json!({"name": "echo", "arguments": {"text": "hi"}}),
+        None,
     );
+    assert_eq!(req["command"], "npx");
+    assert_eq!(req["args"], json!(["-y", "@scope/mcp"]));
+    assert_eq!(req["env"], json!({"API_KEY": "k-secret"}));
+    assert!(req.get("timeout_ms").is_none());
+    let steps = req["steps"].as_array().expect("3 protocol steps");
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0]["write"]["method"], "initialize");
     assert_eq!(
-        req,
-        json!({
-            "command": "npx",
-            "args": ["-y", "@scope/mcp"],
-            "env": {"API_KEY": "k-secret"},
-            "method": "tools/call",
-            "params": {"name": "echo", "arguments": {"text": "hi"}}
-        })
+        steps[0]["write"]["params"]["protocolVersion"],
+        MCP_PROTOCOL_VERSION
+    );
+    assert_eq!(steps[0]["expect_id"], 0);
+    assert_eq!(steps[1]["write"]["method"], "notifications/initialized");
+    assert!(steps[1].get("expect_id").is_none());
+    assert_eq!(steps[2]["write"]["method"], "tools/call");
+    assert_eq!(
+        steps[2]["write"]["params"],
+        json!({"name": "echo", "arguments": {"text": "hi"}})
+    );
+    assert_eq!(steps[2]["expect_id"], 1);
+
+    let timed = build_stdio_request(
+        "npx",
+        &["-y".into(), "@scope/mcp".into()],
+        env,
+        "tools/list",
+        json!({}),
+        Some(500),
+    );
+    assert_eq!(timed["timeout_ms"], 500);
+
+    // Response unpacking
+    let ok = parse_stdio_rpc_responses(
+        "fs",
+        &json!({
+            "responses": [
+                {"jsonrpc": "2.0", "id": 0, "result": {}, "error": null},
+                {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}
+            ]
+        }),
+    )
+    .expect("valid responses");
+    assert_eq!(ok, json!({"tools": []}));
+    assert!(
+        parse_stdio_rpc_responses(
+            "fs",
+            &json!({"responses": [{"jsonrpc": "2.0", "id": 0, "error": {"message": "init bad"}}, {"id": 1, "result": {}}]})
+        )
+        .unwrap_err()
+        .contains("init bad")
+    );
+    assert!(
+        parse_stdio_rpc_responses("fs", &json!({"responses": [{"id": 0, "result": {}}]})).is_err()
     );
 
     let s = json!({
@@ -625,4 +680,95 @@ fn build_stdio_request_and_prefix_disambiguation_match_contract() {
     }];
     let entries = plugin_tool_entries(&s, Some("claude"), &tools);
     assert_eq!(entries[0]["name"], "tools-custom__localfs__read");
+}
+
+#[test]
+fn describe_produces_valid_zenpie_decl_1_1_status_and_actions() {
+    let raw = describe(&json!({
+        "servers": [
+            {"id": "ctx7", "url": "https://mcp.context7.com/mcp"},
+            {"id": "gh", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]}
+        ]
+    }));
+    let parsed: zenpie_decl::PluginUiDescribe =
+        serde_json::from_value(raw).expect("valid PluginUiDescribe");
+    zenpie_decl::validate_layout(&parsed.layout.expect("layout")).expect("valid layout");
+    let status = parsed.status.as_ref().expect("status view");
+    zenpie_decl::validate_status_view(status).expect("valid status");
+    assert!(
+        status
+            .summary
+            .as_deref()
+            .unwrap_or_default()
+            .contains("2 个 MCP 服务")
+    );
+    zenpie_decl::validate_actions(&parsed.actions).expect("valid actions");
+    let action_ids: Vec<&str> = parsed.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(
+        action_ids,
+        ["paste_mcp_import", "add_mcp_server", "edit_mcp_server"]
+    );
+    let add = &parsed.actions[1];
+    let add_keys: Vec<&str> = add.inputs.iter().map(|f| f.key.as_str()).collect();
+    assert_eq!(
+        add_keys,
+        ["transport", "label", "id", "url", "command", "args"]
+    );
+}
+
+#[test]
+fn rpc_helpers_handle_null_error_missing_schema_and_policy_codes() {
+    assert_eq!(
+        rpc_error_message(&json!({"jsonrpc": "2.0", "id": 1, "result": {}, "error": null})),
+        None
+    );
+    assert_eq!(
+        rpc_error_message(&json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000}})),
+        Some("未知 JSON-RPC 错误".into())
+    );
+    assert_eq!(
+        rpc_error_message(
+            &json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "boom"}})
+        ),
+        Some("boom".into())
+    );
+    assert!(!should_report_keypool_error("capability-denied"));
+    assert!(!should_report_keypool_error("unsupported"));
+    assert!(!should_report_keypool_error("invalid-input"));
+    assert!(should_report_keypool_error("timeout"));
+    assert!(should_report_keypool_error("internal"));
+
+    assert_eq!(
+        tool_input_schema(&json!({"name": "ping"})),
+        json!({"type": "object"})
+    );
+    assert_eq!(
+        tool_input_schema(
+            &json!({"name": "ping", "input_schema": {"type": "object", "required": ["x"]}})
+        ),
+        json!({"type": "object", "required": ["x"]})
+    );
+
+    let too_long_env = "A".repeat(129);
+    let s = json!({
+        "servers": [
+            {
+                "id": "dup-headers",
+                "url": "https://mcp.example.com/mcp",
+                "auth_headers": [
+                    {"name": "X-Api-Key", "pool": "p1", "bearer": false},
+                    {"name": "x-api-key", "pool": "p2", "bearer": true}
+                ]
+            },
+            {
+                "id": "long-env",
+                "command": "npx",
+                "env": [{"name": too_long_env, "pool": "p-long"}]
+            }
+        ]
+    });
+    let list = servers(&s);
+    assert_eq!(list[0].resolved_auth_headers().len(), 1);
+    assert_eq!(list[0].resolved_auth_headers()[0].pool, "p1");
+    assert!(list[1].resolved_env().is_empty());
 }

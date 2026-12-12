@@ -982,6 +982,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-codex"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "provider-copilot"
 version = "0.0.1"
 dependencies = [

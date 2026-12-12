@@ -1,0 +1,36 @@
+schema_version = 1
+id = "provider-codex"
+name = "ChatGPT Codex"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "通过 ChatGPT OAuth（设备码或浏览器 PKCE）复用你的 ChatGPT Plus / Pro / Team 订阅模型（Codex Responses 接口），支持令牌自动刷新、动态模型目录与多窗口配额查询。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "ChatGPT Codex"
+icon = "icon.svg"
+
+[capabilities]
+# auth.openai.com：ChatGPT OAuth 设备码授权、PKCE 令牌交换与 refresh_token 刷新
+# chatgpt.com：Codex Responses 推理接口、动态模型目录与 wham/usage 配额窗口查询
+http_allow_hosts = ["auth.openai.com", "chatgpt.com"]
+use_slots = []
+# 暂存进行中的 OAuth 授权会话（设备码 / PKCE verifier）与刷新后的短期 access_token 缓存
+storage = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 600000

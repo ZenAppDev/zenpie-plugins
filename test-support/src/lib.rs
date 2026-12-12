@@ -15,7 +15,8 @@ use zenpie_core::{Clock, Health, KeyId, KeySlot, ManualClock, PoolConfig, Strate
 use zenpie_host::bus::{BoxFuture, CallContext, PluginError};
 use zenpie_host::wasm::{
     Body, CallOutput, HostGrants, HostKeyPools, HostServices, HttpTransport, InboundResponse,
-    MemorySettings, OutboundRequest, PluginStorage, WasmPlugin, WasmRuntime, unwrap_result,
+    MemorySettings, MemorySink, OutboundRequest, PluginStorage, WasmPlugin, WasmRuntime,
+    unwrap_result,
 };
 use zenpie_host::{HostPolicy, Manifest};
 use zenpie_plugins_kit::{b64_decode, header};
@@ -318,6 +319,24 @@ impl HostGrants for MemoryHostGrants {
     }
 }
 
+/// 可选的测试夹具宿主策略覆写（用于安全边界测试，如验证无头禁用策略或未声明回环 HTTP 能力）。
+#[derive(Debug, Clone, Copy)]
+pub struct FixtureOptions {
+    /// 宿主是否允许 stdio MCP（对应 `HostServices::allow_stdio_mcp`）。
+    pub allow_stdio_mcp: bool,
+    /// 可选覆写清单中的 `capabilities.allow_local_http`。
+    pub allow_local_http: Option<bool>,
+}
+
+impl Default for FixtureOptions {
+    fn default() -> Self {
+        Self {
+            allow_stdio_mcp: true,
+            allow_local_http: None,
+        }
+    }
+}
+
 /// 一个已加载的插件实例及其宿主服务。
 pub struct WasmFixture {
     /// `plugin.toml` 中声明的插件 ID。
@@ -336,6 +355,8 @@ pub struct WasmFixture {
     pub settings: Arc<MemorySettings>,
     /// 运行期额外主机授权。
     pub host_grants: MemoryHostGrants,
+    /// 收集到的插件日志与事件（已经过宿主 KeyPool 脱敏）。
+    pub logs: Arc<MemorySink>,
 }
 
 impl WasmFixture {
@@ -346,9 +367,29 @@ impl WasmFixture {
         keys: &[(&str, &str)],
         module_settings: Value,
     ) -> Self {
+        Self::load_with_options(
+            crate_dir,
+            crate_name,
+            keys,
+            module_settings,
+            FixtureOptions::default(),
+        )
+    }
+
+    /// 加载插件并允许覆写宿主安全策略或清单能力（供安全边界端到端测试使用）。
+    pub fn load_with_options(
+        crate_dir: &Path,
+        crate_name: &str,
+        keys: &[(&str, &str)],
+        module_settings: Value,
+        options: FixtureOptions,
+    ) -> Self {
         let text =
             std::fs::read_to_string(crate_dir.join("plugin.toml")).expect("读取 plugin.toml");
-        let manifest = Manifest::parse(&text).expect("解析 plugin.toml");
+        let mut manifest = Manifest::parse(&text).expect("解析 plugin.toml");
+        if let Some(v) = options.allow_local_http {
+            manifest.capabilities.allow_local_http = v;
+        }
         manifest
             .validate(&HostPolicy::default())
             .expect("plugin.toml 通过 Stage 0 校验");
@@ -387,6 +428,7 @@ impl WasmFixture {
         let settings = Arc::new(MemorySettings::default());
         settings.set(&plugin_id, "default", module_settings);
         let host_grants = MemoryHostGrants::default();
+        let logs = Arc::new(MemorySink::default());
         let services = HostServices {
             http: Some(Arc::new(http.clone())),
             http_private: Some(Arc::new(http.clone())),
@@ -394,7 +436,9 @@ impl WasmFixture {
             settings: Some(settings.clone()),
             storage: Some(Arc::new(storage.clone())),
             host_grants: Some(Arc::new(host_grants.clone())),
-            allow_stdio_mcp: true,
+            logs: Some(logs.clone()),
+            events: Some(logs.clone()),
+            allow_stdio_mcp: options.allow_stdio_mcp,
             ..HostServices::default()
         };
         let plugin = runtime.plugin(module, &manifest, services);
@@ -407,6 +451,7 @@ impl WasmFixture {
             storage,
             settings,
             host_grants,
+            logs,
         }
     }
 
