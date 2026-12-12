@@ -1,15 +1,16 @@
 //! `provider-kimi`：Moonshot Kimi 模型供应商（`provider` 多例槽位）。
 //!
-//! 导出 4 个渠道：
+//! 导出 4 个渠道（Kimi Coding 渠道同时支持 OAuth 设备码登录与 API 密钥；开放平台渠道支持 API 密钥）：
 //!
-//! | provider id | 区域 | 计费方式 | OpenAI 根地址 | Anthropic 根地址 |
-//! | --- | --- | --- | --- | --- |
-//! | `kimi-code-cn` | 国内（CN） | Kimi Coding | `https://api.kimi.com/coding/v1` | `https://api.kimi.com/coding` |
-//! | `kimi-code-global` | 国际（Global） | Kimi Coding | `https://api.kimi.ai/coding/v1` | `https://api.kimi.ai/coding` |
-//! | `kimi-cn` | 国内（CN） | 按量付费（PAYG） | `https://api.moonshot.cn/v1` | `https://api.moonshot.cn/anthropic` |
-//! | `kimi-global` | 国际（Global） | 按量付费（PAYG） | `https://api.moonshot.ai/v1` | `https://api.moonshot.ai/anthropic` |
+//! | provider id | 区域 | 计费方式 | 认证方式 | OpenAI 根地址 | Anthropic 根地址 |
+//! | --- | --- | --- | --- | --- | --- |
+//! | `kimi-code-cn` | 国内（CN） | Kimi Coding | `device_code` / `api_key` | `https://api.kimi.com/coding/v1` | `https://api.kimi.com/coding` |
+//! | `kimi-code-global` | 国际（Global） | Kimi Coding | `device_code` / `api_key` | `https://api.kimi.ai/coding/v1` | `https://api.kimi.ai/coding` |
+//! | `kimi-cn` | 国内（CN） | 按量付费（PAYG） | `api_key` | `https://api.moonshot.cn/v1` | `https://api.moonshot.cn/anthropic` |
+//! | `kimi-global` | 国际（Global） | 按量付费（PAYG） | `api_key` | `https://api.moonshot.ai/v1` | `https://api.moonshot.ai/anthropic` |
 
 pub mod catalog;
+pub mod oauth;
 pub mod quota;
 pub mod routing;
 mod ui;
@@ -23,9 +24,18 @@ use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
 
 pub use catalog::{catalog_models, is_model_id, parse_allowlist, seed_models};
+pub use oauth::{
+    DEFAULT_OAUTH_CLIENT_ID, DeviceAuthStart, DeviceTokenPoll, KIMI_CLI_USER_AGENT, MSH_PLATFORM,
+    MSH_VERSION, OAuthCredential, StoredCredential, build_device_auth_body,
+    build_device_token_body, build_refresh_token_body, device_authorization_url,
+    interpret_device_auth_start, interpret_device_token_poll, interpret_refresh_response,
+    msh_headers, oauth_token_url, parse_credential, parse_credential_json, resolve_oauth_client_id,
+    resolve_oauth_host, validate_oauth_authorize,
+};
 pub use quota::{parse_coding_usages, parse_moonshot_balance};
 pub use routing::{
-    auth_headers, is_allowed_inference_method, is_anthropic_path, key_outcome, upstream_url,
+    auth_headers, is_allowed_inference_method, is_anthropic_path, key_outcome, oauth_auth_headers,
+    oauth_metadata_headers, upstream_url,
 };
 pub use ui::describe;
 
@@ -55,12 +65,14 @@ pub struct ProviderSpec {
     pub label: &'static str,
     /// 区域代码（`cn` / `global`）。
     pub region: &'static str,
-    /// 是否为 Kimi Coding Plan。
+    /// 是否为 Kimi Coding Plan（支持 OAuth 设备码与 API Key）。
     pub is_coding: bool,
     /// OpenAI 兼容 API 根地址。
     pub openai_base: &'static str,
     /// Anthropic 兼容 API 根地址。
     pub anthropic_base: &'static str,
+    /// 默认 OAuth 服务主机根地址（仅 Coding 渠道有效）。
+    pub oauth_host: &'static str,
 }
 
 impl ProviderSpec {
@@ -77,6 +89,15 @@ impl ProviderSpec {
             format!("{}/users/me/balance", self.openai_base)
         }
     }
+
+    /// 该渠道支持的认证方式列表。
+    pub const fn auth_methods(&self) -> &'static [&'static str] {
+        if self.is_coding {
+            &["device_code", "api_key"]
+        } else {
+            &["api_key"]
+        }
+    }
 }
 
 /// 国内 Kimi Coding Plan。
@@ -87,6 +108,7 @@ pub const CODE_CN: ProviderSpec = ProviderSpec {
     is_coding: true,
     openai_base: "https://api.kimi.com/coding/v1",
     anthropic_base: "https://api.kimi.com/coding",
+    oauth_host: "https://auth.kimi.com",
 };
 
 /// 国际 Kimi Coding Plan。
@@ -97,6 +119,7 @@ pub const CODE_GLOBAL: ProviderSpec = ProviderSpec {
     is_coding: true,
     openai_base: "https://api.kimi.ai/coding/v1",
     anthropic_base: "https://api.kimi.ai/coding",
+    oauth_host: "https://auth.kimi.ai",
 };
 
 /// 国内 Moonshot 按量付费。
@@ -107,6 +130,7 @@ pub const PAYG_CN: ProviderSpec = ProviderSpec {
     is_coding: false,
     openai_base: "https://api.moonshot.cn/v1",
     anthropic_base: "https://api.moonshot.cn/anthropic",
+    oauth_host: "",
 };
 
 /// 国际 Moonshot 按量付费。
@@ -117,6 +141,7 @@ pub const PAYG_GLOBAL: ProviderSpec = ProviderSpec {
     is_coding: false,
     openai_base: "https://api.moonshot.ai/v1",
     anthropic_base: "https://api.moonshot.ai/anthropic",
+    oauth_host: "",
 };
 
 /// 全部导出的 Kimi 渠道规格。
@@ -134,13 +159,13 @@ pub fn resolve_provider(id: &str) -> Result<&'static ProviderSpec, PluginError> 
         })
 }
 
-/// 校验 Kimi API Key 非空且为可见 ASCII。
+/// 校验 Kimi API Key 或 OAuth 令牌非空且为可见 ASCII。
 pub fn check_key(secret: &str) -> Result<String, PluginError> {
     let key = secret.trim();
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(PluginError::new(
             "unauthorized",
-            "Moonshot Kimi API 密钥不能为空，且不能包含空白或控制字符",
+            "Moonshot Kimi 密钥或令牌不能为空，且不能包含空白或控制字符",
         ));
     }
     Ok(key.to_string())
@@ -148,21 +173,15 @@ pub fn check_key(secret: &str) -> Result<String, PluginError> {
 
 zenpie_plugin::abi_section!("provider-plugin");
 zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", api_key_only);
-zenpie_plugin::export!("provider", "finish", api_key_only);
-zenpie_plugin::export!("provider", "refresh", api_key_only);
+zenpie_plugin::export!("provider", "authorize", authorize);
+zenpie_plugin::export!("provider", "finish", finish);
+zenpie_plugin::export!("provider", "refresh", refresh);
 zenpie_plugin::export!("provider", "models", models);
 zenpie_plugin::export!("provider", "call", call);
 zenpie_plugin::export!("provider", "quota", quota);
 zenpie_plugin::export!("ui-decl", "describe", ui_describe);
 zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
 zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn api_key_only(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "Moonshot Kimi 仅支持通过 API 密钥接入，请在设置页中配置密钥",
-    )))
-}
 
 fn list_providers(_: Value) -> Option<Value> {
     let list: Vec<Value> = PROVIDERS
@@ -175,7 +194,7 @@ fn list_providers(_: Value) -> Option<Value> {
                 "region": p.region,
                 "endpoint": p.openai_base,
                 "protocols": PROTOCOLS,
-                "auth": ["api_key"],
+                "auth": p.auth_methods(),
                 "quota_supported": true,
             })
         })
@@ -188,8 +207,20 @@ fn ui_describe(_: Value) -> Option<Value> {
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{call, models, quota, ui_invoke_action};
+use wasm::{authorize, call, finish, models, quota, refresh, ui_invoke_action};
 
+#[cfg(not(target_arch = "wasm32"))]
+fn authorize(_: Value) -> Option<Value> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn finish(_: Value) -> Option<Value> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn refresh(_: Value) -> Option<Value> {
+    None
+}
 #[cfg(not(target_arch = "wasm32"))]
 fn models(_: Value) -> Option<Value> {
     None

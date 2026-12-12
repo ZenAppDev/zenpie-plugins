@@ -166,6 +166,60 @@ pub fn percent_encode(input: &str) -> String {
     out
 }
 
+/// `application/x-www-form-urlencoded` 表单编码（空格编码为 `+`）。
+pub fn form_urlencoded(pairs: &[(&str, &str)]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let enc = |input: &str| {
+        let mut out = String::with_capacity(input.len());
+        for &b in input.as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(b as char);
+            } else if b == b' ' {
+                out.push('+');
+            } else {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
+        }
+        out
+    };
+    pairs
+        .iter()
+        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// URL-safe Base64（无 `=` 填充，符合 RFC 4648 §5 / PKCE / JWT）。
+pub fn b64url_encode(data: &[u8]) -> String {
+    b64_encode(data)
+        .replace('+', "-")
+        .replace('/', "_")
+        .trim_end_matches('=')
+        .to_string()
+}
+
+/// URL-safe Base64 解码（自动补齐 `=` 填充并兼容标准 `+`/`/`）；非法输入返回 `None`。
+pub fn b64url_decode(text: &str) -> Option<Vec<u8>> {
+    let mut normalized: String = text
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            other => other,
+        })
+        .collect();
+    match normalized.len() % 4 {
+        0 => {}
+        2 => normalized.push_str("=="),
+        3 => normalized.push('='),
+        _ => return None,
+    }
+    b64_decode(&normalized)
+}
+
 /// 标准 Base64（带填充）编码。
 pub fn b64_encode(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
