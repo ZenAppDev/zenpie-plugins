@@ -2356,13 +2356,13 @@ dependencies = [
 
 [[package]]
 name = "zenpie-abi"
-version = "0.0.5"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#0c2630a052a16fd2aedd3e08d4b562eb7f7ea47b"
+version = "0.0.6"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#f0f25aa22832997a568598be36da20e66ce40de7"
 
 [[package]]
 name = "zenpie-core"
-version = "0.0.5"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#0c2630a052a16fd2aedd3e08d4b562eb7f7ea47b"
+version = "0.0.6"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#f0f25aa22832997a568598be36da20e66ce40de7"
 dependencies = [
  "reqwest",
  "serde",
@@ -2374,8 +2374,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-decl"
-version = "0.0.5"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#0c2630a052a16fd2aedd3e08d4b562eb7f7ea47b"
+version = "0.0.6"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#f0f25aa22832997a568598be36da20e66ce40de7"
 dependencies = [
  "serde",
  "serde_json",
@@ -2384,8 +2384,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.0.5"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#0c2630a052a16fd2aedd3e08d4b562eb7f7ea47b"
+version = "0.0.6"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#f0f25aa22832997a568598be36da20e66ce40de7"
 dependencies = [
  "arc-swap",
  "base64",
@@ -2406,8 +2406,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "0.0.5"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#0c2630a052a16fd2aedd3e08d4b562eb7f7ea47b"
+version = "0.0.6"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#f0f25aa22832997a568598be36da20e66ce40de7"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -2433,8 +2433,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.0.5"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#0c2630a052a16fd2aedd3e08d4b562eb7f7ea47b"
+version = "0.0.6"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#f0f25aa22832997a568598be36da20e66ce40de7"
 dependencies = [
  "base64",
  "dunce",
