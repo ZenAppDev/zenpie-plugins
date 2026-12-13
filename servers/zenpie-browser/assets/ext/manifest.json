@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "ZenPie Browser",
+  "version": "0.1.0",
+  "description": "Lets AI coding agents use your own browser tabs and signed-in sessions in isolated ZenPie tab groups.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAprLGa5qHd7aU1x1dzSIRZmwN/rpa83IH41trY3ApfA8i3Siyw3DE1Al6/0dvHVbB6Umba+S5xO3AQejof7caz7Xmq5fGgnyN+1H6bbL810R9LQeBtLnSvri6cmz0mvRxoDjq6IuzHXSt0TVTiK9cVv73BcFvkBJjQsZc2C8DQSFuQ3N1fL9gBnwDss+cXHx79GkiaA69jYzxvqIElNmlD+y3qebM+IUBqxPqei6BJITKfQPKIQ/mrR7qgbAomo95PMY6hEwHFeXty0c2vz3xCrllzkoPQRBRqv9A+humGq0bd4QSb8cVnoALIZQrXLaEYfMOWSkWgozTtZidnHDrZQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["debugger", "tabs", "tabGroups", "storage", "alarms"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "ZenPie Browser", "default_popup": "popup.html" },
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  }
+}

@@ -105,6 +105,14 @@ zenpie plugins enable provider-std
 | [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | 通过纯 HTTPS GitHub REST API（`api.github.com`）将 ZenPie 配置、规则与可选端到端加密密钥同步到个人私有仓库，零系统 `git` 与 Windows MSYS2 依赖。 |
 | [`tools-model-catalog`](tools/model-catalog) | `tools` | `lazy` | `zenpie` | 流式同步 `models.dev/api.json`（ETag + TTL），并结合离线家族矩阵为供应商模型补齐上下文/输出上限、模态、价格、发布日期与推理档位阶梯（不在 `/mcp` 暴露工具）。 |
 
+### 独立本机 MCP 服务（`servers/`）
+
+运行在 `wasmi` 沙箱之外、通过本机回环 HTTP 或 `stdio` 标准协议接入 ZenPie `mcp-hub` 的纯 Rust 配套原生 MCP 服务（对 `zenpie` 主程序零侵入）：
+
+| Crate | 接入协议 | 说明 |
+| --- | --- | --- |
+| [`zenpie-browser`](servers/zenpie-browser) | 本机回环 HTTP（`/mcp`）与 `stdio`（`zenpie-browser mcp`） | 通过内置的 Chromium MV3 扩展在独立的 `"ZenPie"` 后台标签组中操作用户已登录的真实浏览器会话，支持无痕无障碍树快照、拟人化键鼠输入与纯 Rust MP4/GIF 操作录屏。 |
+
 ## 插件分类与安全机制
 
 ZenPie 将插件分成两大类，简单明了：
@@ -199,6 +207,7 @@ cargo xtask lint-gate
 | 模型供应商 | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/codex`](providers/codex) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) · [`providers/mimo`](providers/mimo) · [`providers/stepfun`](providers/stepfun) · [`providers/kimi`](providers/kimi) · [`providers/qwen`](providers/qwen) · [`providers/volcengine`](providers/volcengine) · [`providers/siliconflow`](providers/siliconflow) · [`providers/xai`](providers/xai) · [`providers/vercel`](providers/vercel) · [`providers/groq`](providers/groq) · [`providers/mistral`](providers/mistral) |
 | AI 工具接入 | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/omp`](agents/omp) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
 | 请求处理、用量统计与工具 | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/web-search`](tools/web-search) · [`tools/media-gen`](tools/media-gen) · [`tools/git-sync`](tools/git-sync) · [`tools/model-catalog`](tools/model-catalog) |
+| 独立本机 MCP 服务 | [`servers/zenpie-browser`](servers/zenpie-browser) |
 | 共享工具、测试夹具、构建脚本与 CI | [`kit`](kit) · [`test-support`](test-support) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |
 
 ## 发布插件

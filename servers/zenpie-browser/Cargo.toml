@@ -1,0 +1,38 @@
+[package]
+name = "zenpie-browser"
+description = "Standalone pure-Rust browser MCP server and Chromium MV3 extension relay for ZenPie"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "zenpie-browser"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
+base64 = "0.23"
+bytes = "1"
+clap = { version = "4", default-features = false, features = ["std", "derive", "env", "help", "usage", "error-context"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+gif = { version = "0.14", default-features = false, features = ["std", "raii_no_panic", "color_quant"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+mp4 = "0.14"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
+rusty_h264-common = { version = "0.17", default-features = false, features = ["std"] }
+rusty_h264-encoder = { version = "0.17", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "io-util", "io-std", "signal"] }
+zenpie-x = { git = "https://github.com/ZenAppDev/zenpie", branch = "main" }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+
+[lints]
+workspace = true
