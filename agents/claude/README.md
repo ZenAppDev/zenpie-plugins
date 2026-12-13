@@ -2,12 +2,7 @@
 
 Official ZenPie `agent` plugin for Claude Code. Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`).
 
-## Detection
-
-Detection runs strictly through the host's read-only `host-local-probe` interface within declared capabilities:
-
-- **Binary probe**: checks `probe_binaries = ["claude"]` via the platform PATH resolver and collects CLI version metadata.
-- **Config probe**: reads only the whitelisted virtual paths under `~/.claude.json`, `~/.claude/`, and `$WORKSPACE/` to determine installation state, synced dimensions, and drift status.
+The plugin never writes to disk: it returns a `SyncPlan`, and the host `zenpie-agent` executor re-validates every path against `capabilities.agent_paths`, keeps a backup snapshot, shows a line-level diff, then writes atomically through `zenpie-edit` (comment-, format-, BOM- and line-ending preserving) and the SHA-256 managed-block engine. Manual edits inside a managed block pause the overwrite and are never silently clobbered. The authoritative writable-path and binary-probe list lives in [`agent_paths` / `probe_binaries` in `plugin.toml`](plugin.toml).
 
 ## 4-Dimensional `Plan-Only` Sync
 
@@ -22,20 +17,6 @@ ZenPie Desktop passes the user's Global or Workspace Profile to `agent::plan-syn
    - Web search is an MCP tool (`web_search` / `fetch`) served by the `tools-web-search` plugin via `/mcp`; its visibility follows the MCP assignment matrix, not a separate switch.
    - Managed instruction rules are synced inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `CLAUDE.md`, preserving all handwritten sections outside the markers.
 
-## Config Files & Formats
+## Quirk
 
-| Virtual Path | Scope | Format | `SyncPlan` Operation | Purpose |
-| --- | --- | --- | --- | --- |
-| `~/.claude.json` | Global | `jsonc` | `EditStructured` | User-level MCP server registration |
-| `~/.claude/settings.json` | Global | `jsonc` | `EditStructured` | Model gateway URL, scoped key, and runtime settings |
-| `~/.claude/CLAUDE.md` | Global | `markdown` | `EditManagedMarkdown` | Global ZenPie managed instruction block |
-| `~/.claude/skills/**` | Global | `markdown` | `SyncSkill` | Global static skill mappings (`SKILL.md` + assets) |
-| `$WORKSPACE/.mcp.json` | Workspace | `jsonc` | `EditStructured` | Project-level MCP server registration |
-| `$WORKSPACE/CLAUDE.md` | Workspace | `markdown` | `EditManagedMarkdown` | Project-level managed instruction block |
-| `$WORKSPACE/.claude/**` | Workspace | `jsonc` / `markdown` | `EditStructured` / `SyncSkill` | Workspace settings overrides and project-scoped skills |
-
-## Safety & `Plan-Only` Write Guarantee
-
-- **Zero direct disk writes**: `agent-claude` declares `http_allow_hosts = []` and `storage = false`, with read-only probe privileges only. It outputs a structured `SyncPlan` and never mutates the filesystem itself.
-- **Format-preserving host execution**: The host `zenpie-agent` executor verifies every path against `capabilities.agent_paths`, captures a backup snapshot, presents a line-level Diff for confirmation, and writes atomically via `zenpie-edit` (preserving JSONC comments, formatting, BOM, and line endings) and the managed-block engine.
-- **Drift protection & rollback**: Any manual modification inside a `<!-- zenpie:begin/end -->` block or managed skill copy pauses overwrite and prompts for explicit resolution; prior snapshots remain one-click restorable.
+- MCP scope is split across two files: global servers go to `~/.claude.json`, project-scoped ones to `$WORKSPACE/.mcp.json` — both JSONC, never mixed, and `CLAUDE.md` blocks are separate from them.

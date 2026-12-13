@@ -20,9 +20,3 @@
 - **自动刷新令牌**：遇到上游 `401` 时自动使用 `refresh_token` 换取新令牌并缓存到插件隔离存储后重试一次。
 - **动态模型目录**：调用 `/backend-api/codex/models` 同步账号可用模型、上下文长度与推理档位，并附带原生 `web_search` 能力声明。
 - **多窗口配额查询**：调用 `/backend-api/wham/usage` 解析 5 小时主窗口、7 天次窗口、代码评审窗口与额外 Credits 状态。
-
-## 权限声明
-
-- `http_allow_hosts`：`auth.openai.com`、`chatgpt.com`
-- `storage`：`true`（保存进行中的 OAuth 授权会话与刷新后的短期令牌缓存）
-- `use_slots`：`[]`

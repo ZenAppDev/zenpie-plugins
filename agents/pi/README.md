@@ -2,12 +2,7 @@
 
 Official ZenPie `agent` plugin for [Pi](https://pi.dev/) (`@earendil-works/pi-coding-agent`). Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`).
 
-## Detection
-
-Detection relies solely on the host's read-only `host-local-probe` interface within declared capabilities:
-
-- **Binary probe**: checks `probe_binaries = ["pi"]` through the platform PATH resolver and reads CLI version info.
-- **Config probe**: inspects only the whitelisted virtual paths under `~/.pi/agent/` and `$WORKSPACE/` to detect installation status, active sync dimensions, and configuration drift.
+The plugin never writes to disk: it returns a `SyncPlan`, and the host `zenpie-agent` executor re-validates every path against `capabilities.agent_paths`, keeps a backup snapshot, shows a line-level diff, then writes atomically through `zenpie-edit` (comment-, format-, BOM- and line-ending preserving) and the SHA-256 managed-block engine. Manual edits inside a managed block pause the overwrite and are never silently clobbered. The authoritative writable-path and binary-probe list lives in [`agent_paths` / `probe_binaries` in `plugin.toml`](plugin.toml).
 
 ## 4-Dimensional `Plan-Only` Sync
 
@@ -30,22 +25,6 @@ ZenPie Desktop builds a Global or Workspace Profile across four dimensions and i
    - Web search is an MCP tool (`web_search` / `fetch`) served by ZenPie Core's built-in MCP hub; its visibility follows the MCP assignment matrix, not a separate switch.
    - Instruction snippets are placed inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `AGENTS.md`, preserving all handwritten instructions outside the block.
 
-## Config Files & Formats
+## Quirk
 
-| Virtual Path | Scope | Format | `SyncPlan` Operation | Purpose |
-| --- | --- | --- | --- | --- |
-| `~/.pi/agent/models.json` | Global | `jsonc` | `EditStructured` | `providers.zenpie` base URL, API key, `compat` cache/affinity flags, and model catalog |
-| `~/.pi/agent/settings.json` | Global | `jsonc` | `EditStructured` | `defaultProvider`, `defaultModel`, and `defaultThinkingLevel` selection |
-| `~/.pi/agent/mcp.json` | Global | `jsonc` | `EditStructured` | Native Pi `mcpServers.zenpie` Streamable HTTP gateway entry |
-| `~/.pi/agent/AGENTS.md` | Global | `markdown` | `EditManagedMarkdown` | Global ZenPie managed instruction block |
-| `~/.pi/agent/skills/**` | Global | `markdown` | `SyncSkill` | Global static skill mappings (`SKILL.md` + assets) |
-| `$WORKSPACE/.pi/settings.json` | Workspace | `jsonc` | `EditStructured` | Project-level `defaultProvider` / `defaultModel` / `defaultThinkingLevel` override |
-| `$WORKSPACE/.pi/mcp.json` | Workspace | `jsonc` | `EditStructured` | Project-level `mcpServers.zenpie` Streamable HTTP gateway entry |
-| `$WORKSPACE/.pi/skills/**` | Workspace | `markdown` | `SyncSkill` | Project-scoped static skill mappings |
-| `$WORKSPACE/AGENTS.md` | Workspace | `markdown` | `EditManagedMarkdown` | Project-level managed instruction block |
-
-## Safety & `Plan-Only` Write Guarantee
-
-- **Zero direct disk writes**: `agent-pi` runs with `http_allow_hosts = []`, `storage = false`, and read-only probe access only. It returns a declarative `SyncPlan` and never performs disk writes itself.
-- **Format-preserving host execution**: The host `zenpie-agent` executor checks every path against `capabilities.agent_paths`, saves a backup snapshot, displays a Diff preview in ZenPie Desktop, and writes atomically through `zenpie-edit` (preserving JSONC comments, indentation, BOM, and LF/CRLF endings) and the managed-block engine.
-- **Drift protection & rollback**: Manual changes inside a `<!-- zenpie:begin/end -->` block or hash-tracked skill copy pause automatic overwrite until confirmed, with one-click rollback and clean unsync.
+- `compat.sendSessionAffinityHeaders = true`, `compat.promptCacheKeyMode = "enabled"`, and `compat.supportsReasoningEffort = true` are always set; literal `$` and leading `!` in keys/headers are escaped (`$` → `$$`) for Pi's config-value resolver, and a keyless gateway still needs a `"zenpie"` placeholder `apiKey` before custom models appear in `/model`.

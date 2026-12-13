@@ -10,12 +10,6 @@
 - **空仓自动初始化与原子提交**：新建的空私有仓库自动初始化 `.gitignore` 并通过 GitHub Git Data API 一次性原子提交全部同步文件；未变更文件自动复用已有 Git Blob SHA-1，减少网络请求。
 - **离线缓存与零代理配置**：自动继承 ZenPie 全局网络/代理设置（`config/network.toml`），并将远端树与文件内容缓存到插件隔离 KV 存储（`storage`）中，实现瞬时离线状态比对。
 
-## 权限声明（最小权限）
-
-- `http_allow_hosts = ["api.github.com"]`：仅允许通过 HTTPS 访问 GitHub 官方 REST API。
-- `storage = true`：用于缓存只读 Git 对象与树索引，加速增量同步和离线状态展示。
-- 无本地文件写入权限、无子进程派生权限。
-
 ## Token 权限要求
 
 推荐使用 GitHub Fine-grained Personal Access Token，并仅授予目标私有同步仓库的 **Contents: Read and write** 权限（或 Classic PAT 勾选 `repo` 权限）。

@@ -10,7 +10,7 @@
   <p>
     <a href="#安装插件">安装插件</a> ·
     <a href="#插件目录">插件目录</a> ·
-    <a href="#插件分类与安全机制">分类与安全</a> ·
+    <a href="#插件分类机制">分类机制</a> ·
     <a href="#开发指引">开发指引</a> ·
     <a href="#发布插件">发布插件</a> ·
     <a href="https://zenappdev.com/">官网</a> ·
@@ -113,7 +113,7 @@ zenpie plugins enable provider-std
 | --- | --- | --- |
 | [`zenpie-browser`](servers/zenpie-browser) | 本机回环 HTTP（`/mcp`）与 `stdio`（`zenpie-browser mcp`） | 通过内置的 Chromium MV3 扩展在独立的 `"ZenPie"` 后台标签组中操作用户已登录的真实浏览器会话，支持无痕无障碍树快照、拟人化键鼠输入与纯 Rust MP4/GIF 操作录屏。 |
 
-## 插件分类与安全机制
+## 插件分类机制
 
 ZenPie 将插件分成两大类，简单明了：
 
@@ -122,11 +122,7 @@ ZenPie 将插件分成两大类，简单明了：
 | **核心组件（`exclusive`）** | 同类型可安装多个，但同时**只启用 1 个**，切换时平滑接管。 | `router`、`protocol`、`mcp`、`skills` | `router` 与 `protocol` 在「路由与转发」配置；`mcp` 与 `skills` 启用后在左侧栏显示独立入口。 |
 | **扩展插件（`multi`）** | 同类型可同时启用 **0 个或多个**并行工作。 | `provider`、`agent`、`middleware`、`observer`、`tools` | 统一归类在「模型供应商」「路由与转发」「AI 工具」「MCP 工具」（反射型工具）与「插件管理 → 已安装」中，不让侧边栏变得杂乱。 |
 
-插件彼此隔离，不能越权读写系统文件或直连网络。ZenPie 通过三道透明把关来保障安全：
-
-1. **来源可追溯** — 每个插件源直接对应公开的 GitHub 仓库地址。
-2. **SHA-256 校验** — 每个 `.zenpie-plugin` 安装包和 Wasm 文件都有确定性的校验码。
-3. **权限透明确认** — 安装或升级前，ZenPie 会逐项列出 `plugin.toml` 中声明的权限（允许访问的域名、是否访问局域网或本机回环 HTTP、是否派生本机 stdio MCP 进程、本地存储、可读取的 AI 工具配置路径等）；无需新增权限的更新可直接完成，只要新增权限就必须弹窗确认。
+插件彼此隔离，不能越权读写系统文件或直连网络：所有跨插件调用与网络请求都由 ZenPie 转发，并先经你确认 `plugin.toml` 中声明的权限。
 
 ## 开发指引
 
@@ -163,52 +159,6 @@ cargo xtask verify-registry
 cargo xtask new provider example
 # 支持分类：provider、agent、middleware、observer、tools
 ```
-
-<details>
-<summary><strong>贡献者检查、本地联调主仓 SDK 与自动发布流程</strong></summary>
-
-### 格式、静态检查与源码门禁
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo xtask lint-gate
-```
-
-### 联调本地 `zenpie` 主仓
-
-在 `zenpie-plugin` 发布到 crates.io 之前，`Cargo.toml` 通过 git 依赖锁定 `ZenAppDev/zenpie`。如需对照同级目录 `../zenpie` 本地联调，请通过仓库外的 `--config` 文件同时覆写全部 6 个 SDK crate（详见 [`.agents/skills/create-zenpie-plugin/SKILL.md`](.agents/skills/create-zenpie-plugin/SKILL.md)）。
-
-### 插件目录规范
-
-```text
-<category>/<name>/     # core/、providers/、agents/、middleware/、observers/ 或 tools/
-├── plugin.toml        # 静态清单（解析时不执行代码）
-├── Cargo.toml         # crate-type = ["cdylib", "rlib"]，依赖与 lints 统一走 workspace
-├── src/lib.rs         # 纯 Rust 逻辑 + wasm32 导出包装 + 原生单测
-├── icon.svg           # 单色几何图标（<= 32 KB，stroke="currentColor"）
-└── README.md          # 权限说明、配置示例与安全提示
-```
-
-如需借助 AI 工具快速新建插件，仓库内置了 [`create-zenpie-plugin`](.agents/skills/create-zenpie-plugin/SKILL.md) 技能，附带清单、分类与模板参考。
-
-### 自动发布流程
-
-`registry.json` 由 CI 自动生成，切勿手工编辑。向 `main` 推送提交主题包含 `[release]` 的 commit（或手动触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)）后，工作流会自动构建并打包所有插件，为尚未发布的版本创建 `<id>-v<version>` GitHub Release，重建 `registry.json`，逐一验证所有 `download_url` 可达且 SHA-256 一致，再将更新后的索引同步回 `main`。
-
-</details>
-
-### 代码入口
-
-| 开发方向 | 代码入口 |
-| --- | --- |
-| 核心组件 | [`core/router-core`](core/router-core) · [`core/protocol-bridge`](core/protocol-bridge) · [`core/mcp-hub`](core/mcp-hub) · [`core/skills-hub`](core/skills-hub) |
-| 精选目录 | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) · [`catalogs/skills-curated.json`](catalogs/skills-curated.json) |
-| 模型供应商 | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/codex`](providers/codex) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) · [`providers/mimo`](providers/mimo) · [`providers/stepfun`](providers/stepfun) · [`providers/kimi`](providers/kimi) · [`providers/qwen`](providers/qwen) · [`providers/volcengine`](providers/volcengine) · [`providers/siliconflow`](providers/siliconflow) · [`providers/xai`](providers/xai) · [`providers/vercel`](providers/vercel) · [`providers/groq`](providers/groq) · [`providers/mistral`](providers/mistral) |
-| AI 工具接入 | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/omp`](agents/omp) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
-| 请求处理、用量统计与工具 | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/web-search`](tools/web-search) · [`tools/media-gen`](tools/media-gen) · [`tools/git-sync`](tools/git-sync) · [`tools/model-catalog`](tools/model-catalog) |
-| 独立本机 MCP 服务 | [`servers/zenpie-browser`](servers/zenpie-browser) |
-| 共享工具、测试夹具、构建脚本与 CI | [`kit`](kit) · [`test-support`](test-support) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |
 
 ## 发布插件
 

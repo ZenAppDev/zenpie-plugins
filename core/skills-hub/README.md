@@ -4,7 +4,7 @@ Default **exclusive** skills management hub for ZenPie (`slot = "skills"`, `card
 
 ## Overview
 
-`skills-hub` implements ZenPie's `skills-hub` WIT interface (`list-index`, `load-skill`, `load-asset`) to discover skills from **local directories**, **Git repositories**, and **plugin skill bundles**, while delegating all host filesystem writes safely through `zenpie-agent` (`symlink` on macOS/Linux, unprivileged NTFS Junction on Windows, or SHA-256 tracked managed copies).
+`skills-hub` implements ZenPie's `skills-hub` WIT interface (`list-index`, `load-skill`, `load-asset`) to discover skills from **local directories**, **Git repositories**, and **plugin skill bundles**, while delegating all host filesystem writes safely through `zenpie-agent` (`symlink` on macOS/Linux, unprivileged NTFS Junction on Windows, or SHA-256 tracked managed copies). Its only readable path is `$ZENPIE_SKILLS/**`, enforced read-only by the host; skill bodies and assets are read lazily on demand, and raw file review stays in `zenpie-agent`.
 
 ### User-Controlled Assignment & 3-Stage Disclosure
 
@@ -15,22 +15,3 @@ Configured in ZenPie Desktop via `MasterDetail` layout with native `zenpie-decl 
 - **Static vs. Dynamic 3-stage disclosure (`SettingType::LoadMode`)**:
   - `static`: Syncs full `SKILL.md` instructions and directory mappings directly to selected target agents.
   - `dynamic`: Serves progressive 3-stage disclosure — **L1** compact index (name + one-line summary) -> **L2** full skill instructions on match -> **L3** supporting scripts and reference assets on demand.
-
-## Manifest Summary
-
-| Field | Value |
-| --- | --- |
-| Slot / Cardinality | `skills` / `exclusive` |
-| Version | `0.0.4` |
-| Runtime Host | `zenpie-agent` |
-| Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `lazy` |
-| UI Navigation / Layout | `capability` / `master_detail` |
-| Capabilities | `http_allow_hosts = ["skills.sh", "api.github.com"]`, `storage = true`, `agent_paths = ["$ZENPIE_SKILLS/**"]` (read-only lazy skill reads; raw file review stays in host `zenpie-agent`) |
-
-## Build & Install
-
-```bash
-cargo xtask build
-zenpie plugins pack core/skills-hub
-zenpie plugins install --dev core/skills-hub
-```

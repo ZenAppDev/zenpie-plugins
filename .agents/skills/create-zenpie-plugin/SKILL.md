@@ -13,9 +13,8 @@ description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插�
 
 - [references/manifest.md](references/manifest.md)：`plugin.toml` 全字段与校验规则
 - [references/slots.md](references/slots.md)：各槽位要导出的 WIT 函数、入参键名、可用宿主能力
-- [references/templates.md](references/templates.md)：可直接复制的文件模板
 - 权威来源（主仓 `../zenpie`，若存在）：`wit/zenpie-plugin.wit`、`crates/zenpie-host/src/manifest.rs`、
-  `docs/specs/core-wasm-abi.md`、`docs/architecture/03-plugin-abi.md`
+  `docs/architecture/03-plugin-abi.md`
 
 ## 第 1 步：确定槽位、目录与 id
 
@@ -56,7 +55,7 @@ cargo xtask new <provider|agent|middleware|observer|tools> <name>
 └── README.md     # 能力、配置示例、安全说明
 ```
 
-也可参照 [references/templates.md](references/templates.md) 手动起草，再对照同槽位的参考实现调整。
+手工起草时以 `xtask/src/scaffold.rs` 的 `render_*` 为唯一模板源（`cargo xtask new` 即由它生成），再对照同槽位的参考实现调整。
 `agent` 插件**不要手写导出**：声明一个 `zenpie_plugins_kit::agent::Profile` 再调用 `agent_plugin!`，
 宏会生成全部导出以及「`agent_paths` 覆盖所有计划写入」的自检单测（见 `agents/dsh/src/lib.rs`）。
 
@@ -99,23 +98,14 @@ handler 约定：
 *会被工具拦截*（clippy / lint-gate / build / `xtask check` 报错）：
 
 - `unsafe_code = "forbid"`、`dead_code = "deny"`、`clippy::mod_module_files = "deny"`；crate 必须写 `[lints] workspace = true`。
-- **源码质量门禁（`cargo xtask lint-gate`）**：禁止任何 `mod.rs` 文件（统一使用 Rust 2018+ 同名 `.rs` 模块文件），禁止任何 `#[allow(...)]` / `#![allow(...)]` / `dead_code` 压制（遇到参数过多请拆成具名参数结构体，不要压制警告），且任意受检源码/文档/脚本单文件不得超过 **1100 行**。
+- `cargo xtask lint-gate`：禁止任何 `mod.rs`、禁止 `#[allow(...)]` / `#![allow(...)]` / `dead_code` 压制（参数过多请拆成具名参数结构体），单文件 ≤ **1100 行**。
 - **零 C 依赖**：禁止 `ring`、`openssl-sys`、`aws-lc-sys`、`*-sys` 等需要 `cc`/`cmake` 的 crate；TLS/代理/打码由宿主 `http-send` 提供。
-- **无 WASI / wasm-bindgen**：Stage 4 只允许对应 ABI 代的 `zenpie:plugin/*` 与 `zenpie:abi@1.0` / `zenpie:abi@1.1` 导入，出现 `env`、`wasi_snapshot_preview1`、
-  `__wbindgen_placeholder__` 即报 `abi_import_unknown`。因此不要引入带 `js` / `wasmbind` 特性的 `getrandom`、`chrono` 等。
-- **Wasm 体积预算**：`cargo xtask check` 校验每个插件的 `plugin.wasm` 不超过体积上限（Release 默认 `opt-level = "s"`）。
+- **无 WASI / wasm-bindgen**：Stage 4 只允许对应 ABI 代的 `zenpie:plugin/*` 与 `zenpie:abi@1.0` / `@1.1` 导入，出现 `env`、`wasi_snapshot_preview1`、`__wbindgen_placeholder__` 即报 `abi_import_unknown`；因此不要引入带 `js` / `wasmbind` 特性的 `getrandom`、`chrono` 等。
+- **Wasm 体积预算**：`cargo xtask check` 校验每个 `plugin.wasm` 不超过上限（Release 默认 `opt-level = "s"`）。
 
-*能编译通过、运行时才出错*（只能靠自觉和代码审阅）：
+*能编译通过、运行时才出错*（校验全绿也拦不住）：`std::fs` / `std::net` / `std::thread` 与 `SystemTime::now()`、以及清单漏声明的能力，详见 [AGENTS.md 第 2 条](../../../AGENTS.md)。
 
-- `std::fs` / `std::net` / `std::thread` 在 `wasm32-unknown-unknown` 上能编译，但调用只返回错误；
-  `std::time::SystemTime::now()` 会直接 panic。文件、网络、休眠一律改用宿主能力（`host::http_send`、`host::sleep_ms` 等）。
-- 清单里漏声明的能力（`storage`、`use_slots`、`http_allow_hosts`）在运行时才被宿主拒绝，校验阶段发现不了。
-
-*仓库约定*（不影响校验，审阅时会看）：
-
-- 优先复用 `kit/`（Base64、SHA-256、percent-encode、RFC 3339 时间、header 编解码、`STRIPPED_HEADERS`、`key_outcome`、`retry_after_ms`、`join_url`、`wasm::*` 便捷封装、`agent` 计划生成）；
-  多个插件都需要的新工具加到 `kit/` 并补单测，而不是复制粘贴。
-- 注释、错误信息沿用仓库风格（中文）。
+*仓库约定*（不影响校验，审阅时会看）：优先复用 `kit/`（Base64、SHA-256、percent-encode、RFC 3339、header 编解码、`STRIPPED_HEADERS`、`key_outcome`、`retry_after_ms`、`join_url`、`wasm::*`、`agent` 计划生成），新工具加到 `kit/` 并补单测；注释与错误信息沿用中文（见 [AGENTS.md 第 7 条](../../../AGENTS.md)）。
 
 ## 第 4 步：校验（与 CI `validate.yml` 同序）
 
@@ -128,12 +118,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo xtask lint-gate
 cargo test --workspace
 cargo xtask build                  # 编译 Core Wasm → <dir>/plugin.wasm
-cargo xtask check                  # lint-gate + Stage 0 清单 + Stage 4 wasmi + 体积预算 + 图标守门 + id 去重 + 目录/槽位匹配
+cargo xtask check                  # 清单 + ABI + 体积 + 图标 + id 去重 + 目录/槽位匹配
 cargo xtask pack --out dist        # 确定性打包冒烟（可选：再打一次 dist2 对比 .sha256）
-cargo xtask verify-registry        # registry.json 结构与清单一致性校验
+cargo xtask verify-registry        # registry.json 与清单一致性校验
 ```
 
-`check` 输出 `ok    <id>  Stage 4 通过` 才算完成。打包产物 `dist/`、`plugin.wasm` 已被 gitignore，不要提交。
+`check` 输出 `ok    <id>  Stage 4 通过` 才算完成；`dist/` 与 `plugin.wasm` 已被 gitignore，不要提交。
 
 **联调本地 SDK**（插件依赖主仓尚未推送的改动时才需要）：与 CI（`validate.yml`）一样覆盖全部 6 个 crate，把配置写到**仓库外**的临时文件，不要写进被跟踪的 `.cargo/config.toml`：
 
@@ -151,23 +141,15 @@ zenpie-x = { path = "/abs/path/to/zenpie/crates/zenpie-x" }
 
 ## 第 5 步：收尾
 
-- 同步更新根 [`README.md`](../../../README.md) 与 [`README-ZH.md`](../../../README-ZH.md) 两份文档的插件目录表与代码入口表（保持中英结构一致）；
+- 同步更新根 [`README.md`](../../../README.md) 与 [`README-ZH.md`](../../../README-ZH.md) 的插件目录表（保持中英结构一致）；
   若发现表格已经漏了现有插件，告诉用户，不要默默补上。
-- **不要手改 `registry.json`**：它由 Release 工作流生成。发布新版本需要提高 `plugin.toml` 的 `version`
-  （依赖新宿主能力时同时设置 `min_host_version`）。
-- **不要自行发布**：提交信息含 `[release]` 的提交一旦推到 `main`，就会创建公开的 GitHub Release，无法撤回。
-  不要自己 push，也不要在提交信息里加 `[release]`；改完后告诉用户，由用户决定何时提交与发布。
-- 修改已有插件时：扩大 `[capabilities]` 会让用户重新确认，务必在 README / 提交说明中写明原因。
-- 提交信息沿用仓库风格：`feat(<id>): ...`、`fix(<id>): ...`。
+- 发布相关的硬约定（不手改 `registry.json`、不加 `[release]`、不自行 push、递增 `version` / `min_host_version`、扩权须在 README 与提交说明写明原因、Conventional Commits）见 [AGENTS.md「检查覆盖不到的约定」](../../../AGENTS.md)。
 
 ## 完成检查清单
 
-- [ ] 目录与主槽位匹配，`id` = crate 名，未与现有插件重复
-- [ ] `plugin.toml` 通过 [references/manifest.md](references/manifest.md) 的全部规则，包含 `license = "MIT"`，能力声明最小化
-- [ ] 导出了该 world 接口的全部函数 + `ui-decl` 三件套；原生桩齐全
-- [ ] 无 `mod.rs`、无 `#[allow(...)]` / `#![allow(...)]`、无 `dead_code` 压制
-- [ ] 纯函数层有单测；agent 插件的自检单测通过；有宿主交互时复用 `zenpie-plugins-test-support` 补 `tests/wasm.rs`
-- [ ] 已加入 workspace members；无 C / WASI / wasm-bindgen 依赖
-- [ ] fmt / clippy / lint-gate / test / xtask build / check / pack / verify-registry 全部通过
-- [ ] 插件 `README.md`、`icon.svg` 就绪；根 `README.md` 与 `README-ZH.md` 已同步更新；未改 `registry.json`
-- [ ] 没有 push，没有加 `[release]`；联调用过本地 SDK 的话，`Cargo.lock` 已从备份还原
+- [ ] 目录与主槽位匹配，`id` = crate 名且未重复；已加入 workspace members
+- [ ] `plugin.toml` 过 [references/manifest.md](references/manifest.md) 全部规则，含 `license = "MIT"`，八个能力键都写且最小化
+- [ ] 导出该 world 全部函数 + `ui-decl` 三件套；原生桩齐全；agent 插件用 `agent_plugin!` 且自检单测通过
+- [ ] 无 `mod.rs`、无 `#[allow(...)]`、无 `dead_code` 压制；纯函数层有单测，有宿主交互时补 `tests/wasm.rs`
+- [ ] 无 C / WASI / wasm-bindgen 依赖；fmt / clippy / lint-gate / test / build / check / pack / verify-registry 全绿
+- [ ] 插件 `README.md` 与 `icon.svg` 就绪；根两份 README 已同步；未改 `registry.json`；没有 push 与 `[release]`；联调过本地 SDK 的话 `Cargo.lock` 已还原

@@ -15,10 +15,6 @@
 - **多协议直通**：支持 `/v1/chat/completions`（OpenAI）与 `/v1/messages` / `/v1/messages/count_tokens`（Anthropic），模型目录显式声明 `web_search` 空能力；
 - **配额与余额查询**：Kimi Coding 调用 `/coding/v1/usages` 解析 `limits[]`、`usage`、`usages.{limit_5h, limit_7d, limit_month_total, limit_month_code}` 与 `booster_wallet`；Moonshot 按量付费调用 `/v1/users/me/balance`（CNY `¥` / USD `$`）。
 
-## 权限声明与变更说明
-
-- `http_allow_hosts`：`api.moonshot.cn`、`api.moonshot.ai`、`api.kimi.com`、`api.kimi.ai`、`auth.kimi.com`、`auth.kimi.ai`
-- `storage`：`true`
-- `use_slots`：`[]`
+## 权限变更说明
 
 > **v0.0.3 权限变更说明**：为支持 Kimi Code OAuth 设备码登录与令牌自动刷新，新增访问 `auth.kimi.com` 与 `auth.kimi.ai` 域名权限，并启用插件隔离存储 `storage = true`（用于持久化 `X-Msh-Device-Id`、进行中的设备码会话以及刷新后的短期访问令牌缓存）。

@@ -81,14 +81,6 @@ Every type is on unless set to `false`. Recommended pipeline entry in `gateway.j
   - `test_redact` (`multiline_text` input with built-in demo sample): dry-run redaction and restoration roundtrip returning `original_text`, `redacted_text`, `restored_text`, sorted `replacements` diff entries, and a generic `decl` (`zenpie_decl::DeclNode::Section` with `KeyValue` roundtrip views + `Table` replacement rows) without storing secrets.
   - `clear_known_users` (`danger` + confirmation): wipes remembered local usernames from plugin storage.
 
-## Capabilities & Safety
-
-| Capability | Value | Why |
-| --- | --- | --- |
-| `http_allow_hosts` | `[]` | No network access |
-| `use_slots` | `[]` | No cross-plugin calls |
-| `storage` | `true` | Plugin HMAC key (`hmac-key`) and remembered user names (`usernames.json`); no placeholder-to-original table is stored |
-
 ## Limitations
 
 - Covers `/v1/messages`, `/v1/chat/completions`, `/v1/responses` and Gemini `generateContent` / `streamGenerateContent`; the MCP surface is passed through.
