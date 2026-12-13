@@ -140,22 +140,3 @@ OAuth 流程完全对齐 `magpie-community/plugins/packages/zcode`，支持国�
 | `5xx` 或传输超时 / 连接失败 | `transient-error` | 允许重试，不拉黑 Key |
 
 ---
-
-## 权限声明与安全说明（`plugin.toml`）
-
-- `http_allow_hosts = ["open.bigmodel.cn", "bigmodel.cn", "api.z.ai", "zcode.z.ai"]`
-  - `open.bigmodel.cn` / `api.z.ai`：国内/国际推理、模型目录、配额监控与 PAYG 账户余额；
-  - `bigmodel.cn` / `api.z.ai`：OAuth 客户信息、项目 API Key 签发与 PAT 刷新；
-  - `zcode.z.ai`：ZCode CLI OAuth `init` 与 `poll`。
-- `storage = true`：仅用于在插件隔离目录保存进行中的 OAuth 流程状态（完成/失败/过期后立即删除）、确定性熵池与短期 PAT 缓存；绝不访问宿主文件系统或环境变量。
-
----
-
-## 构建与测试
-
-```powershell
-cargo fmt -p provider-glm -- --check
-cargo clippy -p provider-glm --all-targets -- -D warnings
-cargo clippy -p provider-glm --target wasm32-unknown-unknown -- -D warnings
-cargo test -p provider-glm
-```

@@ -16,9 +16,3 @@
 - `model-catalog-refresh`：按 TTL 或 `force: true` 流式刷新 `models.dev/api.json` 并持久化紧凑索引。
 - `model-catalog-enrich`：按批次富化供应商模型列表（`requests: [{"plugin_id", "provider_id", "default_protocols", "models"}]`）。
 - `model-catalog-status`：查询当前缓存的模型与供应商数量、上次拉取时间、ETag 及源状态。
-
-## 权限声明（最小权限）
-
-- `http_allow_hosts = ["models.dev"]`：仅允许访问 `https://models.dev/api.json`。
-- `storage = true`：用于持久化紧凑模型目录索引与刷新元数据。
-- 无私钥、无本地文件系统访问、无子进程派生权限。

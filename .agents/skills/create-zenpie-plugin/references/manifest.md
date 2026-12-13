@@ -29,7 +29,7 @@ name = "default"         # 模块名，同一插件内唯一；也是 host::sett
 cardinality = "multi"    # 必须等于槽位固有基数，否则 CardinalityMismatch
 ```
 
-- `router` / `protocol` / `mcp` / `skills` → `"exclusive"`；`provider` / `agent` / `middleware` / `observer`（及预留 `tools`）→ `"multi"`。
+- `router` / `protocol` / `mcp` / `skills` → `"exclusive"`；`provider` / `agent` / `middleware` / `observer` / `tools` → `"multi"`。
 - 第一个模块的槽位是**主槽位**，决定目录分类。
 - agent 插件的 `name` 习惯填 agent id（如 `"dsh"`），其它槽位填 `"default"`。
 
@@ -51,13 +51,15 @@ cardinality = "multi"    # 必须等于槽位固有基数，否则 CardinalityMi
 [capabilities]
 http_allow_hosts = ["api.example.com"]  # 纯主机名：不能带 scheme、端口、路径、通配符 *
 allow_private_network = false            # 仅纯 provider 插件可设 true：允许解析/访问 RFC1918/ULA 内网地址
+allow_local_http = false                # 仅 mcp 槽位可设 true：访问用户明确授权的回环 HTTP MCP 端点
+mcp_stdio = false                       # 仅 mcp 槽位可设 true：经宿主启动用户配置的 stdio MCP 进程
 use_slots = []                          # 允许 bus_invoke 的槽位；不能包含自己所在的槽位
 storage = false                         # 用到 storage_read/write/delete 才设 true
 agent_paths = []                        # 仅 agent / skills 槽位可用
 probe_binaries = []                     # 仅 agent / skills 槽位可用；只写可执行文件名，不含路径分隔符
 ```
 
-- 六个键都要写出（即使为空），与现有插件保持一致，方便审阅。
+- 八个键都要写出（即使为空），与现有插件保持一致，方便审阅。
 - `allow_private_network = true` 会同时放行 IP 字面量和 DNS 解析到的 RFC1918 私网（10/8、172.16/12、192.168/16）与 IPv6 ULA（fc00::/7），并切换独立客户端；回环、链路本地、CGNAT 和云元数据地址继续拒绝。主机白名单与禁止自动重定向仍然生效，仅内部模型服务确有需要时声明。
 - `agent_paths` 必须以 `$HOME/`、`~/`、`$CONFIG_DIR/`、`$WORKSPACE/` 或 `$ZENPIE_SKILLS/` 开头，禁止 `..`；可用 `/**` 通配子树。其中 `$ZENPIE_SKILLS/` **仅 `skills` 槽位可用**（`agent` 槽位声明会被 Stage 0 拒绝），且宿主对 `$ZENPIE_SKILLS/` 强制只读。
   agent 插件的 `Profile` 里每个写入路径都必须被它覆盖（`agent_plugin!` 自带的单测会检查）。
@@ -72,9 +74,3 @@ max_memory_mb = 64         # 必须 > 0；宿主在 Stage 4 钳制
 idle_reclaim_secs = 300
 ```
 
-## icon.svg 守门（xtask `check_icon`）
-
-- `<= 32 KB`、UTF-8、含 `<svg` 根元素。
-- 禁止：`<script`、`javascript:`、`<foreignObject`、`onload=` / `onclick=` 等事件属性、`href="http...` 外链。
-- 风格：`viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"`，
-  几笔 `<path>` / `<circle>` 构成的单色几何图形。

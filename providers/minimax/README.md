@@ -11,20 +11,7 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
 
 国际站与国内站账号彼此独立，Key 互不通用；同一站点内按量付费 Key 与 `sk-cp-` 编程套餐 Key 均可直接放进该站点的 KeyPool，MiniMax 服务端按 Key 自动计费。
 
-## Capabilities
-
-`provider-minimax` 实现 `provider` WIT 接口的全部导出：
-
-| 导出 | 行为 |
-| --- | --- |
-| `list-providers` | 按模块设置里的 `region` 列出当前启用的站点（默认同时导出 `minimax` 与 `minimax-cn`），协议 `openai` + `openai_responses` + `anthropic`，鉴权 `api_key`，声明 `quota_supported: true` |
-| `call` | 网关同协议零拷贝直通（对话/透传路径仅接受 `POST`），并支持规范媒体路径 `POST /v1/images/generations`、`POST /v1/images/edits`、`POST /v1/videos`、`GET /v1/videos/{id}` 与 `GET /v1/videos/{id}/content`（零拷贝 `BodyHandle` 流式下载） |
-| `models` | 实时调用 `GET https://{host}/v1/models`，仅过滤纯语音/音乐模型（`speech-*`/`music-*`/`t2a-*`），包含并识别生图模型（`image-01`）与海螺视频模型（`MiniMax-Hailuo-02`、`T2V-01`、`I2V-01`），保留透传模型（如 `embo-01`）并显式声明 `web_search` 空能力，支持按站点白名单 |
-| `quota` | 直接使用站点 KeyPool 里的推理 Key 查询 `GET https://{host}/v1/token_plan/remains`（无需额外管理 Key），输出 ZenPie 统一配额视图（5 小时滚动窗口、7 天窗口、视频等独立计数桶）；按量付费 Key 被该端点拒绝时保持 Key 健康并返回 `unsupported` |
-| `authorize` / `finish` / `refresh` | 不支持（`unsupported`）：纯 API Key，凭据由宿主 KeyPool 管理 |
-| `ui-decl` | `form_settings` 声明式设置页（含 `zenpie-decl 1.1` `config_schema`、`StatusView` 与 `test_connection` 动作），展示当前区域模式、国内站主机、各站点 KeyPool 与网关端点映射 |
-
-### 网关入口与上游
+## 网关入口与上游
 
 | 网关路径 | 协议 | MiniMax 上游（`{host}` 按站点选择） |
 | --- | --- | --- |
@@ -44,7 +31,7 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
 - **请求头与原生 UA 透传**：转发前仅剥离客户端自带凭据头（`authorization`、`x-api-key`、`x-goog-api-key`、`api-key`、`proxy-authorization`、`cookie`）与宿主保留 / 逐跳头（`host`、`content-length`、`transfer-encoding`、`connection`、`upgrade`、`te`、`trailer`、`keep-alive`），再挂上 `Authorization: Bearer <key>`。客户端自带的 `User-Agent` 及 `anthropic-beta`、`openai-beta`、`x-stainless-*` 等原生 Agent 头**原样透传**，插件从不改写或私自注入 `User-Agent`。Anthropic 路径缺 `anthropic-version` 时补 `2023-06-01`。
 - 上游状态码、响应头与响应体原样交回网关，是否跨源回退由网关决定。
 
-### Key 健康判定
+## Key 健康判定
 
 | 上游应答 | 含义 | 回报 | 效果 |
 | --- | --- | --- | --- |
@@ -128,25 +115,4 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
     }
   ]
 }
-```
-
-## Capabilities & Safety
-
-| 清单字段 | 值 | 原因 |
-| --- | --- | --- |
-| `http_allow_hosts` | `["api.minimax.io", "api.minimaxi.com", "api.minimax.cn", "public-cdn-video-data-algeng.oss-cn-wulanchabu.aliyuncs.com", "public-cdn-video-data-algeng-us.oss-us-east-1.aliyuncs.com"]` | MiniMax 国际站/国内站官方 API 主机及海螺视频官方 CDN 下载主机（CDN 下载请求不携带 API Key）；宿主仅放行 HTTPS |
-| `use_slots` | `[]` | 不跨槽位调用其它插件 |
-| `storage` | `false` | 不落盘：Key 全部由宿主 KeyPool 加密托管 |
-| `agent_paths` / `probe_binaries` | `[]` | 不访问本机文件或进程 |
-| `limits.call_timeout_ms` | `600000` | 与网关单次流式推理预算一致 |
-
-## 构建与测试
-
-```bash
-cargo fmt -p provider-minimax -- --check
-cargo clippy -p provider-minimax --all-targets -- -D warnings
-cargo clippy -p provider-minimax --target wasm32-unknown-unknown -- -D warnings
-cargo test -p provider-minimax
-cargo build --release --target wasm32-unknown-unknown -p provider-minimax
-cargo xtask check
 ```

@@ -9,11 +9,7 @@ Default **exclusive** Model Context Protocol control hub for ZenPie (`slot = "mc
 - **Upstream MCP servers** (`servers`):
   - **Remote HTTPS & Local Loopback HTTP** (`url`): Streamable HTTP JSON/SSE servers with encrypted Bearer (`auth_pool`) or multi-header (`auth_headers`) `KeyPool` credentials. Plain HTTP is strictly limited to **loopback IP addresses only** (`127.0.0.0/8`, `::1`); remote servers still require public HTTPS and non-loopback private/LAN/link-local/metadata addresses remain blocked by host SSRF policy.
   - **Local stdio MCP servers** (`command`, `args`, `env`): local subprocess MCP servers executed over the host's protocol-agnostic `mcp_stdio_call` step-exchange bridge (`mcp-hub` drives `initialize`, `notifications/initialized`, and target JSON-RPC requests; the host enforces command/env isolation, line-delimited framing, timeouts, and process-tree cleanup). Environment secrets are referenced by `KeyPool` name only (`{"name", "pool"}`), resolved at invocation time via `keypool_acquire`, never displayed in UI tables, and never written to logs.
-- **Declarative UI, Paste Import, Server CRUD & Progressive Disclosure (`zenpie-decl 1.1`)**: `ui-decl#describe` exposes `status` (`StatusView`) and typed `actions` (`paste_mcp_import`, `add_mcp_server`, `edit_mcp_server`) so the desktop renders MCP forms generically; `ui-decl#invoke-action` owns:
-  - Import/form validation: `parse_mcp_import` (`mcpServers`/single-object JSON, bare HTTP(S)/loopback URL, `curl`, `claude mcp add` + inline secret scrubbing), `prepare_mcp_server` (non-secret form validation).
-  - Server config normalization, deduplication & CRUD shaping (zero plaintext secrets ever cross the Wasm boundary): `mcp-server-check-duplicate`, `mcp-server-list-normalized`, `mcp-server-prepare-upsert`, `mcp-server-prepare-delete`.
-  - Progressive disclosure & tool-group migration: `mcp-progressive-meta`, `mcp-progressive-find`, `mcp-progressive-resolve`, `mcp-tool-groups-normalize` (Pi 250-char summary line, `initialize.instructions`, `zenpie_find_tools` / `zenpie_call_tool` meta-tools, 23 bilingual CJK synonyms + stemming, legacy per-tool / bare-name grouping).
-- **Curated & External MCP Registry (`registry-*` & `mcp-curated-meta` via `ui-decl#invoke-action`)**: bundles curated catalog metadata, source/category/auth-badge rules, and live search/preview against Official Registry, Glama, and Smithery (yellow pages install remote HTTPS endpoints only).
+- **Declarative UI (`zenpie-decl 1.1`)**: `ui-decl#describe` exposes `status` (`StatusView`) and typed actions so the desktop renders MCP forms generically; `invoke-action` owns paste-import parsing (`mcpServers`/single-object JSON, bare HTTP(S)/loopback URL, `curl`, `claude mcp add`, with inline secret scrubbing), server dedup/normalization and CRUD shaping, progressive-disclosure tool grouping (Pi 250-char summary line, `initialize.instructions`, `zenpie_find_tools` / `zenpie_call_tool` meta-tools, bilingual CJK synonyms + stemming), and the curated/external registry search against the Official Registry, Glama, and Smithery (yellow pages install remote HTTPS endpoints only). No plaintext secret ever crosses the Wasm boundary.
 
 - **Reflected `Slot::Tools` plugin tools** (`ctx.plugin_tools`): standalone tool plugins such as [`tools-web-search`](../../tools/web-search) (`web_search`, `fetch`) and [`tools-media-gen`](../../tools/media-gen) (`generate_image`, `generate_video`, `generation_result`) are injected by the host via `ctx.plugin_tools` and governed by the exact same 3D matrix (`enabled × targets × load_mode`).
   - Assignment precedence: `tool:<plugin_id>::<name>` → `tool:<plugin_id>` → legacy bare `<name>`.
@@ -56,29 +52,9 @@ Default **exclusive** Model Context Protocol control hub for ZenPie (`slot = "mc
 }
 ```
 
-## Permissions & Capability Expansion (`0.0.4`)
+## Permissions & Capability Expansion
 
-Upgrading from `0.0.3` to `0.0.4` (requires `min_host_version = "0.0.6"`) requests two additional `mcp`-slot capabilities, which triggers explicit user reconfirmation on upgrade:
+`0.0.3` → `0.0.4` (which also raises `min_host_version` to `"0.0.6"`) requests two additional `mcp`-slot capabilities, and every later version — including the current `0.0.5` — keeps them, so upgrading from `0.0.3` triggers explicit user reconfirmation:
 
 - **`allow_local_http = true`** (loopback HTTP): permits plain HTTP Streamable MCP requests **strictly to loopback IP addresses** (`127.0.0.0/8`, `::1`) explicitly configured and granted by the user. Remote servers still require public HTTPS; RFC1918/ULA private networks, link-local, CGNAT, and cloud metadata addresses remain blocked by host SSRF checks.
 - **`mcp_stdio = true`** (local process execution): permits invoking user-configured local stdio MCP servers through the host's protocol-agnostic `mcp_stdio_call` step-exchange bridge (host enforces command validation, minimal inherited env isolation, line-delimited JSON framing, timeouts, and process-tree cleanup; `mcp-hub` owns the MCP JSON-RPC handshake). In headless/remote server mode, stdio MCP execution remains **disabled by default** unless the operator explicitly opts in with `--allow-stdio-mcp`. Subprocess environment variables reference encrypted `KeyPool` entries only and are injected solely into the spawned process without logging or plaintext persistence.
-
-## Manifest Summary
-
-| Field | Value |
-| --- | --- |
-| Slot / Cardinality | `mcp` / `exclusive` |
-| Version | `0.0.5` |
-| Runtime Host | `zenpie` |
-| Minimum Host | `0.0.6` (`abi_version = "1.0"`) |
-| Backend / Activation | `wasm` (`wasm32-unknown-unknown`) / `eager` |
-| UI Navigation / Layout | `capability` / `master_detail` |
-| Capabilities | `http_allow_hosts = ["raw.githubusercontent.com", "registry.modelcontextprotocol.io", "glama.ai", "api.smithery.ai"]`, `allow_local_http = true`, `mcp_stdio = true`, `storage = true` |
-
-## Build & Install
-
-```bash
-cargo xtask build
-zenpie plugins pack core/mcp-hub
-zenpie plugins install --dev core/mcp-hub
-```

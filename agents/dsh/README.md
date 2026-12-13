@@ -2,12 +2,7 @@
 
 Official ZenPie `agent` plugin for Dsh. Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`).
 
-## Detection
-
-Detection runs strictly through the host's read-only `host-local-probe` interface within declared capabilities:
-
-- **Binary probe**: checks `probe_binaries = ["dsh"]` via the platform PATH resolver and inspects CLI version metadata.
-- **Config probe**: reads only the whitelisted virtual paths under `$CONFIG_DIR/dsh/`, `~/.dsh/`, and `$WORKSPACE/AGENTS.md` to determine installation state, synced dimensions, and drift status.
+The plugin never writes to disk: it returns a `SyncPlan`, and the host `zenpie-agent` executor re-validates every path against `capabilities.agent_paths`, keeps a backup snapshot, shows a line-level diff, then writes atomically through `zenpie-edit` (comment-, format-, BOM- and line-ending preserving) and the SHA-256 managed-block engine. Manual edits inside a managed block pause the overwrite and are never silently clobbered. The authoritative writable-path and binary-probe list lives in [`agent_paths` / `probe_binaries` in `plugin.toml`](plugin.toml).
 
 ## 4-Dimensional `Plan-Only` Sync
 
@@ -22,18 +17,6 @@ ZenPie Desktop evaluates the user's Global or Workspace Profile across four dime
    - Web search is an MCP tool (`web_search` / `fetch`) served by ZenPie Core's built-in MCP hub; its visibility follows the MCP assignment matrix, not a separate switch.
    - Managed instruction rules are synced inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `AGENTS.md`, keeping all user-written sections outside the markers intact.
 
-## Config Files & Formats
+## Quirk
 
-| Virtual Path | Scope | Format | `SyncPlan` Operation | Purpose |
-| --- | --- | --- | --- | --- |
-| `$CONFIG_DIR/dsh/config.toml` | Global | `toml` | `EditStructured` | Model provider, route group, and MCP server configuration |
-| `$CONFIG_DIR/dsh/AGENTS.md` | Global | `markdown` | `EditManagedMarkdown` | Global ZenPie managed instruction block |
-| `$CONFIG_DIR/dsh/skills/**` | Global | `markdown` | `SyncSkill` | Global static skill mappings (`SKILL.md` + assets) |
-| `~/.dsh/**` | Global (fallback) | `toml` / `markdown` | `EditStructured` / `SyncSkill` | Legacy home-directory config and skills layout when present |
-| `$WORKSPACE/AGENTS.md` | Workspace | `markdown` | `EditManagedMarkdown` | Project-level managed instruction block |
-
-## Safety & `Plan-Only` Write Guarantee
-
-- **Zero direct disk writes**: `agent-dsh` declares `http_allow_hosts = []` and `storage = false`, with read-only probe access only. It produces a structured `SyncPlan` and cannot write to disk itself.
-- **Format-preserving host execution**: The host `zenpie-agent` executor verifies every path against `capabilities.agent_paths`, saves a backup snapshot, presents an interactive Diff preview in ZenPie Desktop, and applies edits atomically via `zenpie-edit` (`toml_edit` preserving comments, formatting, BOM, and line endings) and the managed-block engine.
-- **Drift protection & rollback**: Manual changes inside a `<!-- zenpie:begin/end -->` block or managed skill copy trigger drift warnings before overwriting, and every sync supports one-click rollback or clean unsync.
+- `$CONFIG_DIR/dsh/config.toml` is the current global path; the older `~/.dsh/**` layout is still detected as a fallback and cleaned up when present.

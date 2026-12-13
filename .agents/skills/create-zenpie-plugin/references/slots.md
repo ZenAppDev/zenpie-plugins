@@ -11,17 +11,17 @@ zenpie_plugin::export!("ui-decl", "invoke-action", unsupported); // 无界面动
 
 ## 宿主能力（`zenpie_plugin::guest::host` / `v1_1::host`，仅 wasm32）
 
-| 函数 | 说明 | 前置条件 |
-| --- | --- | --- |
-| `log(level, msg)` / `emit(module, &event)` / `sleep_ms(ms)` | 诊断、事件、受控休眠 | — |
-| `settings(module, scope)` | 读用户设置（JSON） | — |
-| `http_send(&req)` → `{status, headers, body}` | req: `{method, url, headers, body, "timeout-ms"}` | 主机在 `http_allow_hosts` 或用户已授权 |
-| `body_from_bytes` / `body_read_chunk` / `body_read_all` / `body_new_pipe` / `body_write_chunk` / `body_finish` / `body_drop` | body 句柄（只在当次调用内有效） | — |
-| `early_return(&value)` | 提前交出返回值（常配合 `body_new_pipe` 先返回响应头与读端，再边读边写流式体；调用后 handler 必须返回 `None`） | — |
-| `keypool_acquire(pool)` → `(key_id, secret)` / `keypool_report(pool, key_id, outcome, retry_ms)` | 宿主多 Key 调度；outcome 用 `kit::key_outcome(status, ..)` 计算 | — |
-| `bus_invoke(slot, method, &payload)` | 跨插件调用（插件之间不直接互调） | 槽位在 `use_slots` 中 |
-| `storage_read` / `storage_write` / `storage_delete` | 插件隔离 KV | `storage = true` |
-| `path_exists` / `read_text_file` / `list_dir` / `probe_binary` | 只读本地探测（无写能力） | 仅 agent / skills；受 `agent_paths` / `probe_binaries` 约束 |
+| 函数 | 要点 |
+| --- | --- |
+| `log(level, msg)` / `emit(module, &event)` / `sleep_ms(ms)` | 诊断、事件、受控休眠 |
+| `settings(module, scope)` | 读用户设置（JSON） |
+| `http_send(&req)` → `{status, headers, body}` | req: `{method, url, headers, body, "timeout-ms"}`；主机须在 `http_allow_hosts` 或用户已授权 |
+| body 句柄：`body_from_bytes` / `body_read_chunk` / `body_read_all` / `body_new_pipe` / `body_write_chunk` / `body_finish` / `body_drop` | 只在当次调用内有效 |
+| `early_return(&value)` | 提前交出返回值（常配合 `body_new_pipe` 先返回响应头，再边读边写流式体）；**调用后 handler 必须返回 `None`** |
+| `keypool_acquire(pool)` → `(key_id, secret)` / `keypool_report(pool, key_id, outcome, retry_ms)` | 宿主多 Key 调度；outcome 用 `kit::key_outcome(status, ..)` 计算 |
+| `bus_invoke(slot, method, &payload)` | 跨插件调用（插件之间不直接互调）；槽位须在 `use_slots` 中 |
+| `storage_read` / `storage_write` / `storage_delete` | 插件隔离 KV；须 `storage = true` |
+| `path_exists` / `read_text_file` / `list_dir` / `probe_binary` | 只读本地探测（无写能力）；仅 agent / skills，受 `agent_paths` / `probe_binaries` 约束 |
 
 kit 封装（`zenpie_plugins_kit::wasm`，基于 ABI `1.0` `guest::host`）：`http`、`http_json`、`settings(module)`、`load_json(key)`、`save_json(key, &v)`、`acquire_key`、`bearer_json_headers`、`report_send_failure`。ABI `1.1` 插件直接调用 `zenpie_plugin::guest::v1_1::host`。
 
@@ -62,6 +62,8 @@ kit 封装（`zenpie_plugins_kit::wasm`，基于 ABI `1.0` `guest::host`）：`h
 
 `discover-catalog(ctx)`、`load-tool-schema(ctx, tool-id)`、`call-tool(ctx, tool-id, args)`。按目标 Agent 与 static/dynamic 模式返回目录视图。参考官方独立插件 `core/mcp-hub`（宿主仅保留原语与旧版兼容回退）。
 
+本槽位额外可用宿主 `mcp_stdio_call(&req)`（协议无关的 stdio JSON 行步骤交换，宿主负责命令/env 隔离、超时与进程树清理），须在清单声明 `mcp_stdio = true`；访问回环 HTTP MCP 端点还须 `allow_local_http = true`。
+
 ## skills（world `skills-hub-plugin`，exclusive，运行在 zenpie-agent）
 
 `list-index(scope)` → L1 轻索引；`load-skill(skill-id)` → L2 正文；`load-asset(skill-id, rel-path)` → L3 资产（`list<u8>`，Base64）。参考官方独立插件 `core/skills-hub`，通过只读 `$ZENPIE_SKILLS/**` 按需读取技能正文与资产。
@@ -95,6 +97,12 @@ zenpie_plugins_kit::agent_plugin!(PROFILE);
 
 `on-event(event-type, payload)` → `{"ok": null}`（即 `result(Ok(Value::Null))`）；`flush()` 同上。只读账本/指标/链路导出，不应改变请求。参考 `observers/budget` 与 `observers/otel`。
 
-## tools（预留独立工具槽位）
+## tools（world `tools-plugin`，multi）
 
-多例工具插件槽位（`tools/<name>/`），面向清理、迁移、诊断、维护等独立工具能力，与 MCP 工具生态完全无关。待主仓 `Slot::Tools` 落地后补齐对应 WIT 导出表。
+| 导出 | args 键 | 返回 |
+| --- | --- | --- |
+| `discover-tools` | `ctx` | `{"tools": [<工具描述>]}`；不反射为 MCP 工具时返回 `{"tools": []}`，只用 `ui-decl` 提供后台能力 |
+| `load-tool-schema` | `tool`, `ctx` | 单个工具的入参 Schema |
+| `call-tool` | `tool`, `arguments`, `ctx` | 工具调用结果 |
+
+`tools` 已是落地的最小权限多例槽位（`tools/<name>/`，`cargo xtask new tools <name>` 可生成骨架），既可反射为标准 `/mcp` 工具，也可纯 `ui-decl` 提供能力。参考 `tools/web-search`（多源联网搜索）、`tools/media-gen`（经 `use_slots` 委托 `provider`）、`tools/git-sync`、`tools/model-catalog`。

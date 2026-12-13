@@ -2,12 +2,7 @@
 
 Official ZenPie `agent` plugin for [Oh My Pi](https://omp.sh/) (`omp` / `can1357/oh-my-pi`). Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`).
 
-## Detection
-
-Detection relies solely on the host's read-only `host-local-probe` interface within declared capabilities:
-
-- **Binary probe**: checks `probe_binaries = ["omp"]` through the platform PATH resolver and standard installer locations (`~/.local/bin`, `~/.bun/bin`, Windows `%LOCALAPPDATA%\omp\omp.exe`).
-- **Config probe**: inspects only the whitelisted virtual paths under `~/.omp/agent/` and `$WORKSPACE/` to detect installation status, active sync dimensions, and configuration drift.
+The plugin never writes to disk: it returns a `SyncPlan`, and the host `zenpie-agent` executor re-validates every path against `capabilities.agent_paths`, keeps a backup snapshot, shows a line-level diff, then writes atomically through `zenpie-edit` (comment-, format-, BOM- and line-ending preserving) and the SHA-256 managed-block engine. Manual edits inside a managed block pause the overwrite and are never silently clobbered. The authoritative writable-path and binary-probe list lives in [`agent_paths` / `probe_binaries` in `plugin.toml`](plugin.toml).
 
 ## 4-Dimensional `Plan-Only` Sync
 
@@ -25,22 +20,6 @@ ZenPie Desktop builds a Global or Workspace Profile across four dimensions and i
 4. **`AGENTS.md` Managed Block**:
    - Instruction snippets are placed inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `~/.omp/agent/AGENTS.md` or `$WORKSPACE/AGENTS.md`, preserving all handwritten instructions outside the block.
 
-## Config Files & Formats
+## Quirk
 
-| Virtual Path | Scope | Format | `SyncPlan` Operation | Purpose |
-| --- | --- | --- | --- | --- |
-| `~/.omp/agent/models.yml` | Global | `yaml` | `EditStructured` | `providers.zenpie` base URL, auth mode, `compat`, and model catalog |
-| `~/.omp/agent/config.yml` | Global | `yaml` | `EditStructured` | `modelRoles.default` and `defaultThinkingLevel` selection |
-| `~/.omp/agent/mcp.json` | Global | `jsonc` | `EditStructured` | Native OMP `mcpServers.zenpie` Streamable HTTP gateway entry |
-| `~/.omp/agent/AGENTS.md` | Global | `markdown` | `EditManagedMarkdown` | Global ZenPie managed instruction block |
-| `~/.omp/agent/skills/**` | Global | `markdown` | `SyncSkill` | Global static skill mappings (`SKILL.md` + assets) |
-| `$WORKSPACE/.omp/config.yml` | Workspace | `yaml` | `EditStructured` | Project-level `modelRoles.default` / `defaultThinkingLevel` override |
-| `$WORKSPACE/.omp/mcp.json` | Workspace | `jsonc` | `EditStructured` | Project-level `mcpServers.zenpie` Streamable HTTP gateway entry |
-| `$WORKSPACE/.omp/skills/**` | Workspace | `markdown` | `SyncSkill` | Project-scoped static skill mappings |
-| `$WORKSPACE/AGENTS.md` | Workspace | `markdown` | `EditManagedMarkdown` | Project-level managed instruction block |
-
-## Safety & `Plan-Only` Write Guarantee
-
-- **Zero direct disk writes**: `agent-omp` runs with `http_allow_hosts = []`, `storage = false`, and read-only probe access only. It returns a declarative `SyncPlan` and never performs disk writes itself.
-- **Format-preserving host execution**: The host `zenpie-agent` executor checks every path against `capabilities.agent_paths`, saves a backup snapshot, displays a Diff preview in ZenPie Desktop, and writes atomically through `zenpie-edit` (preserving YAML/JSONC comments, indentation, BOM, and LF/CRLF endings) and the managed-block engine.
-- **Drift protection & rollback**: Manual changes inside a `<!-- zenpie:begin/end -->` block or hash-tracked skill copy pause automatic overwrite until confirmed, with one-click rollback and clean unsync.
+- Models are split across two YAML files: the `providers.zenpie` catalog, `compat`, and `thinking` ladders live in `models.yml`, while `modelRoles.default` and `defaultThinkingLevel` live in `config.yml`. Binary probing also checks standard installer locations (`~/.local/bin`, `~/.bun/bin`, Windows `%LOCALAPPDATA%\omp\omp.exe`) besides PATH.

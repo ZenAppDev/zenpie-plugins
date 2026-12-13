@@ -2,12 +2,7 @@
 
 Official ZenPie `agent` plugin for Codex CLI. Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`).
 
-## Detection
-
-Detection uses only the host's read-only `host-local-probe` interface within declared capabilities:
-
-- **Binary probe**: checks `probe_binaries = ["codex"]` via the platform PATH resolver and inspects CLI version metadata.
-- **Config probe**: reads only the whitelisted virtual paths under `~/.codex/` and `$WORKSPACE/` to detect existing TOML configuration, skills, and managed-block drift state.
+The plugin never writes to disk: it returns a `SyncPlan`, and the host `zenpie-agent` executor re-validates every path against `capabilities.agent_paths`, keeps a backup snapshot, shows a line-level diff, then writes atomically through `zenpie-edit` (comment-, format-, BOM- and line-ending preserving) and the SHA-256 managed-block engine. Manual edits inside a managed block pause the overwrite and are never silently clobbered. The authoritative writable-path and binary-probe list lives in [`agent_paths` / `probe_binaries` in `plugin.toml`](plugin.toml).
 
 ## 4-Dimensional `Plan-Only` Sync
 
@@ -22,18 +17,6 @@ ZenPie Desktop evaluates the active Global or Workspace Profile across four orth
    - Web search is an MCP tool (`web_search` / `fetch`) served by ZenPie Core's built-in MCP hub; its visibility follows the MCP assignment matrix, not a separate switch.
    - Instruction snippets are written inside a hash-verified `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `AGENTS.md`, preserving all user-authored rules outside the markers.
 
-## Config Files & Formats
+## Quirk
 
-| Virtual Path | Scope | Format | `SyncPlan` Operation | Purpose |
-| --- | --- | --- | --- | --- |
-| `~/.codex/config.toml` | Global | `toml` | `EditStructured` | Model provider, route profile, and `[mcp_servers.*]` configuration |
-| `~/.codex/AGENTS.md` | Global | `markdown` | `EditManagedMarkdown` | Global ZenPie managed instruction block |
-| `~/.codex/skills/**` | Global | `markdown` | `SyncSkill` | Global static skill mappings (`SKILL.md` + assets) |
-| `$WORKSPACE/AGENTS.md` | Workspace | `markdown` | `EditManagedMarkdown` | Project-level managed instruction block |
-| `$WORKSPACE/.codex/**` | Workspace | `toml` / `markdown` | `EditStructured` / `SyncSkill` | Project `config.toml` overrides and workspace-scoped skills |
-
-## Safety & `Plan-Only` Write Guarantee
-
-- **Zero direct disk writes**: `agent-codex` declares `http_allow_hosts = []` and `storage = false`, with read-only probe access only. It emits a structured `SyncPlan` and never touches disk directly.
-- **Format-preserving host execution**: The host `zenpie-agent` executor verifies all target paths against `capabilities.agent_paths`, saves a backup snapshot, renders a Diff preview in ZenPie Desktop, and writes atomically via `zenpie-edit` (`toml_edit` preserving TOML comments, table ordering, whitespace, BOM, and line endings) plus the managed-block engine.
-- **Drift protection & rollback**: Manual edits inside a managed block or hash-tracked skill copy pause overwrite until resolved, and every applied sync supports one-click rollback or clean unsync.
+- Every dimension is TOML: model provider tables, `[mcp_servers.zenpie]`, and skills all live under `~/.codex/config.toml` / `$WORKSPACE/.codex/config.toml`, so edits must preserve table ordering, comments, and whitespace (`toml_edit`).
