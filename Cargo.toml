@@ -41,6 +41,7 @@ members = [
   "tools/media-gen",
   "tools/git-sync",
   "tools/model-catalog",
+  "servers/zenpie-browser",
   "xtask",
 ]
 # CI 把主仓检出到这里作为 SDK 来源（validate.yml）

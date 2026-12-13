@@ -105,6 +105,14 @@ Official AI tool plugins never edit your files directly: they read existing sett
 | [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | Syncs ZenPie configs, rules, and optional E2EE secrets to a personal private GitHub repository over pure HTTPS REST API (`api.github.com`) with zero system `git` or MSYS2 dependency. |
 | [`tools-model-catalog`](tools/model-catalog) | `tools` | `lazy` | `zenpie` | Streamingly syncs `models.dev/api.json` (ETag + TTL) and enriches provider models with context/output limits, modalities, pricing, release dates, and reasoning effort ladders (exposes zero `/mcp` tools). |
 
+### Standalone local MCP servers (`servers/`)
+
+Companion native pure-Rust MCP servers that run outside the `wasmi` sandbox and connect to ZenPie's `mcp-hub` via loopback HTTP or `stdio` with zero changes to `zenpie` core:
+
+| Crate | Transport | Summary |
+| --- | --- | --- |
+| [`zenpie-browser`](servers/zenpie-browser) | Loopback HTTP (`/mcp`) & `stdio` (`zenpie-browser mcp`) | Drives the user's own signed-in Chromium browser tabs in isolated `"ZenPie"` tab groups via a bundled MV3 extension, with stealth CDP snapshots, human-like input, and pure-Rust MP4/GIF session recording. |
+
 ## How plugin slots work
 
 ZenPie organizes plugins into two simple categories:
@@ -199,6 +207,7 @@ For AI-assisted scaffolding, this repository includes the [`create-zenpie-plugin
 | Model providers | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/codex`](providers/codex) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) · [`providers/mimo`](providers/mimo) · [`providers/stepfun`](providers/stepfun) · [`providers/kimi`](providers/kimi) · [`providers/qwen`](providers/qwen) · [`providers/volcengine`](providers/volcengine) · [`providers/siliconflow`](providers/siliconflow) · [`providers/xai`](providers/xai) · [`providers/vercel`](providers/vercel) · [`providers/groq`](providers/groq) · [`providers/mistral`](providers/mistral) |
 | AI tool integrations | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/omp`](agents/omp) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
 | Request processing, usage & tools | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/web-search`](tools/web-search) · [`tools/media-gen`](tools/media-gen) · [`tools/git-sync`](tools/git-sync) · [`tools/model-catalog`](tools/model-catalog) |
+| Standalone local MCP servers | [`servers/zenpie-browser`](servers/zenpie-browser) |
 | Shared kit, test harness, tooling & CI | [`kit`](kit) · [`test-support`](test-support) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |
 
 ## Publish a plugin
