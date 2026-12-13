@@ -774,3 +774,38 @@ fn rpc_helpers_handle_null_error_missing_schema_and_policy_codes() {
     assert_eq!(list[0].resolved_auth_headers()[0].pool, "p1");
     assert!(list[1].resolved_env().is_empty());
 }
+
+#[test]
+fn test_server_result_extracts_count_and_tool_summaries() {
+    let out = test_server_result(&json!({
+        "tools": [
+            {
+                "name": "search_cloudflare_documentation",
+                "title": "Search Cloudflare Docs",
+                "description": "Search official Cloudflare documentation.",
+                "inputSchema": {"type": "object"}
+            },
+            {
+                "name": "migrate_pages_to_workers_guide",
+                "title": "migrate_pages_to_workers_guide",
+                "description": "Migration guide"
+            },
+            {
+                "name": "   ",
+                "description": "ignored blank tool"
+            }
+        ]
+    }));
+    assert_eq!(out["tool_count"], json!(3));
+    let tools = out["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["name"], json!("search_cloudflare_documentation"));
+    assert_eq!(tools[0]["title"], json!("Search Cloudflare Docs"));
+    assert_eq!(
+        tools[0]["description"],
+        json!("Search official Cloudflare documentation.")
+    );
+    assert_eq!(tools[1]["name"], json!("migrate_pages_to_workers_guide"));
+    assert!(tools[1].get("title").is_none());
+    assert_eq!(tools[1]["description"], json!("Migration guide"));
+}

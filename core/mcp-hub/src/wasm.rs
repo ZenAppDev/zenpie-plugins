@@ -14,7 +14,7 @@ use crate::{
     describe, entry, initialize_request, initialized_notification, invoke_pure_action, parse_peers,
     parse_plugin_tools, parse_rpc_body, parse_stdio_rpc_responses, peer_entries,
     plugin_tool_entries, registry, rpc_error_message, servers, should_report_keypool_error,
-    split_id, tool_input_schema, visible_servers,
+    split_id, test_server_result, tool_input_schema, visible_servers,
 };
 
 /// 一次 JSON-RPC 往返（HTTP 与 stdio 均由本插件完成 initialize 握手与响应解析）。
@@ -326,10 +326,8 @@ pub fn invoke_action(args: Value) -> Option<Value> {
                 ))));
             };
             result(
-                rpc(&server, "tools/list", Value::Object(Map::new())).map(|r| {
-                    let tool_count = r.get("tools").and_then(Value::as_array).map_or(0, Vec::len);
-                    jobj!("tool_count": tool_count)
-                }),
+                rpc(&server, "tools/list", Value::Object(Map::new()))
+                    .map(|r| test_server_result(&r)),
             )
         }
         _ => result(Err(PluginError::unsupported(cat3(

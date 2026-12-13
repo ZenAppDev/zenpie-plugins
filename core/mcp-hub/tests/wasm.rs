@@ -169,6 +169,15 @@ async fn stage4_stdio_mcp_full_lifecycle_agent_isolation_and_no_secret_persisten
         .await
         .expect("stdio test-server");
     assert_eq!(tested["tool_count"], 3);
+    let tested_tools = tested["tools"].as_array().expect("tested tools array");
+    assert_eq!(
+        tested_tools.len(),
+        2,
+        "test-server 返回的 tools 应过滤空白名称"
+    );
+    assert_eq!(tested_tools[0]["name"], "echo");
+    assert_eq!(tested_tools[0]["description"], "env-ok");
+    assert_eq!(tested_tools[1]["name"], "ping_no_schema");
 
     let catalog = fx
         .call(

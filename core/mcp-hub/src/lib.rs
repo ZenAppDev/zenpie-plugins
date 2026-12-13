@@ -846,6 +846,30 @@ pub fn entry(server: &Server, mode: LoadMode, tool: &Value) -> Value {
     e
 }
 
+/// 从上游 `tools/list` JSON-RPC 响应构造连通性测试结果（含 `tool_count` 与 `tools` 接口摘要列表）。
+pub fn test_server_result(rpc_result: &Value) -> Value {
+    let mut tools = Vec::new();
+    let arr = rpc_result
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    for t in arr {
+        let name = str_of(t, "name").trim();
+        if name.is_empty() {
+            continue;
+        }
+        let desc = str_of(t, "description").trim();
+        let title = str_of(t, "title").trim();
+        let mut item = jobj!("name": name, "description": desc);
+        if !title.is_empty() && title != name {
+            item["title"] = Value::String(title.into());
+        }
+        tools.push(item);
+    }
+    jobj!("tool_count": arr.len(), "tools": tools)
+}
+
 /// 统一分发无宿主网络/存储 I/O 的 `ui-decl#invoke-action` 纯逻辑动作（供 Wasm 与原生单测共用）。
 pub fn invoke_pure_action(
     action: &str,
