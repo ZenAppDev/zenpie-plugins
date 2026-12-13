@@ -180,20 +180,24 @@ pub(super) fn parse_claude_mcp_add(
         if matches!(tok, "-e" | "--env") && i + 1 < tokens.len() {
             let pair = &tokens[i + 1];
             let Some((k, v)) = pair.split_once('=') else {
-                return Some(Err(format!("环境变量参数 `{pair}` 应使用 KEY=VALUE 格式")));
+                return Some(Err(crate::cat3(
+                    "环境变量参数 `",
+                    pair,
+                    "` 应使用 KEY=VALUE 格式",
+                )));
             };
             let key = k.trim();
             if !is_valid_env_name(key) {
-                return Some(Err(format!("环境变量名 `{k}` 不合法")));
+                return Some(Err(crate::cat3("环境变量名 `", k, "` 不合法")));
             }
             if !seen_env.insert(key.to_ascii_lowercase()) {
-                return Some(Err(format!("环境变量 `{key}` 重复声明")));
+                return Some(Err(crate::cat3("环境变量 `", key, "` 重复声明")));
             }
             if v.is_empty() {
-                return Some(Err(format!("环境变量 `{key}` 不能为空")));
+                return Some(Err(crate::cat3("环境变量 `", key, "` 不能为空")));
             }
             scrubbed_tokens.push(tok.to_string());
-            scrubbed_tokens.push(format!("{key}={SCRUBBED_PLACEHOLDER}"));
+            scrubbed_tokens.push(crate::cat3(key, "=", SCRUBBED_PLACEHOLDER));
             if v != SCRUBBED_PLACEHOLDER {
                 had_inline_secrets = true;
                 env_secrets.push(ParsedSecret {
@@ -210,7 +214,7 @@ pub(super) fn parse_claude_mcp_add(
             if let Some(hdr) = parse_header_assignment(&tokens[i + 1]) {
                 had_inline_secrets = true;
                 scrubbed_tokens.push(tok.to_string());
-                scrubbed_tokens.push(format!("{}: {SCRUBBED_PLACEHOLDER}", hdr.name));
+                scrubbed_tokens.push(crate::cat3(&hdr.name, ": ", SCRUBBED_PLACEHOLDER));
                 header_secrets.push(hdr);
             } else {
                 scrubbed_tokens.push(tok.to_string());

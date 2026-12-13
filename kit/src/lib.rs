@@ -1,9 +1,10 @@
 //! 官方插件共享工具库：
 //! - 根模块：纯 Rust SHA-256 / HMAC-SHA256 / Base64 / RFC 3339 / 金额 / HTTP 头与目录协议归一化；
-//! - [`agent`]：Agent 配置同步宏与合并原语；
+//! - [`agent`]：Agent 配置同步宏、私有 MCP 解析与合并原语；
 //! - [`media`]：规范媒体路由、参考图提取、宽高比映射、`data:` URL、MIME 推断与 Gemini 多模态生图编解码；
 //! - [`net`]：URL 安全校验、重定向防降级与有界 LRU 缓存；
 //! - [`provider`]：供应商路由、鉴权头、白名单与目录字段归一化；
+//! - [`quota`]：标准化供应商配额响应（`status` / `balance` / `windows` / `quota_pool`）；
 //! - `wasm`（仅 `wasm32`）：有界 `BodyHandle` 读写、HTTP/JSON 封装与 KeyPool 凭证领取。
 
 pub mod agent;
@@ -11,12 +12,14 @@ pub mod agent_skills;
 pub mod media;
 pub mod net;
 pub mod provider;
+pub mod quota;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
 use serde_json::{Value, json};
 
 /// Compute SHA-256 digest (FIPS 180-4, pure Rust, zero external dependencies).
+#[inline(never)]
 pub fn sha256_digest(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,

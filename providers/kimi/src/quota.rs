@@ -1,7 +1,8 @@
 //! Kimi Coding `/coding/v1/usages` 与 Moonshot PAYG `/v1/users/me/balance` 配额解析。
 
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
 use zenpie_plugins_kit::{
     format_unix_secs_rfc3339, parse_json_f64 as parse_num, provider::non_empty_str,
 };
@@ -59,7 +60,16 @@ fn format_window_from_spec(win: &Value, fallback_idx: usize) -> String {
     format!("Window {}", fallback_idx + 1)
 }
 
-fn build_window(name: &str, obj: &Value, aside: bool) -> Option<Value> {
+struct ParsedWindow {
+    window: QuotaWindow,
+    usage_percent: Option<f64>,
+    used: Option<f64>,
+    limit: Option<f64>,
+    remaining: Option<f64>,
+    resets_at: Option<String>,
+}
+
+fn build_window(name: &str, obj: &Value, aside: bool) -> Option<ParsedWindow> {
     let limit = parse_num(obj.get("limit"))
         .or_else(|| parse_num(obj.get("total")))
         .or_else(|| parse_num(obj.get("max")));
@@ -79,25 +89,24 @@ fn build_window(name: &str, obj: &Value, aside: bool) -> Option<Value> {
         return None;
     }
 
-    let mut row = Map::new();
-    row.insert("name".into(), json!(name));
-    if let Some(u) = used {
-        row.insert("used".into(), json!(u));
-    }
-    if let Some(l) = limit {
-        row.insert("limit".into(), json!(l));
-    }
-    if let Some(p) = usage_percent {
-        row.insert("usage_percent".into(), json!(p));
-    }
-    if let Some(r) = extract_reset_time(obj) {
-        row.insert("resets_at".into(), json!(r));
-    }
-    if let Some(unit) = non_empty_str(obj, "unit") {
-        row.insert("unit".into(), json!(unit));
-    }
-    row.insert("aside".into(), json!(aside));
-    Some(Value::Object(row))
+    let resets_at = extract_reset_time(obj);
+    let unit = non_empty_str(obj, "unit").map(str::to_string);
+    let win = QuotaWindow::new(name)
+        .used(used)
+        .limit(limit)
+        .remaining(remaining)
+        .usage_percent(usage_percent)
+        .resets_at(resets_at.clone())
+        .unit(unit)
+        .aside(aside);
+    Some(ParsedWindow {
+        window: win,
+        usage_percent,
+        used,
+        limit,
+        remaining,
+        resets_at,
+    })
 }
 
 /// 解析 Kimi Coding `/coding/v1/usages` 响应为 `ProviderQuotaSnapshot`。
@@ -105,6 +114,26 @@ pub fn parse_coding_usages(spec: &ProviderSpec, body: &Value) -> Result<Value, P
     let root = body.get("data").unwrap_or(body);
     let mut windows = Vec::new();
     let mut primary_exhausted = false;
+    let mut top_used = None;
+    let mut top_limit = None;
+    let mut top_remaining = None;
+    let mut top_reset = None;
+
+    let mut push_window = |pw: ParsedWindow, aside: bool| {
+        if !aside && pw.usage_percent.is_some_and(|p| p >= 100.0) {
+            primary_exhausted = true;
+        }
+        if !aside && top_limit.is_none() && (pw.limit.is_some() || pw.used.is_some()) {
+            top_used = pw.used;
+            top_limit = pw.limit;
+            top_remaining = pw.remaining.or_else(|| match (pw.limit, pw.used) {
+                (Some(l), Some(u)) => Some((l - u).max(0.0)),
+                _ => None,
+            });
+            top_reset = pw.resets_at;
+        }
+        windows.push(pw.window);
+    };
 
     // 1. 解析 usages.{limit_5h, limit_7d, limit_month_total, limit_month_code}
     if let Some(usages) = root.get("usages").and_then(Value::as_object) {
@@ -116,12 +145,9 @@ pub fn parse_coding_usages(spec: &ProviderSpec, body: &Value) -> Result<Value, P
         ];
         for (key, label, aside) in named {
             if let Some(sub) = usages.get(key)
-                && let Some(win) = build_window(label, sub, aside)
+                && let Some(pw) = build_window(label, sub, aside)
             {
-                if win["usage_percent"].as_f64().is_some_and(|p| p >= 100.0) {
-                    primary_exhausted = true;
-                }
-                windows.push(win);
+                push_window(pw, aside);
             }
         }
     }
@@ -134,23 +160,17 @@ pub fn parse_coding_usages(spec: &ProviderSpec, body: &Value) -> Result<Value, P
                 .map(|w| format_window_from_spec(w, idx))
                 .unwrap_or_else(|| format_window_from_spec(item, idx));
             let detail = item.get("detail").unwrap_or(item);
-            if let Some(win) = build_window(&name, detail, false) {
-                if win["usage_percent"].as_f64().is_some_and(|p| p >= 100.0) {
-                    primary_exhausted = true;
-                }
-                windows.push(win);
+            if let Some(pw) = build_window(&name, detail, false) {
+                push_window(pw, false);
             }
         }
     }
 
     // 3. 解析顶层 usage 摘要窗口（当 limits[]/usages 未单独包含主窗口或作为补充时）
     if let Some(usage) = root.get("usage").filter(|u| u.is_object())
-        && let Some(win) = build_window("周用量", usage, false)
+        && let Some(pw) = build_window("周用量", usage, false)
     {
-        if win["usage_percent"].as_f64().is_some_and(|p| p >= 100.0) {
-            primary_exhausted = true;
-        }
-        windows.push(win);
+        push_window(pw, false);
     }
 
     // 4. 解析 booster_wallet / boosterWallet 加油包额度（标记 aside: true）
@@ -166,22 +186,18 @@ pub fn parse_coding_usages(spec: &ProviderSpec, body: &Value) -> Result<Value, P
             .or_else(|| parse_num(wallet.get("available")));
         booster_currency = non_empty_str(wallet, "currency").map(str::to_string);
 
-        if let Some(win) = build_window("Booster 加油包", wallet, true) {
-            windows.push(win);
+        if let Some(pw) = build_window("Booster 加油包", wallet, true) {
+            windows.push(pw.window);
         } else if let Some(bal) = booster_balance {
-            let mut row = Map::new();
-            row.insert("name".into(), json!("Booster 加油包"));
-            row.insert("used".into(), json!(0.0));
-            row.insert("limit".into(), json!(bal));
-            row.insert("usage_percent".into(), json!(0.0));
-            if let Some(r) = extract_reset_time(wallet) {
-                row.insert("resets_at".into(), json!(r));
-            }
-            if let Some(cur) = &booster_currency {
-                row.insert("unit".into(), json!(cur));
-            }
-            row.insert("aside".into(), json!(true));
-            windows.push(Value::Object(row));
+            windows.push(
+                QuotaWindow::new("Booster 加油包")
+                    .used(Some(0.0))
+                    .limit(Some(bal))
+                    .usage_percent(Some(0.0))
+                    .resets_at(extract_reset_time(wallet))
+                    .unit(booster_currency.clone())
+                    .aside(true),
+            );
         }
     }
 
@@ -192,23 +208,20 @@ pub fn parse_coding_usages(spec: &ProviderSpec, body: &Value) -> Result<Value, P
         .or_else(|| non_empty_str(root, "tier"))
         .unwrap_or("Kimi Coding");
 
-    let mut out = json!({
-        "plan": spec.id,
-        "label": spec.label,
-        "tier": tier,
-        "healthy": !primary_exhausted,
-        "windows": windows,
-    });
-    if let Some(bal) = booster_balance {
-        out["balance"] = json!(bal);
-    }
-    if let Some(cur) = booster_currency {
-        out["currency"] = json!(cur);
-    }
-    if primary_exhausted {
-        out["warning"] = json!("Kimi Coding 当前周期额度已用尽，请等待重置或使用加油包");
-    }
-    Ok(out)
+    let warning = primary_exhausted
+        .then(|| "Kimi Coding 当前周期额度已用尽，请等待重置或使用加油包".to_string());
+    Ok(QuotaReply::ok(spec.id, spec.label)
+        .tier(Some(tier.to_string()))
+        .healthy(Some(!primary_exhausted))
+        .warning(warning)
+        .balance(booster_balance)
+        .currency(booster_currency)
+        .used(top_used)
+        .limit(top_limit)
+        .remaining(top_remaining)
+        .reset_at(top_reset)
+        .windows(windows)
+        .into_value())
 }
 
 /// 解析 Moonshot PAYG `/v1/users/me/balance` 响应为 `ProviderQuotaSnapshot`（`balance` 必为 `f64`）。
@@ -234,20 +247,15 @@ pub fn parse_moonshot_balance(spec: &ProviderSpec, body: &Value) -> Result<Value
         ("USD", format!("{sign}${:.4}", balance.abs()))
     };
     let healthy = balance >= 0.0;
+    let warning = (!healthy).then(|| "Moonshot 账户余额已透支，请前往控制台充值".to_string());
 
-    let mut out = json!({
-        "plan": spec.id,
-        "label": spec.label,
-        "currency": currency,
-        "balance": balance,
-        "top_up": top_up,
-        "bonus": bonus,
-        "display": display,
-        "healthy": healthy,
-        "windows": [],
-    });
-    if !healthy {
-        out["warning"] = json!("Moonshot 账户余额已透支，请前往控制台充值");
-    }
-    Ok(out)
+    Ok(QuotaReply::ok(spec.id, spec.label)
+        .currency(Some(currency.into()))
+        .balance(Some(balance))
+        .top_up(top_up)
+        .bonus(bonus)
+        .display(Some(display))
+        .healthy(Some(healthy))
+        .warning(warning)
+        .into_value())
 }

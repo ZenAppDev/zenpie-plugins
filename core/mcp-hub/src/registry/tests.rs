@@ -589,3 +589,57 @@ fn capabilities_sources_wire_contract_and_preview_routing() {
     );
     assert_eq!(smithery_prev.endpoints[0].host, "maps.example.com");
 }
+
+#[test]
+fn curated_meta_exports_sources_categories_entries_and_enriches_listings() {
+    let out = curated_meta_action(&json!({
+        "listings": [
+            {
+                "name": "io.github.github/github-mcp-server",
+                "title": "GitHub",
+                "description": "GitHub 官方远程 MCP",
+                "source": "curated"
+            },
+            {
+                "name": "custom/cf-docs",
+                "title": "Cloudflare Docs",
+                "description": "官方文档远程 MCP（免密钥）",
+                "source": "official"
+            },
+            {
+                "name": "acme/figma-pro",
+                "title": "Figma Pro",
+                "description": "API Key required",
+                "source": "glama"
+            }
+        ]
+    }));
+    assert_eq!(out["schema_version"], 1);
+    assert_eq!(out["sources"].as_array().expect("sources").len(), 5);
+    assert_eq!(out["categories"].as_array().expect("categories").len(), 7);
+    let entries = out["entries"].as_array().expect("entries");
+    assert!(entries.len() >= 18);
+    let gh = entries
+        .iter()
+        .find(|e| e["name"] == "io.github.github/github-mcp-server")
+        .expect("github entry");
+    assert_eq!(gh["auth_badge"], "required_key");
+    assert_eq!(gh["auth_pill_label"], "需密钥");
+    assert_eq!(
+        gh["console_url"],
+        "https://github.com/settings/personal-access-tokens"
+    );
+
+    let enriched = out["enriched_listings"]
+        .as_array()
+        .expect("enriched_listings");
+    assert_eq!(enriched.len(), 3);
+    assert_eq!(enriched[0]["category"], "dev");
+    assert_eq!(enriched[0]["auth_pill_label"], "需密钥");
+    assert_eq!(enriched[0]["source_badge"], "官方精选");
+    assert_eq!(enriched[1]["category"], "docs");
+    assert_eq!(enriched[1]["auth_pill_label"], "免密钥");
+    assert_eq!(enriched[2]["category"], "design");
+    assert_eq!(enriched[2]["auth_badge"], "required_key");
+    assert_eq!(enriched[2]["source_badge"], "Glama");
+}

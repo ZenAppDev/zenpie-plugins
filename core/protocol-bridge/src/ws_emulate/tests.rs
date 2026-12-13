@@ -253,3 +253,174 @@ fn emulated_web_search_round_step_emit_append_and_finish_end_to_end() {
     let end = cits[0].end_index.unwrap();
     assert_eq!(&line[start..end], "example.com/a");
 }
+
+#[test]
+fn inspect_inbound_extracts_routing_features_sessions_images_and_compaction() {
+    use zenpie_plugins_kit::{header, hex_lower, sha256_digest};
+
+    let hdrs = json!([
+        header("x-session-id", "hdr-sess-1"),
+        header("x-claude-code-session-id", "hdr-claude-2"),
+    ]);
+
+    // 1. prompt_cache_key > metadata.session_id > metadata.user_id > SESSION_HEADERS > pfx_<16-hex>
+    let req1 = serde_json::to_vec(&json!({
+        "prompt_cache_key": "cache-key-1",
+        "metadata": {"session_id": "meta-s", "user_id": "session_u"},
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let out1 =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "openai"}), &hdrs, &req1).unwrap();
+    assert_eq!(out1["routing_features"]["raw_session_id"], "cache-key-1");
+
+    let req2 = serde_json::to_vec(&json!({
+        "prompt_cache_key": false,
+        "metadata": {"session_id": "meta-sess-2", "user_id": "session_u"},
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let out2 =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "openai"}), &hdrs, &req2).unwrap();
+    assert_eq!(out2["routing_features"]["raw_session_id"], "meta-sess-2");
+
+    let req3a = serde_json::to_vec(&json!({
+        "metadata": {"user_id": "{\"device_id\":\"d1\",\"session_id\":\"json-s1\"}"},
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let out3a =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "anthropic"}), &hdrs, &req3a)
+            .unwrap();
+    assert_eq!(out3a["routing_features"]["raw_session_id"], "json-s1");
+
+    let req3b = serde_json::to_vec(&json!({
+        "metadata": {"user_id": "{\"device_id\":\"d1\"}"},
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let out3b =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "anthropic"}), &hdrs, &req3b)
+            .unwrap();
+    assert_eq!(out3b["routing_features"]["raw_session_id"], "hdr-sess-1");
+
+    let req3c = serde_json::to_vec(&json!({
+        "metadata": {"user_id": "user_aa_account_bb_session_cc-11"},
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let out3c =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "anthropic"}), &hdrs, &req3c)
+            .unwrap();
+    assert_eq!(out3c["routing_features"]["raw_session_id"], "session_cc-11");
+
+    let req3d = serde_json::to_vec(&json!({
+        "metadata": {"user_id": "user_12345"},
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    let out3d =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "anthropic"}), &hdrs, &req3d)
+            .unwrap();
+    assert_eq!(out3d["routing_features"]["raw_session_id"], "hdr-sess-1");
+
+    // Prefix hash stability across turns
+    let req_a = serde_json::to_vec(&json!({
+        "system": "sys prompt",
+        "messages": [
+            {"role": "user", "content": "first question"},
+            {"role": "assistant", "content": "ans"},
+            {"role": "user", "content": "follow up"}
+        ]
+    }))
+    .unwrap();
+    let req_b = serde_json::to_vec(&json!({
+        "system": "sys prompt",
+        "messages": [{"role": "user", "content": "first question"}]
+    }))
+    .unwrap();
+    let out_a =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "anthropic"}), &json!([]), &req_a)
+            .unwrap();
+    let out_b =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "anthropic"}), &json!([]), &req_b)
+            .unwrap();
+    let raw_a = out_a["routing_features"]["raw_session_id"]
+        .as_str()
+        .unwrap();
+    assert!(raw_a.starts_with("pfx_"));
+    assert_eq!(raw_a.len(), 20);
+    assert_eq!(raw_a, out_b["routing_features"]["raw_session_id"]);
+    assert_eq!(
+        out_a["routing_features"]["first_user_hash"],
+        out_b["routing_features"]["first_user_hash"]
+    );
+
+    // 2. Multimodal nested tool_result image & first_user_hash & compaction detection
+    let anth_img = serde_json::to_vec(&json!({
+        "system": [{"type": "text", "text": "You are a coding assistant."}],
+        "messages": [
+            {"role": "user", "content": [{"type": "tool_result", "content": [{"type": "image", "source": {}}]}]},
+            {"role": "user", "content": [{"type": "text", "text": "fix bug in router"}]}
+        ]
+    }))
+    .unwrap();
+    let f_anth = handle_inspect_inbound_with_headers(
+        &json!({"protocol": "anthropic"}),
+        &json!([]),
+        &anth_img,
+    )
+    .unwrap();
+    assert_eq!(f_anth["routing_features"]["has_images"], true);
+    assert_eq!(f_anth["routing_features"]["is_compact"], false);
+    let expected_hash = hex_lower(&sha256_digest(b"fix bug in router")[..8]);
+    assert_eq!(f_anth["routing_features"]["first_user_hash"], expected_hash);
+
+    let text_only = serde_json::to_vec(&json!({
+        "messages": [
+            {"role": "system", "content": "Be concise."},
+            {"role": "user", "content": "In docs, image_url is used for vision and tasked with summarizing conversations is a phrase."}
+        ]
+    }))
+    .unwrap();
+    let f_text =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "openai"}), &json!([]), &text_only)
+            .unwrap();
+    assert_eq!(f_text["routing_features"]["has_images"], false);
+    assert_eq!(f_text["routing_features"]["is_compact"], false);
+
+    let compact_sys = serde_json::to_vec(&json!({
+        "system": "You are tasked with summarizing conversations accurately.",
+        "messages": [{"role": "user", "content": "go"}]
+    }))
+    .unwrap();
+    let f_comp1 = handle_inspect_inbound_with_headers(
+        &json!({"protocol": "anthropic"}),
+        &json!([]),
+        &compact_sys,
+    )
+    .unwrap();
+    assert_eq!(f_comp1["routing_features"]["is_compact"], true);
+
+    let compact_cmd = serde_json::to_vec(&json!({
+        "messages": [{"role": "user", "content": "  /compact focus on tests"}]
+    }))
+    .unwrap();
+    let f_comp2 = handle_inspect_inbound_with_headers(
+        &json!({"protocol": "openai"}),
+        &json!([]),
+        &compact_cmd,
+    )
+    .unwrap();
+    assert_eq!(f_comp2["routing_features"]["is_compact"], true);
+
+    // 3. Gemini inlineData image & OpenAI Responses input
+    let gem_img = serde_json::to_vec(&json!({
+        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/png", "data": "AA"}}]}]
+    }))
+    .unwrap();
+    let f_gem =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "gemini"}), &json!([]), &gem_img)
+            .unwrap();
+    assert_eq!(f_gem["routing_features"]["has_images"], true);
+}

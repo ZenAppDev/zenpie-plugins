@@ -1,8 +1,9 @@
 //! ChatGPT Codex `/backend-api/wham/usage` 多窗口配额解析。
 
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::provider::non_empty_str;
+use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
 use zenpie_plugins_kit::{
     format_unix_secs_rfc3339, parse_json_f64 as parse_num, parse_unix_timestamp_secs,
 };
@@ -23,7 +24,12 @@ fn window_name(prefix: &str, secs: Option<u64>, fallback: &str) -> String {
     }
 }
 
-fn parse_window(prefix: &str, obj: &Value, fallback_label: &str, aside: bool) -> Option<Value> {
+fn parse_window(
+    prefix: &str,
+    obj: &Value,
+    fallback_label: &str,
+    aside: bool,
+) -> Option<(QuotaWindow, f64, Option<String>)> {
     if !obj.is_object() {
         return None;
     }
@@ -32,22 +38,22 @@ fn parse_window(prefix: &str, obj: &Value, fallback_label: &str, aside: bool) ->
         .or_else(|| parse_num(obj.get("percent")))?;
     let limit_secs = obj.get("limit_window_seconds").and_then(Value::as_u64);
     let name = window_name(prefix, limit_secs, fallback_label);
-
-    let mut row = Map::new();
-    row.insert("name".into(), json!(name));
-    row.insert("used".into(), json!(used_percent));
-    row.insert("limit".into(), json!(100.0));
-    row.insert("usage_percent".into(), json!(used_percent));
-    row.insert("unit".into(), json!("%"));
-    if let Some(ts) = parse_unix_timestamp_secs(
+    let resets_at = parse_unix_timestamp_secs(
         obj.get("reset_at")
             .or_else(|| obj.get("resets_at"))
             .or_else(|| obj.get("reset_time")),
-    ) {
-        row.insert("resets_at".into(), json!(format_unix_secs_rfc3339(ts)));
-    }
-    row.insert("aside".into(), json!(aside));
-    Some(Value::Object(row))
+    )
+    .map(format_unix_secs_rfc3339);
+
+    let win = QuotaWindow::new(name)
+        .used(Some(used_percent))
+        .limit(Some(100.0))
+        .remaining(Some((100.0 - used_percent).max(0.0)))
+        .usage_percent(Some(used_percent))
+        .unit(Some("%".into()))
+        .resets_at(resets_at.clone())
+        .aside(aside);
+    Some((win, used_percent, resets_at))
 }
 
 fn format_plan_tier(raw: Option<&str>) -> String {
@@ -74,6 +80,10 @@ pub fn parse_usage_response(body: &Value) -> Result<Value, PluginError> {
 
     let mut windows = Vec::new();
     let mut primary_exhausted = false;
+    let mut top_used = None;
+    let mut top_limit = None;
+    let mut top_remaining = None;
+    let mut top_reset = None;
 
     if let Some(rl) = body.get("rate_limit").filter(|v| v.is_object()) {
         if rl.get("limit_reached") == Some(&Value::Bool(true))
@@ -82,17 +92,21 @@ pub fn parse_usage_response(body: &Value) -> Result<Value, PluginError> {
             primary_exhausted = true;
         }
         if let Some(primary) = rl.get("primary_window")
-            && let Some(win) = parse_window("", primary, "5 小时", false)
+            && let Some((win, pct, reset)) = parse_window("", primary, "5 小时", false)
         {
-            if win["usage_percent"].as_f64().is_some_and(|p| p >= 100.0) {
+            if pct >= 100.0 {
                 primary_exhausted = true;
             }
+            top_used = Some(pct);
+            top_limit = Some(100.0);
+            top_remaining = Some((100.0 - pct).max(0.0));
+            top_reset = reset;
             windows.push(win);
         }
         if let Some(secondary) = rl.get("secondary_window")
-            && let Some(win) = parse_window("", secondary, "7 天", false)
+            && let Some((win, pct, _)) = parse_window("", secondary, "7 天", false)
         {
-            if win["usage_percent"].as_f64().is_some_and(|p| p >= 100.0) {
+            if pct >= 100.0 {
                 primary_exhausted = true;
             }
             windows.push(win);
@@ -101,36 +115,38 @@ pub fn parse_usage_response(body: &Value) -> Result<Value, PluginError> {
 
     if let Some(cr) = body.get("code_review_rate_limit").filter(|v| v.is_object()) {
         if let Some(primary) = cr.get("primary_window")
-            && let Some(win) = parse_window("代码评审", primary, "主窗口", true)
+            && let Some((win, _, _)) = parse_window("代码评审", primary, "主窗口", true)
         {
             windows.push(win);
         }
         if let Some(secondary) = cr.get("secondary_window")
-            && let Some(win) = parse_window("代码评审", secondary, "次窗口", true)
+            && let Some((win, _, _)) = parse_window("代码评审", secondary, "次窗口", true)
         {
             windows.push(win);
         }
     }
 
     let tier = format_plan_tier(non_empty_str(body, "plan_type"));
-    let mut out = json!({
-        "plan": PROVIDER_ID,
-        "label": PROVIDER_LABEL,
-        "tier": tier,
-        "healthy": !primary_exhausted,
-        "windows": windows,
-    });
+    let mut reply = QuotaReply::ok(PROVIDER_ID, PROVIDER_LABEL)
+        .tier(Some(tier))
+        .healthy(Some(!primary_exhausted))
+        .used(top_used)
+        .limit(top_limit)
+        .remaining(top_remaining)
+        .reset_at(top_reset)
+        .windows(windows);
 
     if let Some(credits) = body.get("credits").filter(|c| c.is_object()) {
         if credits.get("unlimited") == Some(&Value::Bool(true)) {
-            out["display"] = json!("无限额度");
+            reply = reply.display(Some("无限额度".into()));
         } else if let Some(bal) = parse_num(credits.get("balance")) {
-            out["balance"] = json!(bal);
-            out["currency"] = json!("USD");
+            reply = reply.balance(Some(bal)).currency(Some("USD".into()));
         }
     }
     if primary_exhausted {
-        out["warning"] = json!("ChatGPT Codex 当前周期额度已达上限，请等待重置");
+        reply = reply.warning(Some(
+            "ChatGPT Codex 当前周期额度已达上限，请等待重置".into(),
+        ));
     }
-    Ok(out)
+    Ok(reply.into_value())
 }

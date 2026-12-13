@@ -15,7 +15,17 @@ use super::*;
 pub fn list_providers(_: Value) -> Option<Value> {
     let list: Vec<Value> = instances(&settings("default"))
         .iter()
-        .map(|i| json!({"id": i.id, "kind": i.kind, "protocols": i.protocols(), "auth": ["api_key"]}))
+        .map(|i| {
+            json!({
+                "id": i.id,
+                "kind": i.kind,
+                "protocols": i.protocols(),
+                "auth": ["api_key"],
+                "quota_supported": false,
+                "supports_custom_instances": true,
+                "default_base_url": i.base_url,
+            })
+        })
         .collect();
     result(Ok(Value::Array(list)))
 }
@@ -251,8 +261,10 @@ pub fn ui_describe(_: Value) -> Option<Value> {
 
 pub fn ui_invoke_action(args: Value) -> Option<Value> {
     let call = args.get("call").unwrap_or(&args);
-    if str_of(call, "action") != "test_connection" {
-        return api_key_only(args);
+    match str_of(call, "action") {
+        "list_presets" => return result(Ok(list_presets_payload())),
+        "test_connection" => {}
+        _ => return api_key_only(args),
     }
     let target_id = call
         .get("inputs")

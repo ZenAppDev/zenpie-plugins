@@ -853,16 +853,15 @@ async fn quota_uses_the_management_key() {
     );
     assert_eq!(fx.health("team-mgmt"), vec![Health::Healthy]);
 
-    // 没配管理 Key：给出可操作的提示，不发请求，且完全不影响推理
+    // 没配管理 Key：返回规范 status: "unconfigured" 与 quota_pool，不发请求，且完全不影响推理
     let fx = Fixture::new(&[(PAYG, PAYG_KEY)]);
-    let err = fx.provider("quota", args(PAYG)).await.expect_err("quota");
-    assert_eq!(err.code, ErrorCode::InvalidInput);
+    let unconf = fx.provider("quota", args(PAYG)).await.expect("quota");
+    assert_eq!(unconf["status"], "unconfigured");
+    assert_eq!(unconf["quota_pool"], MANAGEMENT);
+    let msg = unconf["message"].as_str().unwrap_or_default();
     assert!(
-        err.message.contains("sk-mg-v1-")
-            && err.message.contains("sk-mgmt-")
-            && err.message.contains(MANAGEMENT),
-        "{}",
-        err.message
+        msg.contains("sk-mg-v1-") && msg.contains("sk-mgmt-") && msg.contains(MANAGEMENT),
+        "{msg}"
     );
     assert!(fx.http.sent().is_empty());
     assert_eq!(
@@ -879,21 +878,22 @@ async fn quota_uses_the_management_key() {
         200
     );
 
-    // 管理池里放的不是管理 Key：标记失效，再次查询时返回 needs-reauth（宿主归类为 unconfigured）
+    // 管理池里放的不是管理 Key：标记失效，再次查询时返回规范 status: "unconfigured"
     let fx = Fixture::new(&[(MANAGEMENT, PAYG_KEY)]);
     let err = fx.provider("quota", args(PAYG)).await.expect_err("quota");
     assert_eq!(err.code, ErrorCode::Unauthorized);
     assert!(fx.http.sent().is_empty());
     assert_eq!(fx.health(MANAGEMENT), vec![Health::Invalid]);
-    let err = fx
+    let unconf = fx
         .provider("quota", args(PAYG))
         .await
-        .expect_err("empty valid management keys");
-    assert_eq!(err.code, ErrorCode::NeedsReauth);
+        .expect("empty valid management keys");
+    assert_eq!(unconf["status"], "unconfigured");
+    assert_eq!(unconf["quota_pool"], MANAGEMENT);
+    let msg = unconf["message"].as_str().unwrap_or_default();
     assert!(
-        err.message.contains("sk-mg-v1-") && err.message.contains(MANAGEMENT),
-        "{}",
-        err.message
+        msg.contains("sk-mg-v1-") && msg.contains(MANAGEMENT),
+        "{msg}"
     );
     assert!(fx.http.sent().is_empty());
 

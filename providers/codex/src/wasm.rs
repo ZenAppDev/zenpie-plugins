@@ -516,11 +516,24 @@ pub fn call(args: Value) -> Option<Value> {
 }
 
 pub fn quota(args: Value) -> Option<Value> {
+    use zenpie_plugins_kit::quota::QuotaReply;
+    use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
     result((|| {
         validate_provider_id(str_of(&args, "provider-id"))?;
         let cfg = Settings::from_value(&settings("default"));
         let pool = pool_of(&args);
-        let (key_id, base) = acquire_credential(&pool)?;
+        let (key_id, base) = match acquire_credential(&pool) {
+            Ok(pair) => pair,
+            Err(e) if is_unconfigured_error(&e) => {
+                return Ok(QuotaReply::unconfigured(e.message)
+                    .plan(PROVIDER_ID)
+                    .label(PROVIDER_LABEL)
+                    .quota_pool(Some(pool))
+                    .into_value());
+            }
+            Err(e) => return Err(e),
+        };
         let seed_hash = base.seed_hash();
         let mut active = load_effective_credential(&pool, &key_id, &base);
         let url = cfg.resolved_usage_url();

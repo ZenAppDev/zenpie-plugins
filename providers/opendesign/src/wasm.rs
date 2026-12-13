@@ -354,25 +354,38 @@ pub fn call(args: Value) -> Option<Value> {
 }
 
 pub fn quota(args: Value) -> Option<Value> {
+    use zenpie_plugins_kit::quota::QuotaReply;
+    use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
     result((|| {
         validate_provider_id(str_of(&args, "provider-id"))?;
         let cfg = Settings::from_value(&settings("default"));
         let pool = pool_of(&args);
-        let (key_id, cred) = acquire_credential(&pool).map_err(|e| {
-            if e.code == "invalid-input" {
-                PluginError::invalid_input(
-                    "尚未配置 Open Design 凭据：请先通过浏览器设备码登录以查看 Design Plan 额度（仅填写 API 密钥不支持查询套餐额度）",
-                )
-            } else {
-                e
+        let (key_id, cred) = match acquire_credential(&pool) {
+            Ok(pair) => pair,
+            Err(e) if is_unconfigured_error(&e) => {
+                let msg = if e.code == "invalid-input" {
+                    "尚未配置 Open Design 凭据：请先通过浏览器设备码登录以查看 Design Plan 额度（仅填写 API 密钥不支持查询套餐额度）".to_string()
+                } else {
+                    e.message
+                };
+                return Ok(QuotaReply::unconfigured(msg)
+                    .plan(PROVIDER_ID)
+                    .label("Open Design")
+                    .quota_pool(Some(pool))
+                    .into_value());
             }
-        })?;
+            Err(e) => return Err(e),
+        };
         let control_key = match cred.require_control_key() {
             Ok(k) => k,
             Err(e) => {
                 // API Key 对推理仍然有效，不能因查不到控制面额度而惩罚它
                 host::keypool_report(&pool, &key_id, "ok", None);
-                return Err(e);
+                return Ok(QuotaReply::unsupported(e.message)
+                    .plan(PROVIDER_ID)
+                    .label("Open Design")
+                    .into_value());
             }
         };
 

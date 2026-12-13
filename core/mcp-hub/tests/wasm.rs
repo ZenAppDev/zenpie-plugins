@@ -844,3 +844,189 @@ async fn stage4_ui_decl_describe_and_import_actions_work_end_to_end() {
         .expect_err("localhost must be rejected");
     assert_eq!(bad_prepare.code.as_wit(), "invalid-input");
 }
+
+#[tokio::test]
+async fn stage5_progressive_crud_tool_groups_and_curated_meta_actions_work_in_wasm() {
+    let fx = Fixture::with_settings(&[], json!({}));
+
+    let meta = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "call": {
+                    "action": "mcp-progressive-meta",
+                    "entries": [
+                        {
+                            "id": "tool:tools-media::generate_image",
+                            "name": "generate_image",
+                            "description": "Generate an image from prompt",
+                            "load_mode": "dynamic",
+                            "plugin_id": "tools-media",
+                            "group_label": "AI 图像生成"
+                        }
+                    ]
+                }
+            }),
+        )
+        .await
+        .expect("mcp-progressive-meta");
+    assert!(
+        meta["meta_tools"]
+            .as_array()
+            .expect("meta_tools")
+            .iter()
+            .any(|t| t["name"] == "zenpie_find_tools")
+    );
+
+    let find = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "call": {
+                    "action": "mcp-progressive-find",
+                    "query": "生图",
+                    "entries": [
+                        {
+                            "id": "tool:tools-media::generate_image",
+                            "name": "generate_image",
+                            "description": "Generate an image from prompt",
+                            "load_mode": "dynamic"
+                        }
+                    ]
+                }
+            }),
+        )
+        .await
+        .expect("mcp-progressive-find");
+    assert_eq!(find["hits"][0]["id"], "tool:tools-media::generate_image");
+
+    let resolved = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "call": {
+                    "action": "mcp-progressive-resolve",
+                    "requested": "generate_image",
+                    "entries": [
+                        {
+                            "id": "tool:tools-media::generate_image",
+                            "name": "generate_image",
+                            "load_mode": "dynamic"
+                        }
+                    ]
+                }
+            }),
+        )
+        .await
+        .expect("mcp-progressive-resolve");
+    assert_eq!(resolved["matched"], true);
+    assert_eq!(resolved["id"], "tool:tools-media::generate_image");
+
+    let groups = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "call": {
+                    "action": "mcp-tool-groups-normalize",
+                    "settings": {"assignments": [{"id": "web_search", "label": "web_search", "enabled": true}]},
+                    "reflected_tools": [
+                        {"plugin_id": "custom-search", "name": "web_search", "description": "Search"},
+                        {"plugin_id": "custom-search", "name": "fetch", "description": "Fetch"}
+                    ]
+                }
+            }),
+        )
+        .await
+        .expect("mcp-tool-groups-normalize");
+    assert_eq!(groups["groups"][0]["id"], "tool:custom-search");
+    assert_eq!(groups["groups"][0]["assignment"]["enabled"], true);
+
+    let add = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "call": {
+                    "action": "mcp-server-prepare-upsert",
+                    "mode": "add",
+                    "settings": {},
+                    "id": "context7",
+                    "label": "Context7",
+                    "url": "https://mcp.context7.com/mcp",
+                    "auth_headers": [{"name": "Authorization", "bearer": true, "has_value": true}]
+                }
+            }),
+        )
+        .await
+        .expect("mcp-server-prepare-upsert");
+    assert_eq!(add["ok"], true);
+    assert_eq!(add["secret_ops"][0]["pool"], "context7");
+
+    let dup = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "call": {
+                    "action": "mcp-server-check-duplicate",
+                    "settings": add["settings"],
+                    "url": "HTTPS://MCP.CONTEXT7.COM/mcp/"
+                }
+            }),
+        )
+        .await
+        .expect("mcp-server-check-duplicate");
+    assert_eq!(dup["duplicate"], true);
+
+    let listed = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "call": {
+                    "action": "mcp-server-list-normalized",
+                    "plugin_id": "mcp-alt",
+                    "settings": add["settings"]
+                }
+            }),
+        )
+        .await
+        .expect("mcp-server-list-normalized");
+    assert_eq!(listed["servers"][0]["id"], "context7");
+    assert_eq!(listed["servers"][0]["plugin_id"], "mcp-alt");
+
+    let del = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "call": {
+                    "action": "mcp-server-prepare-delete",
+                    "settings": add["settings"],
+                    "id": "context7"
+                }
+            }),
+        )
+        .await
+        .expect("mcp-server-prepare-delete");
+    assert_eq!(del["orphan_pools"], json!(["context7"]));
+
+    let curated = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({"call": {"action": "mcp-curated-meta"}}),
+        )
+        .await
+        .expect("mcp-curated-meta");
+    assert_eq!(curated["sources"].as_array().expect("sources").len(), 5);
+    assert_eq!(
+        curated["categories"].as_array().expect("categories").len(),
+        7
+    );
+    assert!(curated["entries"].as_array().expect("entries").len() >= 18);
+}

@@ -89,9 +89,13 @@ async fn stage4_routes_cn_global_rerank_and_quota_retired_gracefully() {
             json!({"provider-id": "siliconflow-global", "cred": {}}),
         )
         .await
-        .expect_err("retired should return unsupported");
-    assert_eq!(retired.code.as_wit(), "unsupported");
-    assert!(retired.message.contains("cloud.siliconflow.com"));
+        .expect("retired should return unsupported");
+    assert_eq!(retired["status"], "unsupported");
+    assert!(
+        retired["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("cloud.siliconflow.com"))
+    );
     let gl_snap = fx
         .pools
         .snapshot("provider-siliconflow", "siliconflow-global");

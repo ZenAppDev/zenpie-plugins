@@ -223,8 +223,11 @@ fn format_usd(amount: f64) -> String {
 
 /// 解析 Vercel AI Gateway `/v1/credits` 响应为归一化 `ProviderQuotaSnapshot`（纯函数）。
 pub fn parse_credits_quota(body: &Value) -> Result<Value, PluginError> {
+    use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
+
     let data = body.get("data").filter(|d| d.is_object()).unwrap_or(body);
     let balance = parse_finite_number(data.get("balance"));
+    let total_used = parse_finite_number(data.get("total_used"));
     let token_pass = data.get("token_pass").and_then(Value::as_object);
     if balance.is_none() && token_pass.is_none() {
         return Err(PluginError::internal(
@@ -249,42 +252,34 @@ pub fn parse_credits_quota(body: &Value) -> Result<Value, PluginError> {
             .get("unit")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
 
-        let mut win = json!({
-            "name": "Token Pass",
-            "used": used,
-            "limit": limit,
-            "usage_percent": usage_percent,
-            "resets_at": resets_at,
-            "aside": true,
-        });
-        if let Some(u) = unit {
-            win["unit"] = json!(u);
-        }
-        if let Some(r) = remaining {
-            win["remaining"] = json!(r);
-        }
-        windows.push(win);
+        windows.push(
+            QuotaWindow::new("Token Pass")
+                .used(used)
+                .limit(limit)
+                .remaining(remaining)
+                .usage_percent(usage_percent)
+                .resets_at(resets_at)
+                .unit(unit)
+                .aside(true),
+        );
     }
 
     let display = balance.map(format_usd);
     let healthy = balance.is_none_or(|b| b >= 0.0);
-    let mut out = json!({
-        "plan": PROVIDER_ID,
-        "label": "Vercel AI Gateway",
-        "currency": "USD",
-        "balance": balance,
-        "display": display,
-        "healthy": healthy,
-        "windows": windows,
-    });
-    if !healthy {
-        out["warning"] = json!(format!(
-            "Vercel AI Gateway 账户余额已透支，请前往控制台充值：{CONSOLE_URL}"
-        ));
-    }
-    Ok(out)
+    let warning = (!healthy)
+        .then(|| format!("Vercel AI Gateway 账户余额已透支，请前往控制台充值：{CONSOLE_URL}"));
+    Ok(QuotaReply::ok(PROVIDER_ID, "Vercel AI Gateway")
+        .currency(Some("USD".into()))
+        .balance(balance)
+        .used(total_used)
+        .display(display)
+        .healthy(Some(healthy))
+        .warning(warning)
+        .windows(windows)
+        .into_value())
 }
 
 /// 声明式设置页（`zenpie-decl 1.1`）。
@@ -482,9 +477,22 @@ mod wasm {
     }
 
     pub fn quota(args: Value) -> Option<Value> {
+        use zenpie_plugins_kit::quota::QuotaReply;
+        use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
         result((|| {
             let pool = pool_of(&args);
-            let (key_id, key) = acquire_valid(&pool)?;
+            let (key_id, key) = match acquire_valid(&pool) {
+                Ok(pair) => pair,
+                Err(e) if is_unconfigured_error(&e) => {
+                    return Ok(QuotaReply::unconfigured(e.message)
+                        .plan(PROVIDER_ID)
+                        .label("Vercel AI Gateway")
+                        .quota_pool(Some(pool))
+                        .into_value());
+                }
+                Err(e) => return Err(e),
+            };
             let (status, headers, body) = match http(
                 "GET",
                 CREDITS_URL,

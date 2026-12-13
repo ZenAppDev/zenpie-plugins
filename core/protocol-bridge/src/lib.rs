@@ -8,6 +8,7 @@
 //!
 //! 零网络权限（`http_allow_hosts = []`），流式 SSE 经宿主 `early-return` + `BodyHandle` 管道逐事件实时改写。
 
+pub mod catalog_ui;
 pub mod codecs;
 pub mod ir;
 pub mod reasoning;
@@ -16,6 +17,8 @@ mod regression_tests;
 mod response_pipeline;
 #[cfg(test)]
 mod round6_core_tests;
+pub mod routing_inspect;
+pub mod telemetry_spec;
 pub mod web_search;
 pub mod ws_emulate;
 
@@ -59,9 +62,24 @@ const DESCRIBE_JSON: &str = r#"{
   }
 }"#;
 
-/// 声明本插件支持的全部 4×4 跨协议转换对（12 条跨协议路径）与动态端点描述表。
+/// 声明本插件支持的全部 4×4 跨协议转换对（12 条跨协议路径）、动态端点描述表、声明式遥测规格与 UI 目录。
 #[inline(never)]
 pub fn capabilities_json() -> Value {
+    let pairs = capabilities_pairs();
+    let endpoints: Value = serde_json::from_str(ENDPOINTS_JSON).unwrap_or(Value::Null);
+    json!({
+        "schema_version": 1,
+        "protocols": ProtocolKind::ALL.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+        "pairs": pairs,
+        "endpoints": endpoints,
+        "supports_strict": true,
+        "telemetry_specs": telemetry_spec::telemetry_specs_json(),
+        "protocol_catalog": catalog_ui::protocol_catalog_items(None),
+        "snippets": catalog_ui::protocol_snippets_items(None),
+    })
+}
+
+fn capabilities_pairs() -> Value {
     let mut pairs = Vec::with_capacity(12);
     for &from in &ProtocolKind::ALL {
         for &to in &ProtocolKind::ALL {
@@ -75,14 +93,7 @@ pub fn capabilities_json() -> Value {
             }));
         }
     }
-    let endpoints: Value = serde_json::from_str(ENDPOINTS_JSON).unwrap_or(Value::Null);
-    json!({
-        "schema_version": 1,
-        "protocols": ProtocolKind::ALL.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
-        "pairs": pairs,
-        "endpoints": endpoints,
-        "supports_strict": true,
-    })
+    Value::Array(pairs)
 }
 
 /// 纯函数请求转换输出。
@@ -331,7 +342,7 @@ pub fn dispatch_translate_request_pure(
     match op {
         "" | "translate" => translate_request_pure(ctx, req_headers, raw_body),
         "inspect-inbound" => {
-            let meta = ws_emulate::handle_inspect_inbound(ctx, raw_body)?;
+            let meta = ws_emulate::handle_inspect_inbound_with_headers(ctx, req_headers, raw_body)?;
             Ok(PureRequestOut {
                 url: fallback_url.to_string(),
                 headers: req_headers.as_array().cloned().unwrap_or_default(),
@@ -399,7 +410,7 @@ zenpie_plugin::export_1_1!("protocol", "translate-request", wasm_translate_reque
 zenpie_plugin::export_1_1!("protocol", "translate-response", wasm_translate_response);
 zenpie_plugin::export_1_1!("ui-decl", "describe", wasm_describe);
 zenpie_plugin::export_1_1!("ui-decl", "render-view", wasm_describe);
-zenpie_plugin::export_1_1!("ui-decl", "invoke-action", wasm_unsupported);
+zenpie_plugin::export_1_1!("ui-decl", "invoke-action", wasm_invoke_action);
 
 fn wasm_capabilities(_: Value) -> Option<Value> {
     result(Ok(capabilities_json()))
@@ -409,10 +420,30 @@ fn wasm_describe(_: Value) -> Option<Value> {
     result(Ok(describe()))
 }
 
-fn wasm_unsupported(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "协议转换插件无需单独操作；请在「模型与路由」中调整相关设置",
-    )))
+/// 分发 `ui-decl#invoke-action` 控制动作（`protocol-catalog` / `protocol-snippets`）。
+#[inline(never)]
+pub fn invoke_action_pure(args: &Value) -> Result<Value, PluginError> {
+    let call = args.get("call").unwrap_or(args);
+    let action = call
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let base_url = call.get("base_url").and_then(Value::as_str);
+    match action {
+        "protocol-catalog" => Ok(catalog_ui::protocol_catalog_action_response(
+            base_url,
+            capabilities_pairs(),
+        )),
+        "protocol-snippets" => Ok(catalog_ui::protocol_snippets_action_response(base_url)),
+        _ => Err(PluginError::unsupported(
+            "协议转换插件无需单独操作；请在「模型与路由」中调整相关设置",
+        )),
+    }
+}
+
+fn wasm_invoke_action(args: Value) -> Option<Value> {
+    result(invoke_action_pure(&args))
 }
 
 #[cfg(target_arch = "wasm32")]

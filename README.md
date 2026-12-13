@@ -103,6 +103,7 @@ Official AI tool plugins never edit your files directly: they read existing sett
 | [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | Reflects `web_search` and `fetch` as standard MCP tools with multi-source failover, mix/dedup, domain filters, and declarative `ui-decl` KeyPool settings (`AnySearch`, `Tavily`, `Exa`, `Brave`, `SearXNG`). |
 | [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | Reflects `generate_image`, `generate_video`, and `generation_result` as standard MCP tools with 20s sync/async hybrid polling and zero duplicated keys (delegates via `Slot::Provider`). |
 | [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | Syncs ZenPie configs, rules, and optional E2EE secrets to a personal private GitHub repository over pure HTTPS REST API (`api.github.com`) with zero system `git` or MSYS2 dependency. |
+| [`tools-model-catalog`](tools/model-catalog) | `tools` | `lazy` | `zenpie` | Streamingly syncs `models.dev/api.json` (ETag + TTL) and enriches provider models with context/output limits, modalities, pricing, release dates, and reasoning effort ladders (exposes zero `/mcp` tools). |
 
 ## How plugin slots work
 
@@ -197,7 +198,7 @@ For AI-assisted scaffolding, this repository includes the [`create-zenpie-plugin
 | Curated catalogs | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) · [`catalogs/skills-curated.json`](catalogs/skills-curated.json) |
 | Model providers | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/codex`](providers/codex) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) · [`providers/mimo`](providers/mimo) · [`providers/stepfun`](providers/stepfun) · [`providers/kimi`](providers/kimi) · [`providers/qwen`](providers/qwen) · [`providers/volcengine`](providers/volcengine) · [`providers/siliconflow`](providers/siliconflow) · [`providers/xai`](providers/xai) · [`providers/vercel`](providers/vercel) · [`providers/groq`](providers/groq) · [`providers/mistral`](providers/mistral) |
 | AI tool integrations | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/omp`](agents/omp) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
-| Request processing, usage & tools | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/`](tools) |
+| Request processing, usage & tools | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/web-search`](tools/web-search) · [`tools/media-gen`](tools/media-gen) · [`tools/git-sync`](tools/git-sync) · [`tools/model-catalog`](tools/model-catalog) |
 | Shared kit, test harness, tooling & CI | [`kit`](kit) · [`test-support`](test-support) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |
 
 ## Publish a plugin

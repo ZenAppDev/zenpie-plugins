@@ -13,6 +13,57 @@ pub const BUNDLED_CURATED_JSON: &str = include_str!("../../../../catalogs/skills
 /// 精选 Skills 支持的分类列表。
 pub const CURATED_CATEGORIES: [&str; 5] = ["rust", "frontend", "review", "testing", "writing"];
 
+/// 精选 Skills 主题标签（包含 `"all"` 与各分类展示名）。
+pub const CURATED_TOPICS: [(&str, &str); 6] = [
+    ("all", "全部"),
+    ("rust", "Rust 与系统"),
+    ("frontend", "前端与界面"),
+    ("review", "代码审查"),
+    ("testing", "测试自动化"),
+    ("writing", "文档写作"),
+];
+
+const TOPIC_KEYWORD_RULES: [(&str, &[&str]); 4] = [
+    (
+        "rust",
+        &["rust", "cargo", "tokio", "ownership", "system", "cpp", "go"],
+    ),
+    (
+        "frontend",
+        &[
+            "react",
+            "next",
+            "vue",
+            "frontend",
+            "css",
+            "tailwind",
+            "ui",
+            "design",
+            "web-design",
+        ],
+    ),
+    (
+        "testing",
+        &[
+            "test",
+            "tdd",
+            "playwright",
+            "vitest",
+            "jest",
+            "qa",
+            "verification",
+        ],
+    ),
+    (
+        "writing",
+        &["doc", "writ", "plan", "readme", "rfc", "spec", "markdown"],
+    ),
+];
+
+const DEFAULT_SKILL_TOPIC: &str = "review";
+const FALLBACK_SUMMARY_TEMPLATE: &str =
+    "来自 {repository} 的公开技能（审阅 SKILL.md 通过后可按需同步给各 AI 工具）";
+
 /// 单条通过校验的精选 Skill 记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CuratedSkill {
@@ -49,7 +100,7 @@ impl CuratedSkill {
         query.split_whitespace().all(|tok| hay.contains(tok))
     }
 
-    /// 序列化为与 `skills-search` 兼容且附带分类/中文简介的条目。
+    /// 序列化为与 `skills-search` 兼容且附带分类/主题/中文简介的条目。
     pub fn to_json(&self) -> Value {
         json!({
             "name": self.name,
@@ -57,9 +108,11 @@ impl CuratedSkill {
             "repository": self.repository,
             "skill_id": self.skill_id,
             "category": self.category,
+            "topic": self.category,
             "summary_zh": self.summary_zh,
             "description": self.description,
             "catalog_source": "curated",
+            "is_curated": true,
         })
     }
 }
@@ -161,4 +214,144 @@ pub fn search_curated(entries: &[CuratedSkill], query: &str, category: Option<&s
         .filter(|s| s.matches(&normalized_query, normalized_cat.as_deref()))
         .map(CuratedSkill::to_json)
         .collect()
+}
+
+/// 导出主题列表 JSON（供 `skills-capabilities` 与 `skills-curated-meta` 共用）。
+pub fn curated_topics_json() -> Value {
+    Value::Array(
+        CURATED_TOPICS
+            .iter()
+            .map(|(code, label)| json!({"code": code, "label": label}))
+            .collect(),
+    )
+}
+
+/// 按仓库名、技能 ID 与名称推断所属主题。
+pub fn infer_skill_topic(repo: &str, skill_id: &str, name: &str) -> &'static str {
+    let hay = format!(
+        "{} {} {}",
+        repo.to_ascii_lowercase(),
+        skill_id.to_ascii_lowercase(),
+        name.to_ascii_lowercase()
+    );
+    for (topic, kws) in TOPIC_KEYWORD_RULES {
+        if kws.iter().any(|k| hay.contains(k)) {
+            return topic;
+        }
+    }
+    DEFAULT_SKILL_TOPIC
+}
+
+/// 为任意搜索命中项补全规范 `topic`、`summary_zh` 与 `is_curated`。
+pub fn enrich_skill_metadata(
+    curated: &[CuratedSkill],
+    repository: &str,
+    skill_id: &str,
+    name: &str,
+    explicit_topic: Option<&str>,
+    explicit_summary: Option<&str>,
+) -> (&'static str, String, bool) {
+    let repo_trim = repository.trim();
+    let id_trim = skill_id.trim();
+    let known = curated.iter().find(|k| {
+        k.repository.eq_ignore_ascii_case(repo_trim) && k.skill_id.eq_ignore_ascii_case(id_trim)
+    });
+    let explicit_canon = explicit_topic
+        .map(|s| s.trim().to_ascii_lowercase())
+        .and_then(|s| CURATED_CATEGORIES.iter().copied().find(|c| *c == s));
+    let topic = explicit_canon
+        .or_else(|| {
+            known.and_then(|k| {
+                CURATED_CATEGORIES
+                    .iter()
+                    .copied()
+                    .find(|c| *c == k.category)
+            })
+        })
+        .unwrap_or_else(|| infer_skill_topic(repo_trim, id_trim, name));
+    let summary_zh = explicit_summary
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| known.map(|k| k.summary_zh.clone()))
+        .unwrap_or_else(|| FALLBACK_SUMMARY_TEMPLATE.replace("{repository}", repo_trim));
+    (topic, summary_zh, known.is_some())
+}
+
+/// `ui-decl#invoke-action("skills-curated-meta")` 实现：从 `catalogs/skills-curated.json` 导出
+/// 主题定义、分类推断规则与精选条目中文简介；若请求附带 `hits`，同步返回富化后的 `enriched_hits`。
+pub fn curated_meta_action(call: &Value) -> Value {
+    let curated = bundled_curated_skills();
+    let entries: Vec<Value> = curated
+        .iter()
+        .map(|s| {
+            json!({
+                "repository": s.repository,
+                "skill_id": s.skill_id,
+                "name": s.name,
+                "topic": s.category,
+                "category": s.category,
+                "summary_zh": s.summary_zh,
+                "description": s.description,
+                "keywords": s.keywords,
+            })
+        })
+        .collect();
+
+    let topic_rules = json!({
+        "default_topic": DEFAULT_SKILL_TOPIC,
+        "rules": TOPIC_KEYWORD_RULES
+            .iter()
+            .map(|(topic, kws)| json!({"topic": topic, "keywords": kws}))
+            .collect::<Vec<_>>(),
+    });
+
+    let mut out = json!({
+        "schema_version": 1,
+        "topics": curated_topics_json(),
+        "topic_rules": topic_rules,
+        "fallback_summary_template": FALLBACK_SUMMARY_TEMPLATE,
+        "entries": entries,
+    });
+
+    if let Some(hits) = call.get("hits").and_then(Value::as_array) {
+        let enriched: Vec<Value> = hits
+            .iter()
+            .map(|item| {
+                let repo = str_of(item, "repository");
+                let repo = if repo.trim().is_empty() {
+                    str_of(item, "source")
+                } else {
+                    repo
+                };
+                let skill_id = str_of(item, "skill_id");
+                let name = str_of(item, "name");
+                let explicit_topic = item
+                    .get("topic")
+                    .or_else(|| item.get("category"))
+                    .and_then(Value::as_str);
+                let explicit_summary = item.get("summary_zh").and_then(Value::as_str);
+                let (topic, summary_zh, is_curated) = enrich_skill_metadata(
+                    &curated,
+                    repo,
+                    skill_id,
+                    name,
+                    explicit_topic,
+                    explicit_summary,
+                );
+                json!({
+                    "repository": repo.trim(),
+                    "skill_id": skill_id.trim(),
+                    "name": name.trim(),
+                    "topic": topic,
+                    "category": topic,
+                    "summary_zh": summary_zh,
+                    "is_curated": is_curated,
+                })
+            })
+            .collect();
+        out["enriched_hits"] = Value::Array(enriched);
+    }
+
+    out
 }

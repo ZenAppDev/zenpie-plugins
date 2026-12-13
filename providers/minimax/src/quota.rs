@@ -11,7 +11,7 @@
 //! - 计数型桶（如 `video`）的 `usage_count` 有时表示已用、有时表示剩余：按与 `remaining_percent` 偏差 ≤ 1 个百分点的解释取值，
 //!   两者都不吻合时不输出计数。
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 
 use crate::Site;
@@ -125,6 +125,10 @@ pub fn quota_view(site: &Site, body: &Value) -> Result<Value, PluginError> {
 
     let mut windows = Vec::new();
     let mut primary_exhausted = false;
+    let mut top_used = None;
+    let mut top_limit = None;
+    let mut top_remaining = None;
+    let mut top_reset = None;
     let remains = body
         .get("model_remains")
         .and_then(Value::as_array)
@@ -205,53 +209,53 @@ pub fn quota_view(site: &Site, body: &Value) -> Result<Value, PluginError> {
                 format!("{} · {base_name}", capitalize_ascii(name))
             };
 
-            let mut row = Map::new();
-            row.insert("name".into(), json!(display_name));
-            row.insert("bucket".into(), json!(name));
-            row.insert("usage_percent".into(), json!(usage_percent));
-            row.insert("remaining_percent".into(), json!(remaining_percent));
-            row.insert("status".into(), json!(status));
-            row.insert("aside".into(), json!(!general));
+            let mut win = zenpie_plugins_kit::quota::QuotaWindow::new(display_name)
+                .usage_percent(Some(usage_percent))
+                .resets_at(end_s.map(format_unix_secs_rfc3339))
+                .aside(!general)
+                .extra("bucket", json!(name))
+                .extra("remaining_percent", json!(remaining_percent))
+                .extra("status", json!(status));
             if let Some(span) = span_secs {
-                row.insert("span_secs".into(), json!(span));
+                win = win.extra("span_secs", json!(span));
             }
-            row.insert(
-                "resets_at".into(),
-                match end_s {
-                    Some(secs) => json!(format_unix_secs_rfc3339(secs)),
-                    None => Value::Null,
-                },
-            );
-
-            if let Some((mut used, limit)) = resolve_item_count(count, total, left) {
-                if status == STATUS_EXHAUSTED {
-                    used = limit;
-                }
-                row.insert("used".into(), json!(used));
-                row.insert("limit".into(), json!(limit));
-                row.insert("remaining".into(), json!((limit - used).max(0.0)));
-                if name.eq_ignore_ascii_case("video") {
-                    row.insert("unit".into(), json!("videos"));
-                }
-            } else {
-                row.insert("used".into(), Value::Null);
-                row.insert("limit".into(), Value::Null);
+            let (used_opt, limit_opt, rem_opt) =
+                if let Some((mut used, limit)) = resolve_item_count(count, total, left) {
+                    if status == STATUS_EXHAUSTED {
+                        used = limit;
+                    }
+                    let rem = (limit - used).max(0.0);
+                    win = win.used(Some(used)).limit(Some(limit)).remaining(Some(rem));
+                    if name.eq_ignore_ascii_case("video") {
+                        win = win.unit(Some("videos".into()));
+                    }
+                    (Some(used), Some(limit), Some(rem))
+                } else {
+                    (None, None, None)
+                };
+            if general && top_reset.is_none() {
+                top_used = used_opt;
+                top_limit = limit_opt;
+                top_remaining = rem_opt;
+                top_reset = end_s.map(format_unix_secs_rfc3339);
             }
-
-            windows.push(Value::Object(row));
+            windows.push(win);
         }
     }
 
-    let mut out = json!({
-        "plan": site.id,
-        "label": site.label,
-        "region": site.region.as_str(),
-        "tier": "coding_plan",
-        "healthy": !primary_exhausted,
-        "windows": windows,
-    });
-    if primary_exhausted {
-        out["warning"] = json!("MiniMax 编程套餐当前周期额度已用尽，等待窗口重置");
-    }
-    Ok(out)
+    let warning =
+        primary_exhausted.then(|| "MiniMax 编程套餐当前周期额度已用尽，等待窗口重置".to_string());
+    Ok(
+        zenpie_plugins_kit::quota::QuotaReply::ok(site.id, site.label)
+            .tier(Some("coding_plan".into()))
+            .healthy(Some(!primary_exhausted))
+            .warning(warning)
+            .used(top_used)
+            .limit(top_limit)
+            .remaining(top_remaining)
+            .reset_at(top_reset)
+            .windows(windows)
+            .extra("region", json!(site.region.as_str()))
+            .into_value(),
+    )
 }

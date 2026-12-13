@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::provider::non_empty_str;
+use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
 
 use crate::{PAYG, Plan};
 
@@ -18,15 +19,11 @@ fn non_negative_number(v: &Value, key: &str) -> Option<f64> {
     finite_number(v, key).filter(|n| *n >= 0.0)
 }
 
-fn non_empty_timestamp(v: &Value, key: &str) -> Value {
-    match non_empty_str(v, key) {
-        Some(ts) => json!(ts),
-        None => Value::Null,
-    }
-}
-
 /// 校验并归一化单个 Builder 额度窗口（5 小时 / 7 天）。
-fn normalize_window(window: &Value, name: &str) -> Result<Value, PluginError> {
+fn normalize_window(
+    window: &Value,
+    name: &str,
+) -> Result<(QuotaWindow, f64, f64, Option<String>), PluginError> {
     let invalid = || PluginError::internal("ZenMux 订阅额度响应不完整");
     let used = non_negative_number(window, "used_flows").ok_or_else(invalid)?;
     let limit = non_negative_number(window, "max_flows").ok_or_else(invalid)?;
@@ -46,19 +43,20 @@ fn normalize_window(window: &Value, name: &str) -> Result<Value, PluginError> {
             ratio * 100.0
         }
     };
-    Ok(json!({
-        "name": name,
-        "used": used,
-        "limit": limit,
-        "usage_percent": usage_percent,
-        "resets_at": non_empty_timestamp(window, "resets_at"),
-    }))
+    let resets_at = non_empty_str(window, "resets_at").map(str::to_string);
+    let win = QuotaWindow::new(name)
+        .used(Some(used))
+        .limit(Some(limit))
+        .remaining(Some((limit - used).max(0.0)))
+        .usage_percent(Some(usage_percent))
+        .resets_at(resets_at.clone());
+    Ok((win, used, limit, resets_at))
 }
 
 /// 管理接口的 `data` → ZenPie 归一化额度视图（`ProviderQuotaSnapshot` 契约）。
 ///
-/// - Builder：`{plan, label, tier, account_status, healthy, warning?, expires_at, effective_usd_per_flow, unit: "Flows", windows: [...]}`
-/// - PAYG：`{plan, label, currency: "usd", balance, display, top_up, bonus, healthy?, warning?, windows: []}`
+/// - Builder：`{status: "ok", plan, label, tier, account_status, healthy, warning?, expires_at, effective_usd_per_flow, unit: "Flows", windows: [...]}`
+/// - PAYG：`{status: "ok", plan, label, currency: "usd", balance, display, top_up, bonus, healthy?, warning?, windows: []}`
 pub fn quota_view(plan: &Plan, data: &Value) -> Result<Value, PluginError> {
     if plan.id == PAYG.id {
         let incomplete = || PluginError::internal("ZenMux 余额响应不完整");
@@ -71,21 +69,18 @@ pub fn quota_view(plan: &Plan, data: &Value) -> Result<Value, PluginError> {
         } else {
             format!("${total:.4}")
         };
-        let mut out = json!({
-            "plan": plan.id,
-            "label": plan.label,
-            "currency": "usd",
-            "balance": total,
-            "display": display,
-            "top_up": finite_number(data, "top_up_credits"),
-            "bonus": finite_number(data, "bonus_credits"),
-            "windows": [],
-        });
+        let mut reply = QuotaReply::ok(plan.id, plan.label)
+            .currency(Some("usd".into()))
+            .balance(Some(total))
+            .display(Some(display))
+            .top_up(finite_number(data, "top_up_credits"))
+            .bonus(finite_number(data, "bonus_credits"));
         if total < 0.0 {
-            out["healthy"] = json!(false);
-            out["warning"] = json!("ZenMux Pay As You Go 账户余额已透支，请前往控制台充值");
+            reply = reply.healthy(Some(false)).warning(Some(
+                "ZenMux Pay As You Go 账户余额已透支，请前往控制台充值".into(),
+            ));
         }
-        return Ok(out);
+        return Ok(reply.into_value());
     }
 
     let incomplete = || PluginError::internal("ZenMux 订阅额度响应不完整");
@@ -98,11 +93,11 @@ pub fn quota_view(plan: &Plan, data: &Value) -> Result<Value, PluginError> {
 
     let q5 = data.get("quota_5_hour").ok_or_else(incomplete)?;
     let q7 = data.get("quota_7_day").ok_or_else(incomplete)?;
-    let mut five_hour = normalize_window(q5, "5 小时")?;
+    let (mut five_hour, top_used, top_limit, top_reset) = normalize_window(q5, "5 小时")?;
     if let Some(n) = q5.get("remaining_resets").and_then(Value::as_u64) {
-        five_hour["remaining_resets"] = json!(n);
+        five_hour = five_hour.remaining_resets(Some(n));
     }
-    let seven_day = normalize_window(q7, "7 天")?;
+    let (seven_day, _, _, _) = normalize_window(q7, "7 天")?;
 
     let mut windows = vec![five_hour, seven_day];
     if let Some(limit) = non_negative_number(
@@ -111,30 +106,35 @@ pub fn quota_view(plan: &Plan, data: &Value) -> Result<Value, PluginError> {
     )
     .filter(|n| *n > 0.0)
     {
-        windows.push(
-            json!({"name": "本月", "used": Value::Null, "limit": limit, "resets_at": Value::Null}),
-        );
+        windows.push(QuotaWindow::new("本月").limit(Some(limit)));
     }
 
-    let account_status = non_empty_str(data, "account_status");
-    let unhealthy = account_status.is_some_and(|s| !s.eq_ignore_ascii_case("healthy"));
-    let mut out = json!({
-        "plan": plan.id,
-        "label": plan.label,
-        "tier": tier,
-        "account_status": account_status,
-        "healthy": !unhealthy,
-        "expires_at": data
-            .pointer("/plan/expires_at")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        "effective_usd_per_flow": finite_number(data, "effective_usd_per_flow"),
-        "unit": "Flows",
-        "windows": windows,
-    });
-    if unhealthy {
-        out["warning"] = json!("ZenMux 账户状态异常，请在 ZenMux 控制台检查账户状态");
+    let account_status = non_empty_str(data, "account_status").map(str::to_string);
+    let unhealthy = account_status
+        .as_deref()
+        .is_some_and(|s| !s.eq_ignore_ascii_case("healthy"));
+    let warning =
+        unhealthy.then(|| "ZenMux 账户状态异常，请在 ZenMux 控制台检查账户状态".to_string());
+    let expires_at = data
+        .pointer("/plan/expires_at")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mut reply = QuotaReply::ok(plan.id, plan.label)
+        .tier(Some(tier.to_string()))
+        .account_status(account_status)
+        .healthy(Some(!unhealthy))
+        .warning(warning)
+        .expires_at(expires_at)
+        .unit(Some("Flows".into()))
+        .used(Some(top_used))
+        .limit(Some(top_limit))
+        .remaining(Some((top_limit - top_used).max(0.0)))
+        .reset_at(top_reset)
+        .windows(windows);
+    if let Some(eff) = finite_number(data, "effective_usd_per_flow") {
+        reply = reply.extra("effective_usd_per_flow", json!(eff));
     }
-    Ok(out)
+    Ok(reply.into_value())
 }

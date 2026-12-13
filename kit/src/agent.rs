@@ -683,31 +683,214 @@ pub fn describe(p: &Profile) -> Value {
     })
 }
 
-/// `detect`：只读探测二进制与全局配置文件是否存在。
+/// 剥离 JSONC 行注释（`//`）、块注释（`/* ... */`）及尾随逗号（保留字符串字面量原样）。
+fn strip_jsonc(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut no_comments = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let ch = raw[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if in_string {
+            no_comments.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            i += ch_len;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            no_comments.push('"');
+            i += 1;
+            continue;
+        }
+        if raw[i..].starts_with("//") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if raw[i..].starts_with("/*") {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        no_comments.push(ch);
+        i += ch_len;
+    }
+
+    // 去除对象或数组闭括号前的尾随逗号（仅在字符串之外）。
+    let stripped = no_comments.as_str();
+    let sbytes = stripped.as_bytes();
+    let mut out = String::with_capacity(stripped.len());
+    let mut j = 0usize;
+    in_string = false;
+    escaped = false;
+    while j < sbytes.len() {
+        let ch = stripped[j..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            j += ch_len;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push('"');
+            j += 1;
+            continue;
+        }
+        if ch == ',' {
+            let mut k = j + 1;
+            while k < sbytes.len() && sbytes[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < sbytes.len() && matches!(sbytes[k], b'}' | b']') {
+                j += 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        j += ch_len;
+    }
+    out
+}
+
+fn push_mcp_map_keys(out: &mut BTreeSet<String>, val: Option<&Value>, skip_servers_key: bool) {
+    let Some(map) = val.and_then(Value::as_object) else {
+        return;
+    };
+    for (name, entry) in map {
+        if name.eq_ignore_ascii_case("zenpie") || (skip_servers_key && name == "servers") {
+            continue;
+        }
+        if entry.is_object() && !name.trim().is_empty() {
+            out.insert(name.clone());
+        }
+    }
+}
+
+fn unquote_toml_ident(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        return t[1..t.len() - 1].to_string();
+    }
+    t.to_string()
+}
+
+fn parse_toml_header_server(header: &str) -> Option<String> {
+    let rest = header.strip_prefix("mcp_servers")?.trim_start();
+    let rest = rest.strip_prefix('.')?.trim_start();
+    if rest.is_empty() {
+        return None;
+    }
+    let name = if let Some(q @ ('"' | '\'')) = rest.chars().next() {
+        let inner = &rest[1..];
+        let end = inner.find(q)?;
+        inner[..end].to_string()
+    } else {
+        let seg = rest.split('.').next()?.trim();
+        unquote_toml_ident(seg)
+    };
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("zenpie") {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// 从 Agent 原生结构化配置文件（JSONC / TOML）中提取非 `zenpie` 的私有 MCP 服务器名称列表。
+pub fn extract_private_mcp_servers(format: &str, raw: &str) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    match format.trim().to_ascii_lowercase().as_str() {
+        "json" | "jsonc" => {
+            let clean = strip_jsonc(raw);
+            let Ok(doc) = serde_json::from_str::<Value>(&clean) else {
+                return Vec::new();
+            };
+            push_mcp_map_keys(&mut out, doc.get("mcpServers"), false);
+            push_mcp_map_keys(&mut out, doc.get("context_servers"), false);
+            if let Some(mcp) = doc.get("mcp") {
+                push_mcp_map_keys(&mut out, mcp.get("servers"), false);
+                push_mcp_map_keys(&mut out, Some(mcp), true);
+            }
+        }
+        "toml" => {
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if !trimmed.starts_with('[') || trimmed.starts_with("[[") {
+                    continue;
+                }
+                let Some(end) = trimmed.rfind(']') else {
+                    continue;
+                };
+                let after = trimmed[end + 1..].trim();
+                if !after.is_empty() && !after.starts_with('#') {
+                    continue;
+                }
+                let header = trimmed[1..end].trim();
+                if let Some(name) = parse_toml_header_server(header) {
+                    out.insert(name);
+                }
+            }
+        }
+        _ => {}
+    }
+    out.into_iter().collect()
+}
+
+/// `detect`：只读探测二进制、全局配置文件及现有私有 MCP 名称列表。
 ///
 /// 仅当本机真正探测到可执行文件（`binary.is_some()`）时才报告 `installed: true`；
 /// 孤立残留或由第三方工具写入的配置文件仅通过 `configs` 回传作诊断信息，绝不误判为已安装。
 #[cfg(target_arch = "wasm32")]
 pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
     use zenpie_plugin::guest::host;
+    const MAX_INSPECT_BYTES: u32 = 256 * 1024;
     let binary = host::probe_binary(p.binary)?;
     let mut configs = Vec::new();
-    let paths = p
-        .global
-        .structured
-        .iter()
-        .map(|s| s.path)
-        .chain(p.global.rules);
-    for path in paths {
-        if host::path_exists(path)? {
-            configs.push(path);
+    let mut private_mcp = BTreeSet::new();
+    for s in p.global.structured {
+        if host::path_exists(s.path)? {
+            configs.push(s.path);
+            if let Ok(Some(raw)) = host::read_text_file(s.path, MAX_INSPECT_BYTES) {
+                private_mcp.extend(extract_private_mcp_servers(s.format, &raw));
+            }
         }
     }
+    if let Some(path) = p.global.rules
+        && host::path_exists(path)?
+    {
+        configs.push(path);
+    }
+    let private_mcp_servers: Vec<String> = private_mcp.into_iter().collect();
     Ok(json!({
         "agent": p.agent_id,
         "installed": binary.is_some(),
         "binary": binary,
         "configs": configs,
+        "private_mcp_servers": private_mcp_servers,
     }))
 }
 

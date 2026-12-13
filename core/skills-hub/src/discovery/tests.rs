@@ -527,3 +527,50 @@ fn parse_skill_import_supports_shorthand_urls_cli_and_rejects_invalid() {
     }
     assert_eq!(http.call_count(), 0);
 }
+
+#[test]
+fn skills_curated_meta_exports_topics_rules_and_enriches_hits() {
+    let http = MockHttp::new();
+    let store = MemoryStore::new();
+
+    let caps = invoke_action_with(&json!({"action": "skills-capabilities"}), &http, &store)
+        .expect("capabilities");
+    assert_eq!(caps["topics"].as_array().expect("topics").len(), 6);
+    assert_eq!(caps["topics"][0]["code"], "all");
+    assert_eq!(caps["topics"][1]["label"], "Rust 与系统");
+
+    let meta = invoke_action_with(
+        &json!({
+            "action": "skills-curated-meta",
+            "hits": [
+                {"repository": "leonardomso/rust-skills", "skill_id": "rust-skills", "name": "Rust"},
+                {"repository": "acme/web", "skill_id": "playwright-qa", "name": "E2E"},
+            ]
+        }),
+        &http,
+        &store,
+    )
+    .expect("skills-curated-meta");
+    assert_eq!(meta["schema_version"], 1);
+    let entries = meta["entries"].as_array().expect("entries");
+    assert!(entries.len() >= 18);
+    assert!(entries.iter().any(|e| {
+        e["repository"] == "anthropics/skills"
+            && e["skill_id"] == "frontend-design"
+            && e["topic"] == "frontend"
+            && !e["summary_zh"].as_str().unwrap_or_default().is_empty()
+    }));
+    let enriched = meta["enriched_hits"].as_array().expect("enriched_hits");
+    assert_eq!(enriched.len(), 2);
+    assert_eq!(enriched[0]["is_curated"], true);
+    assert_eq!(enriched[0]["topic"], "rust");
+    assert_eq!(enriched[1]["is_curated"], false);
+    assert_eq!(enriched[1]["topic"], "testing");
+    assert!(
+        enriched[1]["summary_zh"]
+            .as_str()
+            .unwrap()
+            .contains("acme/web")
+    );
+    assert_eq!(http.call_count(), 0);
+}

@@ -46,14 +46,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 use zenpie_plugins_kit::str_of;
 
 pub use zenpie_plugins_kit::net;
 
+#[macro_use]
+mod json_util;
+pub(crate) use json_util::*;
+
 pub mod import;
+pub mod progressive;
 pub mod registry;
+pub mod servers_crud;
 pub mod ui;
 
 pub use ui::describe;
@@ -168,7 +174,10 @@ pub(crate) fn is_valid_env_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn normalize_auth_headers(headers: &[AuthHeader], auth_pool: Option<&str>) -> Vec<AuthHeader> {
+pub(crate) fn normalize_auth_headers(
+    headers: &[AuthHeader],
+    auth_pool: Option<&str>,
+) -> Vec<AuthHeader> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for h in headers {
@@ -195,7 +204,7 @@ fn normalize_auth_headers(headers: &[AuthHeader], auth_pool: Option<&str>) -> Ve
     out
 }
 
-fn normalize_env_vars(items: &[EnvVar]) -> Vec<EnvVar> {
+pub(crate) fn normalize_env_vars(items: &[EnvVar]) -> Vec<EnvVar> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for item in items {
@@ -217,7 +226,7 @@ fn format_cli_token(token: &str) -> String {
         token.to_string()
     } else {
         let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
-        format!("\"{escaped}\"")
+        cat3("\"", &escaped, "\"")
     }
 }
 
@@ -232,24 +241,17 @@ fn format_stdio_command(command: &str, args: &[String]) -> String {
 
 /// 构造 MCP `initialize` JSON-RPC 请求（HTTP 与 stdio 统一复用）。
 pub fn initialize_request() -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": 0,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {
-                "name": "zenpie-mcp-hub",
-                "version": env!("CARGO_PKG_VERSION"),
-            }
-        }
-    })
+    let mut req = parse_static_json(
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"","capabilities":{},"clientInfo":{"name":"zenpie-mcp-hub","version":""}}}"#,
+    );
+    req["params"]["protocolVersion"] = Value::String(MCP_PROTOCOL_VERSION.to_owned());
+    req["params"]["clientInfo"]["version"] = Value::String(env!("CARGO_PKG_VERSION").to_owned());
+    req
 }
 
 /// 构造 MCP `notifications/initialized` 通知（HTTP 与 stdio 统一复用）。
 pub fn initialized_notification() -> Value {
-    json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    jobj!("jsonrpc": "2.0", "method": "notifications/initialized")
 }
 
 /// 构造传给宿主协议无关 `host::mcp_stdio_call` 的三步交互请求载荷（纯函数）：
@@ -264,26 +266,27 @@ pub fn build_stdio_request(
     params: Value,
     timeout_ms: Option<u64>,
 ) -> Value {
-    let mut req = json!({
+    let steps = vec![
+        jobj!("write": initialize_request(), "expect_id": 0),
+        jobj!("write": initialized_notification()),
+        jobj!(
+            "write": jobj!(
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": method,
+                "params": params,
+            ),
+            "expect_id": 1,
+        ),
+    ];
+    let mut req = jobj!(
         "command": command,
-        "args": args,
+        "args": args.iter().cloned().map(Value::String).collect::<Vec<_>>(),
         "env": Value::Object(env),
-        "steps": [
-            {"write": initialize_request(), "expect_id": 0},
-            {"write": initialized_notification()},
-            {
-                "write": {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": method,
-                    "params": params,
-                },
-                "expect_id": 1
-            }
-        ],
-    });
+        "steps": steps,
+    );
     if let Some(ms) = timeout_ms {
-        req["timeout_ms"] = json!(ms);
+        req["timeout_ms"] = Value::from(ms);
     }
     req
 }
@@ -294,17 +297,17 @@ pub fn parse_stdio_rpc_responses(server_id: &str, payload: &Value) -> Result<Val
         .get("responses")
         .and_then(Value::as_array)
         .filter(|list| list.len() >= 2)
-        .ok_or_else(|| format!("{server_id}: stdio 桥接响应缺少完整结果"))?;
+        .ok_or_else(|| cat2(server_id, ": stdio 桥接响应缺少完整结果"))?;
     if let Some(msg) = rpc_error_message(&responses[0]) {
-        return Err(format!("{server_id} initialize: {msg}"));
+        return Err(cat4(server_id, " initialize: ", &msg, ""));
     }
     if let Some(msg) = rpc_error_message(&responses[1]) {
-        return Err(format!("{server_id}: {msg}"));
+        return Err(cat3(server_id, ": ", &msg));
     }
     Ok(responses[1].get("result").cloned().unwrap_or(Value::Null))
 }
 
-fn parse_auth_headers(s: &Value) -> Vec<AuthHeader> {
+pub(crate) fn parse_auth_headers(s: &Value) -> Vec<AuthHeader> {
     let raw: Vec<AuthHeader> = s
         .get("auth_headers")
         .and_then(Value::as_array)
@@ -325,7 +328,7 @@ fn parse_auth_headers(s: &Value) -> Vec<AuthHeader> {
     normalize_auth_headers(&raw, None)
 }
 
-fn parse_env_vars(s: &Value) -> Vec<EnvVar> {
+pub(crate) fn parse_env_vars(s: &Value) -> Vec<EnvVar> {
     let raw: Vec<EnvVar> = s
         .get("env")
         .and_then(Value::as_array)
@@ -367,17 +370,17 @@ pub const TOOL_PREFIX: &str = "tool:";
 
 /// 对等节点在三维矩阵里的分配 id（`peer:<peer_id>`）。
 pub fn peer_assignment_id(peer: &str) -> String {
-    format!("{PEER_PREFIX}{peer}")
+    cat2(PEER_PREFIX, peer)
 }
 
 /// `Slot::Tools` 插件整组分配 id（`tool:<plugin_id>`）。
 pub fn plugin_assignment_id(plugin_id: &str) -> String {
-    format!("{TOOL_PREFIX}{plugin_id}")
+    cat2(TOOL_PREFIX, plugin_id)
 }
 
 /// `Slot::Tools` 单个工具分配 / 目录条目 id（`tool:<plugin_id>::<tool>`）。
 pub fn plugin_tool_id(plugin_id: &str, tool: &str) -> String {
-    format!("{TOOL_PREFIX}{plugin_id}::{tool}")
+    cat4(TOOL_PREFIX, plugin_id, "::", tool)
 }
 
 /// 全部上游 MCP 服务（纯函数，支持 Streamable HTTP 与 stdio）。
@@ -602,7 +605,7 @@ pub fn plugin_tool_entries(
         .collect();
     let local_prefixes: Vec<String> = servers(settings)
         .iter()
-        .map(|s| format!("{}__", s.id))
+        .map(|s| cat2(&s.id, "__"))
         .collect();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for (t, _) in &visible {
@@ -623,18 +626,18 @@ pub fn plugin_tool_entries(
         } else {
             sanitize_tool_segment(&t.name)
         };
-        let mut e = json!({
-            "id": t.tool_id,
+        let mut e = jobj!(
+            "id": t.tool_id.as_str(),
             "name": exposed,
-            "description": t.description,
-            "load_mode": mode,
-            "plugin_tool": {"plugin_id": t.plugin_id, "tool": t.name},
-        });
+            "description": t.description.as_str(),
+            "load_mode": mode.as_str(),
+            "plugin_tool": jobj!("plugin_id": t.plugin_id.as_str(), "tool": t.name.as_str()),
+        );
         if let Some(title) = &t.title {
-            e["title"] = json!(title);
+            e["title"] = Value::String(title.clone());
         }
         if let Some(category) = &t.category {
-            e["category"] = json!(category);
+            e["category"] = Value::String(category.clone());
         }
         if let Some(annotations) = &t.annotations {
             e["annotations"] = annotations.clone();
@@ -643,7 +646,7 @@ pub fn plugin_tool_entries(
             e["input_schema"] = t
                 .input_schema
                 .clone()
-                .unwrap_or_else(|| json!({"type": "object"}));
+                .unwrap_or_else(|| jobj!("type": "object"));
         }
         out.push(e);
     }
@@ -723,7 +726,7 @@ pub fn peer_entries(
         .collect();
     let local_prefixes: Vec<String> = servers(settings)
         .iter()
-        .map(|s| format!("{}__", s.id))
+        .map(|s| cat2(&s.id, "__"))
         .collect();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for (p, _) in &visible {
@@ -748,19 +751,19 @@ pub fn peer_entries(
             } else {
                 native.to_string()
             };
-            let mut e = json!({
-                "id": format!("{}::{native}", peer_assignment_id(&p.id)),
+            let mut e = jobj!(
+                "id": cat3(&peer_assignment_id(&p.id), "::", native),
                 "name": name,
-                "description": format!("[{}] {}", p.label, str_of(t, "description")),
-                "load_mode": mode,
-                "peer": {"id": p.id, "tool": native},
-            });
+                "description": cat4("[", &p.label, "] ", str_of(t, "description")),
+                "load_mode": mode.as_str(),
+                "peer": jobj!("id": p.id.as_str(), "tool": native),
+            );
             if mode == LoadMode::Static {
                 e["input_schema"] = t
                     .get("input_schema")
                     .filter(|v| !v.is_null())
                     .cloned()
-                    .unwrap_or_else(|| json!({"type": "object"}));
+                    .unwrap_or_else(|| jobj!("type": "object"));
             }
             out.push(e);
         }
@@ -783,7 +786,7 @@ fn sanitize_tool_segment(raw: &str) -> String {
 
 /// MCP 工具名只允许 `[A-Za-z0-9_-]`，最长 64 字符。
 pub fn tool_name(server: &str, tool: &str) -> String {
-    sanitize_tool_segment(&format!("{server}__{tool}"))
+    sanitize_tool_segment(&cat3(server, "__", tool))
 }
 
 /// 拆分工具 id `<server>::<tool>`。
@@ -825,22 +828,53 @@ pub fn tool_input_schema(tool: &Value) -> Value {
         .or_else(|| tool.get("input_schema"))
         .filter(|v| v.is_object())
         .cloned()
-        .unwrap_or_else(|| json!({"type": "object"}))
+        .unwrap_or_else(|| jobj!("type": "object"))
 }
 
 /// 上游 MCP 服务目录条目（纯函数）。
 pub fn entry(server: &Server, mode: LoadMode, tool: &Value) -> Value {
     let name = str_of(tool, "name");
-    let mut e = json!({
-        "id": format!("{}::{name}", server.id),
+    let mut e = jobj!(
+        "id": cat3(&server.id, "::", name),
         "name": tool_name(&server.id, name),
-        "description": format!("[{}] {}", server.label, str_of(tool, "description")),
-        "load_mode": mode,
-    });
+        "description": cat4("[", &server.label, "] ", str_of(tool, "description")),
+        "load_mode": mode.as_str(),
+    );
     if mode == LoadMode::Static {
         e["input_schema"] = tool_input_schema(tool);
     }
     e
+}
+
+/// 统一分发无宿主网络/存储 I/O 的 `ui-decl#invoke-action` 纯逻辑动作（供 Wasm 与原生单测共用）。
+pub fn invoke_pure_action(
+    action: &str,
+    input: &Value,
+) -> Option<Result<Value, zenpie_plugin::PluginError>> {
+    use zenpie_plugin::PluginError;
+    match action {
+        "registry-capabilities" => Some(Ok(registry::capabilities_json())),
+        "mcp-curated-meta" => Some(Ok(registry::curated_meta_action(input))),
+        "parse_mcp_import" => {
+            Some(import::parse_mcp_import(input).map_err(PluginError::invalid_input))
+        }
+        "prepare_mcp_server" => {
+            Some(import::prepare_mcp_server(input).map_err(PluginError::invalid_input))
+        }
+        "mcp-progressive-meta" => Some(Ok(progressive::progressive_meta_action(input))),
+        "mcp-progressive-find" => Some(Ok(progressive::progressive_find_action(input))),
+        "mcp-progressive-resolve" => Some(Ok(progressive::progressive_resolve_action(input))),
+        "mcp-tool-groups-normalize" => Some(Ok(progressive::tool_groups_normalize_action(input))),
+        "mcp-server-check-duplicate" => Some(Ok(servers_crud::check_duplicate_action(input))),
+        "mcp-server-list-normalized" => Some(Ok(servers_crud::list_normalized_action(input))),
+        "mcp-server-prepare-upsert" => {
+            Some(servers_crud::prepare_upsert_action(input).map_err(PluginError::invalid_input))
+        }
+        "mcp-server-prepare-delete" => {
+            Some(servers_crud::prepare_delete_action(input).map_err(PluginError::invalid_input))
+        }
+        _ => None,
+    }
 }
 
 zenpie_plugin::abi_section!("mcp-hub-plugin");

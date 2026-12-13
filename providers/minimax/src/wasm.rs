@@ -399,20 +399,32 @@ pub fn call(args: Value) -> Option<Value> {
 }
 
 pub fn quota(args: Value) -> Option<Value> {
+    use zenpie_plugins_kit::quota::QuotaReply;
+    use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
     result((|| {
         let cfg = Settings::parse(&settings("default"))?;
         let site = cfg.resolve_site(str_of(&args, "provider-id"))?;
         let pool = pool_of(&args, &site);
-        let (key_id, secret) = acquire(&pool).map_err(|e| {
-            if e.code == "invalid-input" {
-                PluginError::invalid_input(format!(
-                    "尚未配置 {} API 密钥：请在设置页填入密钥（分组 `{pool}`，编程套餐密钥以 {CODING_PLAN_KEY_PREFIX} 开头）",
-                    site.label
-                ))
-            } else {
-                e
+        let (key_id, secret) = match acquire(&pool) {
+            Ok(pair) => pair,
+            Err(e) if is_unconfigured_error(&e) => {
+                let msg = if e.code == "invalid-input" {
+                    format!(
+                        "尚未配置 {} API 密钥：请在设置页填入密钥（分组 `{pool}`，编程套餐密钥以 {CODING_PLAN_KEY_PREFIX} 开头）",
+                        site.label
+                    )
+                } else {
+                    e.message
+                };
+                return Ok(QuotaReply::unconfigured(msg)
+                    .plan(site.id)
+                    .label(site.label)
+                    .quota_pool(Some(pool))
+                    .into_value());
             }
-        })?;
+            Err(e) => return Err(e),
+        };
         let key = match check_key(&secret) {
             Ok(k) => k,
             Err(e) => {
@@ -444,10 +456,13 @@ pub fn quota(args: Value) -> Option<Value> {
         // 绝不能误摘健康的按量付费推理 Key，返回 unsupported 让宿主不展示多余配额卡片。
         if auth_refused && !coding_plan_key {
             host::keypool_report(&pool, &key_id, "ok", None);
-            return Err(PluginError::unsupported(format!(
+            return Ok(QuotaReply::unsupported(format!(
                 "{} 当前 Key 不是编程 / Token 套餐 Key（{CODING_PLAN_KEY_PREFIX} 开头），按量付费 Key 不提供套餐窗口查询",
                 site.label
-            )));
+            ))
+            .plan(site.id)
+            .label(site.label)
+            .into_value());
         }
 
         let (outcome, retry) = if auth_refused {

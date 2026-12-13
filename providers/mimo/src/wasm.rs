@@ -123,10 +123,23 @@ pub fn call(args: Value) -> Option<Value> {
 }
 
 pub fn quota(args: Value) -> Option<Value> {
+    use zenpie_plugins_kit::quota::QuotaReply;
+    use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
     result((|| {
         let spec = resolve_provider(str_of(&args, "provider-id"))?;
         let pool = pool_of(&args, spec);
-        let (key_id, key) = acquire_valid_key(spec, &pool)?;
+        let (key_id, key) = match acquire_valid_key(spec, &pool) {
+            Ok(pair) => pair,
+            Err(e) if is_unconfigured_error(&e) => {
+                return Ok(QuotaReply::unconfigured(e.message)
+                    .plan(spec.id)
+                    .label(spec.label)
+                    .quota_pool(Some(pool))
+                    .into_value());
+            }
+            Err(e) => return Err(e),
+        };
         let (status, headers, body) = match http(
             "GET",
             &spec.quota_url(),

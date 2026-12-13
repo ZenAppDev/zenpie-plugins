@@ -105,6 +105,8 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
 
 /// 解析 DeepSeek `/user/balance` 响应为 `ProviderQuotaSnapshot` 契约格式（正余额币种优先）。
 pub fn parse_balance_quota(body: &Value) -> Result<Value, PluginError> {
+    use zenpie_plugins_kit::quota::QuotaReply;
+
     let available = body
         .get("is_available")
         .and_then(Value::as_bool)
@@ -133,21 +135,17 @@ pub fn parse_balance_quota(body: &Value) -> Result<Value, PluginError> {
 
     let (currency, total, top_up, bonus) =
         entries.first().copied().unwrap_or(("USD", 0.0, None, None));
-    let mut out = json!({
-        "plan": PROVIDER_ID,
-        "label": "DeepSeek",
-        "healthy": available,
-        "currency": currency,
-        "balance": total,
-        "top_up": top_up,
-        "bonus": bonus,
-        "display": format_money(total, currency),
-        "windows": [],
-    });
-    if !available {
-        out["warning"] = json!("DeepSeek 账户当前不可用，请前往 platform.deepseek.com 检查余额");
-    }
-    Ok(out)
+    let warning = (!available)
+        .then(|| "DeepSeek 账户当前不可用，请前往 platform.deepseek.com 检查余额".to_string());
+    Ok(QuotaReply::ok(PROVIDER_ID, "DeepSeek")
+        .healthy(Some(available))
+        .currency(Some(currency.to_string()))
+        .balance(Some(total))
+        .top_up(top_up)
+        .bonus(bonus)
+        .display(Some(format_money(total, currency)))
+        .warning(warning)
+        .into_value())
 }
 
 /// 声明式设置页（`zenpie-decl 1.1` `config_schema` / `actions` / `status`）。
@@ -347,9 +345,22 @@ mod wasm {
     }
 
     pub fn quota(args: Value) -> Option<Value> {
+        use zenpie_plugins_kit::quota::QuotaReply;
+        use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
         result((|| {
             let pool = pool_of(&args);
-            let (key_id, key) = acquire_valid(&pool)?;
+            let (key_id, key) = match acquire_valid(&pool) {
+                Ok(pair) => pair,
+                Err(e) if is_unconfigured_error(&e) => {
+                    return Ok(QuotaReply::unconfigured(e.message)
+                        .plan(PROVIDER_ID)
+                        .label("DeepSeek")
+                        .quota_pool(Some(pool))
+                        .into_value());
+                }
+                Err(e) => return Err(e),
+            };
             let (status, headers, body) = match http(
                 "GET",
                 BALANCE_URL,

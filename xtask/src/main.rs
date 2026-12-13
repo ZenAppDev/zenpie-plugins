@@ -38,7 +38,7 @@ fn wasm_size_budget_bytes(manifest: &Manifest) -> u64 {
     match manifest.id.as_str() {
         // regex + AES-GCM-SIV + HMAC
         "middleware-redact" => 1_280_000,
-        // 四协议全量流式编解码（保留 opt-level = 3 吞吐）
+        // 四协议全量流式编解码 + 声明式遥测规则 + 路由特征检测（opt-level = "z"）
         "protocol-bridge" => 1_450_000,
         // 多源 MCP 黄页 + 混合 WebSearch + 远程 MCP 代理
         "mcp-hub" => 580_000,

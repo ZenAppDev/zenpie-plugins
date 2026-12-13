@@ -14,11 +14,11 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Component, Path};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::net::{clean_text, is_private_or_localhost_host, parse_http_url};
 use crate::registry::safe_header;
-use crate::{PEER_PREFIX, TOOL_PREFIX, is_valid_env_name};
+use crate::{PEER_PREFIX, TOOL_PREFIX, cat2, cat3, cat4, is_valid_env_name, u_str};
 
 use self::cli::{looks_like_github_skill_repo, parse_claude_mcp_add, parse_curl_or_raw_url};
 use self::json::parse_json_import;
@@ -29,8 +29,8 @@ pub const SCRUBBED_PLACEHOLDER: &str = "<已移入下方加密密钥栏>";
 const MAX_URL_BYTES: usize = 2048;
 const MAX_COMMAND_BYTES: usize = 4096;
 const MAX_ARGS: usize = 128;
-pub(super) const MAX_ENV_VARS: usize = 64;
-pub(super) const MAX_HEADERS: usize = 16;
+pub(crate) const MAX_ENV_VARS: usize = 64;
+pub(crate) const MAX_HEADERS: usize = 16;
 pub(super) const MAX_TEXT_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,12 +43,12 @@ pub(super) struct ParsedSecret {
 
 impl ParsedSecret {
     fn to_json(&self) -> Value {
-        json!({
+        jobj!(
             "kind": self.kind,
-            "name": self.name,
+            "name": self.name.as_str(),
             "bearer": self.bearer,
-            "value": self.value,
-        })
+            "value": self.value.as_str(),
+        )
     }
 }
 
@@ -65,15 +65,15 @@ pub(super) struct ParsedServer {
 
 impl ParsedServer {
     fn to_json(&self) -> Value {
-        json!({
-            "id": self.id,
-            "label": self.label,
+        jobj!(
+            "id": self.id.as_str(),
+            "label": self.label.as_str(),
             "transport": self.transport,
-            "url": self.url,
-            "command": self.command,
-            "args": self.args,
+            "url": self.url.as_str(),
+            "command": self.command.as_str(),
+            "args": self.args.iter().cloned().map(Value::String).collect::<Vec<_>>(),
             "secrets": self.secrets.iter().map(ParsedSecret::to_json).collect::<Vec<_>>(),
-        })
+        )
     }
 }
 
@@ -88,7 +88,7 @@ pub fn validate_mcp_endpoint_url(raw: &str) -> Result<String, String> {
     if trimmed.contains(['{', '}']) {
         return Err("MCPs 端点 URL 不能包含未替换的占位符 `{...}`".into());
     }
-    let parsed = parse_http_url(trimmed).map_err(|e| format!("MCPs 端点 URL 无效：{e}"))?;
+    let parsed = parse_http_url(trimmed).map_err(|e| cat2("MCPs 端点 URL 无效：", &e))?;
     if !matches!(parsed.scheme.as_str(), "https" | "http") {
         return Err("MCPs 端点仅支持 https:// 或回环 http:// 协议".into());
     }
@@ -144,29 +144,36 @@ fn is_windows_batch_command(command: &str) -> bool {
     lower.ends_with(".bat") || lower.ends_with(".cmd")
 }
 
-pub(super) fn validate_stdio_args(
+pub(crate) fn validate_stdio_args(
     command: &str,
     args: &[String],
     scope: &str,
 ) -> Result<(), String> {
     if args.len() > MAX_ARGS {
-        return Err(format!("{scope}的 args 数量不能超过 {MAX_ARGS} 个"));
+        return Err(cat4(
+            scope,
+            "的 args 数量不能超过 ",
+            &u_str(MAX_ARGS),
+            " 个",
+        ));
     }
     let reject_newlines = is_windows_batch_command(command);
     for arg in args {
         if arg.len() > MAX_TEXT_BYTES || arg.contains('\0') {
-            return Err(format!("{scope}的 args 包含非法字符或过长"));
+            return Err(cat2(scope, "的 args 包含非法字符或过长"));
         }
         if reject_newlines && arg.contains(['\r', '\n']) {
-            return Err(format!("{scope}的批处理命令参数不能包含换行符"));
+            return Err(cat2(scope, "的批处理命令参数不能包含换行符"));
         }
     }
     Ok(())
 }
 
-fn valid_server_id(id: &str) -> bool {
+pub(crate) fn valid_server_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
+        && id != "."
+        && id != ".."
         && !id.starts_with(PEER_PREFIX)
         && !id.starts_with(TOOL_PREFIX)
         && id
@@ -194,7 +201,7 @@ pub(super) fn derive_label_from_url(url: &str) -> String {
         let bare = parsed.host_lower();
         if bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
             return match parsed.port {
-                Some(port) => format!("Local MCP ({port})"),
+                Some(port) => cat3("Local MCP (", &u_str(port as usize), ")"),
                 None => "Local MCP".to_string(),
             };
         }
@@ -222,7 +229,10 @@ pub(super) fn derive_label_from_url(url: &str) -> String {
         if let Some(core) = parts.first() {
             let mut chars = core.chars();
             if let Some(first) = chars.next() {
-                return format!("{}{}", first.to_ascii_uppercase(), chars.as_str());
+                let mut out = String::with_capacity(core.len());
+                out.push(first.to_ascii_uppercase());
+                out.push_str(chars.as_str());
+                return out;
             }
         }
         return parsed.host;
@@ -285,6 +295,18 @@ pub(super) fn scrub_url_secrets(raw_url: &str) -> (String, Vec<ParsedSecret>) {
     (clean, extracted)
 }
 
+fn import_result_json(
+    scrubbed_text: String,
+    had_inline_secrets: bool,
+    servers: Vec<ParsedServer>,
+) -> Value {
+    jobj!(
+        "scrubbed_text": scrubbed_text,
+        "had_inline_secrets": had_inline_secrets,
+        "servers": servers.iter().map(ParsedServer::to_json).collect::<Vec<_>>(),
+    )
+}
+
 /// `ui-decl#invoke-action("parse_mcp_import")` 的纯函数实现。
 pub fn parse_mcp_import(input: &Value) -> Result<Value, String> {
     let raw = input
@@ -301,11 +323,11 @@ pub fn parse_mcp_import(input: &Value) -> Result<Value, String> {
 
     if raw.starts_with('{') {
         let (servers, scrubbed_text, had_inline_secrets) = parse_json_import(raw)?;
-        return Ok(json!({
-            "scrubbed_text": scrubbed_text,
-            "had_inline_secrets": had_inline_secrets,
-            "servers": servers.iter().map(ParsedServer::to_json).collect::<Vec<_>>(),
-        }));
+        return Ok(import_result_json(
+            scrubbed_text,
+            had_inline_secrets,
+            servers,
+        ));
     }
 
     if looks_like_github_skill_repo(raw) {
@@ -314,11 +336,11 @@ pub fn parse_mcp_import(input: &Value) -> Result<Value, String> {
 
     if let Some(res) = parse_claude_mcp_add(raw) {
         let (server, scrubbed_text, had_inline_secrets) = res?;
-        return Ok(json!({
-            "scrubbed_text": scrubbed_text,
-            "had_inline_secrets": had_inline_secrets,
-            "servers": [server.to_json()],
-        }));
+        return Ok(import_result_json(
+            scrubbed_text,
+            had_inline_secrets,
+            vec![server],
+        ));
     }
 
     if let Some((clean_url, secrets)) = parse_curl_or_raw_url(raw) {
@@ -333,11 +355,11 @@ pub fn parse_mcp_import(input: &Value) -> Result<Value, String> {
             args: Vec::new(),
             secrets,
         };
-        return Ok(json!({
-            "scrubbed_text": clean_url,
-            "had_inline_secrets": had_inline_secrets,
-            "servers": [server.to_json()],
-        }));
+        return Ok(import_result_json(
+            clean_url,
+            had_inline_secrets,
+            vec![server],
+        ));
     }
 
     Err(
@@ -367,6 +389,77 @@ fn extract_args_field(values: &Value) -> Result<Vec<String>, String> {
     }
 }
 
+fn validate_declared_secrets(secrets: &[Value], is_env: bool) -> Result<(), String> {
+    let limit = if is_env { MAX_ENV_VARS } else { MAX_HEADERS };
+    if secrets.len() > limit {
+        return Err(if is_env {
+            "单个 stdio MCP 服务最多配置 64 个环境变量".into()
+        } else {
+            "单个 MCP 服务最多配置 16 个鉴权请求头".into()
+        });
+    }
+    let mut seen = BTreeSet::new();
+    for item in secrets {
+        let kind = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or(if is_env { "env" } else { "header" })
+            .trim();
+        if kind != (if is_env { "env" } else { "header" }) {
+            return Err(if is_env {
+                "stdio MCP 仅支持环境变量（env），不支持 HTTP 请求头".into()
+            } else {
+                "HTTP MCP 仅支持请求头（header）密钥，不支持环境变量".into()
+            });
+        }
+        let raw_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
+        let name = if is_env {
+            let trimmed = raw_name.trim();
+            if !is_valid_env_name(trimmed) {
+                return Err(cat3("环境变量名 `", raw_name, "` 不合法"));
+            }
+            trimmed.to_string()
+        } else {
+            let lower = raw_name.trim().to_ascii_lowercase();
+            if !safe_header(&lower) {
+                return Err(cat3(
+                    "请求头名称 `",
+                    raw_name,
+                    "` 不合法或属于受保护的传输头",
+                ));
+            }
+            lower
+        };
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(cat3(
+                if is_env {
+                    "环境变量 `"
+                } else {
+                    "请求头 `"
+                },
+                &name,
+                "` 重复声明",
+            ));
+        }
+        let has_value = item
+            .get("has_value")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let keep_existing = item
+            .get("keep_existing")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !has_value && !keep_existing {
+            return Err(if is_env {
+                cat3("请填写环境变量 `", &name, "` 的值")
+            } else {
+                cat3("请填写请求头 `", raw_name.trim(), "` 的密钥")
+            });
+        }
+    }
+    Ok(())
+}
+
 /// `ui-decl#invoke-action("prepare_mcp_server")` 的纯函数实现：
 /// 仅校验非敏感字段与密钥元数据（`kind`/`name`/`bearer`/`has_value`/`keep_existing`），绝不接收或回显明文密钥。
 pub fn prepare_mcp_server(input: &Value) -> Result<Value, String> {
@@ -377,7 +470,7 @@ pub fn prepare_mcp_server(input: &Value) -> Result<Value, String> {
         .filter(|s| !s.is_empty())
         .unwrap_or("add");
     if mode != "add" && mode != "edit" {
-        return Err(format!("不支持的编辑模式 `{mode}`"));
+        return Err(cat3("不支持的编辑模式 `", mode, "`"));
     }
     let values = input
         .get("values")
@@ -390,7 +483,7 @@ pub fn prepare_mcp_server(input: &Value) -> Result<Value, String> {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "http".to_string());
     if transport != "http" && transport != "stdio" {
-        return Err(format!("不支持的传输方式 `{transport}`"));
+        return Err(cat3("不支持的传输方式 `", &transport, "`"));
     }
 
     let id = values
@@ -400,7 +493,7 @@ pub fn prepare_mcp_server(input: &Value) -> Result<Value, String> {
         .unwrap_or_default()
         .to_string();
     if !id.is_empty() && !valid_server_id(&id) {
-        return Err(format!("服务 ID `{id}` 不合法：仅允许字母、数字与 - _ ."));
+        return Err(cat3("服务 ID `", &id, "` 不合法：仅允许字母、数字与 - _ ."));
     }
 
     let raw_label = values
@@ -424,54 +517,20 @@ pub fn prepare_mcp_server(input: &Value) -> Result<Value, String> {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let url = validate_mcp_endpoint_url(raw_url)?;
-        if secrets.len() > MAX_HEADERS {
-            return Err(format!("单个 MCP 服务最多配置 {MAX_HEADERS} 个鉴权请求头"));
-        }
-        let mut seen = BTreeSet::new();
-        for item in secrets {
-            let kind = item
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("header")
-                .trim();
-            if kind != "header" {
-                return Err("HTTP MCP 仅支持请求头（header）密钥，不支持环境变量".into());
-            }
-            let raw_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
-            let lower = raw_name.trim().to_ascii_lowercase();
-            if !safe_header(&lower) {
-                return Err(format!(
-                    "请求头名称 `{raw_name}` 不合法或属于受保护的传输头"
-                ));
-            }
-            if !seen.insert(lower.clone()) {
-                return Err(format!("请求头 `{lower}` 重复声明"));
-            }
-            let has_value = item
-                .get("has_value")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let keep_existing = item
-                .get("keep_existing")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if !has_value && !keep_existing {
-                return Err(format!("请填写请求头 `{}` 的密钥", raw_name.trim()));
-            }
-        }
+        validate_declared_secrets(secrets, false)?;
         let label = if raw_label.is_empty() {
             derive_label_from_url(&url)
         } else {
             raw_label
         };
-        return Ok(json!({
+        return Ok(jobj!(
             "id": id,
             "label": label,
             "transport": "http",
             "url": url,
             "command": "",
-            "args": [],
-        }));
+            "args": Vec::<Value>::new(),
+        ));
     }
 
     let raw_cmd = values
@@ -481,54 +540,19 @@ pub fn prepare_mcp_server(input: &Value) -> Result<Value, String> {
     let command = validate_stdio_command(raw_cmd)?;
     let args = extract_args_field(values)?;
     validate_stdio_args(&command, &args, "stdio MCP ")?;
-
-    if secrets.len() > MAX_ENV_VARS {
-        return Err(format!(
-            "单个 stdio MCP 服务最多配置 {MAX_ENV_VARS} 个环境变量"
-        ));
-    }
-    let mut seen_env = BTreeSet::new();
-    for item in secrets {
-        let kind = item
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or("env")
-            .trim();
-        if kind != "env" {
-            return Err("stdio MCP 仅支持环境变量（env），不支持 HTTP 请求头".into());
-        }
-        let raw_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
-        let name = raw_name.trim();
-        if !is_valid_env_name(name) {
-            return Err(format!("环境变量名 `{raw_name}` 不合法"));
-        }
-        if !seen_env.insert(name.to_ascii_lowercase()) {
-            return Err(format!("环境变量 `{name}` 重复声明"));
-        }
-        let has_value = item
-            .get("has_value")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let keep_existing = item
-            .get("keep_existing")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !has_value && !keep_existing {
-            return Err(format!("请填写环境变量 `{name}` 的值"));
-        }
-    }
+    validate_declared_secrets(secrets, true)?;
 
     let label = if raw_label.is_empty() {
         derive_label_from_command(&command)
     } else {
         raw_label
     };
-    Ok(json!({
+    Ok(jobj!(
         "id": id,
         "label": label,
         "transport": "stdio",
         "url": "",
         "command": command,
-        "args": args,
-    }))
+        "args": args.into_iter().map(Value::String).collect::<Vec<_>>(),
+    ))
 }

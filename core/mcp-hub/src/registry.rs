@@ -18,13 +18,14 @@ mod tests;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::net::{LruCache, sha256_hex};
+use crate::{opt_str_val, parse_static_json};
 
 pub use curated::{
-    CuratedEntry, bundled_curated_entries, curated_matches_in, curated_preview_in,
-    parse_curated_catalog,
+    CuratedEntry, bundled_curated_entries, curated_matches_in, curated_meta_action,
+    curated_preview_in, parse_curated_catalog,
 };
 pub use external::{
     glama_detail_url, glama_search_url, parse_glama_preview, parse_glama_search,
@@ -126,7 +127,7 @@ impl SourceFilter {
             SOURCE_OFFICIAL => Ok(Self::Official),
             SOURCE_GLAMA => Ok(Self::Glama),
             SOURCE_SMITHERY => Ok(Self::Smithery),
-            other => Err(format!("不支持的 MCP 目录来源 `{other}`")),
+            other => Err(crate::cat3("不支持的 MCP 目录来源 `", other, "`")),
         }
     }
 }
@@ -147,21 +148,21 @@ pub struct Listing {
 impl Listing {
     /// Serialize to `zenpie_api::mcp_registry::Listing` wire JSON.
     pub fn to_json(&self) -> Value {
-        let mut obj = json!({
-            "name": self.name,
-            "version": self.version,
-            "title": self.title,
-            "description": self.description,
+        let mut obj = jobj!(
+            "name": self.name.as_str(),
+            "version": self.version.as_str(),
+            "title": self.title.as_str(),
+            "description": self.description.as_str(),
             "streamable_http": self.streamable_http,
-        });
+        );
         if let Some(src) = &self.source {
-            obj["source"] = json!(src);
+            obj["source"] = Value::String(src.clone());
         }
         if let Some(attr) = &self.attribution {
-            obj["attribution"] = json!(attr);
+            obj["attribution"] = Value::String(attr.clone());
         }
         if let Some(cat) = &self.category {
-            obj["category"] = json!(cat);
+            obj["category"] = Value::String(cat.clone());
         }
         obj
     }
@@ -180,13 +181,13 @@ pub struct SearchPage {
 impl SearchPage {
     /// Serialize to `zenpie_api::mcp_registry::SearchPage` wire JSON.
     pub fn to_json(&self) -> Value {
-        json!({
+        jobj!(
             "items": self.items.iter().map(Listing::to_json).collect::<Vec<_>>(),
-            "next_cursor": self.next_cursor,
+            "next_cursor": opt_str_val(self.next_cursor.as_deref()),
             "fetched_at": self.fetched_at,
             "stale": self.stale,
             "offline": self.offline,
-        })
+        )
     }
 }
 
@@ -202,14 +203,14 @@ pub struct HeaderField {
 
 impl HeaderField {
     fn to_json(&self) -> Value {
-        let mut obj = json!({
-            "name": self.name,
-            "description": self.description,
+        let mut obj = jobj!(
+            "name": self.name.as_str(),
+            "description": self.description.as_str(),
             "required": self.required,
             "bearer": self.bearer,
-        });
+        );
         if let Some(url) = &self.console_url {
-            obj["console_url"] = json!(url);
+            obj["console_url"] = Value::String(url.clone());
         }
         obj
     }
@@ -225,11 +226,11 @@ pub struct Endpoint {
 
 impl Endpoint {
     fn to_json(&self) -> Value {
-        json!({
-            "url": self.url,
-            "host": self.host,
+        jobj!(
+            "url": self.url.as_str(),
+            "host": self.host.as_str(),
             "headers": self.headers.iter().map(HeaderField::to_json).collect::<Vec<_>>(),
-        })
+        )
     }
 }
 
@@ -251,10 +252,10 @@ impl Preview {
         unavailable: Vec<String>,
         attribution: Option<String>,
     ) -> Self {
-        let canonical = json!([
+        let canonical = Value::Array(vec![
             listing.to_json(),
-            endpoints.iter().map(Endpoint::to_json).collect::<Vec<_>>(),
-            unavailable,
+            Value::Array(endpoints.iter().map(Endpoint::to_json).collect()),
+            Value::Array(unavailable.iter().cloned().map(Value::String).collect()),
         ]);
         let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
         let sha256 = sha256_hex(&bytes);
@@ -269,14 +270,14 @@ impl Preview {
 
     /// Serialize to `zenpie_api::mcp_registry::Preview` wire JSON.
     pub fn to_json(&self) -> Value {
-        let mut obj = json!({
+        let mut obj = jobj!(
             "listing": self.listing.to_json(),
             "endpoints": self.endpoints.iter().map(Endpoint::to_json).collect::<Vec<_>>(),
-            "unavailable": self.unavailable,
-            "sha256": self.sha256,
-        });
+            "unavailable": self.unavailable.iter().cloned().map(Value::String).collect::<Vec<_>>(),
+            "sha256": self.sha256.as_str(),
+        );
         if let Some(attr) = &self.attribution {
-            obj["attribution"] = json!(attr);
+            obj["attribution"] = Value::String(attr.clone());
         }
         obj
     }
@@ -284,46 +285,27 @@ impl Preview {
 
 /// Capabilities metadata returned by `invoke-action("registry-capabilities")`.
 pub fn capabilities_json() -> Value {
-    json!({
-        "registry_http": true,
-        "registry_search": true,
-        "sources": [SOURCE_CURATED, SOURCE_OFFICIAL, SOURCE_GLAMA, SOURCE_SMITHERY],
-    })
+    parse_static_json(
+        r#"{"registry_http":true,"registry_search":true,"sources":["curated","official","glama","smithery"]}"#,
+    )
 }
 
 /// Source descriptor list returned by `invoke-action("registry-sources")`
 /// (wire-compatible with `Vec<zenpie_api::mcp_registry::SourceDescriptor>`).
 pub fn sources_json(glama_configured: bool, smithery_configured: bool) -> Value {
-    json!([
-        {
-            "id": SOURCE_CURATED,
-            "label": "精选",
-            "enabled": true,
-            "auth_configured": false,
-            "attribution": Value::Null,
-        },
-        {
-            "id": SOURCE_OFFICIAL,
-            "label": "官方目录",
-            "enabled": true,
-            "auth_configured": false,
-            "attribution": Value::Null,
-        },
-        {
-            "id": SOURCE_GLAMA,
-            "label": "Glama",
-            "enabled": true,
-            "auth_configured": glama_configured,
-            "attribution": GLAMA_ATTRIBUTION,
-        },
-        {
-            "id": SOURCE_SMITHERY,
-            "label": "Smithery",
-            "enabled": true,
-            "auth_configured": smithery_configured,
-            "attribution": SMITHERY_ATTRIBUTION,
-        },
-    ])
+    let mut out = parse_static_json(
+        r#"[
+  {"id":"curated","label":"精选","enabled":true,"auth_configured":false,"attribution":null},
+  {"id":"official","label":"官方目录","enabled":true,"auth_configured":false,"attribution":null},
+  {"id":"glama","label":"Glama","enabled":true,"auth_configured":false,"attribution":"https://glama.ai"},
+  {"id":"smithery","label":"Smithery","enabled":true,"auth_configured":false,"attribution":"https://smithery.ai"}
+]"#,
+    );
+    if let Some(arr) = out.as_array_mut() {
+        arr[2]["auth_configured"] = Value::Bool(glama_configured);
+        arr[3]["auth_configured"] = Value::Bool(smithery_configured);
+    }
+    out
 }
 
 /// Validate a safe non-reserved HTTP header name (RFC 9110 token subset, lowercase).
@@ -438,7 +420,7 @@ fn slug_core(raw: &str) -> String {
     s
 }
 
-fn is_generic_mcp_slug(slug: &str) -> bool {
+pub fn is_generic_mcp_slug(slug: &str) -> bool {
     matches!(
         slug,
         "" | "mcp"

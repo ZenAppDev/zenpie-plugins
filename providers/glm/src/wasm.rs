@@ -293,11 +293,26 @@ pub fn call(args: Value) -> Option<Value> {
 }
 
 pub fn quota(args: Value) -> Option<Value> {
+    use zenpie_plugins_kit::quota::QuotaReply;
+    use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
     result((|| {
         let spec = spec_of(&args)?;
         let pool = pool_of(spec, &args);
-        let (key_id, cred) =
-            acquire_cred(spec, &pool).map_err(|e| unconfigured_pool_err(spec, &pool, e))?;
+        let (key_id, cred) = match acquire_cred(spec, &pool) {
+            Ok(pair) => pair,
+            Err(e) => {
+                let err = unconfigured_pool_err(spec, &pool, e);
+                if is_unconfigured_error(&err) {
+                    return Ok(QuotaReply::unconfigured(err.message)
+                        .plan(spec.id)
+                        .label(spec.label)
+                        .quota_pool(Some(pool))
+                        .into_value());
+                }
+                return Err(err);
+            }
+        };
         let is_pat = matches!(cred, StoredCredential::OAuthPat { .. });
         let origin = spec.site.api_origin();
 

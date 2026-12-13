@@ -6,10 +6,12 @@ use serde_json::Value;
 use zenpie_plugins_kit::str_of;
 
 use crate::net::{clean_text, validate_public_https_url};
+use crate::{cat2, cat5, opt_str_val, parse_static_json, set_field, strs_to_json, u_str};
 
 use super::{
     BUNDLED_CURATED_JSON, CURATED_VERSION, Endpoint, HeaderField, Listing, MAX_CURATED_SERVERS,
-    Preview, SOURCE_CURATED, safe_header, valid_curated_category, valid_official_record,
+    Preview, SOURCE_CURATED, SOURCE_GLAMA, SOURCE_OFFICIAL, SOURCE_SMITHERY, safe_header,
+    valid_curated_category, valid_official_record,
 };
 
 /// A validated curated MCP server entry.
@@ -45,15 +47,19 @@ impl CuratedEntry {
         if query.is_empty() {
             return true;
         }
-        let hay = format!(
-            "{} {} {} {} {} {}",
-            self.name.to_ascii_lowercase(),
-            self.title.to_ascii_lowercase(),
+        let mut hay = cat5(
+            &self.name.to_ascii_lowercase(),
+            " ",
+            &self.title.to_ascii_lowercase(),
+            " ",
             self.category.as_deref().unwrap_or_default(),
-            self.description.to_ascii_lowercase(),
-            self.url.to_ascii_lowercase(),
-            self.keywords.join(" ").to_ascii_lowercase()
         );
+        hay.push(' ');
+        hay.push_str(&self.description.to_ascii_lowercase());
+        hay.push(' ');
+        hay.push_str(&self.url.to_ascii_lowercase());
+        hay.push(' ');
+        hay.push_str(&self.keywords.join(" ").to_ascii_lowercase());
         query.split_whitespace().all(|tok| hay.contains(tok))
     }
 
@@ -76,7 +82,7 @@ pub fn parse_curated_catalog(body: &Value) -> Result<Vec<CuratedEntry>, String> 
         .and_then(Value::as_u64)
         .unwrap_or(1);
     if version != 1 {
-        return Err(format!("不支持的精选 MCP 黄页版本 {version}"));
+        return Err(cat2("不支持的精选 MCP 黄页版本 ", &u_str(version as usize)));
     }
     let servers = body
         .get("servers")
@@ -187,4 +193,264 @@ pub fn curated_preview_in(entries: &[CuratedEntry], name: &str) -> Option<Previe
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case(name))
         .map(CuratedEntry::preview)
+}
+
+const CATEGORY_DEFS: [(&str, &str); 7] = [
+    ("all", "全部"),
+    ("dev", "代码与 Git"),
+    ("docs", "文档检索"),
+    ("data", "数据库与云"),
+    ("design", "设计与协作"),
+    ("search", "搜索与网页"),
+    ("ops", "运维监控"),
+];
+
+const CATEGORY_KEYWORD_RULES: [(&str, &[&str]); 5] = [
+    (
+        "design",
+        &["figma", "canva", "sketch", "design", "设计", "画板", "图层"],
+    ),
+    (
+        "search",
+        &[
+            "search",
+            "exa",
+            "tavily",
+            "firecrawl",
+            "brave",
+            "scrape",
+            "crawl",
+            "搜索",
+            "抓取",
+        ],
+    ),
+    (
+        "data",
+        &[
+            "postgres",
+            "supabase",
+            "neon",
+            "mysql",
+            "redis",
+            "stripe",
+            "posthog",
+            "sql",
+            "database",
+            "数据库",
+            "账单",
+            "埋点",
+        ],
+    ),
+    (
+        "ops",
+        &[
+            "vercel", "sentry", "netlify", "grafana", "datadog", "docker", "k8s", "deploy", "部署",
+            "监控", "告警", "运维",
+        ],
+    ),
+    (
+        "docs",
+        &[
+            "context7",
+            "notion",
+            "deepwiki",
+            "wiki",
+            "docs",
+            "文档",
+            "知识库",
+        ],
+    ),
+];
+
+const KEYLESS_DESC_HINTS: [&str; 3] = ["免密钥", "免鉴权", "keyless"];
+const REQUIRED_DESC_HINTS: [&str; 4] = ["必填", "api key", "token", "密钥"];
+
+fn lookup_curated_by_name_or_host<'a>(
+    entries: &'a [CuratedEntry],
+    name: &str,
+    title_or_host: &str,
+) -> Option<&'a CuratedEntry> {
+    let n = name.trim().to_ascii_lowercase();
+    let h = title_or_host.trim().to_ascii_lowercase();
+    entries.iter().find(|e| {
+        e.name.eq_ignore_ascii_case(&n)
+            || (!n.is_empty() && n.contains(&e.host.to_ascii_lowercase()))
+            || (!h.is_empty()
+                && (e.host.eq_ignore_ascii_case(&h) || e.title.eq_ignore_ascii_case(&h)))
+    })
+}
+
+#[inline(never)]
+fn infer_category(
+    known: Option<&CuratedEntry>,
+    explicit: Option<&str>,
+    name: &str,
+    title: &str,
+    description: &str,
+) -> &'static str {
+    if let Some(code) = explicit.map(|s| s.trim().to_ascii_lowercase())
+        && let Some((canon, _)) = CATEGORY_DEFS
+            .iter()
+            .find(|(c, _)| *c == code && *c != "all")
+    {
+        return canon;
+    }
+    if let Some(known) = known
+        && let Some(cat) = known.category.as_deref()
+        && let Some((canon, _)) = CATEGORY_DEFS.iter().find(|(c, _)| *c == cat && *c != "all")
+    {
+        return canon;
+    }
+    let hay = cat5(
+        &name.to_ascii_lowercase(),
+        " ",
+        &title.to_ascii_lowercase(),
+        " ",
+        &description.to_ascii_lowercase(),
+    );
+    for (cat, kws) in CATEGORY_KEYWORD_RULES {
+        if kws.iter().any(|k| hay.contains(k)) {
+            return cat;
+        }
+    }
+    "dev"
+}
+
+fn category_label_for(code: &str) -> &'static str {
+    CATEGORY_DEFS
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map_or("代码与 Git", |(_, label)| *label)
+}
+
+fn source_badge_for(source: Option<&str>) -> Option<&'static str> {
+    match source?.trim().to_ascii_lowercase().as_str() {
+        SOURCE_CURATED => Some("官方精选"),
+        SOURCE_OFFICIAL => Some("Official Registry"),
+        SOURCE_GLAMA => Some("Glama"),
+        SOURCE_SMITHERY => Some("Smithery"),
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn infer_auth_badge(
+    known: Option<&CuratedEntry>,
+    explicit_headers: Option<&Value>,
+    description: &str,
+) -> (&'static str, &'static str, bool) {
+    if let Some(arr) = explicit_headers.and_then(Value::as_array) {
+        let req = arr
+            .iter()
+            .any(|h| h.get("required").and_then(Value::as_bool).unwrap_or(false));
+        if req {
+            return ("required_key", "需密钥", false);
+        }
+        return ("keyless", "免密钥", !arr.is_empty());
+    }
+    if let Some(known) = known {
+        let req = known.headers.iter().any(|h| h.required);
+        if req {
+            return ("required_key", "需密钥", false);
+        }
+        return ("keyless", "免密钥", !known.headers.is_empty());
+    }
+    let desc = description.to_ascii_lowercase();
+    if KEYLESS_DESC_HINTS.iter().any(|k| desc.contains(k)) {
+        ("keyless", "免密钥", false)
+    } else if REQUIRED_DESC_HINTS.iter().any(|k| desc.contains(k)) {
+        ("required_key", "需密钥", false)
+    } else {
+        ("keyless", "免密钥", false)
+    }
+}
+
+fn header_to_json(h: &HeaderField) -> Value {
+    let mut obj = jobj!(
+        "name": h.name.as_str(),
+        "description": h.description.as_str(),
+        "required": h.required,
+        "bearer": h.bearer,
+    );
+    if let Some(url) = &h.console_url {
+        set_field(&mut obj, "console_url", Value::String(url.clone()));
+    }
+    obj
+}
+
+#[inline(never)]
+fn curated_entry_meta_json(e: &CuratedEntry) -> Value {
+    let required_key = e.headers.iter().any(|h| h.required);
+    let optional_key_available = !required_key && !e.headers.is_empty();
+    let auth_badge = if required_key {
+        "required_key"
+    } else {
+        "keyless"
+    };
+    let auth_pill_label = if required_key {
+        "需密钥"
+    } else {
+        "免密钥"
+    };
+    let console_url = e.headers.iter().find_map(|h| h.console_url.as_deref());
+    jobj!(
+        "name": e.name.as_str(),
+        "title": e.title.as_str(),
+        "category": opt_str_val(e.category.as_deref()),
+        "description": e.description.as_str(),
+        "url": e.url.as_str(),
+        "host": e.host.as_str(),
+        "keywords": strs_to_json(&e.keywords),
+        "required_key": required_key,
+        "optional_key_available": optional_key_available,
+        "auth_badge": auth_badge,
+        "auth_pill_label": auth_pill_label,
+        "console_url": opt_str_val(console_url),
+        "headers": e.headers.iter().map(header_to_json).collect::<Vec<_>>(),
+    )
+}
+
+#[inline(never)]
+fn enrich_listing_meta_json(curated: &[CuratedEntry], item: &Value) -> Value {
+    let name = str_of(item, "name");
+    let title = str_of(item, "title");
+    let description = str_of(item, "description");
+    let explicit_cat = item.get("category").and_then(Value::as_str);
+    let known = lookup_curated_by_name_or_host(curated, name, title);
+    let cat = infer_category(known, explicit_cat, name, title, description);
+    let (badge, pill, optional_key) = infer_auth_badge(known, item.get("headers"), description);
+    let console_url = known.and_then(|e| e.headers.iter().find_map(|h| h.console_url.as_deref()));
+    let src = item.get("source").and_then(Value::as_str);
+    jobj!(
+        "name": name,
+        "category": cat,
+        "category_label": category_label_for(cat),
+        "auth_badge": badge,
+        "auth_pill_label": pill,
+        "optional_key_available": optional_key,
+        "source_badge": opt_str_val(source_badge_for(src)),
+        "console_url": opt_str_val(console_url),
+    )
+}
+
+const CURATED_META_STATIC: &str = r#"{"schema_version":1,"sources":[{"id":"all","label":"全部","badge_label":null,"preview_hint":null,"optional_key_pool":null,"optional_key_label":null,"attribution":null},{"id":"curated","label":"官方精选","badge_label":"官方精选","preview_hint":"curated","optional_key_pool":null,"optional_key_label":null,"attribution":null},{"id":"official","label":"Official Registry","badge_label":"Official Registry","preview_hint":"official","optional_key_pool":null,"optional_key_label":null,"attribution":null},{"id":"glama","label":"Glama","badge_label":"Glama","preview_hint":"glama","optional_key_pool":"registry-glama","optional_key_label":"Glama 目录搜索密钥","attribution":"https://glama.ai"},{"id":"smithery","label":"Smithery","badge_label":"Smithery","preview_hint":"smithery","optional_key_pool":"registry-smithery","optional_key_label":"Smithery 目录搜索密钥","attribution":"https://smithery.ai"}],"categories":[{"code":"all","label":"全部"},{"code":"dev","label":"代码与 Git"},{"code":"docs","label":"文档检索"},{"code":"data","label":"数据库与云"},{"code":"design","label":"设计与协作"},{"code":"search","label":"搜索与网页"},{"code":"ops","label":"运维监控"}],"category_rules":{"default_category":"dev","rules":[{"category":"design","keywords":["figma","canva","sketch","design","设计","画板","图层"]},{"category":"search","keywords":["search","exa","tavily","firecrawl","brave","scrape","crawl","搜索","抓取"]},{"category":"data","keywords":["postgres","supabase","neon","mysql","redis","stripe","posthog","sql","database","数据库","账单","埋点"]},{"category":"ops","keywords":["vercel","sentry","netlify","grafana","datadog","docker","k8s","deploy","部署","监控","告警","运维"]},{"category":"docs","keywords":["context7","notion","deepwiki","wiki","docs","文档","知识库"]}]},"auth_badge_rules":{"keyless_label":"免密钥","required_label":"需密钥","keyless_hints":["免密钥","免鉴权","keyless"],"required_hints":["必填","api key","token","密钥"]}}"#;
+
+/// Build `ui-decl#invoke-action("mcp-curated-meta")` response directly from bundled `mcp-curated.json`.
+/// Optionally enriches caller-supplied `listings` with category, auth badge, source badge, and console URL.
+pub fn curated_meta_action(call: &Value) -> Value {
+    let curated = bundled_curated_entries();
+    let entries: Vec<Value> = curated.iter().map(curated_entry_meta_json).collect();
+
+    let mut out = parse_static_json(CURATED_META_STATIC);
+    set_field(&mut out, "entries", Value::Array(entries));
+
+    if let Some(listings) = call.get("listings").and_then(Value::as_array) {
+        let mut enriched = Vec::with_capacity(listings.len());
+        for item in listings {
+            enriched.push(enrich_listing_meta_json(&curated, item));
+        }
+        set_field(&mut out, "enriched_listings", Value::Array(enriched));
+    }
+
+    out
 }

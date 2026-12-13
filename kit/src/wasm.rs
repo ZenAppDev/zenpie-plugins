@@ -172,6 +172,14 @@ pub fn http_status_error(outcome: &str, retry: Option<u64>, msg: String) -> Plug
     }
 }
 
+/// 判断 KeyPool 领取错误是否属于尚未配置凭据 / 需重新登录（非上游错误）。
+pub fn is_unconfigured_error(err: &PluginError) -> bool {
+    matches!(
+        err.code.as_str(),
+        "invalid-input" | "needs-reauth" | "auth-expired" | "not-found" | "unconfigured"
+    )
+}
+
 /// 带 Bearer Key 与 JSON Accept 的元数据请求头。
 pub fn bearer_json_headers(key: &str) -> Vec<Value> {
     vec![

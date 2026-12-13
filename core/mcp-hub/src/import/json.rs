@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::is_valid_env_name;
 use crate::net::clean_text;
 use crate::registry::safe_header;
+use crate::{cat2, cat3, cat4};
 
 use super::{
     MAX_ENV_VARS, MAX_HEADERS, MAX_TEXT_BYTES, ParsedSecret, ParsedServer, SCRUBBED_PLACEHOLDER,
@@ -93,7 +94,7 @@ fn parse_json_server_entry(
     obj: &serde_json::Map<String, Value>,
 ) -> Result<Option<ParsedServer>, String> {
     let scope = key_hint
-        .map(|k| format!("MCPs `{k}`"))
+        .map(|k| cat3("MCPs `", k, "`"))
         .unwrap_or_else(|| "MCPs 条目".to_string());
     let raw_url = obj
         .get("url")
@@ -109,7 +110,7 @@ fn parse_json_server_entry(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     if raw_url.is_some() && command.is_some() {
-        return Err(format!("{scope} 不能同时填写 url 与 command"));
+        return Err(cat2(&scope, " 不能同时填写 url 与 command"));
     }
     if raw_url.is_none() && command.is_none() {
         return Ok(None);
@@ -118,12 +119,13 @@ fn parse_json_server_entry(
         && !cwd_val.is_null()
         && cwd_val.as_str().is_none_or(|s| !s.trim().is_empty())
     {
-        return Err(format!(
-            "{scope} 暂不支持 `cwd` 字段，请在启动参数中使用绝对路径或目录参数"
+        return Err(cat2(
+            &scope,
+            " 暂不支持 `cwd` 字段，请在启动参数中使用绝对路径或目录参数",
         ));
     }
     if command.is_some() && obj.get("headers").is_some_and(|v| !v.is_null()) {
-        return Err(format!("stdio {scope} 请使用 env，不支持 headers"));
+        return Err(cat3("stdio ", &scope, " 请使用 env，不支持 headers"));
     }
 
     let args = match obj.get("args") {
@@ -133,10 +135,10 @@ fn parse_json_server_entry(
             .map(|item| {
                 item.as_str()
                     .map(str::to_string)
-                    .ok_or_else(|| format!("{scope} 的 args 必须全是字符串"))
+                    .ok_or_else(|| cat2(&scope, " 的 args 必须全是字符串"))
             })
             .collect::<Result<Vec<_>, String>>()?,
-        Some(_) => return Err(format!("{scope} 的 args 必须是字符串数组")),
+        Some(_) => return Err(cat2(&scope, " 的 args 必须是字符串数组")),
     };
 
     let mut env_secrets = Vec::new();
@@ -144,26 +146,29 @@ fn parse_json_server_entry(
         None | Some(Value::Null) => {}
         Some(Value::Object(vars)) => {
             if vars.len() > MAX_ENV_VARS {
-                return Err(format!("{scope} 最多配置 {MAX_ENV_VARS} 个环境变量"));
+                return Err(cat2(&scope, " 最多配置 64 个环境变量"));
             }
             let mut seen_env = BTreeSet::new();
             for (name, value) in vars {
                 let env_name = name.trim();
                 if !is_valid_env_name(env_name) {
-                    return Err(format!("{scope} 的环境变量名 `{name}` 不合法"));
+                    return Err(cat4(&scope, " 的环境变量名 `", name, "` 不合法"));
                 }
                 if !seen_env.insert(env_name.to_ascii_lowercase()) {
-                    return Err(format!("{scope} 的环境变量 `{env_name}` 重复声明"));
+                    return Err(cat4(&scope, " 的环境变量 `", env_name, "` 重复声明"));
                 }
                 let Some(val_str) = value.as_str() else {
-                    return Err(format!("{scope} 的 env.{name} 必须是字符串"));
+                    return Err(cat3(&scope, " 的 env.", &cat2(name, " 必须是字符串")));
                 };
                 if val_str.is_empty() {
-                    return Err(format!("{scope} 的环境变量 `{env_name}` 不能为空"));
+                    return Err(cat4(&scope, " 的环境变量 `", env_name, "` 不能为空"));
                 }
                 if val_str.len() > MAX_TEXT_BYTES || val_str.contains('\0') {
-                    return Err(format!(
-                        "{scope} 的环境变量 `{env_name}` 包含非法字符或过长"
+                    return Err(cat4(
+                        &scope,
+                        " 的环境变量 `",
+                        env_name,
+                        "` 包含非法字符或过长",
                     ));
                 }
                 if val_str != SCRUBBED_PLACEHOLDER {
@@ -176,7 +181,7 @@ fn parse_json_server_entry(
                 }
             }
         }
-        Some(_) => return Err(format!("{scope} 的 env 必须是键值对对象")),
+        Some(_) => return Err(cat2(&scope, " 的 env 必须是键值对对象")),
     }
 
     let id = key_hint
@@ -190,7 +195,7 @@ fn parse_json_server_entry(
             || !env_secrets.is_empty()
             || obj.get("env").is_some_and(|v| !v.is_null())
         {
-            return Err(format!("HTTP {scope} 不支持 args 或 env 字段"));
+            return Err(cat3("HTTP ", &scope, " 不支持 args 或 env 字段"));
         }
         let (clean_url, mut url_secrets) = scrub_url_secrets(raw_url);
         let clean_url = validate_mcp_endpoint_url(&clean_url)?;
@@ -209,12 +214,15 @@ fn parse_json_server_entry(
                     }
                     let lower = hname.trim().to_ascii_lowercase();
                     if !safe_header(&lower) {
-                        return Err(format!(
-                            "{scope} 的请求头 `{hname}` 不合法或属于受保护传输头"
+                        return Err(cat4(
+                            &scope,
+                            " 的请求头 `",
+                            hname,
+                            "` 不合法或属于受保护传输头",
                         ));
                     }
                     if !seen_headers.insert(lower.clone()) {
-                        return Err(format!("{scope} 的请求头 `{lower}` 重复声明"));
+                        return Err(cat4(&scope, " 的请求头 `", &lower, "` 重复声明"));
                     }
                     let (bearer, value) = if lower == "authorization" {
                         if let Some(rest) = raw_val
@@ -238,7 +246,7 @@ fn parse_json_server_entry(
                     }
                 }
             }
-            Some(_) => return Err(format!("{scope} 的 headers 必须是键值对对象")),
+            Some(_) => return Err(cat2(&scope, " 的 headers 必须是键值对对象")),
         }
         for s in url_secrets.drain(..) {
             if seen_headers.insert(s.name.to_ascii_lowercase()) {
@@ -246,7 +254,7 @@ fn parse_json_server_entry(
             }
         }
         if secrets.len() > MAX_HEADERS {
-            return Err(format!("{scope} 最多配置 {MAX_HEADERS} 个鉴权请求头"));
+            return Err(cat2(&scope, " 最多配置 16 个鉴权请求头"));
         }
         let label = obj
             .get("label")
@@ -270,7 +278,7 @@ fn parse_json_server_entry(
     }
 
     let cmd = validate_stdio_command(command.as_deref().unwrap_or_default())
-        .map_err(|e| format!("{scope}：{e}"))?;
+        .map_err(|e| cat3(&scope, "：", &e))?;
     validate_stdio_args(&cmd, &args, &scope)?;
     let label = obj
         .get("label")
@@ -296,8 +304,8 @@ fn parse_json_server_entry(
 pub(super) fn parse_json_import(
     trimmed: &str,
 ) -> Result<(Vec<ParsedServer>, String, bool), String> {
-    let mut root: Value =
-        serde_json::from_str(trimmed).map_err(|e| format!("JSON 格式解析失败：{e}"))?;
+    let mut root: Value = serde_json::from_str(trimmed)
+        .map_err(|e| crate::cat2("JSON 格式解析失败：", &e.to_string()))?;
     let Some(root_obj) = root.as_object() else {
         return Err(
             "JSON 顶层应为对象，例如 {\"mcpServers\": {\"context7\": {\"url\": \"https://...\"}}}"
@@ -335,7 +343,7 @@ pub(super) fn parse_json_import(
                 continue;
             };
             if !seen_ids.insert(normalized) {
-                return Err(format!("JSON 中存在重复的 MCPs 标识 `{key}`"));
+                return Err(cat3("JSON 中存在重复的 MCPs 标识 `", key, "`"));
             }
             servers.push(item);
         }

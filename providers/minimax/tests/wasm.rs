@@ -617,11 +617,11 @@ async fn quota_returns_unified_windows_and_protects_payg_keys() {
         200,
         &json!({"base_resp": {"status_code": 2049, "status_msg": "invalid api key"}}),
     ));
-    let err = fx_payg
+    let unsup = fx_payg
         .provider("quota", args(CHINA))
         .await
-        .expect_err("payg unsupported");
-    assert_eq!(err.code, ErrorCode::Unsupported);
+        .expect("payg unsupported");
+    assert_eq!(unsup["status"], "unsupported");
     assert_eq!(
         fx_payg.health(CHINA),
         vec![Health::Healthy],
@@ -641,14 +641,20 @@ async fn quota_returns_unified_windows_and_protects_payg_keys() {
     assert_eq!(err.code, ErrorCode::Unauthorized);
     assert_eq!(fx_wrong_region.health(GLOBAL), vec![Health::Invalid]);
 
-    // 未配置 Key：给出可操作提示，不发网络请求
+    // 未配置 Key：返回规范 status: "unconfigured"，不发网络请求
     let fx_unconfigured = Fixture::new(&[]);
-    let err = fx_unconfigured
+    let unconf = fx_unconfigured
         .provider("quota", args(CHINA))
         .await
-        .expect_err("unconfigured");
-    assert_eq!(err.code, ErrorCode::InvalidInput);
-    assert!(err.message.contains(CHINA), "{}", err.message);
+        .expect("unconfigured");
+    assert_eq!(unconf["status"], "unconfigured");
+    assert_eq!(unconf["quota_pool"], CHINA);
+    assert!(
+        unconf["message"]
+            .as_str()
+            .is_some_and(|m| m.contains(CHINA)),
+        "{unconf}"
+    );
     assert!(fx_unconfigured.http.sent().is_empty());
 }
 
