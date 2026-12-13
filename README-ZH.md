@@ -47,7 +47,7 @@ zenpie plugins enable provider-std
 | 插件 ID | 分类 | 启动方式 | 运行位置 | 说明 |
 | --- | --- | --- | --- | --- |
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | 决定每个请求由哪个供应商和模型处理，一个供应商失败时自动换下一个。 |
-| [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | 在 OpenAI、Anthropic 与 Gemini 三种格式之间转换请求和流式回复。 |
+| [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | 在 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 四种格式之间转换请求和流式回复。 |
 | [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | 连接 MCP 工具服务，并决定哪些 AI 工具可以使用每个服务。 |
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 审阅和管理可复用的技能说明，再把它们同步给你的 AI 工具。 |
 
@@ -130,7 +130,7 @@ ZenPie 把插件分成两类：
 
 用 `zenpie-plugin` SDK 写一个 Rust crate，不需要 C 或 C++ 编译器。
 
-- WebAssembly（`kind = "wasm"`，默认）— 编译为 `wasm32-unknown-unknown`，不使用 WASI 或 `wasm-bindgen`。在 `wasmi` 中运行时有内存上限、执行配额和超时限制。同一份文件可以在 Windows、macOS 和 Linux Docker 上运行。
+- WebAssembly（`kind = "wasm"`，本仓所有插件都用这个）— 编译为 `wasm32-unknown-unknown`，不使用 WASI 或 `wasm-bindgen`。在 `wasmi` 中运行时有内存上限、执行配额和超时限制。同一份文件可以在 Windows、macOS 和 Linux Docker 上运行。
 - 声明式包（`kind = "declarative"`）— 只有静态清单、界面结构、模板或静态资源，没有可执行代码。
 
 不要引入需要 `cc`、`cmake` 或原生 C 库的 crate，例如 `openssl-sys`、`ring`、`aws-lc-sys`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`。插件的 HTTP 请求、TLS、代理路由和加密密钥存储由 ZenPie 通过宿主接口完成。

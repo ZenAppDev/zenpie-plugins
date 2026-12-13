@@ -47,7 +47,7 @@ Published plugin packages are on [GitHub Releases](https://github.com/ZenAppDev/
 | Plugin ID | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- |
 | [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | Lets you choose which provider and model handles each request, and switch automatically when one fails. |
-| [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | Converts requests and streamed replies between OpenAI, Anthropic, and Gemini formats. |
+| [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | Converts requests and streamed replies between the four formats OpenAI Chat, OpenAI Responses, Anthropic, and Gemini. |
 | [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | Connects MCP tool servers and lets you decide which AI tools can use each server. |
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Lets you review and manage reusable skill instructions, then send them to your AI tools. |
 
@@ -130,7 +130,7 @@ Plugins are separated from each other and from your system. A plugin can only ma
 
 Write one Rust crate against the `zenpie-plugin` SDK. You do not need a C or C++ compiler.
 
-- **WebAssembly (`kind = "wasm"`, the default)** — The crate compiles to `wasm32-unknown-unknown`, without WASI or `wasm-bindgen`, and runs in `wasmi` with memory limits, execution budgets, and timeouts. The same file runs on Windows, macOS, and Linux Docker.
+- **WebAssembly (`kind = "wasm"`, used by every plugin in this repo)** — The crate compiles to `wasm32-unknown-unknown`, without WASI or `wasm-bindgen`, and runs in `wasmi` with memory limits, execution budgets, and timeouts. The same file runs on Windows, macOS, and Linux Docker.
 - **Declarative bundle (`kind = "declarative"`)** — A static manifest, UI schemas, templates, or assets, with no executable code.
 
 Do not add crates that need `cc`, `cmake`, or native C libraries, such as `openssl-sys`, `ring`, `aws-lc-sys`, `zstd-sys`, `libz-sys`, or `libsqlite3-sys`. ZenPie handles HTTP, TLS, proxy routing, and encrypted key storage for plugins through the host interface.

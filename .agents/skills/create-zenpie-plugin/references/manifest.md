@@ -4,10 +4,10 @@
 
 ## 本仓库额外要求：`license` 和 `repository`
 
-这两条不是主仓清单校验管的，是本仓库的 `cargo xtask check` 自己加的（`xtask/src/main.rs` 的 `check()` 和同文件里的 `REPOSITORY` 常量）：
+这两条的检查分工如下（本仓库 `xtask/src/main.rs` 的 `check()` 和同文件里的 `REPOSITORY` 常量）：
 
-- `license = "MIT"` 必须写。清单里缺 `license` 字段，`check()` 会报错。主仓的清单校验本身不强制这个字段。
-- `repository` 要填本仓地址 `https://github.com/ZenAppDev/zenpie-plugins`。同一个 `REPOSITORY` 常量还决定了打包时下载地址怎么拼、`registry.json` 里 `repository` 字段要填什么。脚手架生成的 `render_manifest` 已经把这两项写好了。
+- `check()` 强制 `license` 非空，清单里缺 `license` 字段或写为空都会报错。主仓的清单校验本身不强制这个字段，`license = "MIT"` 是本仓库插件的写法。
+- `repository` 在主仓只校验 `https://` 前缀，填本仓地址 `https://github.com/ZenAppDev/zenpie-plugins` 是约定；打包时的下载地址由 `cargo xtask registry` 用 `REPOSITORY` 常量拼，不由清单里的 `repository` 字段决定。脚手架生成的 `render_manifest` 已经把这两项写好了。
 
 ## 命名习惯：`id` 和 crate 名
 
@@ -19,7 +19,7 @@ agent 插件的 `[[modules]]` 里，`name` 习惯写 agent 的 id，比如 dsh �
 
 ## 槽位与基数
 
-槽位一共有 9 个：`router`、`protocol`、`mcp`、`skills`、`provider`、`agent`、`middleware`、`observer`、`tools`。其中前四个是 exclusive，基数写 `"exclusive"`；后面五个是 multi，基数写 `"multi"`。基数的定义在主仓 `crates/zenpie-host/src/slot.rs` 的 `Slot::ALL` 中。
+槽位一共有 9 个：`router`、`protocol`、`mcp`、`skills`、`provider`、`agent`、`middleware`、`observer`、`tools`。其中前四个是 exclusive，基数写 `"exclusive"`；后面五个是 multi，基数写 `"multi"`。基数映射在主仓 `crates/zenpie-host/src/slot.rs` 的 `Slot::cardinality` 里（`Slot::ALL` 只是这 9 个槽位的列表）。
 
 ## `[capabilities]` 只写用到的键
 
@@ -35,7 +35,7 @@ agent 插件的 `[[modules]]` 里，`name` 习惯写 agent 的 id，比如 dsh �
 
 - `abi_version`：在 `manifest.rs` 的 `Manifest::validate` 里查，取值必须在支持列表内。哪个 world 能在哪个 ABI 代里运行，由主仓 `crates/zenpie-abi/src/core.rs` 的 `world_supported_in_generation` 判断，在 Stage 4 拦。比如 protocol 必须用 1.1，就是这么拦的，不是在清单校验里写的。
 - `version`：发版时自己递增，`manifest.rs` 不校验它的格式。依赖新宿主能力时把 `min_host_version` 调高，并在提交说明里写原因。
-- `kind`：`Manifest::validate` 只查它是不是 `"wasm"`、`"rust-dylib"` 或 `"declarative"` 之一。它没有默认值，必须显式写（脚手架写的是 `"wasm"`）。
+- `kind`：由 TOML 解析时的 `PluginKind` 枚举拦，只接受 `"wasm"`、`"rust-dylib"` 或 `"declarative"` 这三个值。它没有默认值，必须显式写（脚手架写的是 `"wasm"`）。
 - `min_host_version`：清单校验阶段不查。真正拦的时候在宿主启动时：主仓 `crates/zenpie-host/src/gate.rs` 的 `decide()` 会把它解析成版本号，和当前宿主版本比，过低就拒绝。所以你在本地跑 `cargo xtask check` 看不到 `min_host_version` 的问题，到用户机器上才会被拦。
 
 `abi_version` 和 `kind` 都必须显式写，没有默认值。选哪个 ABI 由槽位决定：`protocol` 用 `"1.1"`，其余槽位用 `"1.0"`。`kind` 在本仓写 `"wasm"`。

@@ -3,9 +3,9 @@
 权威定义在主仓 `wit/zenpie-plugin.wit`。handler 的 `args` 是一个 JSON 对象，键是 WIT 的参数名（kebab-case）。声明了 `[ui]` 或 `decl_version` 的插件，要额外导出 `ui-decl` 三件套（入参都含 `module`；不是所有插件都必须导，清单里没声明 `[ui]` 也没写 `decl_version` 的不强制）。ABI `1.1` 插件改用 `export_1_1!`：
 
 ```rust
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);   // 无多视图时复用 describe
-zenpie_plugin::export!("ui-decl", "invoke-action", unsupported); // 无界面动作时返回 unsupported
+zenpie_plugin::export_1_1!("ui-decl", "describe", ui_describe);
+zenpie_plugin::export_1_1!("ui-decl", "render-view", ui_describe);   // 无多视图时复用 describe
+zenpie_plugin::export_1_1!("ui-decl", "invoke-action", unsupported); // 无界面动作时返回 unsupported
 ```
 
 ## 宿主能力函数清单
