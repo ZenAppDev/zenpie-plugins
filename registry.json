@@ -678,29 +678,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-dsh-v0.0.3",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-dsh-v0.0.4",
       "decl_version": "1.0",
       "description": "为 Dsh 同步模型、MCP 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-dsh-v0.0.3/agent-dsh-0.0.3.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-dsh-v0.0.4/agent-dsh-0.0.4.zenpie-plugin",
       "id": "agent-dsh",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.1",
       "name": "Dsh",
       "path": "agents/dsh",
-      "published_at": "2026-12-13T03:41:48Z",
-      "sha256": "1fce6a67eaff8dfc15c4818083ec8aecacde3dab43f2b07ddb65cae8dd58079d",
+      "published_at": "2026-12-13T05:42:52Z",
+      "sha256": "a7fa704336571dc2f0a351c6abae7c2658d9220324527f81aa7adb92ddb90e80",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-dsh-v0.0.3",
+      "tag": "agent-dsh-v0.0.4",
       "targets": [
         "*"
       ],
-      "version": "0.0.3"
+      "version": "0.0.4"
     },
     {
       "abi_version": "1.0",
@@ -860,55 +860,55 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-otel-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-otel-v0.0.3",
       "decl_version": "1.0",
       "description": "将模型调用耗时、Token 指标与链路追踪批量导出到 Grafana、Jaeger、Tempo 或 Langfuse 等 OTLP 服务。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-otel-v0.0.2/observer-otel-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-otel-v0.0.3/observer-otel-0.0.3.zenpie-plugin",
       "id": "observer-otel",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.1",
       "name": "OpenTelemetry 监控导出",
       "path": "observers/otel",
-      "published_at": "2026-12-13T00:45:37Z",
-      "sha256": "104d6758fdf307347a526fb7a9b7f02185901747672f2ec99c8c2a8753f8509a",
+      "published_at": "2026-12-13T05:42:52Z",
+      "sha256": "69700b0c339d340e6ecca190438c9b2aed24c85a283c4361daed7167af26b679",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "observer"
         }
       ],
-      "tag": "observer-otel-v0.0.2",
+      "tag": "observer-otel-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-git-sync-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-git-sync-v0.0.3",
       "decl_version": "1.0",
       "description": "通过纯 HTTPS GitHub REST API 将 ZenPie 配置、规则与端到端加密密钥同步到个人私有仓库，零系统 Git / MSYS2 依赖。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-git-sync-v0.0.2/tools-git-sync-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-git-sync-v0.0.3/tools-git-sync-0.0.3.zenpie-plugin",
       "id": "tools-git-sync",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "GitHub 私有仓库同步",
       "path": "tools/git-sync",
-      "published_at": "2026-12-13T03:41:48Z",
-      "sha256": "077d1b406082eced8c66f3608c68033b1a9ddd163facbb461a065d7e441b407d",
+      "published_at": "2026-12-13T05:42:52Z",
+      "sha256": "9860d762ad784e39d92d20e2fbd56c6f847d1b80fbeee16a842b42d691228ba8",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-git-sync-v0.0.2",
+      "tag": "tools-git-sync-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
@@ -964,33 +964,33 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-web-search-v0.0.3",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-web-search-v0.0.4",
       "decl_version": "1.0",
       "description": "通过 Slot::Tools 反射 web_search 与 fetch 为标准 MCP 工具，支持 AnySearch、Tavily、Exa、Brave 与自建 SearXNG 多源回退及混合融合。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-web-search-v0.0.3/tools-web-search-0.0.3.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-web-search-v0.0.4/tools-web-search-0.0.4.zenpie-plugin",
       "id": "tools-web-search",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.1",
       "name": "联网搜索与正文抓取",
       "path": "tools/web-search",
-      "published_at": "2026-12-13T00:45:37Z",
-      "sha256": "dc0b4e87f64c38b470b59b77fdb88d32720f3c13fe3ecd42a3c49915c22c211e",
+      "published_at": "2026-12-13T05:42:52Z",
+      "sha256": "d3e6ba165e119be3d4af239bfed60c25d7d1311596836547e5177fdc5d4d0c0d",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-web-search-v0.0.3",
+      "tag": "tools-web-search-v0.0.4",
       "targets": [
         "*"
       ],
-      "version": "0.0.3"
+      "version": "0.0.4"
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 9,
+  "revision": 10,
   "schema_version": 1,
-  "updated_at": "2026-12-13T03:41:48Z"
+  "updated_at": "2026-12-13T05:42:52Z"
 }
