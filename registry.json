@@ -106,6 +106,32 @@
     },
     {
       "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-anthropic-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入 Anthropic 官方 Claude 模型，支持 Messages 与 count_tokens 零拷贝直通、实时模型目录及原生联网搜索能力声明。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-anthropic-v0.0.1/provider-anthropic-0.0.1.zenpie-plugin",
+      "id": "provider-anthropic",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "Anthropic",
+      "path": "providers/anthropic",
+      "published_at": "2026-12-13T15:25:51Z",
+      "sha256": "4afda2eace459877331d480e2c45c6e0c94e91a561e29dc46a343cbd08d83bb3",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-anthropic-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
       "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-codex-v0.0.3",
       "decl_version": "1.0",
       "description": "通过 ChatGPT OAuth（设备码或浏览器 PKCE）复用你的 ChatGPT Plus / Pro / Team 订阅模型（Codex Responses 接口），支持令牌自动刷新、动态模型目录与多窗口配额查询。",
@@ -158,6 +184,35 @@
     },
     {
       "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-custom-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入任意自定义 api_base 与协议模式（OpenAI Chat / Responses / Anthropic Messages / Google Gemini）的第三方中转或局域网模型服务。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-custom-v0.0.1/provider-custom-0.0.1.zenpie-plugin",
+      "id": "provider-custom",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "自定义模型接口",
+      "path": "providers/custom",
+      "published_at": "2026-12-13T15:25:51Z",
+      "replaces": [
+        "provider-std"
+      ],
+      "sha256": "dd377e9948345bf2c0784f2b29cbe71d1c302a66a7181ec19c0fe468fa486228",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-custom-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
       "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-deepseek-v0.0.4",
       "decl_version": "1.0",
       "description": "接入 DeepSeek 官方模型（deepseek-chat / deepseek-reasoner），支持实时模型列表与账户余额查询。",
@@ -181,6 +236,32 @@
         "*"
       ],
       "version": "0.0.4"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-gemini-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入 Google Gemini 官方模型，支持 Gemini 原生协议、OpenAI 兼容接口、Imagen / Nano Banana 生图与 Veo 视频生成。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-gemini-v0.0.1/provider-gemini-0.0.1.zenpie-plugin",
+      "id": "provider-gemini",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "Google Gemini",
+      "path": "providers/gemini",
+      "published_at": "2026-12-13T15:25:51Z",
+      "sha256": "0c408a410293bf2ae03a08b48e324cb955b44a50befc7efbba119091f6985f84",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-gemini-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
     },
     {
       "abi_version": "1.0",
@@ -366,6 +447,32 @@
     },
     {
       "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-openai-v0.0.1",
+      "decl_version": "1.0",
+      "description": "接入 OpenAI 官方模型（GPT、o 系列、DALL-E、GPT Image、Sora、Embeddings），支持 Chat Completions、Responses 与规范媒体接口零拷贝直通。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-openai-v0.0.1/provider-openai-0.0.1.zenpie-plugin",
+      "id": "provider-openai",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.1",
+      "name": "OpenAI",
+      "path": "providers/openai",
+      "published_at": "2026-12-13T15:25:51Z",
+      "sha256": "6c7561957f404f0517dd85463493ace5d984b2ee47fd5ac87f7d664daad09fd7",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-openai-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
       "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-opendesign-v0.0.4",
       "decl_version": "1.0",
       "description": "接入 Open Design Cloud（Design Plan），支持网页设备码登录或 API Key，并显示套餐余额与窗口额度。",
@@ -467,32 +574,6 @@
         "*"
       ],
       "version": "0.0.3"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-std-v0.0.5",
-      "decl_version": "1.0",
-      "description": "接入 OpenAI、Anthropic、Google Gemini 官方密钥，以及任意兼容这三种格式的第三方或局域网模型接口。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-std-v0.0.5/provider-std-0.0.5.zenpie-plugin",
-      "id": "provider-std",
-      "kind": "wasm",
-      "license": "MIT",
-      "min_host_version": "0.0.1",
-      "name": "OpenAI / Anthropic / Gemini 与自定义接口",
-      "path": "providers/std",
-      "published_at": "2026-12-13T03:41:48Z",
-      "sha256": "eb09fd5554e7bc51d8584b502898f228242ac0b2dd9b659c9da2cb66d94015e6",
-      "slots": [
-        {
-          "cardinality": "multi",
-          "slot": "provider"
-        }
-      ],
-      "tag": "provider-std-v0.0.5",
-      "targets": [
-        "*"
-      ],
-      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
@@ -938,29 +1019,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-model-catalog-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-model-catalog-v0.0.2",
       "decl_version": "1.0",
       "description": "Streamingly syncs models.dev catalog metadata and enriches provider models with vendor mapping, limits, modalities, pricing, release dates, and reasoning ladders.",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-model-catalog-v0.0.1/tools-model-catalog-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-model-catalog-v0.0.2/tools-model-catalog-0.0.2.zenpie-plugin",
       "id": "tools-model-catalog",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "模型目录与能力元数据",
       "path": "tools/model-catalog",
-      "published_at": "2026-12-13T03:41:48Z",
-      "sha256": "564891beeeb17895f91de0eb4acd299e0b0b51480b982d6778c05e24c4510c3c",
+      "published_at": "2026-12-13T15:25:51Z",
+      "sha256": "ed9358b46de4a68acba9433a6921e68de33be2a43fb064939b543cb928ce5369",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-model-catalog-v0.0.1",
+      "tag": "tools-model-catalog-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -990,7 +1071,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 10,
+  "revision": 11,
   "schema_version": 1,
-  "updated_at": "2026-12-13T05:42:52Z"
+  "updated_at": "2026-12-13T15:25:51Z"
 }
