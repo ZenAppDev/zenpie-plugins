@@ -1,4 +1,4 @@
-//! 内部星型中间表示（Canonical IR）与协议元数据（14-protocol-translation.md §6.1 / §6.2）。
+//! 内部星型中间表示（Canonical IR）与协议元数据（12-protocol-translation.md §6.1 / §6.2）。
 //!
 //! Canonical IR 仅存在于 `protocol-bridge` 插件内部，不暴露到 WIT ABI。
 

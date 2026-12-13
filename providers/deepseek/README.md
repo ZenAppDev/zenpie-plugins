@@ -1,14 +1,15 @@
 # DeepSeek (`provider-deepseek`)
 
-Official pure-Wasm ZenPie `provider` plugin for **DeepSeek** (`api.deepseek.com`).
+This is a ZenPie model provider plugin (`slot = "provider"`, `activation = "lazy"`; see [plugin.toml](plugin.toml)). It runs in ZenPie and connects to DeepSeek's official API at `api.deepseek.com`.
 
-## Features
+## Getting a key
 
-- **Multi-protocol zero-copy passthrough**:
-  - `POST /v1/chat/completions` → `https://api.deepseek.com/v1/chat/completions`
-  - `POST /v1/responses` → `https://api.deepseek.com/v1/responses`
-  - `POST /v1/messages` → `https://api.deepseek.com/anthropic/v1/messages`
-  - `POST /v1/messages/count_tokens` → `https://api.deepseek.com/anthropic/v1/messages/count_tokens`
-- **Live model catalog**: queries `/models` and enriches `deepseek-chat` and `deepseek-reasoner` metadata (including native `web_search` capability for `anthropic` and `openai_responses`).
-- **Account balance quota**: queries `/user/balance` directly using your inference API Key.
-- **Declarative UI (`zenpie-decl 1.1`)**: `ConfigSchema` with encrypted `Secret` KeyPool (`provider-deepseek/deepseek`), `StatusView`, and `test_connection` action.
+Create an API key at [platform.deepseek.com](https://platform.deepseek.com), then add it to the DeepSeek KeyPool in ZenPie.
+
+## Usage information
+
+You can see your account balance (DeepSeek's account balance, not a prepaid package), queried with the same inference API key. There are no time windows to show.
+
+## Limits and causes
+
+- Gateway paths and upstream addresses are defined in [src/lib.rs](src/lib.rs).

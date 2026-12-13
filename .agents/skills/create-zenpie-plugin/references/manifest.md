@@ -1,76 +1,41 @@
-# plugin.toml 字段参考
+# plugin.toml 说明
 
-权威定义：主仓 `crates/zenpie-host/src/manifest.rs`（`Manifest::validate`）。`cargo xtask check` 调用的就是它。
+字段有哪些、每个字段怎么校验，定义在主仓 `crates/zenpie-host/src/manifest.rs` 的 `Manifest::validate` 中。`cargo xtask check` 调用的是同一套代码。
 
-## 顶层字段
+## 本仓库额外要求：`license` 和 `repository`
 
-| 字段 | 必填 | 取值 / 规则 |
-| --- | --- | --- |
-| `schema_version` | 是 | 固定 `1` |
-| `id` | 是 | `^[a-z0-9][a-z0-9-]{1,62}$`（2–63 字符），全局唯一，与 crate 名一致 |
-| `name` | 是 | 1–64 字符（展示名） |
-| `version` | 是 | SemVer（Genesis 基线 `"0.0.1"`）；发布新版本必须递增 |
-| `abi_version` | 是 | `"1.0"`（默认，配 `abi_section!` / `export!`）或 `"1.1"`（`protocol` 槽位必须使用，配 `abi_section_1_1!` / `export_1_1!`） |
-| `decl_version` | 否 | 固定 `"1.0"`（宿主 `SUPPORTED_DECL_VERSIONS` 当前仅接受 `"1.0"`；`zenpie-decl 1.1` 的 `config_schema` / `actions` / `status` 属于向后兼容的加法扩展）；有声明式 UI 时写上（本仓库插件都写） |
-| `min_host_version` | 否 | SemVer（Genesis 基线 `"0.0.1"`）；依赖后续新宿主能力时调高并加注释说明原因 |
-| `kind` | 是 | `"wasm"`（默认推荐）/ `"declarative"`（无代码） |
-| `activation` | 是 | `"eager"`（随宿主启动，只给总控类如 `router` / `protocol` / `mcp`）/ `"lazy"`（首次命中才实例化，其余一律用它） |
-| `repository` | 是 | 必须 `https://` 开头；本仓库填 `https://github.com/ZenAppDev/zenpie-plugins` |
-| `license` | 是（仓库规范） | SPDX 标识，官方插件统一填 `"MIT"`（`cargo xtask check` 强制检查） |
-| `description` | 是 | 1–200 字符，英文一句话 |
-| `replaces` | 否 | 可选字符串数组，列出本插件取代/更名自的旧插件 ID（如 `["old-plugin-id"]`）；每项须符合 `id` 规则且不能包含自身，非空时写入 `registry.json` 供「已安装插件」/「插件市场」提示一键迁移 |
+这两条的检查分工如下（本仓库 `xtask/src/main.rs` 的 `check()` 和同文件里的 `REPOSITORY` 常量）：
 
-## `[[modules]]`（至少一个）
+- `check()` 强制 `license` 非空，清单里缺 `license` 字段或写为空都会报错。主仓的清单校验本身不强制这个字段，`license = "MIT"` 是本仓库插件的写法。
+- `repository` 在主仓只校验 `https://` 前缀，填本仓地址 `https://github.com/ZenAppDev/zenpie-plugins` 是约定；打包时的下载地址由 `cargo xtask registry` 用 `REPOSITORY` 常量拼，不由清单里的 `repository` 字段决定。脚手架生成的 `render_manifest` 已经把这两项写好了。
 
-```toml
-[[modules]]
-slot = "provider"        # router | protocol | mcp | skills | provider | agent | middleware | observer
-name = "default"         # 模块名，同一插件内唯一；也是 host::settings(module) 的参数
-cardinality = "multi"    # 必须等于槽位固有基数，否则 CardinalityMismatch
-```
+## 命名习惯：`id` 和 crate 名
 
-- `router` / `protocol` / `mcp` / `skills` → `"exclusive"`；`provider` / `agent` / `middleware` / `observer` / `tools` → `"multi"`。
-- 第一个模块的槽位是**主槽位**，决定目录分类。
-- agent 插件的 `name` 习惯填 agent id（如 `"dsh"`），其它槽位填 `"default"`。
+`id` 和 crate 的 `package.name` 保持一致是约定，`xtask check` 不比对这两个东西。但 [test-support](../../../../test-support) 的夹具靠 crate 名去找编译好的 wasm，名字对不上测试就找不到文件，所以仍然要保持一致。
 
-## `[ui]`（可选，但本仓库插件都写）
+## agent 模块命名
 
-| 字段 | 规则 |
-| --- | --- |
-| `nav_slot` | `"capability"`（进左侧「能力中心」）或 `"none"`。**只有全部模块都是 exclusive 槽位才能用 `capability`**，多例插件一律 `none` |
-| `layout` | `"master_detail"` / `"grid_cards"` / `"form_settings"` / `"dashboard"`；`nav_slot = "capability"` 时必填 |
-| `label` | 界面展示名 |
-| `icon` | 默认 `"icon.svg"` |
+agent 插件的 `[[modules]]` 里，`name` 习惯写 agent 的 id，比如 dsh 插件写 `"dsh"`。其它槽位都写 `"default"`。host 读设置时用的就是模块名（`host::settings(module)`）。
 
-`ui-decl` 的 `describe` 返回值形如 `{"layout": "<同上>", "nodes": [...]}`，节点 `type` 取
-`section` / `key_value` / `table` / `meter` / `chart` / `form` / `link`（主仓 `crates/zenpie-decl/src/node.rs`，上限 300 节点、深度 6）；同时支持 `zenpie-decl 1.1` 向后兼容的可选字段 `config_schema`、`actions`、`status`（`StatusView`，见主仓 `crates/zenpie-decl/src/schema.rs`）。
+## 槽位与基数
 
-## `[capabilities]`（用户安装时逐项确认，按最小权限声明）
+槽位一共有 9 个：`router`、`protocol`、`mcp`、`skills`、`provider`、`agent`、`middleware`、`observer`、`tools`。其中前四个是 exclusive，基数写 `"exclusive"`；后面五个是 multi，基数写 `"multi"`。基数映射在主仓 `crates/zenpie-host/src/slot.rs` 的 `Slot::cardinality` 里（`Slot::ALL` 只是这 9 个槽位的列表）。
 
-```toml
-[capabilities]
-http_allow_hosts = ["api.example.com"]  # 纯主机名：不能带 scheme、端口、路径、通配符 *
-allow_private_network = false            # 仅纯 provider 插件可设 true：允许解析/访问 RFC1918/ULA 内网地址
-allow_local_http = false                # 仅 mcp 槽位可设 true：访问用户明确授权的回环 HTTP MCP 端点
-mcp_stdio = false                       # 仅 mcp 槽位可设 true：经宿主启动用户配置的 stdio MCP 进程
-use_slots = []                          # 允许 bus_invoke 的槽位；不能包含自己所在的槽位
-storage = false                         # 用到 storage_read/write/delete 才设 true
-agent_paths = []                        # 仅 agent / skills 槽位可用
-probe_binaries = []                     # 仅 agent / skills 槽位可用；只写可执行文件名，不含路径分隔符
-```
+## `[capabilities]` 只写用到的键
 
-- 八个键都要写出（即使为空），与现有插件保持一致，方便审阅。
-- `allow_private_network = true` 会同时放行 IP 字面量和 DNS 解析到的 RFC1918 私网（10/8、172.16/12、192.168/16）与 IPv6 ULA（fc00::/7），并切换独立客户端；回环、链路本地、CGNAT 和云元数据地址继续拒绝。主机白名单与禁止自动重定向仍然生效，仅内部模型服务确有需要时声明。
-- `agent_paths` 必须以 `$HOME/`、`~/`、`$CONFIG_DIR/`、`$WORKSPACE/` 或 `$ZENPIE_SKILLS/` 开头，禁止 `..`；可用 `/**` 通配子树。其中 `$ZENPIE_SKILLS/` **仅 `skills` 槽位可用**（`agent` 槽位声明会被 Stage 0 拒绝），且宿主对 `$ZENPIE_SKILLS/` 强制只读。
-  agent 插件的 `Profile` 里每个写入路径都必须被它覆盖（`agent_plugin!` 自带的单测会检查）。
-- 能力扩大或包 SHA-256 变化都会触发用户重新确认。
+只写真正用到的键，不用把八个键都写全，空的就不写。没声明的能力在运行时会被宿主拒绝，检查阶段不会拦。用到 `storage_*` 就写 `storage = true`。用到跨插件调用就把目标槽位写进 `use_slots`。要访问的每个主机都写进 `http_allow_hosts`。函数清单在主仓 `crates/zenpie-plugin/src/guest.rs` 的 `host` 模块中。
 
-## `[limits]`（可选）
+`allow_private_network`、`allow_local_http`、`agent_paths`、`probe_binaries` 的形状由 `manifest.rs` 校验。允许访问哪些地址、路径前缀具体怎么匹配，由宿主服务代码在运行时判断，位置在主仓 `crates/zenpie-host/src/wasm/services/` 下。
 
-```toml
-[limits]
-call_timeout_ms = 600000   # 长调用（如流式推理、OAuth 轮询）才需要调大；必须 > 0
-max_memory_mb = 64         # 必须 > 0；宿主在 Stage 4 钳制
-idle_reclaim_secs = 300
-```
+## `[limits]` 里什么时候调 `call_timeout_ms`
 
+默认超时定义在主仓 `crates/zenpie-host/src/manifest.rs` 的 `Limits` 默认实现和宿主调用处。流式推理耗时长、OAuth 轮询慢时，才把 `call_timeout_ms` 调大。脚手架给 provider 模板预置了一个较大的值，见 `xtask/src/scaffold.rs` 的 `render_manifest`。先确认慢在哪一环，再决定调大多少。
+
+## 四个字段的校验位置
+
+- `abi_version`：在 `manifest.rs` 的 `Manifest::validate` 里查，取值必须在支持列表内。哪个 world 能在哪个 ABI 代里运行，由主仓 `crates/zenpie-abi/src/core.rs` 的 `world_supported_in_generation` 判断，在 Stage 4 拦。比如 protocol 必须用 1.1，就是这么拦的，不是在清单校验里写的。
+- `version`：发版时自己递增，`manifest.rs` 不校验它的格式。依赖新宿主能力时把 `min_host_version` 调高，并在提交说明里写原因。
+- `kind`：由 TOML 解析时的 `PluginKind` 枚举拦，只接受 `"wasm"`、`"rust-dylib"` 或 `"declarative"` 这三个值。它没有默认值，必须显式写（脚手架写的是 `"wasm"`）。
+- `min_host_version`：清单校验阶段不查。真正拦的时候在宿主启动时：主仓 `crates/zenpie-host/src/gate.rs` 的 `decide()` 会把它解析成版本号，和当前宿主版本比，过低就拒绝。所以你在本地跑 `cargo xtask check` 看不到 `min_host_version` 的问题，到用户机器上才会被拦。
+
+`abi_version` 和 `kind` 都必须显式写，没有默认值。选哪个 ABI 由槽位决定：`protocol` 用 `"1.1"`，其余槽位用 `"1.0"`。`kind` 在本仓写 `"wasm"`。

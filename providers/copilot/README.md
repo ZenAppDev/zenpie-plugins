@@ -1,10 +1,21 @@
-# provider-copilot
+# `provider-copilot`（GitHub Copilot）
 
-订阅类模型供应商：GitHub Copilot（OAuth 设备码登录）。
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`activation = "lazy"`，见 [plugin.toml](plugin.toml)）。它接的是 GitHub Copilot，用你的 GitHub 账号登录后复用 Copilot 订阅里的模型。
 
-1. 在插件设置中填写你的 GitHub OAuth App `client_id`（插件不内置任何第三方编辑器的 client id）；
-2. 在「模型供应商」点击登录：插件返回验证地址与用户码，浏览器完成授权；
-3. 宿主把换到的 GitHub token 以 `enc:v1:` 加密存进本插件的 KeyPool（池名 `copilot`）；
-4. 每次请求及实时模型列表刷新（`provider.models` → `GET {copilot_base}/models`，自动过滤 embedding 模型）时换取短期 Copilot token 并缓存；上游返回 `401` 时自动刷新重试一次。
+## 怎么登录
 
-设置（模块 `default`）：`client_id`（必填）、`github_base`、`api_base`、`copilot_base`（默认官方地址，可指向自建网关）。支持 `zenpie-decl 1.1` `config_schema`、`StatusView` 与 `test_connection` 动作。
+必须先有自己的 GitHub OAuth App。插件没有内置任何现成的 `client_id`，因为那是别人的应用、不能拿来登录你的账号。
+
+1. 在插件设置里填上你自己 OAuth App 的 `client_id`。
+2. 在「模型供应商」里点登录，浏览器打开验证页面，用你的 GitHub 账号确认授权。
+
+登录凭据由宿主加密存进 KeyPool。三个接口地址（`github_base`、`api_base`、`copilot_base`）默认是 GitHub 官方地址，可以改成你自己的网关。请求时插件用登录凭据换短期 Copilot 令牌，遇到 `401` 会刷新一次再重试。
+
+## 用量信息
+
+这个插件不提供 Copilot 用量查询。
+
+## 限制与原因
+
+- 没填 `client_id` 就无法发起登录。
+- 网关路径和上游地址的对应关系定义在 [src/lib.rs](src/lib.rs)。

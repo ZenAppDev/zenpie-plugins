@@ -1,13 +1,18 @@
-# `provider-ollama`
+# Ollama (`provider-ollama`)
 
-Official ZenPie `provider` slot plugin for self-hosted LAN/intranet and cloud **Ollama** servers.
+This is a ZenPie model provider plugin (`slot = "provider"`, `activation = "lazy"`; see [plugin.toml](plugin.toml)). It runs in ZenPie and connects to an Ollama server you run yourself, on your LAN or at `ollama.com`.
 
-## Features
+## Getting access
 
-- **Zero-auth LAN inference**: works without an API key against self-hosted Ollama servers on RFC1918 (`10.x`, `172.16–31.x`, `192.168.x`) or IPv6 ULA (`fc00::/7`) networks.
-- **Optional Bearer / API Key auth**: supports Ollama Cloud (`https://ollama.com`) or authenticated reverse proxies via KeyPool `provider-ollama/ollama`.
-- **Private-network preset**: declares `allow_private_network = true`; add your LAN IP or internal hostname (e.g. `192.168.1.50` or `ollama.lan`) under **Additional Allowed Hosts** (`allow_hosts`).
-  - *Note*: ZenPie's Wasm sandbox intentionally blocks loopback (`127.0.0.1`, `::1`) for SSRF protection. For Ollama running on the same machine, bind it to your LAN interface (`OLLAMA_HOST=0.0.0.0:11434`) and connect via your LAN IP.
-- **Live model discovery**: queries `{base_url}/api/tags` and falls back to `{base_url}/v1/models`.
-- **Zero-copy streaming passthrough**: forwards `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, and `/v1/embeddings` directly via `BodyHandle`.
-- **Declarative UI (`zenpie-decl 1.1`)**: exposes `config_schema`, live `StatusView` (with loopback/URL validation notices), and a `test_connection` action.
+No key is needed for your own server. In the plugin settings, set the server address (`base_url`), for example `http://192.168.1.50:11434` for a machine on your network, or `https://ollama.com` for Ollama Cloud. Before a LAN address can be used, add its host under **Additional Allowed Hosts** (`allow_hosts`) in the settings.
+
+A key is only needed when the server asks for one, such as Ollama Cloud or a reverse proxy that requires authentication. In that case, add the key to the Ollama KeyPool and the plugin sends it as a Bearer token.
+
+## Usage information
+
+This plugin provides no quota query. Ollama servers report the models they have pulled, and the plugin lists those as the available models; there is no account balance or usage window to show.
+
+## Limits and causes
+
+- Loopback addresses such as `127.0.0.1` and `localhost` are blocked for security reasons, so Ollama on the same machine cannot be reached that way. Start it with `OLLAMA_HOST=0.0.0.0:11434` so it listens on your LAN interface, then use the machine's LAN address (for example `http://192.168.1.50:11434`) as the server address.
+- Gateway paths and upstream addresses are defined in [src/lib.rs](src/lib.rs).

@@ -1,10 +1,16 @@
 # OpenTelemetry Exporter (`observer-otel`)
 
-Official pure-Wasm ZenPie `observer` plugin that batches gateway telemetry events (`request.completed`, `request.failed`, `mcp.tool_called`, `keypool.outcome`, `plugin.lifecycle`) and exports standard **OTLP/HTTP JSON** traces (`/v1/traces`) and metrics (`/v1/metrics`) via host `http_send`.
+`observer-otel` is a ZenPie `observer` slot plugin with `cardinality = "multi"` and lazy activation. It runs inside `zenpie` and batches gateway telemetry events (completed and failed requests, MCP tool calls, keypool outcomes, and plugin lifecycle events) and exports them as OTLP/HTTP JSON (`/v1/traces` and `/v1/metrics`) to a collector you configure. Use it when you want model-call latency, token usage, and traces in an external observability backend such as Grafana, Jaeger, Tempo, or Langfuse.
 
-## Capabilities
+## How to use
 
-- **Standards-compliant OTLP/HTTP JSON**: works with OpenTelemetry Collector, Grafana Tempo/Alloy, Jaeger, Phoenix, and Langfuse OTLP endpoints.
-- **GenAI semantic attributes**: maps `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `zenpie.agent_id`, `zenpie.surface`, `zenpie.zone`, and HTTP status codes.
-- **Bounded local buffering**: buffers events in plugin `storage`, flushes automatically at `batch_size` and on host `observer#flush`, with drop-oldest protection when `max_queue_size` is reached.
-- **Declarative UI (`zenpie-decl 1.1`)**: typed `ConfigSchema`, live `StatusView`, and actions (`flush_now`, `test_export`, `clear_queue`).
+Set the OTLP endpoint root address in the settings page. The plugin appends `/v1/traces` and `/v1/metrics` itself. You can also set whether traces and metrics are exported, the service name, extra resource attributes, the batch size that triggers a flush, how many events to buffer locally, and the export timeout. The available settings and their ranges are defined in [`src/lib.rs`](src/lib.rs).
+
+Events are buffered in plugin storage. The plugin flushes automatically when the batch size is reached and when the host asks it to flush. If the buffer fills up, the oldest events are dropped so memory and storage stay bounded. If you configure an auth header, the token comes from an encrypted KeyPool entry named `observer-otel-auth`. The endpoint's hostname is authorized at runtime through the settings field, so nothing is sent anywhere until you set an endpoint.
+
+## Limitations
+
+- Export is best-effort. Dropped events are not retried, and a collector that is down simply loses the batch. Check the exporter status on the settings page after a collector outage.
+- Only the events listed above are exported, with the attributes the plugin maps for them (such as model, input and output tokens, agent, surface, and zone). Other request data, including prompts and replies, is not sent.
+
+The action names for flushing, testing an export, and clearing the queue are defined in [`src/lib.rs`](src/lib.rs).

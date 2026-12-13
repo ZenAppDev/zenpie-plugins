@@ -1,30 +1,23 @@
-# Pi Agent Adapter (`agent-pi`)
+# Pi Adapter (`agent-pi`)
 
-Official ZenPie `agent` plugin for [Pi](https://pi.dev/) (`@earendil-works/pi-coding-agent`). Runs inside ZenPie Desktop's local `zenpie-agent` Wasm sandbox (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`).
+This is the official ZenPie `agent` plugin for Pi. It runs in ZenPie Desktop's local `zenpie-agent` process (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`). It syncs your ZenPie profile into Pi's own config files, so Pi can use ZenPie's models and tools without you editing those files by hand.
 
-The plugin never writes to disk: it returns a `SyncPlan`, and the host `zenpie-agent` executor re-validates every path against `capabilities.agent_paths`, keeps a backup snapshot, shows a line-level diff, then writes atomically through `zenpie-edit` (comment-, format-, BOM- and line-ending preserving) and the SHA-256 managed-block engine. Manual edits inside a managed block pause the overwrite and are never silently clobbered. The authoritative writable-path and binary-probe list lives in [`agent_paths` / `probe_binaries` in `plugin.toml`](plugin.toml).
+This plugin does not write files itself. It returns a sync plan, and `zenpie-agent` checks every path against [plugin.toml](plugin.toml), keeps a backup, and lets you preview the changes before anything is written. The host keeps your comments, formatting, and line endings when it writes. If you edited text inside a ZenPie-managed block, the sync stops instead of overwriting it.
 
-## 4-Dimensional `Plan-Only` Sync
+## What it syncs
 
-ZenPie Desktop builds a Global or Workspace Profile across four dimensions and invokes `agent::plan-sync` (or `agent::plan-unsync` when disconnecting):
-
-1. **Models & Routing**:
-   - Registers `providers.zenpie` in `~/.pi/agent/models.json` (schema: `https://pi.dev/schemas/models.schema.json`) pointing at `zenpie` (default `http://127.0.0.1:3625/v1`, `api = "openai-completions"`), with `compat.sendSessionAffinityHeaders = true`, `compat.promptCacheKeyMode = "enabled"`, `compat.supportsReasoningEffort = true`, deduplicated model entries, full 7-level `thinkingLevelMap` (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`) preserving each model's real supported reasoning levels, and `contextWindow` / `maxTokens` strictly clamped so `maxTokens <= contextWindow` (and small windows `< 16384` clamp below Pi's default `16384` output cap).
-   - Escapes literal `$` / leading `!` in API keys per Pi's config-value syntax, and supplies a `"zenpie"` placeholder `apiKey` when targeting a keyless local gateway (Pi requires a configured auth value before custom models appear in `/model`).
-   - Selects `defaultProvider = "zenpie"`, `defaultModel` (removing stale `defaultModel` when the synced model list is empty), and clamps `defaultThinkingLevel` to the active `defaultModel`'s real supported Pi levels in `~/.pi/agent/settings.json` or `$WORKSPACE/.pi/settings.json`.
-   - Pi 1.x reloads `~/.pi/agent/models.json` automatically whenever `/model` is opened or `/reload` is run in an interactive session; ZenPie Desktop triggers plan-sync to keep `models.json` updated whenever provider, key, model selection, or policy settings change.
-2. **MCP (Native `mcp.json`)**:
-   - Registers `mcpServers.zenpie` (`"type": "http"`, `"url": "<base>/mcp"`, plus `"headers": {"Authorization": "Bearer <key>"}` when an API key is configured, with literal `$` escaped as `$$` for Pi's config-value header resolver) in Pi's built-in MCP config (`~/.pi/agent/mcp.json` globally and `$WORKSPACE/.pi/mcp.json` for project scope; schema: `https://pi.dev/schemas/mcp.schema.json`).
-   - When the host passes optional `gateway.mcp_description`, writes a compact (`<= 250` chars) `mcpServers.zenpie.description` so Pi's Turn 1 system prompt advertises ZenPie's MCP capabilities (such as `generate_image`, `generate_video`, `web_search`, `fetch`, and connected servers) even before lazy MCP connection.
-   - Sending an `Authorization` header disables Pi's OAuth auto-discovery for that server. Note that Pi loads project-level `.pi/mcp.json` only after the workspace is granted project trust.
-   - Tool exposure (static full schemas vs. dynamic discovery) is controlled server-side by ZenPie Core's built-in MCP hub and integrates with Pi's built-in MCP client (`builtin:mcp`, `/mcp`, `pi mcp list`).
-3. **Skills (Static / Dynamic)**:
-   - **Static (`static`)**: Maps enabled skills into `~/.pi/agent/skills/` or `$WORKSPACE/.pi/skills/` via hash-tracked managed copies (`SKILL.md` + supporting assets).
-   - **Dynamic (`dynamic`)**: When the host passes optional `dynamic_skills[]`, synthesizes a single `magpie`-style `zenpie-skills` router skill (`SKILL.md` with an adaptive `<= 1024`-char frontmatter `description` indexing all dynamic skills, plus bundled full `SKILL.md`/assets tucked under hidden `.skills/<name>/...` so Pi never double-loads them at startup and reads the matching skill on demand).
-4. **`AGENTS.md` Managed Block**:
-   - Web search is an MCP tool (`web_search` / `fetch`) served by ZenPie Core's built-in MCP hub; its visibility follows the MCP assignment matrix, not a separate switch.
-   - Instruction snippets are placed inside a SHA-256 guarded `<!-- zenpie:begin ... sha256="..." -->` ... `<!-- zenpie:end -->` block in `AGENTS.md`, preserving all handwritten instructions outside the block.
+- **Models**: the `providers.zenpie` catalog in `~/.pi/agent/models.json`, with each model's endpoint, limits, and supported thinking levels, plus the default provider, default model, and thinking level in `~/.pi/agent/settings.json` (global) or `$WORKSPACE/.pi/settings.json` (workspace). Token limits are clamped so a model's output limit never exceeds its context window, and the thinking level is clamped to what the default model actually supports. The exact limits and field names are defined in [src/lib.rs](src/lib.rs).
+- **MCP**: the `mcpServers.zenpie` entry in `~/.pi/agent/mcp.json` (global) or `$WORKSPACE/.pi/mcp.json` (workspace), pointing at the `/mcp` gateway.
+- **Skills**: static skills go into `~/.pi/agent/skills/` (global) or `$WORKSPACE/.pi/skills/` (workspace). Dynamic skills are packed into one router skill named `zenpie-skills`. Its `SKILL.md` lists each skill and points to the full text, which the agent reads only when a task matches. The router is built in [`kit/src/agent_skills.rs`](../../kit/src/agent_skills.rs).
+- **Rules**: instruction rules go into a ZenPie-managed block in `AGENTS.md` (`~/.pi/agent/AGENTS.md` globally, `$WORKSPACE/AGENTS.md` in a workspace). Text you wrote outside the block is left alone.
+- **Web search**: `web_search` and `fetch` come from the `tools-web-search` plugin and reach the agent through the `/mcp` gateway. They show up when that plugin is enabled for this agent in the MCP assignment table; there is no separate switch here.
 
 ## Quirk
 
-- `compat.sendSessionAffinityHeaders = true`, `compat.promptCacheKeyMode = "enabled"`, and `compat.supportsReasoningEffort = true` are always set; literal `$` and leading `!` in keys/headers are escaped (`$` → `$$`) for Pi's config-value resolver, and a keyless gateway still needs a `"zenpie"` placeholder `apiKey` before custom models appear in `/model`.
+Pi reads `$` and a leading `!` in config values specially: `$NAME` looks like an environment variable, and a leading `!cmd` looks like a command to run. The plugin therefore escapes those characters in API keys and headers, so a key that happens to contain them is stored literally.
+
+A keyless local gateway still needs an `apiKey` value before Pi shows custom models in `/model`, so the plugin writes a `zenpie` placeholder key in that case. When a real key is sent in the `Authorization` header, Pi skips OAuth auto-discovery for that server.
+
+## Before you use it
+
+Pi loads a workspace `.pi/mcp.json` only after you grant the workspace project trust. Without that trust, workspace MCP servers stay inactive even though the sync succeeded.

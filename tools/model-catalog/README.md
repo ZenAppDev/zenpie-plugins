@@ -1,18 +1,16 @@
-# tools-model-catalog
+# 模型目录（`tools-model-catalog`）
 
-基于纯 Rust Core Wasm 的模型目录与能力元数据插件（`Slot::Tools` 多例槽位），负责从 `https://models.dev/api.json` 流式拉取开放模型元数据，并结合内置离线模型家族矩阵为各供应商发现的模型补齐上下文/输出上限、输入输出模态、价格、发布日期、推理档位阶梯与能力分类标签。
+`tools-model-catalog` 是 ZenPie 的工具槽位插件（`tools` 多例，lazy 启用），运行在 `zenpie` 里。它从 models.dev 拉取公开的模型元数据，再结合内置的离线模型矩阵，为各供应商发现到的模型补上上下文上限、输出上限、输入输出模态、价格、发布日期和推理档位等信息。宿主和其他插件查询模型能力时，就不必每个插件都去拉一份远端数据。
 
-## 核心能力
+## 怎么用
 
-- **流式零 DOM 解析（防 OOM）**：通过宿主 `http-send` 与分块 `body-read-chunk` 边读边解析 `models.dev/api.json`，跳过无关字段并仅持久化紧凑索引，避免整树 DOM 膨胀。
-- **条件请求与 TTL 缓存**：支持 `ETag`（`If-None-Match` / `304 Not Modified`）与可配置 Fresh TTL（默认 6 小时）及强制刷新最小防抖间隔（5 分钟），拉取失败时保留旧目录平滑降级。
-- **厂商与聚合器键映射**：支持跨厂商别名解析（如 `anthropic`/`claude`、`z-ai`/`glm`/`zhipuai`、`moonshot`/`kimi`、`alibaba`/`qwen`、`github-copilot` 等）、版本号分隔符互换（`4.7` ↔ `4-7`）、日期与渠道标签剥离、以及无版本同族继承。
-- **完整推理与能力矩阵**：涵盖各主流模型家族的离线推理档位阶梯，并自动计算 `supports_reasoning`、`supports_vision`、`supports_image_gen`、`supports_video_gen`、`supports_web_search`、`dated_snapshot` 与 `recommended` 分类标签。
-- **零 `/mcp` 工具污染**：`discover-tools` 固定返回空数组 `{"tools": []}`，所有元数据同步与富化均通过 `ui-decl#invoke-action` 提供给宿主与界面。
+一般不需要手动操作。插件会按设置的刷新间隔自动更新目录；拉取失败时保留上一次的目录继续用，不会把已经补齐的模型信息清空。桌面端设置页提供手动刷新、查看缓存状态和立即重新富化的入口。
 
-## 动作协议（`ui-decl#invoke-action`）
+插件不向 AI 工具提供任何 MCP 工具，`discover-tools` 固定返回空列表。它的能力通过自己定义的动作提供给宿主，动作名和参数定义在 [`src/lib.rs`](src/lib.rs) 开头的注释中。
 
-- `model-catalog-info`：返回 `{"capability": "model-catalog", "label": "...", "source": "models.dev"}` 供宿主动态发现。
-- `model-catalog-refresh`：按 TTL 或 `force: true` 流式刷新 `models.dev/api.json` 并持久化紧凑索引。
-- `model-catalog-enrich`：按批次富化供应商模型列表（`requests: [{"plugin_id", "provider_id", "default_protocols", "models"}]`）。
-- `model-catalog-status`：查询当前缓存的模型与供应商数量、上次拉取时间、ETag 及源状态。
+## 限制
+
+- 目录数据来自 models.dev 的公开接口，插件只请求这个地址。模型的价格、上下文上限等字段以远端目录为准，远端没有的模型只能用内置矩阵里的信息，内置矩阵也找不到时，价格和上限会留空而不是猜一个数。
+- 厂商名字写法不一致时（例如同一家厂商在不同接口里叫不同的名字），插件按一份内置对照表把名字认成同一家。版本号写法（`4.7` 与 `4-7`）也可以互相识别。对照表定义在 [`src/lib.rs`](src/lib.rs) 里。
+
+模型目录按条件请求和过期时间缓存：未变化时远端返回 304，插件继续用本地缓存；强制刷新之间有最短间隔，避免短时间内重复拉取。

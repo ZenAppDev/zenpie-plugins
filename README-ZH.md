@@ -1,8 +1,8 @@
 <div align="center">
   <h1>ZenPie Plugins</h1>
   <p><strong>ZenPie 官方与社区插件仓库</strong></p>
-  <p>涵盖核心组件、模型供应商、AI 工具接入、请求处理与用量统计的纯 Rust Wasm 插件集合。<br>
-  ZenPie 主程序不写死任何具体模型商或 AI 工具，需要什么装什么，启用前逐项核对权限。</p>
+  <p>路由、模型供应商、AI 工具、请求处理与用量统计插件。<br>
+  ZenPie 主程序没有写死任何模型供应商或 AI 工具适配。安装前请先核对插件申请的权限。</p>
   <p>
     <a href="https://github.com/ZenAppDev/zenpie-plugins/releases"><img alt="插件发布" src="https://img.shields.io/badge/%E6%8F%92%E4%BB%B6%E5%8F%91%E5%B8%83-2563EB?style=for-the-badge"></a>
     <br><sub>Windows · macOS · Docker (Linux) · 纯 Rust Wasm (wasmi) · SHA-256 校验</sub>
@@ -23,11 +23,11 @@
 
 ### 通过 ZenPie 桌面应用安装（Windows / macOS）
 
-打开 [ZenPie](https://github.com/ZenAppDev/zenpie)，进入「插件管理 → 插件市场」浏览由 [`registry.json`](registry.json) 索引的官方插件，确认所需权限与 SHA-256 校验码后即可一键安装；在「插件管理 → 已安装」中统一启停、更新和修改设置。
+打开 [ZenPie](https://github.com/ZenAppDev/zenpie)，进入「插件管理 → 插件市场」，浏览 [`registry.json`](registry.json) 中列出的官方插件。核对权限和 SHA-256 校验码后即可安装。在「插件管理 → 已安装」中启停、更新和修改设置。
 
 ### 通过 `zenpie` 命令行或 Docker 服务器安装（`ghcr.io/zenappdev/zenpie`）
 
-在本机终端或 Linux Docker 容器中，使用 `zenpie` 命令行浏览插件、查看权限清单、确认校验码并启用：
+在本机终端或 Linux Docker 容器中，用 `zenpie` 命令行浏览插件、查看申请的权限、确认 SHA-256 校验码并启用：
 
 ```bash
 zenpie plugins discover
@@ -36,108 +36,108 @@ zenpie plugins install provider-std --sha256 <new_combined_sha256>
 zenpie plugins enable provider-std
 ```
 
-首次运行 `install` 只会展示插件申请的权限和 `new_combined_sha256`，不会写入磁盘；带上 `--sha256` 再次执行才会确认安装。本地开发调试时，可用 `--dev <插件目录>` 替代插件 ID 直接从本地目录安装。
+第一次运行 `install` 只会显示插件申请的权限和 `new_combined_sha256`，不会写入磁盘。带上 `--sha256` 再次运行才会安装。开发调试时，用 `--dev <插件目录>` 加插件目录代替插件 ID，从本地目录安装测试。
 
 ## 插件目录
 
-已发布的插件包托管在 [GitHub Releases](https://github.com/ZenAppDev/zenpie-plugins/releases)，并由 [`registry.json`](registry.json) 统一索引。
+已发布的插件包在 [GitHub Releases](https://github.com/ZenAppDev/zenpie-plugins/releases)，并列在 [`registry.json`](registry.json) 中。
 
 ### 核心组件（`core/`）
 
 | 插件 ID | 分类 | 启动方式 | 运行位置 | 说明 |
 | --- | --- | --- | --- | --- |
-| [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | 管理多供应商模型路线、故障自动切换、模型别名、智能选路与远程服务器备用模型。 |
-| [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | 在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。 |
-| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | 连接远程与本机（回环 HTTP / stdio）MCP 工具服务、聚合 `Slot::Tools` 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。 |
-| [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 浏览、安全审阅并管理可复用的 AI 技能指令（`SKILL.md`，内置精选目录 [`skills-curated.json`](catalogs/skills-curated.json)），按需同步给各款 AI 编程工具。 |
+| [`router-core`](core/router-core) | `router` | `eager` | `zenpie` | 决定每个请求由哪个供应商和模型处理，一个供应商失败时自动换下一个。 |
+| [`protocol-bridge`](core/protocol-bridge) | `protocol` | `eager` | `zenpie` | 在 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 四种格式之间转换请求和流式回复。 |
+| [`mcp-hub`](core/mcp-hub) | `mcp` | `eager` | `zenpie` | 连接 MCP 工具服务，并决定哪些 AI 工具可以使用每个服务。 |
+| [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 审阅和管理可复用的技能说明，再把它们同步给你的 AI 工具。 |
 
 > [!NOTE]
-> ZenPie 主程序保留开箱即用的基础请求代理、加密密钥存储、域名白名单、配置安全同步与本地技能库等核心原语；多供应商智能选路（`router-core`）、四种接口格式互转与同协议规整（`protocol-bridge`）、MCP 聚合（`mcp-hub`）与技能商店（`skills-hub`）均以纯 Rust WebAssembly 插件交付，可随 [`registry.json`](registry.json) 独立热升级；精选 MCP 工具与技能目录分别维护在 [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) 和 [`catalogs/skills-curated.json`](catalogs/skills-curated.json)。
+> ZenPie 主程序自带基础请求代理、加密密钥存储、域名白名单、配置同步和本地技能库。路由、格式转换、MCP 聚合和技能管理是独立插件，可以单独更新。精选列表在 [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) 和 [`catalogs/skills-curated.json`](catalogs/skills-curated.json) 中。
 
 ### 模型供应商（`providers/`）
 
 | 插件 ID | 分类 | 启动方式 | 运行位置 | 说明 |
 | --- | --- | --- | --- | --- |
-| [`provider-std`](providers/std) | `provider` | `lazy` | `zenpie` | 接入 OpenAI、Anthropic、Google Gemini 官方密钥，以及任意兼容这三种格式的第三方或局域网模型接口。 |
-| [`provider-copilot`](providers/copilot) | `provider` | `lazy` | `zenpie` | 通过 GitHub 设备码登录复用你的 GitHub Copilot 订阅模型，自动刷新登录令牌并同步可用模型列表。 |
-| [`provider-codex`](providers/codex) | `provider` | `lazy` | `zenpie` | 通过 ChatGPT OAuth（设备码或浏览器 PKCE）复用你的 ChatGPT Plus / Pro / Team 订阅模型（OpenAI Responses），支持令牌自动刷新、动态模型目录与多窗口配额查询。 |
-| [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | 接入 ZenMux Builder Plan 订阅与按量付费（Pay As You Go），自动同步模型目录、价格与账户额度。 |
-| [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | 接入 MiniMax 国内站与国际站模型（支持按量 API 密钥与 Coding / Token Plan 套餐额度查询）。 |
-| [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | 接入 Open Design Cloud（Design Plan），支持网页设备码登录或 API 密钥，并显示套餐余额与窗口额度。 |
-| [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | 接入智谱 BigModel（国内）与 Z.ai（国际）的 Coding Plan 套餐及按量付费模型，支持 API 密钥与网页登录。 |
-| [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | 接入 DeepSeek 官方模型（`deepseek-chat` / `deepseek-reasoner`），支持 OpenAI Chat/Responses 与 Anthropic Messages/`count_tokens` 直通、实时模型列表与账户余额查询。 |
-| [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | 通过一个 OpenRouter 密钥调用数百家模型（Chat、Responses、Anthropic、Embeddings、SystemOne），自动同步实时价格、免费模型筛选与 Credits/Key 额度。 |
-| [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | 接入局域网自建 Ollama 服务或 Ollama Cloud 云端模型，自动发现已拉取模型并支持免密调用。 |
-| [`provider-mimo`](providers/mimo) | `provider` | `lazy` | `zenpie` | 接入小米 MiMo（`Token Plan` CN/SGP/AMS 套餐与按量付费），支持 OpenAI、Responses 与 Anthropic（含 `count_tokens`），并提供额度与每日用量查询。 |
-| [`provider-stepfun`](providers/stepfun) | `provider` | `lazy` | `zenpie` | 接入阶跃星辰 StepFun 国内与国际站（`Step Plan` 套餐与按量付费），支持 OpenAI 与 Anthropic 协议，提供配额窗口与账户余额查询。 |
-| [`provider-kimi`](providers/kimi) | `provider` | `lazy` | `zenpie` | 接入 Moonshot Kimi 开放平台与 Kimi Coding Plan（国内与国际站，支持 OAuth 设备码登录与 API 密钥），支持 OpenAI 与 Anthropic 协议、多窗口配额与余额查询。 |
-| [`provider-qwen`](providers/qwen) | `provider` | `lazy` | `zenpie` | 接入阿里云百炼 DashScope 与 Qwen Token Plan 五套渠道，支持 OpenAI、Anthropic、Embeddings、Rerank 与 SystemOne 透传。 |
-| [`provider-volcengine`](providers/volcengine) | `provider` | `lazy` | `zenpie` | 接入火山引擎方舟 Volcengine Ark（`Coding Plan`、`Agent Plan` 与按量付费），支持 OpenAI、Responses（含原生搜索）与 Anthropic 协议。 |
-| [`provider-siliconflow`](providers/siliconflow) | `provider` | `lazy` | `zenpie` | 接入硅基流动 SiliconFlow 国内与国际站，支持 OpenAI 对话、向量嵌入、文档重排、实时模型目录与余额查询。 |
-| [`provider-xai`](providers/xai) | `provider` | `lazy` | `zenpie` | 接入 xAI Grok 官方模型，支持 OpenAI Chat/Responses（含原生联网搜索能力声明）、Anthropic Messages 与 Embeddings 直通。 |
-| [`provider-vercel`](providers/vercel) | `provider` | `lazy` | `zenpie` | 接入 Vercel AI Gateway，支持 OpenAI Chat/Responses、Anthropic Messages、Embeddings 与 Decisions（`/v1/systemone`），以及 Credits 与 Token Pass 余额查询。 |
-| [`provider-groq`](providers/groq) | `provider` | `lazy` | `zenpie` | 接入 Groq LPU 极速推理服务，支持 OpenAI Chat Completions、Responses 与实时模型目录拉取。 |
-| [`provider-mistral`](providers/mistral) | `provider` | `lazy` | `zenpie` | 接入 Mistral AI 官方模型，支持 OpenAI Chat/Responses 与 Embeddings 零拷贝直通及实时模型目录拉取。 |
+| [`provider-std`](providers/std) | `provider` | `lazy` | `zenpie` | 使用 OpenAI、Anthropic 或 Gemini 的 API 密钥，或任何兼容的本地服务。 |
+| [`provider-copilot`](providers/copilot) | `provider` | `lazy` | `zenpie` | 用设备码登录后，使用你的 GitHub Copilot 订阅。 |
+| [`provider-codex`](providers/codex) | `provider` | `lazy` | `zenpie` | 使用你的 ChatGPT 订阅，并自动刷新登录状态、查询额度。 |
+| [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | 使用 ZenMux 套餐或按量付费密钥，并查看模型、价格和额度。 |
+| [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | 使用 MiniMax 的 API 密钥，并查看 Coding 与 Token Plan 额度。 |
+| [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | 用浏览器登录或 API 密钥使用 Open Design Cloud。 |
+| [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | 用 API 密钥或浏览器登录使用智谱 BigModel 与 Z.ai 模型。 |
+| [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | 使用 DeepSeek 官方模型，并查看账户余额。 |
+| [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | 用一个 OpenRouter 密钥使用多家供应商的模型。 |
+| [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | 使用本机 Ollama 服务或 Ollama Cloud，并自动查找已安装的模型。 |
+| [`provider-mimo`](providers/mimo) | `provider` | `lazy` | `zenpie` | 使用小米 MiMo 套餐，并查看额度和每日用量。 |
+| [`provider-stepfun`](providers/stepfun) | `provider` | `lazy` | `zenpie` | 使用阶跃星辰模型，并查看额度窗口和账户余额。 |
+| [`provider-kimi`](providers/kimi) | `provider` | `lazy` | `zenpie` | 在国内和国际站使用 Kimi Coding Plan 或按量付费密钥。 |
+| [`provider-qwen`](providers/qwen) | `provider` | `lazy` | `zenpie` | 使用阿里云百炼与 Qwen Token Plan 的模型。 |
+| [`provider-volcengine`](providers/volcengine) | `provider` | `lazy` | `zenpie` | 使用火山引擎方舟 Coding Plan、Agent Plan 或按量付费模型。 |
+| [`provider-siliconflow`](providers/siliconflow) | `provider` | `lazy` | `zenpie` | 使用硅基流动的对话、向量和重排模型，并查看余额。 |
+| [`provider-xai`](providers/xai) | `provider` | `lazy` | `zenpie` | 使用 xAI 官方 Grok 模型。 |
+| [`provider-vercel`](providers/vercel) | `provider` | `lazy` | `zenpie` | 使用 Vercel AI Gateway 模型，并查看 Credits 与 Token Pass 余额。 |
+| [`provider-groq`](providers/groq) | `provider` | `lazy` | `zenpie` | 使用 Groq 的快速推理模型。 |
+| [`provider-mistral`](providers/mistral) | `provider` | `lazy` | `zenpie` | 使用 Mistral AI 官方模型。 |
 
 ### AI 工具接入（`agents/`）
 
-所有官方 AI 工具插件都不直接修改你的本地文件：插件只负责读取现状并生成变更方案，由 ZenPie 桌面端展示完整改动预览、自动备份原文件，再按你的确认写入（支持保留原有配置合并写入，或接管已勾选配置）。
+AI 工具插件不会直接改你的文件。它们读取你现在的设置，准备变更方案。ZenPie 先展示改动预览，自动备份原文件，你确认后才写入。
 
 | 插件 ID | 分类 | 启动方式 | 运行位置 | 说明 |
 | --- | --- | --- | --- | --- |
-| [`agent-claude`](agents/claude) | `agent` | `lazy` | `zenpie-agent` | 为 Claude Code 同步模型、MCP 工具、技能库与 `CLAUDE.md` 全局规则（写入前可预览变更并自动备份）。 |
-| [`agent-codex`](agents/codex) | `agent` | `lazy` | `zenpie-agent` | 为 OpenAI Codex CLI 同步模型、MCP 工具、技能库与 `AGENTS.md` 规则（写入前可预览变更并自动备份）。 |
-| [`agent-opencode`](agents/opencode) | `agent` | `lazy` | `zenpie-agent` | 为 OpenCode 同步模型列表、MCP 工具、技能库与 `AGENTS.md` 规则（写入前可预览变更并自动备份）。 |
-| [`agent-pi`](agents/pi) | `agent` | `lazy` | `zenpie-agent` | 为 Pi 同步模型配置、原生 `mcp.json` 工具、技能库与 `AGENTS.md` 规则（写入前可预览变更并自动备份）。 |
-| [`agent-omp`](agents/omp) | `agent` | `lazy` | `zenpie-agent` | 为 Oh My Pi (`omp`) 同步 YAML 模型配置（`models.yml`）、`modelRoles`（`config.yml`）、原生 `mcp.json` 工具、技能库与 `AGENTS.md` 规则（写入前可预览变更并自动备份）。 |
-| [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | 为 Dsh 同步模型、MCP 工具、技能库与 `AGENTS.md` 规则（写入前可预览变更并自动备份）。 |
-| [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | 为 Zed 编辑器同步模型、系统钥匙串密钥、MCP 工具、技能指令与规则文件（写入前可预览变更并自动备份）。 |
+| [`agent-claude`](agents/claude) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、MCP 工具、技能和 `CLAUDE.md` 规则同步给 Claude Code。 |
+| [`agent-codex`](agents/codex) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、MCP 工具、技能和 `AGENTS.md` 规则同步给 Codex CLI。 |
+| [`agent-opencode`](agents/opencode) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、MCP 工具、技能和 `AGENTS.md` 规则同步给 OpenCode。 |
+| [`agent-pi`](agents/pi) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、原生 `mcp.json` 工具、技能和 `AGENTS.md` 规则同步给 Pi。 |
+| [`agent-omp`](agents/omp) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、原生 `mcp.json` 工具、技能和 `AGENTS.md` 规则同步给 Oh My Pi。 |
+| [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、MCP 工具、技能和 `AGENTS.md` 规则同步给 Dsh。 |
+| [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、MCP 工具、技能和规则同步给 Zed。 |
 
 ### 请求处理、用量统计与实用工具（`middleware/`、`observers/`、`tools/`）
 
 | 插件 ID | 分类 | 启动方式 | 运行位置 | 说明 |
 | --- | --- | --- | --- | --- |
-| [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | 发送请求前自动将密钥、邮箱、手机号、身份证号、IP、用户名与自定义敏感词替换为占位符，在模型回复中自动还原，并支持本地脱敏前后对比试跑预览。 |
-| [`observer-budget`](observers/budget) | `observer` | `lazy` | `zenpie` | 在本地按模型与 AI 工具统计 Token 用量和预估花费，支持设置每日/每月预算上限与 Webhook 提醒。 |
-| [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | 将模型调用耗时、Token 指标与链路追踪批量导出到 Grafana、Jaeger、Tempo 或 Langfuse 等 OTLP 服务。 |
-| [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | 通过 `Slot::Tools` 将 `web_search` 与 `fetch` 反射为标准 MCP 工具，支持多源回退、Mix 融合去重、域名过滤与声明式 `ui-decl` 密钥池（AnySearch / Tavily / Exa / Brave / SearXNG）。 |
-| [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | 通过 `Slot::Tools` 将 `generate_image`、`generate_video` 与 `generation_result` 反射为标准 MCP 工具，支持 20 秒同步/异步混合轮询并复用已有供应商密钥池。 |
-| [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | 通过纯 HTTPS GitHub REST API（`api.github.com`）将 ZenPie 配置、规则与可选端到端加密密钥同步到个人私有仓库，零系统 `git` 与 Windows MSYS2 依赖。 |
-| [`tools-model-catalog`](tools/model-catalog) | `tools` | `lazy` | `zenpie` | 流式同步 `models.dev/api.json`（ETag + TTL），并结合离线家族矩阵为供应商模型补齐上下文/输出上限、模态、价格、发布日期与推理档位阶梯（不在 `/mcp` 暴露工具）。 |
+| [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | 发送请求前隐藏密钥、邮箱、手机号等隐私内容，回复时再还原。 |
+| [`observer-budget`](observers/budget) | `observer` | `lazy` | `zenpie` | 显示 Token 用量和预估花费，达到每日或每月预算时提醒你。 |
+| [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | 把请求耗时和 Token 用量发给 Grafana、Jaeger 或 Langfuse 等追踪服务。 |
+| [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | 让 AI 工具通过多个搜索服务联网搜索和读取网页。 |
+| [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | 用你已添加的供应商密钥，让 AI 工具生成图片和视频。 |
+| [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | 通过 HTTPS 把 ZenPie 设置备份到私有 GitHub 仓库，不需要本机装 git。 |
+| [`tools-model-catalog`](tools/model-catalog) | `tools` | `lazy` | `zenpie` | 刷新模型的上下文上限、价格和发布日期，让供应商模型信息保持最新。 |
 
 ### 独立本机 MCP 服务（`servers/`）
 
-运行在 `wasmi` 沙箱之外、通过本机回环 HTTP 或 `stdio` 标准协议接入 ZenPie `mcp-hub` 的纯 Rust 配套原生 MCP 服务（对 `zenpie` 主程序零侵入）：
+这些是原生 Rust 程序，运行在 `wasmi` 沙箱外，通过本机回环 HTTP 或 stdio 连接 ZenPie 的 `mcp-hub`，不改变 zenpie 主程序。
 
 | Crate | 接入协议 | 说明 |
 | --- | --- | --- |
-| [`zenpie-browser`](servers/zenpie-browser) | 本机回环 HTTP（`/mcp`）与 `stdio`（`zenpie-browser mcp`） | 通过内置的 Chromium MV3 扩展在独立的 `"ZenPie"` 后台标签组中操作用户已登录的真实浏览器会话，支持无痕无障碍树快照、拟人化键鼠输入与纯 Rust MP4/GIF 操作录屏。 |
+| [`zenpie-browser`](servers/zenpie-browser) | 本机回环 HTTP（`/mcp`）与 `stdio`（`zenpie-browser mcp`） | 让 AI 工具在独立的 ZenPie 标签组中使用你已登录的 Chromium 标签页。 |
 
 ## 插件分类机制
 
-ZenPie 将插件分成两大类，简单明了：
+ZenPie 把插件分成两类：
 
 | 类型 | 运行方式 | 对应分类 | 桌面端入口 |
 | --- | --- | --- | --- |
-| **核心组件（`exclusive`）** | 同类型可安装多个，但同时**只启用 1 个**，切换时平滑接管。 | `router`、`protocol`、`mcp`、`skills` | `router` 与 `protocol` 在「路由与转发」配置；`mcp` 与 `skills` 启用后在左侧栏显示独立入口。 |
-| **扩展插件（`multi`）** | 同类型可同时启用 **0 个或多个**并行工作。 | `provider`、`agent`、`middleware`、`observer`、`tools` | 统一归类在「模型供应商」「路由与转发」「AI 工具」「MCP 工具」（反射型工具）与「插件管理 → 已安装」中，不让侧边栏变得杂乱。 |
+| **核心组件（`exclusive`）** | 可以安装多个选项，但同时只启用 1 个。切换时，新的一个接管。 | `router`、`protocol`、`mcp`、`skills` | `router` 与 `protocol` 在「路由与转发」中设置；`mcp` 与 `skills` 启用后会在左侧栏各加一个入口。 |
+| **扩展插件（`multi`）** | 同一时间可以运行 0 个或多个插件。 | `provider`、`agent`、`middleware`、`observer`、`tools` | 分在「模型供应商」「AI 工具」「实用工具」（`tools`）、「请求处理」（`middleware`）、「用量统计」（`observer`）和「插件管理 → 已安装」中。 |
 
-插件彼此隔离，不能越权读写系统文件或直连网络：所有跨插件调用与网络请求都由 ZenPie 转发，并先经你确认 `plugin.toml` 中声明的权限。
+插件彼此隔离，也和你的系统隔离。插件进行跨插件调用或网络请求时，只能经 ZenPie 转发，并先由你确认 `plugin.toml` 里声明的权限。
 
 ## 开发指引
 
-### 纯 Rust Wasm 运行时与零 C 依赖约束
+### 插件如何运行
 
-只需面向 `zenpie-plugin` SDK 写一份纯 Rust 代码，无需安装 C/C++ 编译器：
+用 `zenpie-plugin` SDK 写一个 Rust crate，不需要 C 或 C++ 编译器。
 
-- **WebAssembly（`kind = "wasm"`，推荐默认）** — 编译为 `wasm32-unknown-unknown`（无 WASI、无 `wasm-bindgen`），运行在纯 Rust 的 `wasmi` 沙箱中，带内存上限、执行配额与超时保护；同一份产物可直接跑在 Windows、macOS 和 Linux Docker 上。
-- **纯声明包（`kind = "declarative"`）** — 仅含静态清单、界面配置描述、模板或静态资源，不含可执行代码。
+- WebAssembly（`kind = "wasm"`，本仓所有插件都用这个）— 编译为 `wasm32-unknown-unknown`，不使用 WASI 或 `wasm-bindgen`。在 `wasmi` 中运行时有内存上限、执行配额和超时限制。同一份文件可以在 Windows、macOS 和 Linux Docker 上运行。
+- 声明式包（`kind = "declarative"`）— 只有静态清单、界面结构、模板或静态资源，没有可执行代码。
 
-工作区所有插件严格遵守**零 C 依赖规则**：不得引入依赖 `cc`、`cmake` 或原生 C 库的 crate（如 `openssl-sys`、`ring`、`aws-lc-sys`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`）。网络请求、TLS、代理与加密密钥统一通过宿主接口完成。
+不要引入需要 `cc`、`cmake` 或原生 C 库的 crate，例如 `openssl-sys`、`ring`、`aws-lc-sys`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`。插件的 HTTP 请求、TLS、代理路由和加密密钥存储由 ZenPie 通过宿主接口完成。
 
 ### 本地构建与校验
 
-通过 `rustup` 安装 Rust。[`rust-toolchain.toml`](rust-toolchain.toml) 已固定工具链 `1.100.1`，包含 `rustfmt`、`clippy` 与 `wasm32-unknown-unknown` 目标。
+通过 `rustup` 安装 Rust。[`rust-toolchain.toml`](rust-toolchain.toml) 固定 Rust 1.100.1，包含 `rustfmt`、`clippy` 和 `wasm32-unknown-unknown`。
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie-plugins.git
@@ -151,26 +151,26 @@ cargo xtask pack --out dist
 cargo xtask verify-registry
 ```
 
-`cargo xtask check` 直接复用主仓 `zenpie-host` 的校验代码，并执行源码门禁（`cargo xtask lint-gate`）：覆盖清单校验、`wasmi` 接口检查、Wasm 产物体积预算、`catalogs/mcp-curated.json` 与 `catalogs/skills-curated.json` 校验、零 `mod.rs` / 零 `#[allow(...)]` / 零 `dead_code` / 单文件不超过 1100 行约束以及 SVG 图标检查，与 CI 完全一致。
+`cargo xtask check` 直接用主仓 `zenpie-host` 的校验代码，并运行 `cargo xtask lint-gate`。它检查清单、`wasmi` 接口、Wasm 体积、[`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) 和 [`catalogs/skills-curated.json`](catalogs/skills-curated.json)、没有 `mod.rs` 等 Rust 规则（每个文件最多 1100 行）和 SVG 图标。CI 运行相同的检查。
 
-一键脚手架新建插件：
+新建插件：
 
 ```bash
-cargo xtask new provider example
+cargo xtask new provider provider-example
 # 支持分类：provider、agent、middleware、observer、tools
 ```
 
 ## 发布插件
 
-### 向 `ZenAppDev/zenpie-plugins` 提交 PR
+### 向 ZenAppDev/zenpie-plugins 提交 PR
 
-1. 运行 `cargo xtask new <slot> <name>`（或将插件放入对应分类目录 `core/`、`providers/`、`agents/`、`middleware/`、`observers/`、`tools/`，包含 `plugin.toml`、`icon.svg` 与 `README.md`），并在根 [`Cargo.toml`](Cargo.toml) 的 `[workspace] members` 中注册该 crate。
-2. 在 `plugin.toml` 中设置或递增 `version`；不要手工修改 `registry.json`。
-3. 提交 Pull Request。[`.github/workflows/validate.yml`](.github/workflows/validate.yml) 会自动运行格式检查、Clippy、Rust 源码门禁、单元与 `wasmi` 测试、Wasm 编译、清单与接口校验、Wasm 体积预算、确定性打包冒烟与 `registry.json` 校验。
+1. 运行 `cargo xtask new <slot> <plugin-id>`，或把插件放进 `core/`、`providers/`、`agents/`、`middleware/`、`observers/` 或 `tools/`，包含 `plugin.toml`、`icon.svg` 和 `README.md`。在根 [`Cargo.toml`](Cargo.toml) 注册这个 crate。
+2. 在 `plugin.toml` 里设置或调高 `version`。不要手工改 [`registry.json`](registry.json)。
+3. 提交 Pull Request。[`.github/workflows/validate.yml`](.github/workflows/validate.yml) 会运行格式检查、Clippy、Rust 检查、测试、Wasm 编译、清单与接口校验、Wasm 体积预算、打包和注册表校验。
 
 ### 通过独立 GitHub 仓库分发
 
-发布 ZenPie 插件无需经过本仓库审核。你可以在自己的公开 GitHub 仓库托管 `registry.json` 与 `.zenpie-plugin` 发布包（单个插件目录可通过 `zenpie plugins pack <dir>` 打包），用户即可在 ZenPie 桌面端或命令行订阅你的插件源并安装：
+分发插件不需要本仓库批准。把 `registry.json` 和 `.zenpie-plugin` 发布文件放进公开的 GitHub 仓库。用 `zenpie plugins pack <dir>` 打包插件目录，再在桌面端或命令行添加插件源：
 
 ```bash
 zenpie plugins sources add my-plugins https://github.com/<owner>/<repo>

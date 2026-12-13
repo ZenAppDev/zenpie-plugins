@@ -1,18 +1,16 @@
 # xAI Grok (`provider-xai`)
 
-xAI Grok 官方模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpie` 中运行（插件 ABI 1.0）。
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`activation = "lazy"`，见 [`plugin.toml`](plugin.toml)）。它接 xAI 一家服务，调用 Grok 模型。
 
-## Capabilities
+## 怎么拿 Key
 
-- `list-providers`：导出 `xai`，支持协议 `openai`、`openai_responses`、`anthropic`，鉴权 `api_key`，声明 `quota_supported: false`。
-- `call`：支持对话/透传零拷贝句柄直通与 Grok Imagine 规范媒体路由：
-  - `POST /v1/chat/completions` → `https://api.x.ai/v1/chat/completions`
-  - `POST /v1/responses` → `https://api.x.ai/v1/responses`
-  - `POST /v1/embeddings` → `https://api.x.ai/v1/embeddings`
-  - `POST /v1/messages` → `https://api.x.ai/v1/messages`（自动使用 `x-api-key` 与 `anthropic-version`）
-  - `POST /v1/images/generations` / `/v1/images/edits` → Grok Imagine 生图 / 编辑
-  - `POST /v1/videos` → `https://api.x.ai/v1/videos/generations`，`GET /v1/videos/{id}` 与 `GET /v1/videos/{id}/content`（零拷贝 `BodyHandle` 流式下载）
-- `models`：实时调用 `GET https://api.x.ai/v1/models`，为对话模型补充 `web_search` 元数据（`protocols: ["openai_responses"]`、`with_function_tools: true`、`quirks: ["omit_include_sources"]`），为 `grok-imagine-image*` / `grok-imagine-video*` 标注纯媒体协议（`images` / `videos`），支持可选模型白名单。
-- **视频 CDN 下载不带 Key**：`vidgen.x.ai` 是 Grok Imagine 视频官方 CDN 下载域名，`GET /v1/videos/{id}/content` 从该域名流式下载时不携带 API Key（见 `plugin.toml` 的 `http_allow_hosts`）。
-- `quota`：返回 `unsupported`（xAI 不提供 API 余额查询接口）。
-- `ui-decl`：`form_settings` 声明式设置页，提供密钥配置、模型白名单与 `test_connection` 连接测试。
+在 <https://console.x.ai> 创建 `xai-...` 开头的 API Key，放进 KeyPool。
+
+## 用量信息
+
+这家不提供用量接口。xAI 只能在控制台看用量和余额，API 查不到。插件会如实返回 `unsupported`。
+
+## 限制与原因
+
+- 视频下载走官方 CDN 域名 `vidgen.x.ai`，下载时不带 API Key。这个域名声明在 [`plugin.toml`](plugin.toml) 的 `http_allow_hosts`。
+- 网关路径对应的上游地址见 [`src/lib.rs`](src/lib.rs) 的 `upstream_url` 和 [`src/media.rs`](src/media.rs)。

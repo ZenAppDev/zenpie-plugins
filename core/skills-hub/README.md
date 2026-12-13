@@ -1,17 +1,22 @@
 # Skills Hub (`skills-hub`)
 
-Default **exclusive** skills management hub for ZenPie (`slot = "skills"`, `cardinality = "exclusive"`). Runs inside `zenpie-agent` on the desktop host with lazy activation (`activation = "lazy"`) and mounts into the left **Capability Center** sidebar (`ui.nav_slot = "capability"`).
+`skills-hub` is ZenPie's exclusive skills plugin. It uses the `skills` slot with `cardinality = "exclusive"` and lazy activation, runs inside `zenpie-agent` on the desktop host, and appears in the desktop sidebar under 「工具与技能」. It lets you browse skills from local directories, Git repositories, and plugin bundles, review them, and choose which AI tools receive each skill.
 
-## Overview
+## How to use
 
-`skills-hub` implements ZenPie's `skills-hub` WIT interface (`list-index`, `load-skill`, `load-asset`) to discover skills from **local directories**, **Git repositories**, and **plugin skill bundles**, while delegating all host filesystem writes safely through `zenpie-agent` (`symlink` on macOS/Linux, unprivileged NTFS Junction on Windows, or SHA-256 tracked managed copies). Its only readable path is `$ZENPIE_SKILLS/**`, enforced read-only by the host; skill bodies and assets are read lazily on demand, and raw file review stays in `zenpie-agent`.
+Open the skills page and turn individual skills on or off. For each skill, choose the target AI tools: all installed agent plugins, or a specific selection. The settings format is defined in [`src/lib.rs`](src/lib.rs).
 
-### User-Controlled Assignment & 3-Stage Disclosure
+Each skill then loads in one of two ways:
 
-Configured in ZenPie Desktop via `MasterDetail` layout with native `zenpie-decl 1.1` controls (`status` summary + `paste_skill_import` / `import_skill_repo` declarative actions + `parse_skill_import` action):
+- **Static**: the full `SKILL.md` instructions and supporting files are synced to the selected AI tools. The host writes the files for you.
+- **Dynamic**: the AI tool first sees only the skill name and a one-line summary. The full instructions load when a request matches the skill, and supporting scripts or reference files load after that, when needed.
 
-- **Skill discovery & selection**: Toggle individual local, Git, or bundled skills; empty-query discovery and `source = "curated"` immediately surface categorized recommendations bundled from [`catalogs/skills-curated.json`](../../catalogs/skills-curated.json) (`rust`, `frontend`, `review`, `testing`, `writing`) with zero extra network permissions. `skills-capabilities` advertises `"topics"`, and `skills-curated-meta` exports topic tabs, keyword classification rules, fallback summary template, curated descriptions, and optional `hits` enrichment for UI consumers.
-- **Target agents (`SettingType::AgentTargets`)**: Choose globally or per agent (`opencode`, `claude`, `codex`, `pi`, `dsh`, `zed`, and community agents) which agents receive each skill.
-- **Static vs. Dynamic 3-stage disclosure (`SettingType::LoadMode`)**:
-  - `static`: Syncs full `SKILL.md` instructions and directory mappings directly to selected target agents.
-  - `dynamic`: Serves progressive 3-stage disclosure — **L1** compact index (name + one-line summary) -> **L2** full skill instructions on match -> **L3** supporting scripts and reference assets on demand.
+A skill with no assignment entry is visible to every installed agent plugin in static mode. That is the default because an untoggled skill would otherwise be hard to notice.
+
+The curated recommendations shown on an empty search come from [`catalogs/skills-curated.json`](../../catalogs/skills-curated.json). Opening that file also shows which categories the recommendations use.
+
+## Limitations
+
+- The plugin reads only under `$ZENPIE_SKILLS/**`, and the host enforces that boundary. Writing files to an AI tool's directory is delegated to `zenpie-agent`, so a skill takes effect only after that sync runs.
+- Skill bodies and files are read when an AI tool asks for them, not when the page lists skills. Reviewing the raw files of a downloaded skill happens in `zenpie-agent`, outside this plugin.
+- The manifest deliberately does not allow `raw.githubusercontent.com`. Fetching and reviewing skill text from a repository is done by the host, not by this plugin.
