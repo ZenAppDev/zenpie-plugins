@@ -103,6 +103,7 @@ zenpie plugins enable provider-std
 | [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | 通过 `Slot::Tools` 将 `web_search` 与 `fetch` 反射为标准 MCP 工具，支持多源回退、Mix 融合去重、域名过滤与声明式 `ui-decl` 密钥池（AnySearch / Tavily / Exa / Brave / SearXNG）。 |
 | [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | 通过 `Slot::Tools` 将 `generate_image`、`generate_video` 与 `generation_result` 反射为标准 MCP 工具，支持 20 秒同步/异步混合轮询并复用已有供应商密钥池。 |
 | [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | 通过纯 HTTPS GitHub REST API（`api.github.com`）将 ZenPie 配置、规则与可选端到端加密密钥同步到个人私有仓库，零系统 `git` 与 Windows MSYS2 依赖。 |
+| [`tools-model-catalog`](tools/model-catalog) | `tools` | `lazy` | `zenpie` | 流式同步 `models.dev/api.json`（ETag + TTL），并结合离线家族矩阵为供应商模型补齐上下文/输出上限、模态、价格、发布日期与推理档位阶梯（不在 `/mcp` 暴露工具）。 |
 
 ## 插件分类与安全机制
 
@@ -197,7 +198,7 @@ cargo xtask lint-gate
 | 精选目录 | [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) · [`catalogs/skills-curated.json`](catalogs/skills-curated.json) |
 | 模型供应商 | [`providers/std`](providers/std) · [`providers/copilot`](providers/copilot) · [`providers/codex`](providers/codex) · [`providers/zenmux`](providers/zenmux) · [`providers/minimax`](providers/minimax) · [`providers/opendesign`](providers/opendesign) · [`providers/glm`](providers/glm) · [`providers/deepseek`](providers/deepseek) · [`providers/openrouter`](providers/openrouter) · [`providers/ollama`](providers/ollama) · [`providers/mimo`](providers/mimo) · [`providers/stepfun`](providers/stepfun) · [`providers/kimi`](providers/kimi) · [`providers/qwen`](providers/qwen) · [`providers/volcengine`](providers/volcengine) · [`providers/siliconflow`](providers/siliconflow) · [`providers/xai`](providers/xai) · [`providers/vercel`](providers/vercel) · [`providers/groq`](providers/groq) · [`providers/mistral`](providers/mistral) |
 | AI 工具接入 | [`agents/claude`](agents/claude) · [`agents/codex`](agents/codex) · [`agents/opencode`](agents/opencode) · [`agents/pi`](agents/pi) · [`agents/omp`](agents/omp) · [`agents/dsh`](agents/dsh) · [`agents/zed`](agents/zed) |
-| 请求处理、用量统计与工具 | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/`](tools) |
+| 请求处理、用量统计与工具 | [`middleware/redact`](middleware/redact) · [`observers/budget`](observers/budget) · [`observers/otel`](observers/otel) · [`tools/web-search`](tools/web-search) · [`tools/media-gen`](tools/media-gen) · [`tools/git-sync`](tools/git-sync) · [`tools/model-catalog`](tools/model-catalog) |
 | 共享工具、测试夹具、构建脚本与 CI | [`kit`](kit) · [`test-support`](test-support) · [`xtask`](xtask) · [`registry.json`](registry.json) · [`validate.yml`](.github/workflows/validate.yml) · [`release.yml`](.github/workflows/release.yml) |
 
 ## 发布插件

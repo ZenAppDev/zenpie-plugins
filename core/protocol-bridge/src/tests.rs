@@ -647,3 +647,89 @@ fn capabilities_endpoints_and_dispatch_ops_cover_reasoning_and_refusal() {
     let parsed_refusal: Value = serde_json::from_slice(&refusal_out).unwrap();
     assert_eq!(parsed_refusal["accepted"], json!(["low", "medium", "high"]));
 }
+
+#[test]
+fn capabilities_exposes_telemetry_specs_catalog_and_ui_actions() {
+    let caps = capabilities_json();
+    let tspecs = caps["telemetry_specs"]
+        .as_object()
+        .expect("telemetry_specs");
+    for pid in [
+        "openai_chat",
+        "openai_responses",
+        "anthropic",
+        "gemini",
+        "rerank",
+    ] {
+        let spec = tspecs
+            .get(pid)
+            .unwrap_or_else(|| panic!("missing telemetry_specs.{pid}"));
+        assert!(spec["usage"]["roots"].is_array(), "{pid} usage.roots");
+        assert!(spec["model_paths"].is_array(), "{pid} model_paths");
+        assert!(
+            spec["error_message_rules"].is_array(),
+            "{pid} error_message_rules"
+        );
+    }
+    assert_eq!(
+        tspecs["anthropic"]["usage"]["input_normalization"],
+        "add_cache"
+    );
+    assert_eq!(
+        tspecs["openai_chat"]["usage"]["input_normalization"],
+        "add_cache_if_lt_cache_sum"
+    );
+    assert_eq!(tspecs["rerank"]["usage"]["total_tokens_fallback"], true);
+
+    let catalog = caps["protocol_catalog"]
+        .as_array()
+        .expect("protocol_catalog");
+    assert_eq!(catalog.len(), 9);
+    let snippets = caps["snippets"].as_array().expect("snippets");
+    assert_eq!(snippets.len(), 4);
+    assert!(
+        snippets[0]["curl"]
+            .as_str()
+            .unwrap()
+            .contains("{base_url}/v1/chat/completions")
+    );
+
+    let cat_act = invoke_action_pure(&json!({
+        "call": {
+            "action": "protocol-catalog",
+            "base_url": "127.0.0.1:4000/"
+        }
+    }))
+    .expect("protocol-catalog action");
+    assert_eq!(cat_act["base_url"], "http://127.0.0.1:4000");
+    assert_eq!(cat_act["pairs"].as_array().unwrap().len(), 12);
+    assert_eq!(
+        cat_act["protocols"][0]["full_url"],
+        "http://127.0.0.1:4000/v1/chat/completions"
+    );
+
+    let snip_act = invoke_action_pure(&json!({
+        "call": {
+            "action": "protocol-snippets",
+            "base_url": "https://api.example.com/"
+        }
+    }))
+    .expect("protocol-snippets action");
+    assert_eq!(snip_act["base_url"], "https://api.example.com");
+    assert!(
+        snip_act["snippets"][2]["curl"]
+            .as_str()
+            .unwrap()
+            .contains("https://api.example.com/v1/messages")
+    );
+    assert!(
+        snip_act["snippets"][3]["python_sdk"]
+            .as_str()
+            .unwrap()
+            .contains("base_url=\"https://api.example.com\"")
+    );
+
+    let err = invoke_action_pure(&json!({"call": {"action": "unknown"}}))
+        .expect_err("unknown action rejected");
+    assert_eq!(err.code, "unsupported");
+}

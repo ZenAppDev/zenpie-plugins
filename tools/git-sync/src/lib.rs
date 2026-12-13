@@ -4,6 +4,8 @@
 //! - `Slot::Tools` 的 `discover-tools` 返回空列表，不污染 AI 模型的 `/mcp` 工具列表；
 //! - 通过 `ui-decl#invoke-action` 暴露通用远程同步后端协议：
 //!   - `sync-backend-info`：声明自身提供 `remote-sync` 后端能力；
+//!   - `sync-normalize-target`：解析并规范化 `owner` / `repo` / `remote_url` / `branch`；
+//!   - `sync-plan-merge`：执行纯三方哈希比对、`latest_wins` 自动裁决与冲突摘要生成；
 //!   - `sync-remote-check`：校验 Token、目标仓库存在性、`private == true` 与分支状态；
 //!   - `sync-remote-fetch`：获取远端分支最新 commit SHA；
 //!   - `sync-remote-read-tree`：读取指定 commit 下的受管文件树（支持 `storage` 本地缓存与离线 `cache_only`）；
@@ -11,6 +13,7 @@
 //! - 纯 Rust Core Wasm 实现，零外部 `git` CLI 与 Windows MSYS2 / DLL 依赖。
 
 pub mod github;
+pub mod planner;
 pub mod ui;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -309,6 +312,8 @@ pub fn backend_info_json() -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "requires_token": true,
         "supports_owner_repo": true,
+        "normalize_target": true,
+        "plan_merge": true,
     })
 }
 

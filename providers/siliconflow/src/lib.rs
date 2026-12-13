@@ -297,25 +297,21 @@ pub fn parse_user_info_quota(site: Site, status: u16, body: &[u8]) -> QuotaParse
         format!("{}{:.2}", site.sign(), total)
     };
     let healthy = total >= 0.0;
-    let mut snap = json!({
-        "plan": site.id(),
-        "label": site.label(),
-        "currency": site.currency(),
-        "balance": total,
-        "display": display,
-        "top_up": top_up,
-        "bonus": bonus,
-        "healthy": healthy,
-        "windows": [],
-    });
+    let mut reply = zenpie_plugins_kit::quota::QuotaReply::ok(site.id(), site.label())
+        .currency(Some(site.currency().to_string()))
+        .balance(Some(total))
+        .display(Some(display))
+        .top_up(top_up)
+        .bonus(bonus)
+        .healthy(Some(healthy));
     if !healthy {
-        snap["warning"] = json!(format!(
+        reply = reply.warning(Some(format!(
             "{} 账户余额不足，请前往控制台充值：{}",
             site.label(),
             site.console_url()
-        ));
+        )));
     }
-    QuotaParseOutcome::Snapshot(snap)
+    QuotaParseOutcome::Snapshot(reply.into_value())
 }
 
 /// 声明式设置页（`zenpie-decl 1.1`）。
@@ -539,10 +535,23 @@ mod wasm {
     }
 
     pub fn quota(args: Value) -> Option<Value> {
+        use zenpie_plugins_kit::quota::QuotaReply;
+        use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
         result((|| {
             let site = resolve_site(str_of(&args, "provider-id"))?;
             let pool = pool_of(&args, site);
-            let (key_id, key) = acquire_valid(&pool)?;
+            let (key_id, key) = match acquire_valid(&pool) {
+                Ok(pair) => pair,
+                Err(e) if is_unconfigured_error(&e) => {
+                    return Ok(QuotaReply::unconfigured(e.message)
+                        .plan(site.id())
+                        .label(site.label())
+                        .quota_pool(Some(pool))
+                        .into_value());
+                }
+                Err(e) => return Err(e),
+            };
             let (status, headers, body) = match http(
                 "GET",
                 &site.user_info_url(),
@@ -563,7 +572,10 @@ mod wasm {
                 }
                 QuotaParseOutcome::Retired(msg) => {
                     host::keypool_report(&pool, &key_id, "ok", None);
-                    Err(PluginError::unsupported(msg))
+                    Ok(QuotaReply::unsupported(msg)
+                        .plan(site.id())
+                        .label(site.label())
+                        .into_value())
                 }
                 QuotaParseOutcome::HttpError(err_status, detail) => {
                     let (outcome, retry) = key_outcome(err_status, retry_after_ms(&headers));

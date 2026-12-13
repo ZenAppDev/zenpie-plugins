@@ -16,7 +16,10 @@ use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::percent_encode;
 
 use cache::{CacheSyncParams, cache_sync};
-use curated::{CURATED_CATEGORIES, bundled_curated_skills, search_curated};
+use curated::{
+    CURATED_CATEGORIES, bundled_curated_skills, curated_meta_action, curated_topics_json,
+    enrich_skill_metadata, search_curated,
+};
 use github::{Repository, resolve_commit};
 
 pub use cache::{
@@ -49,6 +52,7 @@ fn parse_skills_sh_items(body: &Value) -> Result<Vec<Value>, PluginError> {
         .get("skills")
         .and_then(Value::as_array)
         .ok_or_else(|| PluginError::internal("skills.sh 响应缺少 skills 数组"))?;
+    let curated = bundled_curated_skills();
     let mut items = Vec::new();
     for raw in arr {
         let Some(name) = raw.get("name").and_then(Value::as_str) else {
@@ -65,10 +69,16 @@ fn parse_skills_sh_items(body: &Value) -> Result<Vec<Value>, PluginError> {
             continue;
         };
         if Repository::parse(source).is_ok() && portable_part(skill_id) && name.len() <= 256 {
+            let (topic, summary_zh, is_curated) =
+                enrich_skill_metadata(&curated, source, skill_id, name, None, None);
             items.push(json!({
                 "name": name,
                 "source": source,
                 "skill_id": skill_id,
+                "topic": topic,
+                "category": topic,
+                "summary_zh": summary_zh,
+                "is_curated": is_curated,
             }));
         }
     }
@@ -309,7 +319,9 @@ pub fn invoke_action_with(
             "skills_search": true,
             "sources": ["curated", "skills_sh", "github"],
             "categories": CURATED_CATEGORIES,
+            "topics": curated_topics_json(),
         })),
+        "skills-curated-meta" => Ok(curated_meta_action(call)),
         "skills-search" => skills_search(call, http, store),
         "skills-discover" => skills_discover(call, http, store),
         "parse_skill_import" => {

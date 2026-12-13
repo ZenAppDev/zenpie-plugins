@@ -20,7 +20,7 @@ use super::{
 
 /// Build Glama MCP Directory search URL.
 pub fn glama_search_url(query: &str, cursor: Option<&str>) -> String {
-    let mut url = format!("{GLAMA_API_URL}?first=30");
+    let mut url = crate::cat2(GLAMA_API_URL, "?first=30");
     if !query.is_empty() {
         url.push_str("&query=");
         url.push_str(&percent_encode(query));
@@ -39,13 +39,15 @@ pub fn glama_detail_url(name: &str) -> Result<String, String> {
         if !extended_path_part(ns, 128) || !extended_path_part(slug, 128) {
             return Err("Glama 服务标识不合法".into());
         }
-        Ok(format!(
-            "{GLAMA_API_URL}/{}/{}",
-            percent_encode(ns),
-            percent_encode(slug)
+        Ok(crate::cat5(
+            GLAMA_API_URL,
+            "/",
+            &percent_encode(ns),
+            "/",
+            &percent_encode(slug),
         ))
     } else if extended_path_part(trimmed, 128) {
-        Ok(format!("{GLAMA_API_URL}/{}", percent_encode(trimmed)))
+        Ok(crate::cat3(GLAMA_API_URL, "/", &percent_encode(trimmed)))
     } else {
         Err("Glama 服务标识不合法".into())
     }
@@ -97,7 +99,7 @@ fn glama_listing_from_item(item: &Value) -> Option<Listing> {
     let slug = str_of(item, "slug").trim();
     let id = str_of(item, "id").trim();
     let name = if !ns.is_empty() && !slug.is_empty() {
-        format!("{ns}/{slug}")
+        crate::cat3(ns, "/", slug)
     } else if !id.is_empty() {
         id.to_string()
     } else {
@@ -194,7 +196,7 @@ pub fn parse_glama_preview(
 
 /// Build Smithery Registry search URL.
 pub fn smithery_search_url(query: &str, cursor: Option<&str>) -> String {
-    let mut url = format!("{SMITHERY_API_URL}?pageSize=30");
+    let mut url = crate::cat2(SMITHERY_API_URL, "?pageSize=30");
     if !query.is_empty() {
         url.push_str("&q=");
         url.push_str(&percent_encode(query));
@@ -203,7 +205,8 @@ pub fn smithery_search_url(query: &str, cursor: Option<&str>) -> String {
         .and_then(|c| c.parse::<u32>().ok())
         .filter(|&p| p >= 2)
     {
-        url.push_str(&format!("&page={page}"));
+        url.push_str("&page=");
+        url.push_str(&crate::u_str(page as usize));
     }
     url
 }
@@ -218,7 +221,7 @@ pub fn smithery_detail_url(name: &str) -> Result<String, String> {
     {
         return Err("Smithery 服务标识不合法".into());
     }
-    Ok(format!("{SMITHERY_API_URL}/{}", percent_encode(trimmed)))
+    Ok(crate::cat3(SMITHERY_API_URL, "/", &percent_encode(trimmed)))
 }
 
 fn extract_smithery_endpoints(item: &Value) -> (Vec<Endpoint>, Vec<String>) {

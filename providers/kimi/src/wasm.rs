@@ -514,11 +514,24 @@ pub fn call(args: Value) -> Option<Value> {
 }
 
 pub fn quota(args: Value) -> Option<Value> {
+    use zenpie_plugins_kit::quota::QuotaReply;
+    use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
     result((|| {
         let raw_settings = settings("default");
         let spec = resolve_provider(str_of(&args, "provider-id"))?;
         let pool = pool_of(&args, spec);
-        let (key_id, base_cred) = acquire_credential(&pool)?;
+        let (key_id, base_cred) = match acquire_credential(&pool) {
+            Ok(pair) => pair,
+            Err(e) if is_unconfigured_error(&e) => {
+                return Ok(QuotaReply::unconfigured(e.message)
+                    .plan(spec.id)
+                    .label(spec.label)
+                    .quota_pool(Some(pool))
+                    .into_value());
+            }
+            Err(e) => return Err(e),
+        };
         let fallback_did = ensure_device_id(spec.id);
         let (seed_hash, mut active_cred) = match &base_cred {
             StoredCredential::ApiKey(_) => (String::new(), base_cred),

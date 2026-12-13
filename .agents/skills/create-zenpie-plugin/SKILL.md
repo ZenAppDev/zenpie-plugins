@@ -31,11 +31,10 @@ description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插�
 | `agent` | multi | `agents/<name>/` | `agent-<name>` | zenpie-agent | `agents/dsh`（最小）、`agents/claude` |
 | `middleware` | multi | `middleware/<name>/` | `middleware-<name>` | zenpie | `middleware/redact`（请求/SSE 流式改写 + `early_return`） |
 | `observer` | multi | `observers/<name>/` | `observer-<name>` | zenpie | `observers/budget`（本地账本 + Webhook）、`observers/otel`（OTLP 批量导出） |
-| `tools` *(预留)* | multi | `tools/<name>/` | `tools-<name>` | zenpie | 独立工具插件目录（清理/迁移/维护，与 MCP 无关），待主仓 `Slot::Tools` 落地后启用 |
+| `tools` | multi | `tools/<name>/` | `tools-<name>` | zenpie | 独立工具插件目录（联网搜索、媒体生成、远程同步、模型目录等，可反射为 MCP 工具或仅提供 `ui-decl` 动作） |
 
 - 目录必须与主槽位匹配，否则 `cargo xtask check` 报「槽位应放在 xxx/ 下」。
 - `id` 全局唯一：2–63 字符，只能小写字母、数字、连字符，字母或数字开头；与 crate 的 `package.name` 保持一致。
-- `tools/` 目前只有占位的 `.keep`，待放入首个工具插件时一并删除。
 
 ## 第 2 步：创建文件
 

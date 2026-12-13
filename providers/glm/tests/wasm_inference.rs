@@ -711,16 +711,21 @@ async fn quota_covers_coding_windows_payg_balances_unconfigured_and_refused() {
     assert_eq!(zai_bal["currency"], "USD");
     assert_eq!(zai_bal["display"], "$12.50");
 
-    // 4. 未配置 KeyPool → ErrorCode::InvalidInput 并附带明确提示（供网关映射为 unconfigured）
+    // 4. 未配置 KeyPool → 规范 status: "unconfigured" 并附带明确提示
     let unconf = f
         .provider(
             "quota",
             json!({"provider-id": BM_CODING, "cred": {"pool": BM_CODING}}),
         )
         .await
-        .expect_err("unconfigured");
-    assert_eq!(unconf.code, ErrorCode::InvalidInput);
-    assert!(unconf.message.contains("尚未配置"));
+        .expect("unconfigured");
+    assert_eq!(unconf["status"], "unconfigured");
+    assert_eq!(unconf["quota_pool"], BM_CODING);
+    assert!(
+        unconf["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("尚未配置"))
+    );
 
     // 5. 上游返回 HTTP 200 code:1000 拒绝信封 → Unauthorized 并标 Key Invalid
     f.http.push(Reply::json(

@@ -843,23 +843,28 @@ async fn quota_reads_design_plan_with_oauth_and_warns_cleanly_on_api_key() {
     }
     assert_eq!(fx.health(PROVIDER), vec![Health::Healthy]);
 
-    // 空池未配置：给出可操作提示，不发网络请求
+    // 空池未配置：返回规范 status: "unconfigured"，不发网络请求
     let fx_empty = Fixture::new(&[]);
-    let err = fx_empty
+    let empty_q = fx_empty
         .provider("quota", json!({"provider-id": PROVIDER}))
         .await
-        .expect_err("empty pool quota");
-    assert_eq!(err.code, ErrorCode::InvalidInput);
-    assert!(err.message.contains("设备码登录"), "{}", err.message);
+        .expect("empty pool quota");
+    assert_eq!(empty_q["status"], "unconfigured");
+    assert!(
+        empty_q["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("设备码登录")),
+        "{empty_q}"
+    );
     assert!(fx_empty.http.sent().is_empty());
 
-    // API Key 模式：给出明确提示、不发网络请求、不惩罚推理 Key
+    // API Key 模式：返回规范 status: "unsupported"、不发网络请求、不惩罚推理 Key
     let fx_api = Fixture::new(&[(PROVIDER, API_KEY)]);
-    let err = fx_api
+    let api_q = fx_api
         .provider("quota", json!({"provider-id": PROVIDER}))
         .await
-        .expect_err("api key quota");
-    assert_eq!(err.code, ErrorCode::InvalidInput);
+        .expect("api key quota");
+    assert_eq!(api_q["status"], "unsupported");
     assert!(fx_api.http.sent().is_empty());
     assert_eq!(fx_api.health(PROVIDER), vec![Health::Healthy]);
 

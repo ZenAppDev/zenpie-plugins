@@ -6,6 +6,7 @@ use serde_json::Value;
 use zenpie_plugins_kit::str_of;
 
 use crate::net::{clean_text, percent_encode, validate_public_https_url};
+use crate::{cat2, cat5};
 
 use super::{
     Endpoint, HeaderField, Listing, OFFICIAL_REGISTRY_URL, Preview, SOURCE_OFFICIAL, safe_header,
@@ -14,7 +15,7 @@ use super::{
 
 /// Build Official MCP Registry search URL.
 pub fn official_search_url(query: &str, cursor: Option<&str>) -> String {
-    let mut url = format!("{OFFICIAL_REGISTRY_URL}?limit=30&version=latest");
+    let mut url = cat2(OFFICIAL_REGISTRY_URL, "?limit=30&version=latest");
     if !query.is_empty() {
         url.push_str("&search=");
         url.push_str(&percent_encode(query));
@@ -31,10 +32,12 @@ pub fn official_detail_url(name: &str, version: &str) -> Result<String, String> 
     if !valid_official_record(name, version) {
         return Err("请选择明确的 MCP 服务版本".into());
     }
-    Ok(format!(
-        "{OFFICIAL_REGISTRY_URL}/{}/versions/{}",
-        percent_encode(name),
-        percent_encode(version)
+    Ok(cat5(
+        OFFICIAL_REGISTRY_URL,
+        "/",
+        &percent_encode(name),
+        "/versions/",
+        &percent_encode(version),
     ))
 }
 

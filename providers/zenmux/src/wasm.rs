@@ -318,22 +318,33 @@ fn management_error_detail(body: &[u8]) -> Option<String> {
 }
 
 pub fn quota(args: Value) -> Option<Value> {
+    use zenpie_plugins_kit::quota::QuotaReply;
+    use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
     result((|| {
         let plan = plan_of(&args)?;
         let pool = quota_pool_of(&args);
         let prefixes = MANAGEMENT_KEY_PREFIXES.join(" 或 ");
-        let (key_id, secret) = acquire(&pool).map_err(|e| match e.code.as_str() {
-            "invalid-input" => PluginError::invalid_input(format!(
-                "查看额度需要 ZenMux 管理密钥（{prefixes} 开头）：请在设置页「管理密钥」中填入（分组 `{pool}`，可在 {MANAGEMENT_CONSOLE_URL} 创建）；不填不影响对话"
-            )),
-            "needs-reauth" => PluginError::new(
-                "needs-reauth",
-                format!(
-                    "密钥分组 `{pool}` 当前没有可用的 ZenMux 管理密钥（{prefixes} 开头）：请前往 {MANAGEMENT_CONSOLE_URL} 创建或更新管理密钥；不填不影响正常对话"
-                ),
-            ),
-            _ => e,
-        })?;
+        let (key_id, secret) = match acquire(&pool) {
+            Ok(pair) => pair,
+            Err(e) if is_unconfigured_error(&e) => {
+                let msg = match e.code.as_str() {
+                    "invalid-input" => format!(
+                        "查看额度需要 ZenMux 管理密钥（{prefixes} 开头）：请在设置页「管理密钥」中填入（分组 `{pool}`，可在 {MANAGEMENT_CONSOLE_URL} 创建）；不填不影响对话"
+                    ),
+                    "needs-reauth" => format!(
+                        "密钥分组 `{pool}` 当前没有可用的 ZenMux 管理密钥（{prefixes} 开头）：请前往 {MANAGEMENT_CONSOLE_URL} 创建或更新管理密钥；不填不影响正常对话"
+                    ),
+                    _ => e.message,
+                };
+                return Ok(QuotaReply::unconfigured(msg)
+                    .plan(plan.id)
+                    .label(plan.label)
+                    .quota_pool(Some(pool))
+                    .into_value());
+            }
+            Err(e) => return Err(e),
+        };
         let key = match check_management_key(&secret) {
             Ok(key) => key,
             Err(e) => {

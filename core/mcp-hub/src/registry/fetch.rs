@@ -1,9 +1,10 @@
 //! SWR + ETag + cooldown cached fetch engine and `registry-search` / `registry-preview` orchestration.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use zenpie_plugins_kit::{header, header_value, retry_after_ms, str_of};
 
 use crate::net::Store;
+use crate::{cat2, cat3, cat4, opt_str_val, u_str};
 
 use super::curated::{
     CuratedEntry, bundled_curated_entries, curated_matches_in, curated_preview_in,
@@ -90,6 +91,22 @@ pub struct CachedGetParams<'a> {
     pub auth_pool: Option<&'a str>,
 }
 
+fn build_cache_record(
+    url: &str,
+    etag: Option<&str>,
+    fetched_at: u64,
+    retry_at: u64,
+    body: Value,
+) -> Value {
+    jobj!(
+        "url": url,
+        "etag": opt_str_val(etag),
+        "fetched_at": fetched_at,
+        "retry_at": retry_at,
+        "body": body,
+    )
+}
+
 /// Perform SWR + `If-None-Match` ETag + cooldown-aware JSON fetch backed by `DirStorage`.
 pub fn cached_get_json(
     io: &dyn RegistryIo,
@@ -170,7 +187,7 @@ pub fn cached_get_json(
     let lease = match auth_pool {
         Some(pool) => match io.acquire_optional_key(pool) {
             OptionalKey::Leased { key_id, secret } => {
-                req_headers.push(header("authorization", &format!("Bearer {secret}")));
+                req_headers.push(header("authorization", &cat2("Bearer ", &secret)));
                 Some((pool, key_id))
             }
             OptionalKey::Unconfigured => None,
@@ -194,13 +211,13 @@ pub fn cached_get_json(
             return;
         }
         let next_retry = now_unix_secs.saturating_add(cooldown_secs);
-        let record = json!({
-            "url": url,
-            "etag": cached_etag,
-            "fetched_at": fetched_at,
-            "retry_at": next_retry,
-            "body": cached_body.clone().unwrap_or(Value::Null),
-        });
+        let record = build_cache_record(
+            url,
+            cached_etag.as_deref(),
+            fetched_at,
+            next_retry,
+            cached_body.clone().unwrap_or(Value::Null),
+        );
         REGISTRY_CACHE.put(store, cache_key, &record, now_unix_secs);
     };
 
@@ -211,13 +228,8 @@ pub fn cached_get_json(
             }
             let new_etag = header_value(&resp_h, "etag").or(cached_etag);
             if let Some(body) = cached_body {
-                let record = json!({
-                    "url": url,
-                    "etag": new_etag,
-                    "fetched_at": now_unix_secs,
-                    "retry_at": 0,
-                    "body": body,
-                });
+                let record =
+                    build_cache_record(url, new_etag.as_deref(), now_unix_secs, 0, body.clone());
                 REGISTRY_CACHE.put(store, cache_key, &record, now_unix_secs);
                 return Ok(Some(CachedSnap {
                     body,
@@ -233,15 +245,10 @@ pub fn cached_get_json(
                 io.report_key(pool, key_id, status, &resp_h);
             }
             let body: Value = serde_json::from_slice(&raw)
-                .map_err(|e| (Some(status), format!("上游返回非法 JSON：{e}")))?;
+                .map_err(|e| (Some(status), cat2("上游返回非法 JSON：", &e.to_string())))?;
             let new_etag = header_value(&resp_h, "etag");
-            let record = json!({
-                "url": url,
-                "etag": new_etag,
-                "fetched_at": now_unix_secs,
-                "retry_at": 0,
-                "body": body,
-            });
+            let record =
+                build_cache_record(url, new_etag.as_deref(), now_unix_secs, 0, body.clone());
             REGISTRY_CACHE.put(store, cache_key, &record, now_unix_secs);
             Ok(Some(CachedSnap {
                 body,
@@ -266,7 +273,10 @@ pub fn cached_get_json(
                     offline: true,
                 }));
             }
-            Err((Some(status), format!("上游返回 HTTP {status}")))
+            Err((
+                Some(status),
+                cat2("上游返回 HTTP ", &u_str(status as usize)),
+            ))
         }
         Err(err) => {
             if let Some((pool, key_id)) = &lease {
@@ -292,7 +302,7 @@ fn load_curated_entries(
     force: bool,
     now_unix_secs: u64,
 ) -> Vec<CuratedEntry> {
-    let key = format!("curated:{CURATED_CATALOG_URL}");
+    let key = cat2("curated:", CURATED_CATALOG_URL);
     match cached_get_json(
         io,
         &CachedGetParams {
@@ -319,7 +329,7 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .to_lowercase();
+        .to_ascii_lowercase();
     let cursor = args
         .get("cursor")
         .and_then(Value::as_str)
@@ -414,14 +424,14 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
                 multi_cursor.official.as_deref()
             },
         );
-        let key = format!("official:{url}");
+        let key = cat2("official:", &url);
         let snap_res = if cache_only || official_rejects_short {
             let direct = cache_read(io.store(), &key, SEARCH_TTL_SECS, now);
             let fallback = direct.or_else(|| {
                 if !is_first_page || query.is_empty() {
                     return None;
                 }
-                let empty_key = format!("official:{}", official_search_url("", None));
+                let empty_key = cat2("official:", &official_search_url("", None));
                 cache_read(io.store(), &empty_key, SEARCH_TTL_SECS, now)
             });
             Ok(fallback)
@@ -459,7 +469,7 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
             Ok(None) => {
                 any_remote_ok = true;
             }
-            Err((_, e)) => last_err = Some(format!("Official Registry 不可用：{e}")),
+            Err((_, e)) => last_err = Some(cat2("Official Registry 不可用：", &e)),
         }
     }
 
@@ -468,7 +478,7 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
     let mut glama_next = None;
     if want_glama {
         let url = glama_search_url(&query, multi_cursor.glama.as_deref());
-        let key = format!("glama:{url}");
+        let key = cat2("glama:", &url);
         match cached_get_json(
             io,
             &CachedGetParams {
@@ -505,11 +515,14 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
             Err((status, e)) => {
                 if filter == SourceFilter::Glama {
                     let hint = if matches!(status, Some(401 | 403)) {
-                        format!(
-                            "Glama MCP 目录需要 API Key：请在 KeyPool `{GLAMA_KEYPOOL}` 中配置 Glama Token（{e}）"
+                        cat4(
+                            "Glama MCP 目录需要 API Key：请在 KeyPool `",
+                            GLAMA_KEYPOOL,
+                            "` 中配置 Glama Token（",
+                            &cat2(&e, "）"),
                         )
                     } else {
-                        format!("Glama MCP 目录不可用：{e}")
+                        cat2("Glama MCP 目录不可用：", &e)
                     };
                     last_err = Some(hint);
                 }
@@ -522,7 +535,7 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
     let mut smithery_next = None;
     if want_smithery {
         let url = smithery_search_url(&query, multi_cursor.smithery.as_deref());
-        let key = format!("smithery:{url}");
+        let key = cat2("smithery:", &url);
         match cached_get_json(
             io,
             &CachedGetParams {
@@ -559,13 +572,14 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
             Err((status, e)) => {
                 if filter == SourceFilter::Smithery {
                     let hint = match status {
-                        Some(401 | 403) => format!(
-                            "Smithery 目录需要 API Key：请在 KeyPool `{SMITHERY_KEYPOOL}` 中配置 Token（{e}）"
+                        Some(401 | 403) => cat4(
+                            "Smithery 目录需要 API Key：请在 KeyPool `",
+                            SMITHERY_KEYPOOL,
+                            "` 中配置 Token（",
+                            &cat2(&e, "）"),
                         ),
-                        Some(404 | 410) => {
-                            format!("Smithery API 当前已不可用或下线（{e}）")
-                        }
-                        _ => format!("Smithery 目录不可用：{e}"),
+                        Some(404 | 410) => cat3("Smithery API 当前已不可用或下线（", &e, "）"),
+                        _ => cat2("Smithery 目录不可用：", &e),
                     };
                     last_err = Some(hint);
                 }
@@ -655,81 +669,59 @@ pub fn execute_preview(io: &dyn RegistryIo, args: &Value) -> Result<Preview, Str
             SMITHERY_VERSION => SOURCE_SMITHERY,
             _ => SOURCE_OFFICIAL,
         },
-        Some(other) => return Err(format!("不支持的 MCP 黄页来源 `{other}`")),
+        Some(other) => return Err(cat3("不支持的 MCP 黄页来源 `", other, "`")),
+    };
+
+    let fetch_detail = |prefix: &str, url: &str, label: &str, auth_pool: Option<&str>| {
+        let key = cat2(prefix, url);
+        cached_get_json(
+            io,
+            &CachedGetParams {
+                cache_key: &key,
+                url,
+                ttl_secs: DETAIL_TTL_SECS,
+                cache_only,
+                force,
+                now_unix_secs: now,
+                auth_pool,
+            },
+        )
+        .map_err(|(status, e)| {
+            if let Some(pool) = auth_pool
+                && matches!(status, Some(401 | 403))
+            {
+                cat4(
+                    label,
+                    " 详情需要配置 KeyPool `",
+                    pool,
+                    &cat3("`（", &e, "）"),
+                )
+            } else {
+                cat4("读取 ", label, " 服务详情失败：", &e)
+            }
+        })?
+        .ok_or_else(|| cat3("未找到 ", label, " 服务详情缓存"))
     };
 
     match effective_source {
         SOURCE_CURATED => {
             let entries = load_curated_entries(io, cache_only, force, now);
             curated_preview_in(&entries, name)
-                .ok_or_else(|| format!("精选黄页中未找到服务 `{name}`"))
+                .ok_or_else(|| cat3("精选黄页中未找到服务 `", name, "`"))
         }
         SOURCE_GLAMA => {
             let url = glama_detail_url(name)?;
-            let key = format!("glama-detail:{url}");
-            let snap = cached_get_json(
-                io,
-                &CachedGetParams {
-                    cache_key: &key,
-                    url: &url,
-                    ttl_secs: DETAIL_TTL_SECS,
-                    cache_only,
-                    force,
-                    now_unix_secs: now,
-                    auth_pool: Some(GLAMA_KEYPOOL),
-                },
-            )
-            .map_err(|(status, e)| {
-                if matches!(status, Some(401 | 403)) {
-                    format!("Glama 详情需要配置 KeyPool `{GLAMA_KEYPOOL}`（{e}）")
-                } else {
-                    format!("读取 Glama 服务详情失败：{e}")
-                }
-            })?
-            .ok_or_else(|| "未找到 Glama 服务详情缓存".to_string())?;
+            let snap = fetch_detail("glama-detail:", &url, "Glama", Some(GLAMA_KEYPOOL))?;
             parse_glama_preview(name, version, &snap.body)
         }
         SOURCE_SMITHERY => {
             let url = smithery_detail_url(name)?;
-            let key = format!("smithery-detail:{url}");
-            let snap = cached_get_json(
-                io,
-                &CachedGetParams {
-                    cache_key: &key,
-                    url: &url,
-                    ttl_secs: DETAIL_TTL_SECS,
-                    cache_only,
-                    force,
-                    now_unix_secs: now,
-                    auth_pool: Some(SMITHERY_KEYPOOL),
-                },
-            )
-            .map_err(|(status, e)| match status {
-                Some(401 | 403) => {
-                    format!("Smithery 详情需要配置 KeyPool `{SMITHERY_KEYPOOL}`（{e}）")
-                }
-                _ => format!("读取 Smithery 服务详情失败：{e}"),
-            })?
-            .ok_or_else(|| "未找到 Smithery 服务详情缓存".to_string())?;
+            let snap = fetch_detail("smithery-detail:", &url, "Smithery", Some(SMITHERY_KEYPOOL))?;
             parse_smithery_preview(name, version, &snap.body)
         }
         _ => {
             let url = official_detail_url(name, version)?;
-            let key = format!("official-detail:{url}");
-            let snap = cached_get_json(
-                io,
-                &CachedGetParams {
-                    cache_key: &key,
-                    url: &url,
-                    ttl_secs: DETAIL_TTL_SECS,
-                    cache_only,
-                    force,
-                    now_unix_secs: now,
-                    auth_pool: None,
-                },
-            )
-            .map_err(|(_, e)| format!("读取 Official Registry 服务详情失败：{e}"))?
-            .ok_or_else(|| "未找到 Official Registry 服务详情缓存".to_string())?;
+            let snap = fetch_detail("official-detail:", &url, "Official Registry", None)?;
             parse_official_preview(name, version, &snap.body)
         }
     }

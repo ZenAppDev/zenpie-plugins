@@ -14,9 +14,19 @@ use emitter::{EmulatedClientEmitter, RoundParsed, RoundToolCall, RoundUsage};
 use round::{append_target_round_exchange, format_hits_for_model, parse_round_payload};
 use same_proto::{extract_inbound_web_search, remove_standin_tool_from_target};
 
-/// `ctx.op == "inspect-inbound"`：提取入站推理强度与原生 `web_search` 声明。
+/// `ctx.op == "inspect-inbound"`：提取入站推理强度、原生 `web_search` 声明与路由特征。
 #[inline(never)]
 pub fn handle_inspect_inbound(ctx: &Value, raw_body: &[u8]) -> Result<Value, PluginError> {
+    handle_inspect_inbound_with_headers(ctx, &Value::Null, raw_body)
+}
+
+/// `ctx.op == "inspect-inbound"`（含入站请求头）：提取推理强度、`web_search` 与结构化路由特征。
+#[inline(never)]
+pub fn handle_inspect_inbound_with_headers(
+    ctx: &Value,
+    req_headers: &Value,
+    raw_body: &[u8],
+) -> Result<Value, PluginError> {
     let proto_raw = ctx
         .get("protocol")
         .or_else(|| ctx.get("from_protocol"))
@@ -27,9 +37,12 @@ pub fn handle_inspect_inbound(ctx: &Value, raw_body: &[u8]) -> Result<Value, Plu
         .map_err(|e| PluginError::invalid_input(format!("invalid JSON request body: {e}")))?;
     let effort = extract_inbound_reasoning_effort(proto, &body);
     let ws = extract_inbound_web_search(proto, &body).map(|i| i.to_json());
+    let routing_features =
+        crate::routing_inspect::extract_routing_features(proto, req_headers, &body);
     Ok(json!({
         "reasoning_effort": effort,
         "web_search": ws,
+        "routing_features": routing_features,
     }))
 }
 

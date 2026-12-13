@@ -858,3 +858,23 @@ fn canonical_media_routes_and_gemini_imagen_veo_translations() {
     );
     assert_eq!(nb_models[0]["capabilities"]["output"]["image"], true);
 }
+
+#[test]
+fn presets_payload_lists_builtins_templates_and_decl_table() {
+    let payload = list_presets_payload();
+    assert_eq!(payload["ok"], true);
+    let builtins = payload["builtins"].as_array().expect("builtins");
+    let templates = payload["templates"].as_array().expect("templates");
+    let presets = payload["presets"].as_array().expect("presets");
+    assert_eq!(builtins.len(), 3);
+    assert_eq!(templates.len(), 4);
+    assert_eq!(presets.len(), 7);
+    assert_eq!(builtins[0]["id"], "openai");
+    assert_eq!(templates[0]["id"], "deepseek");
+
+    let ui = describe(&json!({}));
+    assert_eq!(ui["presets"].as_array().expect("ui presets").len(), 7);
+    let decl_node: zenpie_decl::DeclNode =
+        serde_json::from_value(payload["decl"].clone()).expect("decl node");
+    zenpie_decl::validate_tree(&decl_node).expect("valid preset decl");
+}

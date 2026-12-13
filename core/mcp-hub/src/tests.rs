@@ -1,5 +1,7 @@
 //! `mcp-hub` 原生单元测试。
 
+use serde_json::json;
+
 use super::*;
 
 fn settings() -> Value {

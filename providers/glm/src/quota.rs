@@ -204,9 +204,13 @@ pub fn coding_quota_view(
     limit_data: &Value,
     subs_data: Option<&Value>,
 ) -> Value {
-    let mut windows = Vec::new();
-    let mut mcp_windows = Vec::new();
+    let mut windows: Vec<zenpie_plugins_kit::quota::QuotaWindow> = Vec::new();
+    let mut mcp_windows: Vec<zenpie_plugins_kit::quota::QuotaWindow> = Vec::new();
     let mut primary_exhausted = false;
+    let mut top_used = None;
+    let mut top_limit = None;
+    let mut top_remaining = None;
+    let mut top_reset = None;
 
     for item in limit_data
         .get("limits")
@@ -230,6 +234,7 @@ pub fn coding_quota_view(
         let mut usage_percent = finite_num(item.get("percentage")).unwrap_or(0.0);
         let mut used_val: Option<f64> = None;
         let mut limit_val: Option<f64> = None;
+        let mut rem_val: Option<f64> = None;
         let mut display: Option<String> = None;
 
         if let Some(total) = finite_num(item.get("usage")) {
@@ -242,6 +247,7 @@ pub fn coding_quota_view(
                     usage_percent = (100.0 * used) / total;
                     used_val = Some(used);
                     limit_val = Some(total);
+                    rem_val = Some(remaining);
                     display = Some(format!("{} / {}", compact_num(used), compact_num(total)));
                 } else if let Some(current) = finite_num(item.get("currentValue")) {
                     if finite_num(item.get("percentage")).is_none() {
@@ -249,6 +255,7 @@ pub fn coding_quota_view(
                     }
                     used_val = Some(current);
                     limit_val = Some(total);
+                    rem_val = Some((total - current).max(0.0));
                     display = Some(format!("{} / {}", compact_num(current), compact_num(total)));
                 }
             }
@@ -259,23 +266,28 @@ pub fn coding_quota_view(
             .and_then(Value::as_i64)
             .and_then(unix_ms_to_rfc3339);
 
-        let mut win = json!({
-            "name": name,
-            "used": used_val,
-            "limit": limit_val,
-            "usage_percent": usage_percent,
-            "resets_at": resets_at,
-        });
+        if !aside && usage_percent >= 100.0 {
+            primary_exhausted = true;
+        }
+        if !aside && top_limit.is_none() && limit_val.is_some() {
+            top_used = used_val;
+            top_limit = limit_val;
+            top_remaining = rem_val;
+            top_reset = resets_at.clone();
+        }
+
+        let mut win = zenpie_plugins_kit::quota::QuotaWindow::new(name)
+            .used(used_val)
+            .limit(limit_val)
+            .remaining(rem_val)
+            .usage_percent(Some(usage_percent))
+            .resets_at(resets_at)
+            .aside(aside);
         if span > 0 {
-            win["span_secs"] = json!(span);
+            win = win.extra("span_secs", json!(span));
         }
         if let Some(d) = display {
-            win["display"] = json!(d);
-        }
-        if aside {
-            win["aside"] = json!(true);
-        } else if usage_percent >= 100.0 {
-            primary_exhausted = true;
+            win = win.extra("display", json!(d));
         }
 
         if is_time_limit {
@@ -306,21 +318,24 @@ pub fn coding_quota_view(
         })
     });
 
-    let warning =
-        primary_exhausted.then_some("GLM Coding Plan 主额度窗口已用尽，请等待重置或升级套餐");
-    let out = json!({
-        "plan": spec.id,
-        "label": spec.label,
-        "site": spec.site.as_str(),
-        "tier": tier,
-        "unit": "Credits",
-        "healthy": !primary_exhausted,
-        "warning": warning,
-        "expires_at": until,
-        "renew": renew,
-        "windows": windows,
-    });
-    out
+    let warning = primary_exhausted
+        .then(|| "GLM Coding Plan 主额度窗口已用尽，请等待重置或升级套餐".to_string());
+    let mut reply = zenpie_plugins_kit::quota::QuotaReply::ok(spec.id, spec.label)
+        .tier(tier)
+        .unit(Some("Credits".into()))
+        .healthy(Some(!primary_exhausted))
+        .warning(warning)
+        .expires_at(until)
+        .used(top_used)
+        .limit(top_limit)
+        .remaining(top_remaining)
+        .reset_at(top_reset)
+        .windows(windows)
+        .extra("site", json!(spec.site.as_str()));
+    if let Some(r) = renew {
+        reply = reply.extra("renew", json!(r));
+    }
+    reply.into_value()
 }
 
 /// 归一化 PAYG 账户余额视图（`/api/biz/account/query-customer-account-report`）。
@@ -337,20 +352,23 @@ pub fn payg_balance_view(spec: &ProviderSpec, data: &Value) -> Result<Value, Plu
         format!("{sign}{available:.2}")
     };
     let healthy = available >= 0.0;
-    let warning = (!healthy).then_some("GLM 账户已欠费，请前往控制台充值");
-    Ok(json!({
-        "plan": spec.id,
-        "label": spec.label,
-        "site": spec.site.as_str(),
-        "healthy": healthy,
-        "warning": warning,
-        "currency": currency,
-        "balance": available,
-        "available_balance": available,
-        "total_balance": finite_num(data.get("balance")),
-        "frozen_balance": finite_num(data.get("frozenBalance")),
-        "total_spend": finite_num(data.get("totalSpendAmount")),
-        "display": display,
-        "windows": [],
-    }))
+    let warning = (!healthy).then(|| "GLM 账户已欠费，请前往控制台充值".to_string());
+    let mut reply = zenpie_plugins_kit::quota::QuotaReply::ok(spec.id, spec.label)
+        .healthy(Some(healthy))
+        .warning(warning)
+        .currency(Some(currency.into()))
+        .balance(Some(available))
+        .display(Some(display))
+        .extra("site", json!(spec.site.as_str()))
+        .extra("available_balance", json!(available));
+    if let Some(tb) = finite_num(data.get("balance")) {
+        reply = reply.extra("total_balance", json!(tb));
+    }
+    if let Some(fb) = finite_num(data.get("frozenBalance")) {
+        reply = reply.extra("frozen_balance", json!(fb));
+    }
+    if let Some(ts) = finite_num(data.get("totalSpendAmount")) {
+        reply = reply.extra("total_spend", json!(ts));
+    }
+    Ok(reply.into_value())
 }

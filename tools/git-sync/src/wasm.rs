@@ -136,6 +136,8 @@ pub fn invoke_action(args: Value) -> Option<Value> {
 
     match action {
         "sync-backend-info" => result(Ok(backend_info_json())),
+        "sync-normalize-target" => result(crate::planner::normalize_target(call)),
+        "sync-plan-merge" => result(crate::planner::plan_merge(call)),
         "sync-remote-check" | "test_connection" => {
             let res = (|| -> Result<Value, PluginError> {
                 let target = resolve_target_from_call(call, &mod_settings)?;

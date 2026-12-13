@@ -1,0 +1,26 @@
+[package]
+name = "tools-model-catalog"
+description = "ZenPie tools 插件：models.dev 模型目录同步、厂商别名映射、思考档位矩阵与能力元数据富化"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["std"] }
+serde_json.workspace = true
+zenpie-decl.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[dev-dependencies]
+zenpie-core.workspace = true
+zenpie-host.workspace = true
+zenpie-plugins-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use zenpie_decl::LoadMode;
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
@@ -10,11 +10,11 @@ use zenpie_plugins_kit::wasm::{http, settings};
 use zenpie_plugins_kit::{header, header_value, key_outcome, retry_after_ms, str_of};
 
 use crate::{
-    EnvVar, PEER_PREFIX, Server, ServerTransport, TOOL_PREFIX, build_stdio_request, describe,
-    entry, import, initialize_request, initialized_notification, parse_peers, parse_plugin_tools,
-    parse_rpc_body, parse_stdio_rpc_responses, peer_entries, plugin_tool_entries, registry,
-    rpc_error_message, servers, should_report_keypool_error, split_id, tool_input_schema,
-    visible_servers,
+    EnvVar, PEER_PREFIX, Server, ServerTransport, TOOL_PREFIX, build_stdio_request, cat2, cat3,
+    describe, entry, initialize_request, initialized_notification, invoke_pure_action, parse_peers,
+    parse_plugin_tools, parse_rpc_body, parse_stdio_rpc_responses, peer_entries,
+    plugin_tool_entries, registry, rpc_error_message, servers, should_report_keypool_error,
+    split_id, tool_input_schema, visible_servers,
 };
 
 /// 一次 JSON-RPC 往返（HTTP 与 stdio 均由本插件完成 initialize 握手与响应解析）。
@@ -76,7 +76,16 @@ fn http_status_error(server_id: &str, stage: &str, status: u16) -> PluginError {
         401 | 403 => "unauthorized",
         _ => "internal",
     };
-    PluginError::new(code, format!("{server_id} {stage} 返回 {status}"))
+    PluginError::new(
+        code,
+        crate::cat5(
+            server_id,
+            " ",
+            stage,
+            " 返回 ",
+            &crate::u_str(status as usize),
+        ),
+    )
 }
 
 fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<Value, PluginError> {
@@ -88,7 +97,7 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
     for auth in server.resolved_auth_headers() {
         let (key_id, secret) = host::keypool_acquire(&auth.pool)?;
         let value = if auth.bearer {
-            format!("Bearer {secret}")
+            cat2("Bearer ", &secret)
         } else {
             secret
         };
@@ -128,9 +137,10 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
         && let Some(msg) = rpc_error_message(&init_body)
     {
         report_leases(502, &h);
-        return Err(PluginError::internal(format!(
-            "{} initialize: {msg}",
-            server.id
+        return Err(PluginError::internal(cat3(
+            &server.id,
+            " initialize: ",
+            &msg,
         )));
     }
     let mut headers = base;
@@ -140,7 +150,7 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
     let _ = send(headers.clone(), initialized_notification());
     let (status, resp_h, raw) = match send(
         headers,
-        json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+        jobj!("jsonrpc": "2.0", "id": 1, "method": method, "params": params),
     ) {
         Ok(resp) => resp,
         Err(e) => {
@@ -156,7 +166,7 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
     }
     let v = parse_rpc_body(&raw).ok_or_else(|| PluginError::internal("上游响应不是 JSON-RPC"))?;
     if let Some(msg) = rpc_error_message(&v) {
-        return Err(PluginError::internal(format!("{}: {msg}", server.id)));
+        return Err(PluginError::internal(cat3(&server.id, ": ", &msg)));
     }
     Ok(v.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -180,11 +190,16 @@ pub fn discover_catalog(args: Value) -> Option<Value> {
     let mut out = Vec::new();
     for (server, mode) in visible_servers(&s, agent.as_deref()) {
         if mode == LoadMode::Dynamic && !include_dynamic {
-            out.push(json!({"id": format!("{}::*", server.id), "name": server.id, "description": server.label,
-                            "load_mode": mode, "placeholder": true}));
+            out.push(jobj!(
+                "id": cat2(&server.id, "::*"),
+                "name": server.id.as_str(),
+                "description": server.label.as_str(),
+                "load_mode": mode.as_str(),
+                "placeholder": true,
+            ));
             continue;
         }
-        match rpc(&server, "tools/list", json!({})) {
+        match rpc(&server, "tools/list", Value::Object(Map::new())) {
             Ok(r) => {
                 for t in r
                     .get("tools")
@@ -199,7 +214,7 @@ pub fn discover_catalog(args: Value) -> Option<Value> {
                 }
             }
             // 单个上游故障不影响其它服务
-            Err(e) => host::log(3, &format!("{} 不可用：{e}", server.id)),
+            Err(e) => host::log(3, &cat3(&server.id, " 不可用：", &e.message)),
         }
     }
     // Slot::Tools 插件反射工具：按三维矩阵过滤与命名，Schema 展开和执行由宿主直达对应插件
@@ -249,12 +264,12 @@ pub fn load_tool_schema(args: Value) -> Option<Value> {
     }
     result((|| {
         let (server, tool) = find(&args)?;
-        let r = rpc(&server, "tools/list", json!({}))?;
+        let r = rpc(&server, "tools/list", Value::Object(Map::new()))?;
         r.get("tools")
             .and_then(Value::as_array)
             .and_then(|a| a.iter().find(|t| str_of(t, "name") == tool))
             .map(tool_input_schema)
-            .ok_or_else(|| PluginError::invalid_input(format!("工具 {tool} 不存在")))
+            .ok_or_else(|| PluginError::invalid_input(cat3("工具 ", &tool, " 不存在")))
     })())
 }
 
@@ -272,11 +287,11 @@ pub fn call_tool(args: Value) -> Option<Value> {
             .get("args")
             .filter(|v| !v.is_null())
             .cloned()
-            .unwrap_or_else(|| json!({}));
+            .unwrap_or_else(|| Value::Object(Map::new()));
         rpc(
             &server,
             "tools/call",
-            json!({"name": tool, "arguments": tool_args}),
+            jobj!("name": tool, "arguments": tool_args),
         )
     })())
 }
@@ -291,33 +306,36 @@ pub fn invoke_action(args: Value) -> Option<Value> {
     let input = call
         .get("input")
         .or_else(|| call.get("inputs"))
+        .filter(|v| v.is_object())
         .unwrap_or(call);
+    if let Some(res) = invoke_pure_action(action, input) {
+        return result(res);
+    }
     match action {
-        "registry-capabilities" => result(Ok(registry::capabilities_json())),
         "registry-sources" => result(registry::wasm::sources_info()),
         "registry-search" => result(registry::wasm::search(call)),
         "registry-preview" => result(registry::wasm::preview(call)),
-        "parse_mcp_import" => {
-            result(import::parse_mcp_import(input).map_err(PluginError::invalid_input))
-        }
-        "prepare_mcp_server" => {
-            result(import::prepare_mcp_server(input).map_err(PluginError::invalid_input))
-        }
         "test-server" | "test_server" => {
             let server_id = str_of(call, "server_id");
             let s = settings("default");
             let Some(server) = servers(&s).into_iter().find(|sv| sv.id == server_id) else {
-                return result(Err(PluginError::invalid_input(format!(
-                    "未知 MCP 服务 `{server_id}`"
+                return result(Err(PluginError::invalid_input(cat3(
+                    "未知 MCP 服务 `",
+                    server_id,
+                    "`",
                 ))));
             };
-            result(rpc(&server, "tools/list", json!({})).map(|r| {
-                let tool_count = r.get("tools").and_then(Value::as_array).map_or(0, Vec::len);
-                json!({"tool_count": tool_count})
-            }))
+            result(
+                rpc(&server, "tools/list", Value::Object(Map::new())).map(|r| {
+                    let tool_count = r.get("tools").and_then(Value::as_array).map_or(0, Vec::len);
+                    jobj!("tool_count": tool_count)
+                }),
+            )
         }
-        _ => result(Err(PluginError::unsupported(format!(
-            "mcp-hub 不支持界面动作 `{action}`"
+        _ => result(Err(PluginError::unsupported(cat3(
+            "mcp-hub 不支持界面动作 `",
+            action,
+            "`",
         )))),
     }
 }

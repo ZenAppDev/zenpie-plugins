@@ -18,12 +18,15 @@ pub fn matches_listing_query(item: &Listing, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    let hay = format!(
-        "{} {} {}",
-        item.name.to_lowercase(),
-        item.title.to_lowercase(),
-        item.description.to_lowercase()
-    );
+    let name_low = item.name.to_ascii_lowercase();
+    let title_low = item.title.to_ascii_lowercase();
+    let desc_low = item.description.to_ascii_lowercase();
+    let mut hay = String::with_capacity(name_low.len() + title_low.len() + desc_low.len() + 2);
+    hay.push_str(&name_low);
+    hay.push(' ');
+    hay.push_str(&title_low);
+    hay.push(' ');
+    hay.push_str(&desc_low);
     query.split_whitespace().all(|tok| hay.contains(tok))
 }
 
@@ -50,13 +53,13 @@ pub fn rank_listings(items: &mut [Listing], query: &str) {
     }
     items.sort_by_key(|item| {
         let slug = canonical_mcp_slug(&item.name);
-        let title_low = item.title.to_lowercase();
+        let title_low = item.title.to_ascii_lowercase();
         let tail_low = item
             .name
             .rsplit('/')
             .next()
             .unwrap_or(&item.name)
-            .to_lowercase();
+            .to_ascii_lowercase();
         let tier = if slug == query || title_low == query {
             0u8
         } else if title_low.contains(query) || tail_low.contains(query) {
@@ -137,18 +140,18 @@ impl MultiCursor {
     pub fn encode(&self) -> Option<String> {
         let mut parts = Vec::new();
         if let Some(o) = self.official.as_deref().filter(|s| !s.is_empty()) {
-            parts.push(format!("o={}", percent_encode(o)));
+            parts.push(crate::cat2("o=", &percent_encode(o)));
         }
         if let Some(g) = self.glama.as_deref().filter(|s| !s.is_empty()) {
-            parts.push(format!("g={}", percent_encode(g)));
+            parts.push(crate::cat2("g=", &percent_encode(g)));
         }
         if let Some(s) = self.smithery.as_deref().filter(|s| !s.is_empty()) {
-            parts.push(format!("s={}", percent_encode(s)));
+            parts.push(crate::cat2("s=", &percent_encode(s)));
         }
         if parts.is_empty() {
             return None;
         }
-        let encoded = format!("v1:{}", parts.join("&"));
+        let encoded = crate::cat2("v1:", &parts.join("&"));
         (encoded.len() <= 1024).then_some(encoded)
     }
 

@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::instances;
+use crate::{BUILTIN_PRESETS, instances, preset_to_json};
 
 /// 设置页声明（MasterDetail 1.0 视图 + `zenpie-decl 1.1` `config_schema`/`actions`/`status`）。
 pub fn describe(settings: &Value) -> Value {
@@ -13,11 +13,13 @@ pub fn describe(settings: &Value) -> Value {
         .iter()
         .filter(|i| !matches!(i.id.as_str(), "openai" | "anthropic" | "gemini"))
         .count();
+    let preset_items: Vec<Value> = BUILTIN_PRESETS.iter().map(preset_to_json).collect();
     json!({
         "layout": "master_detail",
         "nodes": [
             {"type": "table", "columns": ["供应商", "格式", "接口地址"], "rows": rows}
         ],
+        "presets": preset_items,
         "config_schema": {
             "title": "标准模型供应商",
             "description": "配置内置的 OpenAI / Anthropic / Gemini 密钥，或添加自定义兼容接口（如局域网内的 vLLM 服务）。",
@@ -62,6 +64,13 @@ pub fn describe(settings: &Value) -> Value {
             ]
         },
         "actions": [
+            {
+                "id": "list_presets",
+                "label": "预设模板列表",
+                "description": "返回内置供应商与常用兼容接口预设模板（OpenAI / Anthropic / Gemini / DeepSeek / OpenRouter / SiliconFlow / Ollama）。",
+                "style": "default",
+                "inputs": []
+            },
             {
                 "id": "test_connection",
                 "label": "测试连接",

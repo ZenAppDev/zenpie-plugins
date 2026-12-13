@@ -334,3 +334,59 @@ fn shared_model_dedup_limit_clamp_and_thinking_clamp_helpers() {
     assert_eq!(clamp_thinking_level("max", &["low", "high"]), Some("high"));
     assert_eq!(clamp_thinking_level("high", &[]), Some("high"));
 }
+
+#[test]
+fn extracts_private_mcp_servers_from_jsonc_and_toml_excluding_zenpie() {
+    let claude_jsonc = r#"{
+        // comment with trailing comma
+        "mcpServers": {
+            "zenpie": {"url": "http://127.0.0.1:3625/mcp"},
+            "filesystem": {"command": "npx", "args": ["// keep // inside string"]},
+            "github": {"url": "https://example.com/mcp",},
+        },
+    }"#;
+    assert_eq!(
+        extract_private_mcp_servers("jsonc", claude_jsonc),
+        vec!["filesystem", "github"]
+    );
+
+    let opencode_jsonc = r#"{
+        "mcp": {
+            "$schema": "https://opencode.ai/config.json",
+            "servers": {
+                "ZenPie": {"type": "remote", "url": "http://127.0.0.1:3625/mcp"},
+                "linear": {"type": "remote", "url": "https://mcp.linear.app"}
+            },
+            "legacy-local": {"type": "local", "command": ["foo"]}
+        }
+    }"#;
+    assert_eq!(
+        extract_private_mcp_servers("jsonc", opencode_jsonc),
+        vec!["legacy-local", "linear"]
+    );
+
+    let zed_jsonc =
+        r#"/* block */ { "context_servers": { "zenpie": {}, "postgres": {"command": "pg"} } }"#;
+    assert_eq!(
+        extract_private_mcp_servers("jsonc", zed_jsonc),
+        vec!["postgres"]
+    );
+
+    let codex_toml = r#"
+[mcp_servers.zenpie]
+url = "http://127.0.0.1:3625/mcp"
+
+[mcp_servers."my-db"]
+command = "sqlite"
+
+[mcp_servers.my-db.env]
+TOKEN = "1"
+
+[mcp_servers.context7] # inline comment
+command = "npx"
+"#;
+    assert_eq!(
+        extract_private_mcp_servers("toml", codex_toml),
+        vec!["context7", "my-db"]
+    );
+}

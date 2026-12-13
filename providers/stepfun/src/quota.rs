@@ -1,7 +1,8 @@
 //! StepFun Step Plan `/step_plan/v1/usage` 与 PAYG `/v1/accounts` 额度归一化。
 
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
 use zenpie_plugins_kit::{
     format_unix_secs_rfc3339, parse_json_f64 as parse_num, provider::non_empty_str,
 };
@@ -84,8 +85,12 @@ pub fn parse_plan_usage(spec: &ProviderSpec, body: &Value) -> Result<Value, Plug
         .and_then(Value::as_bool)
         .unwrap_or(true);
 
-    let mut windows = Vec::new();
+    let mut windows: Vec<QuotaWindow> = Vec::new();
     let mut primary_exhausted = !allowed;
+    let mut top_used = None;
+    let mut top_limit = None;
+    let mut top_remaining = None;
+    let mut top_reset = expires_at.clone();
 
     if let Some(arr) = quota_obj.get("windows").and_then(Value::as_array) {
         for (idx, w) in arr.iter().enumerate() {
@@ -103,28 +108,31 @@ pub fn parse_plan_usage(spec: &ProviderSpec, body: &Value) -> Result<Value, Plug
                     _ => None,
                 });
             let aside = w.get("aside").and_then(Value::as_bool).unwrap_or(false);
+            let resets_at = extract_resets_at(w);
             if !aside && usage_percent.is_some_and(|p| p >= 100.0) {
                 primary_exhausted = true;
             }
-            let mut row = Map::new();
-            row.insert("name".into(), json!(name));
-            if let Some(u) = used {
-                row.insert("used".into(), json!(u));
+            if !aside && top_limit.is_none() {
+                top_used = used;
+                top_limit = limit;
+                top_remaining = remaining.or_else(|| match (limit, used) {
+                    (Some(l), Some(u)) => Some((l - u).max(0.0)),
+                    _ => None,
+                });
+                if resets_at.is_some() {
+                    top_reset = resets_at.clone();
+                }
             }
-            if let Some(l) = limit {
-                row.insert("limit".into(), json!(l));
-            }
-            if let Some(p) = usage_percent {
-                row.insert("usage_percent".into(), json!(p));
-            }
-            if let Some(r) = extract_resets_at(w) {
-                row.insert("resets_at".into(), json!(r));
-            }
-            if let Some(u) = non_empty_str(w, "unit") {
-                row.insert("unit".into(), json!(u));
-            }
-            row.insert("aside".into(), json!(aside));
-            windows.push(Value::Object(row));
+            windows.push(
+                QuotaWindow::new(name)
+                    .used(used)
+                    .limit(limit)
+                    .remaining(remaining)
+                    .usage_percent(usage_percent)
+                    .resets_at(resets_at)
+                    .unit(non_empty_str(w, "unit").map(str::to_string))
+                    .aside(aside),
+            );
         }
     }
 
@@ -175,31 +183,41 @@ pub fn parse_plan_usage(spec: &ProviderSpec, body: &Value) -> Result<Value, Plug
             primary_exhausted = true;
         }
         let resets_at = latest_reset.and_then(ts_ms_to_rfc3339).or(reset_str);
-        windows.push(json!({
-            "name": "Credits",
-            "used": total_used,
-            "limit": total_limit,
-            "usage_percent": usage_percent,
-            "resets_at": resets_at,
-            "unit": "Credits",
-            "aside": false,
-        }));
+        if top_limit.is_none() {
+            top_used = Some(total_used);
+            top_limit = Some(total_limit);
+            top_remaining = Some((total_limit - total_used).max(0.0));
+            if resets_at.is_some() {
+                top_reset = resets_at.clone();
+            }
+        }
+        windows.push(
+            QuotaWindow::new("Credits")
+                .used(Some(total_used))
+                .limit(Some(total_limit))
+                .remaining(Some((total_limit - total_used).max(0.0)))
+                .usage_percent(Some(usage_percent))
+                .resets_at(resets_at)
+                .unit(Some("Credits".into()))
+                .aside(false),
+        );
     }
 
     let healthy = allowed && !primary_exhausted;
-    let mut out = json!({
-        "plan": spec.id,
-        "label": spec.label,
-        "tier": tier,
-        "unit": "Credits",
-        "healthy": healthy,
-        "expires_at": expires_at,
-        "windows": windows,
-    });
-    if !healthy {
-        out["warning"] = json!("StepFun Step Plan 额度已耗尽或受限，请等待窗口重置");
-    }
-    Ok(out)
+    let warning =
+        (!healthy).then(|| "StepFun Step Plan 额度已耗尽或受限，请等待窗口重置".to_string());
+    Ok(QuotaReply::ok(spec.id, spec.label)
+        .tier(Some(tier.to_string()))
+        .unit(Some("Credits".into()))
+        .healthy(Some(healthy))
+        .warning(warning)
+        .expires_at(expires_at)
+        .used(top_used)
+        .limit(top_limit)
+        .remaining(top_remaining)
+        .reset_at(top_reset)
+        .windows(windows)
+        .into_value())
 }
 
 /// 解析 StepFun PAYG `/v1/accounts` 响应为 `ProviderQuotaSnapshot`（`balance` 必为 `f64`）。
@@ -228,20 +246,15 @@ pub fn parse_accounts_balance(spec: &ProviderSpec, body: &Value) -> Result<Value
         ("USD", format!("{sign}${:.4}", balance.abs()))
     };
     let healthy = balance >= 0.0;
+    let warning = (!healthy).then(|| "StepFun 账户余额已透支，请前往控制台充值".to_string());
 
-    let mut out = json!({
-        "plan": spec.id,
-        "label": spec.label,
-        "currency": currency,
-        "balance": balance,
-        "top_up": top_up,
-        "bonus": bonus,
-        "display": display,
-        "healthy": healthy,
-        "windows": [],
-    });
-    if !healthy {
-        out["warning"] = json!("StepFun 账户余额已透支，请前往控制台充值");
-    }
-    Ok(out)
+    Ok(QuotaReply::ok(spec.id, spec.label)
+        .currency(Some(currency.into()))
+        .balance(Some(balance))
+        .top_up(top_up)
+        .bonus(bonus)
+        .display(Some(display))
+        .healthy(Some(healthy))
+        .warning(warning)
+        .into_value())
 }

@@ -234,6 +234,8 @@ pub fn parse_credits_quota_with_key(
     credits_body: &Value,
     key_body: Option<&Value>,
 ) -> Result<Value, PluginError> {
+    use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
+
     let data = credits_body.get("data").unwrap_or(credits_body);
     let total = parse_json_f64(data.get("total_credits")).unwrap_or(0.0);
     let used = parse_json_f64(data.get("total_usage")).unwrap_or(0.0);
@@ -264,15 +266,15 @@ pub fn parse_credits_quota_with_key(
                 _ => "密钥消费限额",
             };
             let usage_percent = key_used.map(|u| (u / limit * 100.0).clamp(0.0, 100.0));
-            windows.push(json!({
-                "name": name,
-                "used": key_used,
-                "limit": limit,
-                "usage_percent": usage_percent,
-                "resets_at": resets_at,
-                "unit": "USD",
-                "aside": false,
-            }));
+            windows.push(
+                QuotaWindow::new(name)
+                    .used(key_used)
+                    .limit(Some(limit))
+                    .usage_percent(usage_percent)
+                    .resets_at(resets_at)
+                    .unit(Some("USD".into()))
+                    .aside(false),
+            );
         }
 
         let is_free_tier = key_data.get("is_free_tier").and_then(Value::as_bool);
@@ -288,33 +290,30 @@ pub fn parse_credits_quota_with_key(
         let free_used = parse_json_f64(key_data.get("free_requests_used"));
         let free_usage_percent =
             free_used.map(|u| (u / free_daily_limit * 100.0).clamp(0.0, 100.0));
-        windows.push(json!({
-            "name": "免费模型每日额度",
-            "used": free_used,
-            "limit": free_daily_limit,
-            "usage_percent": free_usage_percent,
-            "unit": "Requests",
-            "aside": true,
-        }));
+        windows.push(
+            QuotaWindow::new("免费模型每日额度")
+                .used(free_used)
+                .limit(Some(free_daily_limit))
+                .usage_percent(free_usage_percent)
+                .unit(Some("Requests".into()))
+                .aside(true),
+        );
     }
 
-    let mut out = json!({
-        "plan": PROVIDER_ID,
-        "label": "OpenRouter",
-        "healthy": healthy,
-        "currency": "USD",
-        "balance": remaining,
-        "top_up": total,
-        "display": format_money(remaining, "USD"),
-        "windows": windows,
-    });
-    if let Some(t) = tier {
-        out["tier"] = json!(t);
-    }
-    if !healthy {
-        out["warning"] = json!("OpenRouter Credits 余额已用尽，请前往控制台充值");
-    }
-    Ok(out)
+    let warning = (!healthy).then(|| "OpenRouter Credits 余额已用尽，请前往控制台充值".to_string());
+    Ok(QuotaReply::ok(PROVIDER_ID, "OpenRouter")
+        .tier(tier.map(str::to_string))
+        .healthy(Some(healthy))
+        .currency(Some("USD".into()))
+        .balance(Some(remaining))
+        .used(Some(used))
+        .limit(Some(total))
+        .remaining(Some(remaining))
+        .top_up(Some(total))
+        .display(Some(format_money(remaining, "USD")))
+        .warning(warning)
+        .windows(windows)
+        .into_value())
 }
 
 /// 声明式设置页（`zenpie-decl 1.1` `config_schema` / `actions` / `status`）。
@@ -529,9 +528,22 @@ mod wasm {
     }
 
     pub fn quota(args: Value) -> Option<Value> {
+        use zenpie_plugins_kit::quota::QuotaReply;
+        use zenpie_plugins_kit::wasm::is_unconfigured_error;
+
         result((|| {
             let pool = pool_of(&args);
-            let (key_id, key) = acquire_valid(&pool)?;
+            let (key_id, key) = match acquire_valid(&pool) {
+                Ok(pair) => pair,
+                Err(e) if is_unconfigured_error(&e) => {
+                    return Ok(QuotaReply::unconfigured(e.message)
+                        .plan(PROVIDER_ID)
+                        .label("OpenRouter")
+                        .quota_pool(Some(pool))
+                        .into_value());
+                }
+                Err(e) => return Err(e),
+            };
             let (status, headers, body) = match http(
                 "GET",
                 CREDITS_URL,

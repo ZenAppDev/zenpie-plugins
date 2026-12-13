@@ -146,4 +146,50 @@ async fn stage4_github_sync_contract_private_check_empty_push_and_cache() {
         b64_encode(b"{\"schema_version\":1}\n")
     );
     assert_eq!(fx.http.sent().len(), sent_before);
+
+    // 7. sync-normalize-target 与 sync-plan-merge：纯哈希规划，零 HTTP 请求
+    let norm = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "module": "default",
+                "call": {
+                    "action": "sync-normalize-target",
+                    "remote_url": "git@github.com:MCapricorns/config-zenpie.git",
+                    "branch": "main"
+                }
+            }),
+        )
+        .await
+        .expect("normalize target");
+    assert_eq!(norm["slug"], "MCapricorns/config-zenpie");
+    assert_eq!(
+        norm["remote_url"],
+        "https://github.com/MCapricorns/config-zenpie.git"
+    );
+
+    let merged = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "module": "default",
+                "call": {
+                    "action": "sync-plan-merge",
+                    "base_hashes": {"a.json": "h0", "b.json": "h0"},
+                    "local_hashes": {"a.json": "h0", "b.json": "hl"},
+                    "remote_hashes": {"a.json": "hr", "b.json": "hr"},
+                    "local_updated_at": {"b.json": 100},
+                    "remote_updated_at": {"b.json": 200},
+                    "policy": "latest_wins"
+                }
+            }),
+        )
+        .await
+        .expect("plan merge");
+    assert_eq!(merged["remote_ahead"], json!(["a.json", "b.json"]));
+    assert_eq!(merged["conflicts"], json!([]));
+    assert_eq!(merged["auto_resolutions"]["b.json"], "accept_remote");
+    assert_eq!(fx.http.sent().len(), sent_before);
 }

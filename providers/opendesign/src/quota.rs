@@ -186,7 +186,11 @@ pub fn quota_view(
     let balance = parse_number(preflight.get("balanceUsd"))
         .or_else(|| summary.and_then(|s| parse_number(s.get("balanceUsd"))));
 
-    let mut windows_with_span: Vec<(u64, Value)> = Vec::new();
+    let mut windows_with_span: Vec<(u64, zenpie_plugins_kit::quota::QuotaWindow)> = Vec::new();
+    let mut top_used = None;
+    let mut top_limit = None;
+    let mut top_remaining = None;
+    let mut top_reset = None;
     if let Some(arr) = coding_plan.get("windows").and_then(Value::as_array) {
         for w in arr {
             let Some(used) = parse_number(w.get("usedCredits")) else {
@@ -199,30 +203,47 @@ pub fn quota_view(
                 .filter(|&s| s >= 0.0)
                 .map_or(0, |s| s as u64);
             let usage_percent = (((used / limit) * 100.0).max(0.0) * 10.0).round() / 10.0;
-            let resets_at = non_empty_str(w.get("resetsAt")).map_or(Value::Null, Value::String);
+            let resets_at = non_empty_str(w.get("resetsAt"));
             let display = format!(
                 "{} / {} credits",
                 format_credits(used),
                 format_credits(limit)
             );
-            windows_with_span.push((
-                span,
-                json!({
-                    "name": window_name(span),
-                    "duration_seconds": span,
-                    "used": used,
-                    "limit": limit,
-                    "usage_percent": usage_percent,
-                    "resets_at": resets_at,
-                    "display": display,
-                }),
-            ));
+            let win = zenpie_plugins_kit::quota::QuotaWindow::new(window_name(span))
+                .used(Some(used))
+                .limit(Some(limit))
+                .remaining(Some((limit - used).max(0.0)))
+                .usage_percent(Some(usage_percent))
+                .resets_at(resets_at.clone())
+                .extra("duration_seconds", json!(span))
+                .extra("display", json!(display));
+            windows_with_span.push((span, win));
         }
     }
     windows_with_span.sort_by_key(|(span, _)| *span);
-    let mut windows: Vec<Value> = windows_with_span.into_iter().map(|(_, v)| v).collect();
+    if let Some(arr) = coding_plan.get("windows").and_then(Value::as_array)
+        && let Some((min_span, _)) = windows_with_span.first()
+        && let Some(first_src) = arr.iter().find(|w| {
+            parse_number(w.get("durationSeconds"))
+                .filter(|&s| s >= 0.0)
+                .map_or(0, |s| s as u64)
+                == *min_span
+                && parse_number(w.get("limitCredits")).is_some_and(|l| l > 0.0)
+        })
+    {
+        top_used = parse_number(first_src.get("usedCredits"));
+        top_limit = parse_number(first_src.get("limitCredits"));
+        top_remaining = match (top_limit, top_used) {
+            (Some(l), Some(u)) => Some((l - u).max(0.0)),
+            _ => None,
+        };
+        top_reset = non_empty_str(first_src.get("resetsAt"));
+    }
+    let mut windows: Vec<zenpie_plugins_kit::quota::QuotaWindow> =
+        windows_with_span.into_iter().map(|(_, v)| v).collect();
     if let (Some(first), Some(rc)) = (windows.first_mut(), reset_cards) {
-        first["remaining_resets"] = json!(rc.available as u64);
+        *first = std::mem::replace(first, zenpie_plugins_kit::quota::QuotaWindow::new(""))
+            .remaining_resets(Some(rc.available as u64));
     }
 
     let eligible = coding_plan
@@ -245,50 +266,54 @@ pub fn quota_view(
         }
     });
 
-    let mut out = json!({
-        "plan": PROVIDER_ID,
-        "label": format_plan_name(tier.as_deref()),
-        "unit": "Credits",
-        "account_status": account_status,
-        "healthy": healthy,
-        "eligible": eligible,
-        "windows": windows,
-    });
-    if let Some(t) = tier {
-        out["tier"] = json!(t);
-    }
+    let mut reply =
+        zenpie_plugins_kit::quota::QuotaReply::ok(PROVIDER_ID, format_plan_name(tier.as_deref()))
+            .tier(tier)
+            .unit(Some("Credits".into()))
+            .account_status(Some(account_status))
+            .healthy(Some(healthy))
+            .used(top_used)
+            .limit(top_limit)
+            .remaining(top_remaining)
+            .reset_at(top_reset)
+            .windows(windows)
+            .extra("eligible", json!(eligible));
     if let Some(u) = user.map(str::trim).filter(|s| !s.is_empty()) {
-        out["user"] = json!(u);
+        reply = reply.extra("user", json!(u));
     }
     if let Some(b) = balance {
-        out["currency"] = json!("usd");
-        out["balance"] = json!(b);
-        out["display"] = json!(format_usd(b));
+        reply = reply
+            .currency(Some("usd".into()))
+            .balance(Some(b))
+            .display(Some(format_usd(b)));
     }
     if let Some(s) = summary {
         if let Some(until) = non_empty_str(s.get("subscriptionCurrentPeriodEnd")) {
-            out["expires_at"] = json!(until);
+            reply = reply.expires_at(Some(until));
         }
         if non_empty_str(s.get("subscriptionStatus")).is_some() {
             let cancel = s
                 .get("subscriptionCancelAtPeriodEnd")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            out["renew"] = json!(if cancel { "off" } else { "auto" });
+            reply = reply.extra("renew", json!(if cancel { "off" } else { "auto" }));
         }
     }
     if !eligible {
-        out["warning"] =
-            json!("当前 Open Design 账号没有 Design Plan 额度，推理请求将消耗钱包余额");
+        reply = reply.warning(Some(
+            "当前 Open Design 账号没有 Design Plan 额度，推理请求将消耗钱包余额".into(),
+        ));
     } else if sub_unhealthy {
-        out["warning"] = json!("Open Design 订阅状态异常，请在控制台检查订阅与余额");
+        reply = reply.warning(Some(
+            "Open Design 订阅状态异常，请在控制台检查订阅与余额".into(),
+        ));
     }
     if let Some(rc) = reset_cards {
         let mut obj = json!({ "available": rc.available });
         if let Some(until) = &rc.earliest_expires_at {
             obj["earliest_expires_at"] = json!(until);
         }
-        out["reset_cards"] = obj;
+        reply = reply.extra("reset_cards", obj);
     }
-    out
+    reply.into_value()
 }

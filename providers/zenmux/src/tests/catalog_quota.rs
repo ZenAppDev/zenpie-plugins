@@ -370,7 +370,7 @@ fn quota_views_normalize_management_responses() {
     assert!((w[1]["usage_percent"].as_f64().expect("pct") - 6.73).abs() < 1e-6);
     assert_eq!(
         w[2],
-        json!({"name": "本月", "used": null, "limit": 34560.0, "resets_at": null})
+        json!({"name": "本月", "limit": 34560.0, "aside": false})
     );
 
     // 非健康账户带 warning（覆盖官方文档全部异常状态），且缺 usage_percentage 时按 used/limit 计算百分比
@@ -431,6 +431,7 @@ fn quota_views_normalize_management_responses() {
     assert_eq!(
         payg,
         json!({
+            "status": "ok",
             "plan": "zenmux-payg", "label": "ZenMux Pay As You Go", "currency": "usd",
             "balance": 482.74, "display": "$482.7400", "top_up": 35.0, "bonus": 447.74, "windows": []
         })

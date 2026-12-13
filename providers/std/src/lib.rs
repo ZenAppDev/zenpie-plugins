@@ -30,7 +30,7 @@ mod wasm;
 #[cfg(test)]
 mod tests;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{header, join_url, without_headers};
 
@@ -151,21 +151,144 @@ impl Instance {
     }
 }
 
-fn builtin(id: &str) -> Option<Instance> {
-    let (kind, base) = match id {
-        "openai" => ("openai", "https://api.openai.com"),
-        "anthropic" => ("anthropic", "https://api.anthropic.com"),
-        "gemini" => (
-            "gemini",
-            "https://generativelanguage.googleapis.com/v1beta/openai",
-        ),
-        _ => return None,
-    };
-    Some(Instance {
-        id: id.into(),
-        kind: kind.into(),
-        base_url: base.into(),
+/// 内置标准与常用兼容接口预设模板（供桌面端与 `ui-decl#invoke-action` `list_presets` 复用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub kind: &'static str,
+    pub protocols: &'static [&'static str],
+    pub base_url: &'static str,
+    pub builtin: bool,
+}
+
+/// 官方内置（`builtin: true`）与快速兼容模板（`builtin: false`）。
+pub const BUILTIN_PRESETS: &[BuiltinPreset] = &[
+    BuiltinPreset {
+        id: "openai",
+        label: "OpenAI",
+        kind: "openai",
+        protocols: &["openai"],
+        base_url: "https://api.openai.com",
+        builtin: true,
+    },
+    BuiltinPreset {
+        id: "anthropic",
+        label: "Anthropic",
+        kind: "anthropic",
+        protocols: &["anthropic"],
+        base_url: "https://api.anthropic.com",
+        builtin: true,
+    },
+    BuiltinPreset {
+        id: "gemini",
+        label: "Google Gemini",
+        kind: "gemini",
+        protocols: &["gemini", "openai"],
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        builtin: true,
+    },
+    BuiltinPreset {
+        id: "deepseek",
+        label: "DeepSeek",
+        kind: "openai",
+        protocols: &["openai"],
+        base_url: "https://api.deepseek.com",
+        builtin: false,
+    },
+    BuiltinPreset {
+        id: "openrouter",
+        label: "OpenRouter",
+        kind: "openai",
+        protocols: &["openai"],
+        base_url: "https://openrouter.ai/api",
+        builtin: false,
+    },
+    BuiltinPreset {
+        id: "siliconflow",
+        label: "SiliconFlow",
+        kind: "openai",
+        protocols: &["openai"],
+        base_url: "https://api.siliconflow.cn",
+        builtin: false,
+    },
+    BuiltinPreset {
+        id: "ollama-lan",
+        label: "Ollama (局域网)",
+        kind: "openai",
+        protocols: &["openai"],
+        base_url: "http://192.168.1.50:11434",
+        builtin: false,
+    },
+];
+
+pub fn preset_to_json(p: &BuiltinPreset) -> Value {
+    json!({
+        "id": p.id,
+        "label": p.label,
+        "kind": p.kind,
+        "protocols": p.protocols,
+        "base_url": p.base_url,
+        "builtin": p.builtin,
     })
+}
+
+/// 列出全部内置预设与常用第三方/局域网兼容模板（含通用 `decl` 表格节点）。
+pub fn list_presets_payload() -> Value {
+    let builtins: Vec<Value> = BUILTIN_PRESETS
+        .iter()
+        .filter(|p| p.builtin)
+        .map(preset_to_json)
+        .collect();
+    let templates: Vec<Value> = BUILTIN_PRESETS
+        .iter()
+        .filter(|p| !p.builtin)
+        .map(preset_to_json)
+        .collect();
+    let presets: Vec<Value> = BUILTIN_PRESETS.iter().map(preset_to_json).collect();
+    let rows: Vec<Vec<String>> = BUILTIN_PRESETS
+        .iter()
+        .map(|p| {
+            vec![
+                p.id.to_string(),
+                p.label.to_string(),
+                p.kind.to_string(),
+                p.protocols.join(", "),
+                p.base_url.to_string(),
+            ]
+        })
+        .collect();
+    json!({
+        "ok": true,
+        "builtins": builtins,
+        "templates": templates,
+        "presets": presets,
+        "protocols": [
+            {"id": "openai", "label": "OpenAI 兼容"},
+            {"id": "anthropic", "label": "Claude"},
+            {"id": "gemini", "label": "Gemini"}
+        ],
+        "decl": {
+            "type": "section",
+            "title": "标准接口预设模板",
+            "children": [{
+                "type": "table",
+                "columns": ["ID", "名称", "类型", "协议", "默认地址"],
+                "rows": rows,
+            }]
+        }
+    })
+}
+
+fn builtin(id: &str) -> Option<Instance> {
+    BUILTIN_PRESETS
+        .iter()
+        .find(|p| p.builtin && p.id == id)
+        .map(|p| Instance {
+            id: p.id.into(),
+            kind: p.kind.into(),
+            base_url: p.base_url.into(),
+        })
 }
 
 /// 列出实例（纯函数）。

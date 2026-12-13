@@ -59,6 +59,8 @@ fn format_money(amount: f64, currency: &str) -> String {
 
 /// 解析 MiMo Token Plan `/v1/platform/token_plan` 响应为 `ProviderQuotaSnapshot`。
 pub fn parse_token_plan_quota(spec: &ProviderSpec, body: &Value) -> Result<Value, PluginError> {
+    use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
+
     let root = body.get("data").unwrap_or(body);
     let quota_obj = root
         .get("quota")
@@ -70,6 +72,7 @@ pub fn parse_token_plan_quota(spec: &ProviderSpec, body: &Value) -> Result<Value
     let used = parse_num(quota_obj.get("used_credits"))
         .or_else(|| remaining.map(|r| (limit - r).max(0.0)))
         .ok_or_else(|| PluginError::internal("MiMo Token Plan 响应缺少 used_credits"))?;
+    let eff_remaining = remaining.unwrap_or_else(|| (limit - used).max(0.0));
 
     let usage_percent = if limit > 0.0 {
         (used / limit) * 100.0
@@ -81,37 +84,39 @@ pub fn parse_token_plan_quota(spec: &ProviderSpec, body: &Value) -> Result<Value
     let started_at = non_empty_str(period, "start_at").and_then(parse_utc_timestamp);
     let tier = non_empty_str(root, "plan_code").unwrap_or("Token Plan");
     let exhausted = limit > 0.0 && used >= limit;
+    let warning =
+        exhausted.then(|| "Xiaomi MiMo Token Plan 当前周期积分已用尽，请等待重置".to_string());
 
-    let mut out = json!({
-        "plan": spec.id,
-        "label": spec.label,
-        "tier": tier,
-        "unit": "credits",
-        "healthy": !exhausted,
-        "expires_at": resets_at,
-        "windows": [
-            {
-                "name": "Credits",
-                "used": used,
-                "limit": limit,
-                "usage_percent": usage_percent,
-                "resets_at": resets_at,
-                "unit": "credits",
-                "aside": false,
-            }
-        ],
-    });
+    let mut reply = QuotaReply::ok(spec.id, spec.label)
+        .tier(Some(tier.to_string()))
+        .unit(Some("credits".into()))
+        .healthy(Some(!exhausted))
+        .warning(warning)
+        .expires_at(resets_at.clone())
+        .used(Some(used))
+        .limit(Some(limit))
+        .remaining(Some(eff_remaining))
+        .reset_at(resets_at.clone())
+        .window(
+            QuotaWindow::new("Credits")
+                .used(Some(used))
+                .limit(Some(limit))
+                .remaining(remaining)
+                .usage_percent(Some(usage_percent))
+                .resets_at(resets_at)
+                .unit(Some("credits".into()))
+                .aside(false),
+        );
     if let Some(s) = started_at {
-        out["period_start_at"] = json!(s);
+        reply = reply.extra("period_start_at", json!(s));
     }
-    if exhausted {
-        out["warning"] = json!("Xiaomi MiMo Token Plan 当前周期积分已用尽，请等待重置");
-    }
-    Ok(out)
+    Ok(reply.into_value())
 }
 
 /// 解析 MiMo PAYG `/v1/platform/balance` 响应为 `ProviderQuotaSnapshot`（`balance` 必为 `f64`）。
 pub fn parse_payg_balance(spec: &ProviderSpec, body: &Value) -> Result<Value, PluginError> {
+    use zenpie_plugins_kit::quota::QuotaReply;
+
     let root = body.get("data").unwrap_or(body);
     let is_available = root
         .get("is_available")
@@ -136,22 +141,18 @@ pub fn parse_payg_balance(spec: &ProviderSpec, body: &Value) -> Result<Value, Pl
 
     let healthy = is_available && total_available >= 0.0;
     let display = format_money(total_available, currency);
+    let warning =
+        (!healthy).then(|| "Xiaomi MiMo 账户余额不足或不可用，请前往控制台充值".to_string());
 
-    let mut out = json!({
-        "plan": spec.id,
-        "label": spec.label,
-        "currency": currency,
-        "balance": total_available,
-        "top_up": cash_balance,
-        "bonus": gift_balance,
-        "display": display,
-        "healthy": healthy,
-        "windows": [],
-    });
-    if !healthy {
-        out["warning"] = json!("Xiaomi MiMo 账户余额不足或不可用，请前往控制台充值");
-    }
-    Ok(out)
+    Ok(QuotaReply::ok(spec.id, spec.label)
+        .currency(Some(currency.into()))
+        .balance(Some(total_available))
+        .top_up(cash_balance)
+        .bonus(gift_balance)
+        .display(Some(display))
+        .healthy(Some(healthy))
+        .warning(warning)
+        .into_value())
 }
 
 fn extract_items(body: &Value) -> Vec<&Value> {

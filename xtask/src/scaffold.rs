@@ -1,6 +1,6 @@
 //! `cargo xtask new <slot> <id>` 插件脚手架生成器。
 //!
-//! 支持多例槽位：`provider`、`agent`、`middleware`、`observer`、`tools`（预留通用工具槽位），
+//! 支持多例槽位：`provider`、`agent`、`middleware`、`observer`、`tools`（通用工具与可反射 MCP 工具槽位），
 //! 生成的模板默认对齐创世 `0.0.1`、`zenpie-decl 1.1`、`[lints] workspace = true`、零 `mod.rs`、零 `#[allow]`。
 
 use std::path::Path;
@@ -69,7 +69,7 @@ pub fn create_plugin(root: &Path, args: &[String]) -> Result<(), String> {
     println!("下一步：将 \"{rel_dir}\" 加入根目录 Cargo.toml 的 [workspace].members");
     if slot == "tools" {
         println!(
-            "注意：`tools` 槽位为通用工具插件预留目录，需待宿主启用 Slot::Tools 契约后联调加载。"
+            "注意：若无需向 /mcp 反射工具，可让 `tools::discover-tools` 返回 `{{\"tools\": []}}` 仅通过 `ui-decl` 提供能力。"
         );
     }
     Ok(())
@@ -307,7 +307,7 @@ zenpie_plugins_kit::agent_plugin!(PROFILE);
             )
         }
         "tools" => format!(
-            r#"//! `{id}`：ZenPie 通用工具插件骨架（预留 `tools` 多例槽位，用于清理、迁移、维护等本地任务）。
+            r#"//! `{id}`：ZenPie 通用工具插件骨架（`tools` 多例槽位，可按需反射为 MCP 工具或通过 `ui-decl` 提供后台能力）。
 
 use serde_json::{{Value, json}};
 use zenpie_decl::{{ActionSpec, ActionStyle, ConfigSchema, PluginUiDescribe, StatusTone, StatusView}};
