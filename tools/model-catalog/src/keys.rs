@@ -76,6 +76,7 @@ pub fn is_catalog_aggregator(plugin_id: &str, provider_id: &str) -> bool {
         plugin_lower.as_str(),
         "provider-zenmux"
             | "provider-openrouter"
+            | "provider-custom"
             | "provider-std"
             | "provider-copilot"
             | "provider-minimax"

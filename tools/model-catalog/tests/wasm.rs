@@ -45,11 +45,21 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
                 "module": "default",
                 "call": {
                     "action": "model-catalog-enrich",
-                    "requests": [{
-                        "plugin_id": "provider-std",
-                        "provider_id": "anthropic",
-                        "models": [{"id": "claude-opus-4-7"}]
-                    }]
+                    "requests": [
+                        {
+                            "plugin_id": "provider-custom",
+                            "provider_id": "my-custom-relay",
+                            "models": [{
+                                "id": "claude-opus-4-7",
+                                "capabilities": {"reasoning": false}
+                            }]
+                        },
+                        {
+                            "plugin_id": "provider-std",
+                            "provider_id": "anthropic",
+                            "models": [{"id": "claude-opus-4-7"}]
+                        }
+                    ]
                 }
             }),
         )
@@ -57,7 +67,15 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
         .expect("offline enrich");
     assert_eq!(offline["catalog_populated"], false);
     assert_eq!(
+        offline["results"][0]["models"][0]["capabilities"]["reasoning"],
+        json!(true)
+    );
+    assert_eq!(
         offline["results"][0]["models"][0]["reasoning_efforts"],
+        json!(["low", "medium", "high", "xhigh", "max"])
+    );
+    assert_eq!(
+        offline["results"][1]["models"][0]["reasoning_efforts"],
         json!(["low", "medium", "high", "xhigh", "max"])
     );
 
@@ -169,14 +187,26 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
                 "module": "default",
                 "call": {
                     "action": "model-catalog-enrich",
-                    "requests": [{
-                        "plugin_id": "provider-zenmux",
-                        "provider_id": "zenmux",
-                        "models": [
-                            {"id": "openai/gpt-5.4"},
-                            {"id": "google/gemini-4-neon"}
-                        ]
-                    }]
+                    "requests": [
+                        {
+                            "plugin_id": "provider-zenmux",
+                            "provider_id": "zenmux",
+                            "models": [
+                                {"id": "openai/gpt-5.4"},
+                                {"id": "google/gemini-4-neon"}
+                            ]
+                        },
+                        {
+                            "plugin_id": "provider-custom",
+                            "provider_id": "my-custom-relay",
+                            "models": [
+                                {
+                                    "id": "[vip]gpt-5.4",
+                                    "capabilities": {"reasoning": false}
+                                }
+                            ]
+                        }
+                    ]
                 }
             }),
         )
@@ -191,6 +221,12 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
     assert_eq!(gpt["supports_reasoning"], true);
     assert_eq!(
         gpt["reasoning_efforts"],
+        json!(["none", "low", "medium", "high", "xhigh"])
+    );
+    let custom_gpt = &enriched["results"][1]["models"][0];
+    assert_eq!(custom_gpt["capabilities"]["reasoning"], json!(true));
+    assert_eq!(
+        custom_gpt["reasoning_efforts"],
         json!(["none", "low", "medium", "high", "xhigh"])
     );
 }

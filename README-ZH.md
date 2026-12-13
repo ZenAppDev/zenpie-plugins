@@ -31,9 +31,9 @@
 
 ```bash
 zenpie plugins discover
-zenpie plugins install provider-std
-zenpie plugins install provider-std --sha256 <new_combined_sha256>
-zenpie plugins enable provider-std
+zenpie plugins install provider-openai
+zenpie plugins install provider-openai --sha256 <new_combined_sha256>
+zenpie plugins enable provider-openai
 ```
 
 第一次运行 `install` 只会显示插件申请的权限和 `new_combined_sha256`，不会写入磁盘。带上 `--sha256` 再次运行才会安装。开发调试时，用 `--dev <插件目录>` 加插件目录代替插件 ID，从本地目录安装测试。
@@ -58,7 +58,10 @@ zenpie plugins enable provider-std
 
 | 插件 ID | 分类 | 启动方式 | 运行位置 | 说明 |
 | --- | --- | --- | --- | --- |
-| [`provider-std`](providers/std) | `provider` | `lazy` | `zenpie` | 使用 OpenAI、Anthropic 或 Gemini 的 API 密钥，或任何兼容的本地服务。 |
+| [`provider-openai`](providers/openai) | `provider` | `lazy` | `zenpie` | 使用 OpenAI 官方的对话、向量、生图和视频模型。 |
+| [`provider-anthropic`](providers/anthropic) | `provider` | `lazy` | `zenpie` | 用 Anthropic API 密钥使用官方 Claude 模型。 |
+| [`provider-gemini`](providers/gemini) | `provider` | `lazy` | `zenpie` | 使用 Google Gemini 官方的对话、向量、生图和视频模型。 |
+| [`provider-custom`](providers/custom) | `provider` | `lazy` | `zenpie` | 用 OpenAI、Anthropic 或 Gemini 格式连接任意第三方中转或局域网服务（替代 `provider-std`）。 |
 | [`provider-copilot`](providers/copilot) | `provider` | `lazy` | `zenpie` | 用设备码登录后，使用你的 GitHub Copilot 订阅。 |
 | [`provider-codex`](providers/codex) | `provider` | `lazy` | `zenpie` | 使用你的 ChatGPT 订阅，并自动刷新登录状态、查询额度。 |
 | [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | 使用 ZenMux 套餐或按量付费密钥，并查看模型、价格和额度。 |

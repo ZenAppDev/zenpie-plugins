@@ -1,0 +1,36 @@
+schema_version = 1
+id = "provider-anthropic"
+name = "Anthropic"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入 Anthropic 官方 Claude 模型，支持 Messages 与 count_tokens 零拷贝直通、实时模型目录及原生联网搜索能力声明。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "Anthropic"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["api.anthropic.com"]
+allow_private_network = false
+allow_local_http = false
+mcp_stdio = false
+use_slots = []
+storage = false
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 600000

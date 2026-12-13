@@ -62,7 +62,7 @@ pub const META_TELEMETRY: &str = "zenpie/telemetry";
 pub struct AvailableMediaModel {
     /// 逻辑模型 ID（如 `openai/gpt-image-1`、`volcengine/doubao-seedream-5-0-260128` 或裸模型名）。
     pub id: String,
-    /// 归属的 `Slot::Provider` 插件 ID（如 `provider-std`、`provider-volcengine`）。
+    /// 归属的 `Slot::Provider` 插件 ID（如 `provider-openai`、`provider-gemini`、`provider-volcengine`）。
     pub provider_plugin_id: String,
     /// 供应商 ID（传给 `provider::call` 的 `provider-id`；省略时从 `id` 前缀或插件 ID 推导）。
     pub provider_id: String,

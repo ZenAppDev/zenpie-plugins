@@ -2,6 +2,7 @@
 //! 模型白名单解析、目录字段归一化与 API Key 鉴权描述符构造。
 
 use serde_json::Value;
+use zenpie_plugin::PluginError;
 
 use crate::{STRIPPED_HEADERS, header, header_value, without_headers};
 
@@ -17,16 +18,103 @@ pub fn is_post_only(method: &str) -> bool {
     method.eq_ignore_ascii_case("POST")
 }
 
+/// 判断给定 HTTP 方法是否允许访问指定网关路径。
+///
+/// - `/v1/videos/*`（状态轮询与视频流下载）仅允许 `GET`；
+/// - `/v1/images/generations`、`/v1/images/edits`、`/v1/videos` 仅允许 `POST`；
+/// - 其余路径允许 `POST` 或 `GET`。
+pub fn is_allowed_inference_method(method: &str, gateway_path: &str) -> bool {
+    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
+    if path.starts_with("/v1/videos/") {
+        return method.eq_ignore_ascii_case("GET");
+    }
+    if matches!(
+        path,
+        "/v1/images/generations" | "/v1/images/edits" | "/v1/videos"
+    ) {
+        return method.eq_ignore_ascii_case("POST");
+    }
+    method.eq_ignore_ascii_case("POST") || method.eq_ignore_ascii_case("GET")
+}
+
 /// 判断网关路径是否属于 Anthropic 兼容接口（`/v1/messages` 或 `/v1/messages/count_tokens`）。
 pub fn is_anthropic_path(gateway_path: &str) -> bool {
     let path = gateway_path.split('?').next().unwrap_or(gateway_path);
     matches!(path, MESSAGES_PATH | COUNT_TOKENS_PATH)
 }
 
+/// 判断路径是否为 Google Gemini 原生协议入口。
+pub fn is_gemini_native_path(path: &str) -> bool {
+    path == "/v1beta/models"
+        || path.starts_with("/v1beta/models?")
+        || path.starts_with("/v1beta/models/")
+        || path.starts_with("/v1/models/")
+        || path.starts_with("/v1beta/publishers/")
+        || path.starts_with("/v1/publishers/")
+}
+
+/// 取 Gemini 原生根地址（剥离尾部 `/` 以及 `/v1beta/openai`、`/v1beta` 或 `/v1`）。
+pub fn gemini_api_root(base_url: &str) -> &str {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix("/v1beta/openai")
+        .or_else(|| trimmed.strip_suffix("/v1beta"))
+        .or_else(|| trimmed.strip_suffix("/v1"))
+        .unwrap_or(trimmed)
+}
+
+/// 检查 URL 是否指向本机回环地址（`localhost`、`127.0.0.1` 或 `::1`），供自定义接口展示 SSRF 告警。
+pub fn is_loopback_url(url: &str) -> bool {
+    let host = crate::catalog::url_host_lower(url);
+    host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+/// 校验并规范化 `http://` / `https://` 基础地址，去掉尾部斜杠。
+pub fn normalize_http_base_url(raw: &str, label: &str) -> Result<String, PluginError> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err(PluginError::invalid_input(format!(
+            "{label} 必须以 http:// 或 https:// 开头"
+        )));
+    }
+    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err(PluginError::invalid_input(format!(
+            "{label} 包含非法空白或控制字符"
+        )));
+    }
+    if crate::catalog::url_host_lower(trimmed).is_empty() {
+        return Err(PluginError::invalid_input(format!(
+            "{label} 缺少有效主机地址"
+        )));
+    }
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
 /// 组装 Bearer 鉴权转发头：剥离客户端凭据与逐跳头（保留 `User-Agent` 等业务头）并写入 `Authorization: Bearer <key>`。
 pub fn bearer_auth_headers(client_headers: &Value, api_key: &str) -> Vec<Value> {
     let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
     headers.push(header("authorization", &format!("Bearer {api_key}")));
+    headers
+}
+
+/// 组装 Anthropic 鉴权转发头：剥离客户端凭据与逐跳头，写入 `x-api-key` 并在缺失时补全 `anthropic-version`。
+pub fn anthropic_auth_headers(
+    client_headers: &Value,
+    api_key: &str,
+    anthropic_version: &str,
+) -> Vec<Value> {
+    let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
+    headers.push(header("x-api-key", api_key));
+    if header_value(client_headers, "anthropic-version").is_none() {
+        headers.push(header("anthropic-version", anthropic_version));
+    }
+    headers
+}
+
+/// 组装 Google Gemini 原生协议鉴权转发头：剥离客户端凭据与逐跳头并写入 `x-goog-api-key`。
+pub fn gemini_native_auth_headers(client_headers: &Value, api_key: &str) -> Vec<Value> {
+    let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
+    headers.push(header("x-goog-api-key", api_key));
     headers
 }
 
@@ -37,16 +125,11 @@ pub fn auth_headers_for_path(
     gateway_path: &str,
     anthropic_version: &str,
 ) -> Vec<Value> {
-    let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
     if is_anthropic_path(gateway_path) {
-        headers.push(header("x-api-key", api_key));
-        if header_value(client_headers, "anthropic-version").is_none() {
-            headers.push(header("anthropic-version", anthropic_version));
-        }
+        anthropic_auth_headers(client_headers, api_key, anthropic_version)
     } else {
-        headers.push(header("authorization", &format!("Bearer {api_key}")));
+        bearer_auth_headers(client_headers, api_key)
     }
-    headers
 }
 
 /// 上游状态码 → KeyPool 回报 `(outcome, retry_after_ms)`，在 429 缺少 `Retry-After` 时使用给定默认退避毫秒数。

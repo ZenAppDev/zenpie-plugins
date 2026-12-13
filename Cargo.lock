@@ -1346,6 +1346,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-anthropic"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "provider-codex"
 version = "0.0.1"
 dependencies = [
@@ -1370,7 +1384,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-custom"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "provider-deepseek"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-gemini"
 version = "0.0.1"
 dependencies = [
  "serde_json",
@@ -1482,6 +1524,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-openai"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "provider-opendesign"
 version = "0.0.1"
 dependencies = [
@@ -1535,16 +1591,6 @@ dependencies = [
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
-]
-
-[[package]]
-name = "provider-std"
-version = "0.0.1"
-dependencies = [
- "serde_json",
- "zenpie-decl",
- "zenpie-plugin",
- "zenpie-plugins-kit",
 ]
 
 [[package]]

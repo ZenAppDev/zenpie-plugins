@@ -1,0 +1,40 @@
+schema_version = 1
+id = "provider-custom"
+name = "自定义模型接口"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+replaces = ["provider-std"]
+description = "接入任意自定义 api_base 与协议模式（OpenAI Chat / Responses / Anthropic Messages / Google Gemini）的第三方中转或局域网模型服务。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "master_detail"
+label = "自定义接口"
+icon = "icon.svg"
+
+[capabilities]
+# 最小权限：不预放行任何外部主机，所有自定义域名均由用户在运行期通过 granted_hosts 授权。
+http_allow_hosts = []
+# 自定义端点可指向 RFC1918 / IPv6 ULA 局域网内的 vLLM、Ollama 或企业模型服务；安装/升级时需用户确认。
+allow_private_network = true
+allow_local_http = false
+mcp_stdio = false
+use_slots = []
+storage = false
+agent_paths = []
+probe_binaries = []
+
+[limits]
+# 非流式推理需等待上游生成完整响应，与网关单次请求超时预算（600 s）对齐，宿主按硬上限钳制。
+call_timeout_ms = 600000
