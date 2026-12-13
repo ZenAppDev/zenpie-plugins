@@ -197,3 +197,189 @@ pub fn report_send_failure(pool: &str, key_id: &str, e: &PluginError) {
         host::keypool_report(pool, key_id, "transient-error", None);
     }
 }
+
+/// 尝试从指定 KeyPool 领一把凭据；未配置或凭据为空白时返回 `None`（供免密局域网服务使用）。
+pub fn optional_key(pool: &str) -> Option<(String, String)> {
+    let (key_id, secret) = acquire_key(pool).ok()?;
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some((key_id, trimmed.to_string()))
+    }
+}
+
+fn send_gemini_media_json(
+    method: &str,
+    url: &str,
+    secret: Option<&str>,
+    body: Option<&Value>,
+    timeout_ms: u32,
+    pool: &str,
+    key_id: Option<&str>,
+) -> Result<(u16, Value), PluginError> {
+    let mut headers = Vec::new();
+    if let Some(s) = secret.filter(|s| !s.is_empty()) {
+        headers.push(crate::header("x-goog-api-key", s));
+    }
+    let (status, resp_headers, parsed) = match http_json(method, url, headers, body, timeout_ms) {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(kid) = key_id {
+                host::keypool_report(pool, kid, "transient-error", None);
+            }
+            return Err(e);
+        }
+    };
+    if let Some(kid) = key_id {
+        let (outcome, retry) = crate::key_outcome_for_response(
+            status,
+            crate::retry_after_ms(&resp_headers),
+            Some(&parsed),
+        );
+        host::keypool_report(pool, kid, outcome, retry);
+    }
+    Ok((status, parsed))
+}
+
+/// 统一执行 Google Gemini 规范媒体接口（Imagen `:predict`、Nano Banana `:generateContent`、
+/// Veo `:predictLongRunning` / 状态轮询 / 零拷贝视频流下载）并按需向 KeyPool 回报。
+pub fn call_gemini_media(
+    base_url: &str,
+    route: crate::media::MediaRoute,
+    req: &Value,
+    pool: &str,
+    key_id: Option<&str>,
+    secret: Option<&str>,
+) -> Result<Value, PluginError> {
+    use crate::media::{
+        MAX_MEDIA_REQ_BYTES, MediaRoute, build_gemini_image_request,
+        build_gemini_veo_create_request, gemini_veo_operation_url, gemini_video_download_url,
+        translate_gemini_image_response, translate_gemini_veo_create_response,
+        translate_gemini_veo_status_response,
+    };
+
+    let timeout_ms = req
+        .get("timeout-ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(600_000)
+        .min(u32::MAX as u64) as u32;
+    match route {
+        MediaRoute::ImageGenerations | MediaRoute::ImageEdits => {
+            let is_edit = matches!(route, MediaRoute::ImageEdits);
+            let req_json = read_req_json(
+                req,
+                MAX_MEDIA_REQ_BYTES,
+                "媒体请求体超过 32 MiB 上限",
+                "媒体请求体必须是合法 JSON",
+            )?;
+            let model = req_json
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("imagen-3.0-generate-002")
+                .to_string();
+            let (url, body, is_gen_content) =
+                build_gemini_image_request(base_url, &req_json, is_edit)?;
+            let (status, upstream) = send_gemini_media_json(
+                "POST",
+                &url,
+                secret,
+                Some(&body),
+                timeout_ms,
+                pool,
+                key_id,
+            )?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            let normalized = translate_gemini_image_response(&model, &upstream, is_gen_content)?;
+            Ok(json_response(200, &normalized))
+        }
+        MediaRoute::VideoCreate => {
+            let req_json = read_req_json(
+                req,
+                MAX_MEDIA_REQ_BYTES,
+                "媒体请求体超过 32 MiB 上限",
+                "媒体请求体必须是合法 JSON",
+            )?;
+            let model = req_json
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("veo-2.0-generate-001")
+                .to_string();
+            let (url, body) = build_gemini_veo_create_request(base_url, &req_json)?;
+            let (status, upstream) = send_gemini_media_json(
+                "POST",
+                &url,
+                secret,
+                Some(&body),
+                timeout_ms,
+                pool,
+                key_id,
+            )?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            let normalized = translate_gemini_veo_create_response(&model, &upstream)?;
+            Ok(json_response(200, &normalized))
+        }
+        MediaRoute::VideoStatus(op_id) => {
+            drop_req_body(req);
+            let url = gemini_veo_operation_url(base_url, &op_id)?;
+            let (status, upstream) =
+                send_gemini_media_json("GET", &url, secret, None, timeout_ms, pool, key_id)?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            let normalized = translate_gemini_veo_status_response(&op_id, &upstream);
+            Ok(json_response(200, &normalized))
+        }
+        MediaRoute::VideoContent(op_id) => {
+            drop_req_body(req);
+            let poll_url = gemini_veo_operation_url(base_url, &op_id)?;
+            let (status, upstream) =
+                send_gemini_media_json("GET", &poll_url, secret, None, timeout_ms, pool, key_id)?;
+            if status >= 400 {
+                return Ok(json_response(status, &upstream));
+            }
+            let normalized = translate_gemini_veo_status_response(&op_id, &upstream);
+            let Some(raw_uri) = normalized.get("video_url").and_then(Value::as_str) else {
+                return Ok(json_response(
+                    409,
+                    &json!({"error": {"message": "视频尚未生成完成或缺少下载地址"}}),
+                ));
+            };
+            let download_url = gemini_video_download_url(raw_uri)?;
+            let mut headers = Vec::new();
+            if let Some(range) = crate::header_value(&req["headers"], "range") {
+                headers.push(crate::header("range", &range));
+            }
+            if let Some(s) = secret.filter(|s| !s.is_empty())
+                && (download_url.contains("generativelanguage.googleapis.com")
+                    || download_url.starts_with(crate::provider::gemini_api_root(base_url)))
+            {
+                headers.push(crate::header("x-goog-api-key", s));
+            }
+            let resp = match host::http_send(&json!({
+                "method": "GET",
+                "url": download_url,
+                "headers": headers,
+                "body": Value::Null,
+                "timeout-ms": timeout_ms,
+            })) {
+                Ok(r) => r,
+                Err(e) => {
+                    if let Some(kid) = key_id {
+                        host::keypool_report(pool, kid, "transient-error", None);
+                    }
+                    return Err(e);
+                }
+            };
+            Ok(resp)
+        }
+    }
+}

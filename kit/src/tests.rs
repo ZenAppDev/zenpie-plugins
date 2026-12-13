@@ -468,3 +468,589 @@ fn provider_shared_helpers_cover_headers_allowlist_and_efforts() {
     );
     assert_eq!(parse_simple_allowlist(&json!({"models": []})), None);
 }
+
+#[test]
+fn provider_routing_url_loopback_and_auth_helpers() {
+    use crate::provider::*;
+
+    for p in [
+        "/v1beta/models",
+        "/v1beta/models?pageSize=50",
+        "/v1beta/models/gemini-2.5-pro:generateContent",
+        "/v1/models/gemini-2.5-pro:countTokens",
+        "/v1beta/publishers/google/models/x",
+        "/v1/publishers/google/models/x",
+    ] {
+        assert!(is_gemini_native_path(p), "should be gemini native: {p}");
+    }
+    for p in ["/v1/chat/completions", "/v1/models", "/v1/messages"] {
+        assert!(!is_gemini_native_path(p), "not gemini native: {p}");
+    }
+
+    assert_eq!(
+        gemini_api_root("https://generativelanguage.googleapis.com/v1beta/openai/"),
+        "https://generativelanguage.googleapis.com"
+    );
+    assert_eq!(
+        gemini_api_root("https://proxy.example.com/gm/v1beta/"),
+        "https://proxy.example.com/gm"
+    );
+    assert_eq!(
+        gemini_api_root("https://proxy.example.com/v1"),
+        "https://proxy.example.com"
+    );
+    assert_eq!(
+        gemini_api_root("http://192.168.1.50:9999/gm/"),
+        "http://192.168.1.50:9999/gm"
+    );
+
+    assert!(is_allowed_inference_method("GET", "/v1/videos/op1"));
+    assert!(is_allowed_inference_method(
+        "get",
+        "/v1/videos/op1/content?a=1"
+    ));
+    assert!(!is_allowed_inference_method("POST", "/v1/videos/op1"));
+    assert!(is_allowed_inference_method(
+        "POST",
+        "/v1/images/generations"
+    ));
+    assert!(is_allowed_inference_method("POST", "/v1/images/edits"));
+    assert!(is_allowed_inference_method("POST", "/v1/videos"));
+    assert!(!is_allowed_inference_method(
+        "GET",
+        "/v1/images/generations"
+    ));
+    assert!(!is_allowed_inference_method("GET", "/v1/images/edits"));
+    assert!(!is_allowed_inference_method("GET", "/v1/videos"));
+    assert!(is_allowed_inference_method("POST", "/v1/chat/completions"));
+    assert!(is_allowed_inference_method("GET", "/v1/models"));
+    assert!(!is_allowed_inference_method(
+        "DELETE",
+        "/v1/chat/completions"
+    ));
+
+    for loopback in [
+        "http://localhost:11434",
+        "HTTPS://LOCALHOST/v1",
+        "http://127.0.0.1:8000/v1",
+        "http://user:pass@127.0.0.1:8080/v1",
+        "http://[::1]:11434/v1",
+    ] {
+        assert!(is_loopback_url(loopback), "expected loopback: {loopback}");
+    }
+    for non_loopback in [
+        "http://192.168.1.50:11434",
+        "https://api.openai.com/v1",
+        "http://[fd00::1]:8000",
+    ] {
+        assert!(
+            !is_loopback_url(non_loopback),
+            "expected non-loopback: {non_loopback}"
+        );
+    }
+
+    assert_eq!(
+        normalize_http_base_url("  https://api.example.com/v1/// ", "api_base").expect("norm"),
+        "https://api.example.com/v1"
+    );
+    assert_eq!(
+        normalize_http_base_url("http://192.168.1.50:11434/", "base_url").expect("lan"),
+        "http://192.168.1.50:11434"
+    );
+    for bad in [
+        "",
+        "ftp://example.com",
+        "https://",
+        "https://api.example.com/v1 bad",
+    ] {
+        let err = normalize_http_base_url(bad, "api_base").unwrap_err();
+        assert_eq!(err.code, "invalid-input");
+        assert!(err.message.contains("api_base"));
+    }
+
+    let client = json!([
+        header("Authorization", "Bearer gw"),
+        header("x-api-key", "gw-ant"),
+        header("x-goog-api-key", "gw-gm"),
+        header("User-Agent", "claude-cli/2.1"),
+        header("anthropic-beta", "prompt-caching-2024"),
+        header("x-goog-api-client", "genai-js/0.24.0")
+    ]);
+    let ant = Value::Array(anthropic_auth_headers(
+        &client,
+        "sk-ant-up",
+        DEFAULT_ANTHROPIC_VERSION,
+    ));
+    assert_eq!(
+        header_value(&ant, "x-api-key").as_deref(),
+        Some("sk-ant-up")
+    );
+    assert_eq!(
+        header_value(&ant, "anthropic-version").as_deref(),
+        Some("2023-06-01")
+    );
+    assert_eq!(
+        header_value(&ant, "anthropic-beta").as_deref(),
+        Some("prompt-caching-2024")
+    );
+    assert!(header_value(&ant, "authorization").is_none());
+
+    let client_with_ver = json!([header("anthropic-version", "2024-01-01")]);
+    let ant_custom = Value::Array(anthropic_auth_headers(
+        &client_with_ver,
+        "sk-ant-up",
+        DEFAULT_ANTHROPIC_VERSION,
+    ));
+    assert_eq!(
+        header_value(&ant_custom, "anthropic-version").as_deref(),
+        Some("2024-01-01")
+    );
+
+    let gm = Value::Array(gemini_native_auth_headers(&client, "AIza-up"));
+    assert_eq!(
+        header_value(&gm, "x-goog-api-key").as_deref(),
+        Some("AIza-up")
+    );
+    assert!(header_value(&gm, "authorization").is_none());
+    assert!(header_value(&gm, "x-api-key").is_none());
+    assert_eq!(
+        header_value(&gm, "x-goog-api-client").as_deref(),
+        Some("genai-js/0.24.0")
+    );
+    assert_eq!(
+        header_value(&gm, "user-agent").as_deref(),
+        Some("claude-cli/2.1")
+    );
+}
+
+#[test]
+fn catalog_reasoning_and_claude_version_inference() {
+    use crate::catalog::*;
+
+    for (raw, want) in [
+        ("claude-opus-4-7", Some(("opus", 4, 7))),
+        ("Claude-Sonnet-4.6", Some(("sonnet", 4, 6))),
+        ("claude-3-7-sonnet-20250219", Some(("sonnet", 3, 7))),
+        ("claude-haiku-4", Some(("haiku", 4, 0))),
+        ("gpt-5.4", None),
+    ] {
+        assert_eq!(parse_claude_version(raw), want, "claude version: {raw}");
+    }
+
+    for m in [
+        "gpt-4.1",
+        "gpt-3.5-turbo",
+        "deepseek-chat",
+        "claude-3-5-sonnet",
+    ] {
+        assert_eq!(infer_known_reasoning(m), Some((false, &[][..])), "{m}");
+    }
+    for m in ["o10-fake", "gemini-2.5-flash-image"] {
+        assert_eq!(infer_known_reasoning(m), None, "{m}");
+    }
+    let check_r = |model: &str, want: &[&str]| {
+        assert_eq!(infer_known_reasoning(model), Some((true, want)), "{model}");
+    };
+    check_r(
+        "claude-opus-4-7",
+        &["low", "medium", "high", "xhigh", "max"],
+    );
+    check_r("claude-opus-4-5", &["low", "medium", "high"]);
+    check_r("claude-sonnet-4-6", &["low", "medium", "high", "max"]);
+    check_r("gpt-5-pro", &["high"]);
+    check_r("gpt-5.2-pro", &["medium", "high", "xhigh"]);
+    check_r("gpt-5.4", &["none", "low", "medium", "high", "xhigh"]);
+    check_r("gpt-5.2-codex", &["low", "medium", "high", "xhigh"]);
+    check_r("gpt-5.1-codex-max", &["low", "medium", "high", "xhigh"]);
+    check_r("gpt-5-mini", &["minimal", "low", "medium", "high"]);
+    check_r(
+        "gpt-6-sol",
+        &["none", "low", "medium", "high", "xhigh", "max"],
+    );
+    check_r(
+        "gpt-6.2-preview",
+        &["low", "medium", "high", "xhigh", "max"],
+    );
+    check_r("o3-mini", &["low", "medium", "high"]);
+    check_r("gemini-4-neon", &["low", "medium", "high", "xhigh"]);
+    check_r("gemini-3-flash", &["minimal", "low", "medium", "high"]);
+    check_r("gemini-3-flash-image", &["minimal", "high"]);
+    check_r("gemini-2.5-pro", &["low", "medium", "high", "max"]);
+    check_r(
+        "gemini-2.5-flash",
+        &["none", "low", "medium", "high", "max"],
+    );
+
+    // Explicit disable overrides inference and efforts
+    let src_disabled = json!({
+        "reasoning_efforts": ["low", "high"],
+        "capabilities": {"reasoning": false}
+    });
+    let mut entry = serde_json::Map::new();
+    attach_reasoning_metadata("o3", src_disabled.as_object().unwrap(), &mut entry);
+    assert!(entry.get("reasoning_efforts").is_none());
+
+    // Unknown thinking=true preserves existing capabilities without fabricating efforts
+    let src_unknown = json!({"thinking": true, "default_reasoning_effort": "High"});
+    let mut entry2 = serde_json::Map::new();
+    entry2.insert("capabilities".into(), json!({"tool_call": true}));
+    attach_reasoning_metadata(
+        "acme/future-think",
+        src_unknown.as_object().unwrap(),
+        &mut entry2,
+    );
+    assert_eq!(entry2["capabilities"]["reasoning"], true);
+    assert_eq!(entry2["capabilities"]["tool_call"], true);
+    assert!(entry2.get("reasoning_efforts").is_none());
+    assert_eq!(entry2["default_reasoning_effort"], "high");
+}
+
+#[test]
+fn catalog_web_search_media_classification_and_model_parsers() {
+    use crate::catalog::*;
+
+    assert_eq!(
+        url_host_lower("https://API.OpenAI.com:443/v1/models?x=1"),
+        "api.openai.com"
+    );
+    assert_eq!(url_host_lower("http://[::1]:8080/v1"), "::1");
+
+    let check_ws = |host: &str, model: &str, key: &str, want: &[&str]| {
+        let ws = infer_web_search_capability_for_host(host, model).expect("web_search");
+        assert_eq!(ws[key], json!(want), "{host}/{model}");
+    };
+    check_ws(
+        "api.openai.com",
+        "gpt-5.2",
+        "protocols",
+        &["openai_responses"],
+    );
+    check_ws(
+        "api.openai.com",
+        "gpt-4o-search-preview",
+        "protocols",
+        &["openai_responses", "openai_chat"],
+    );
+    check_ws(
+        "api.anthropic.com",
+        "claude-sonnet-4-6",
+        "protocols",
+        &["anthropic"],
+    );
+    check_ws(
+        "generativelanguage.googleapis.com",
+        "gemini-2.5-pro",
+        "protocols",
+        &["gemini"],
+    );
+    check_ws(
+        "generativelanguage.googleapis.com",
+        "gemini-2.5-flash-image",
+        "protocols",
+        &[],
+    );
+    check_ws(
+        "api.deepseek.com",
+        "deepseek-v4",
+        "quirks",
+        &["deepseek_native_web_tools"],
+    );
+    check_ws("api.x.ai", "grok-4", "quirks", &["omit_include_sources"]);
+    check_ws(
+        "ark.cn-beijing.volces.com",
+        "doubao",
+        "quirks",
+        &["ark_minimal_tool"],
+    );
+    check_ws("api.z.ai", "glm-5", "protocols", &["openai_responses"]);
+    check_ws(
+        "openrouter.ai",
+        "openai/gpt-4o",
+        "quirks",
+        &["openrouter_web_plugin"],
+    );
+    check_ws("api.minimax.io", "MiniMax-M1", "protocols", &[]);
+    assert!(infer_web_search_capability_for_host("relay.example.com", "gpt-5").is_none());
+
+    let empty = serde_json::Map::new();
+    assert_eq!(
+        classify_media_model("dall-e-3", &empty),
+        Some(MediaKind::Image)
+    );
+    assert_eq!(
+        classify_media_model("sora-2", &empty),
+        Some(MediaKind::Video)
+    );
+    let api_img = json!({"supported_apis": ["images"]});
+    assert_eq!(
+        classify_media_model("custom-draw", api_img.as_object().unwrap()),
+        Some(MediaKind::Image)
+    );
+    let mod_vid = json!({"architecture": {"output_modalities": ["video"]}});
+    assert_eq!(
+        classify_media_model("custom-vid", mod_vid.as_object().unwrap()),
+        Some(MediaKind::Video)
+    );
+    assert!(is_multimodal_image_model("gemini-nano-banana-3", &empty));
+    assert!(is_multimodal_image_model(
+        "custom-mm",
+        json!({"output_modalities": ["text", "image"]})
+            .as_object()
+            .unwrap()
+    ));
+    assert!(is_unsupported_media_model("whisper-1"));
+    assert!(is_unsupported_media_model("gemini-2.5-flash-tts"));
+    assert!(!is_unsupported_media_model("text-embedding-3-large"));
+
+    // OpenAI-compatible parser (data[] + dedup + media + passthrough + allowlist + strip prefix)
+    let oai_body = json!({
+        "data": [
+            {"id": "models/gpt-5.4", "display_name": "GPT 5.4"},
+            {"id": "models/gpt-5.4"},
+            {"id": "models/dall-e-3"},
+            {"id": "models/text-embedding-3-large"},
+            {"id": "models/whisper-1"}
+        ]
+    });
+    let parsed = parse_openai_compatible_models(
+        &oai_body,
+        &["openai", "openai_responses"],
+        "api.openai.com",
+        true,
+        None,
+    )
+    .expect("oai parse");
+    let ids: Vec<&str> = parsed.iter().filter_map(|m| m["id"].as_str()).collect();
+    assert_eq!(ids, ["gpt-5.4", "dall-e-3", "text-embedding-3-large"]);
+    assert_eq!(parsed[0]["name"], "GPT 5.4");
+    assert_eq!(
+        parsed[0]["protocols"],
+        json!(["openai", "openai_responses"])
+    );
+    assert_eq!(
+        parsed[0]["reasoning_efforts"],
+        json!(["none", "low", "medium", "high", "xhigh"])
+    );
+    assert_eq!(parsed[1]["protocols"], json!(["images"]));
+    assert_eq!(parsed[2]["protocols"], json!(["embeddings"]));
+
+    let filtered = parse_openai_compatible_models(
+        &json!([{"id": "a"}, {"id": "b"}]),
+        &["openai"],
+        "relay.example.com",
+        false,
+        Some(&["b".to_string()]),
+    )
+    .expect("top-level array");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0]["id"], "b");
+    assert!(
+        parse_openai_compatible_models(&json!({"models": []}), &["openai"], "", false, None)
+            .is_err()
+    );
+
+    // Gemini native parser
+    let gm_body = json!({
+        "models": [
+            {
+                "name": "models/gemini-2.5-pro",
+                "displayName": "Gemini 2.5 Pro",
+                "inputTokenLimit": 1048576,
+                "outputTokenLimit": 65536,
+                "thinking": true,
+                "supportedGenerationMethods": ["generateContent", "streamGenerateContent"]
+            },
+            {
+                "name": "models/gemini-nano-banana-3",
+                "displayName": "Nano Banana 3",
+                "supportedGenerationMethods": ["generateContent"]
+            },
+            {
+                "name": "models/imagen-3.0-generate-002",
+                "supportedGenerationMethods": ["predict"]
+            },
+            {
+                "name": "models/veo-2.0-generate-001",
+                "supportedGenerationMethods": ["predictLongRunning"]
+            },
+            {
+                "name": "models/embedding-001",
+                "supportedGenerationMethods": ["embedContent"]
+            }
+        ]
+    });
+    let gm_parsed = parse_gemini_native_models(
+        &gm_body,
+        &["gemini", "openai"],
+        "generativelanguage.googleapis.com",
+        None,
+    )
+    .expect("gm native");
+    assert_eq!(gm_parsed.len(), 4);
+    assert_eq!(
+        gm_parsed[0]["limit"],
+        json!({"context": 1048576, "output": 65536})
+    );
+    assert_eq!(gm_parsed[0]["web_search"]["protocols"], json!(["gemini"]));
+    assert_eq!(
+        gm_parsed[1]["capabilities"]["output"],
+        json!({"text": true, "image": true, "video": false})
+    );
+    assert_eq!(gm_parsed[2]["protocols"], json!(["images"]));
+    assert_eq!(gm_parsed[3]["protocols"], json!(["videos"]));
+
+    let gm_allow = parse_gemini_native_models(
+        &gm_body,
+        &["gemini"],
+        "generativelanguage.googleapis.com",
+        Some(&["models/gemini-2.5-pro".to_string()]),
+    )
+    .expect("gm allowlist");
+    assert_eq!(gm_allow.len(), 1);
+    assert_eq!(gm_allow[0]["id"], "gemini-2.5-pro");
+    assert!(parse_gemini_native_models(&json!({"data": []}), &["gemini"], "", None).is_err());
+}
+
+#[test]
+fn gemini_media_request_and_response_translators() {
+    use crate::media::*;
+
+    let base = "https://generativelanguage.googleapis.com/v1beta/openai";
+    let (img_url, img_body, is_gc) = build_gemini_image_request(
+        base,
+        &json!({
+            "model": "models/imagen-3.0-generate-002",
+            "prompt": "a red panda",
+            "size": "1280x720",
+            "n": 8,
+            "resolution": "2K",
+            "image": "data:image/png;base64,AAAA"
+        }),
+        true,
+    )
+    .expect("imagen");
+    assert!(!is_gc);
+    assert_eq!(
+        img_url,
+        "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict"
+    );
+    assert_eq!(img_body["parameters"]["sampleCount"], 4);
+    assert_eq!(img_body["parameters"]["aspectRatio"], "16:9");
+    assert_eq!(img_body["parameters"]["imageSize"], "2K");
+    assert_eq!(
+        img_body["instances"][0]["image"]["bytesBase64Encoded"],
+        "AAAA"
+    );
+
+    let (nb_url, nb_body, is_gc2) = build_gemini_image_request(
+        base,
+        &json!({
+            "model": "google/gemini-nano-banana-3",
+            "prompt": "golden banana",
+            "aspect_ratio": "16:9",
+            "image_size": "2k",
+            "images": [{"image_url": "https://cdn.example/ref.png"}]
+        }),
+        false,
+    )
+    .expect("nano banana");
+    assert!(is_gc2);
+    assert_eq!(
+        nb_url,
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent"
+    );
+    assert_eq!(
+        nb_body["generationConfig"]["imageConfig"]["imageSize"],
+        "2K"
+    );
+    assert!(build_gemini_image_request(base, &json!({"prompt": "  "}), false).is_err());
+
+    let img_resp = translate_gemini_image_response(
+        "models/imagen-3.0-generate-002",
+        &json!({"predictions": [{"bytesBase64Encoded": "iVBOR", "mimeType": "image/png", "prompt": "rev"}]}),
+        false,
+    )
+    .expect("imagen resp");
+    assert_eq!(img_resp["model"], "imagen-3.0-generate-002");
+    assert_eq!(img_resp["data"][0]["b64_json"], "iVBOR");
+    assert_eq!(img_resp["data"][0]["revised_prompt"], "rev");
+    let gc_resp = translate_gemini_image_response(
+        "gemini-nano-banana-3",
+        &json!({"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "image/jpeg", "data": "CCC"}}]}}]}),
+        true,
+    )
+    .expect("gc resp");
+    assert_eq!(gc_resp["data"][0]["b64_json"], "CCC");
+    assert!(translate_gemini_image_response("imagen", &json!({"predictions": []}), false).is_err());
+
+    let (veo_url, veo_body) = build_gemini_veo_create_request(
+        base,
+        &json!({
+            "model": "veo-2.0-generate-001",
+            "prompt": "waves",
+            "seconds": "6",
+            "size": "1280x720",
+            "input_reference": {"image_url": "data:image/png;base64,BBBB"}
+        }),
+    )
+    .expect("veo req");
+    assert_eq!(
+        veo_url,
+        "https://generativelanguage.googleapis.com/v1beta/models/veo-2.0-generate-001:predictLongRunning"
+    );
+    assert_eq!(veo_body["parameters"]["durationSeconds"], 6);
+    assert_eq!(
+        veo_body["instances"][0]["image"]["bytesBase64Encoded"],
+        "BBBB"
+    );
+    assert!(build_gemini_veo_create_request(base, &json!({})).is_err());
+
+    assert_eq!(
+        gemini_veo_operation_url(base, "/v1beta/models/veo-2/operations/op1").expect("op url"),
+        "https://generativelanguage.googleapis.com/v1beta/models/veo-2/operations/op1"
+    );
+    assert!(gemini_veo_operation_url(base, "../etc").is_err());
+
+    let created = translate_gemini_veo_create_response(
+        "models/veo-2.0-generate-001",
+        &json!({"name": "models/veo-2.0-generate-001/operations/op-1"}),
+    )
+    .expect("create resp");
+    assert_eq!(created["status"], "queued");
+    assert_eq!(created["model"], "veo-2.0-generate-001");
+    assert!(translate_gemini_veo_create_response("veo-2", &json!({})).is_err());
+
+    let in_prog = translate_gemini_veo_status_response("op-1", &json!({"metadata": {"pct": 50}}));
+    assert_eq!(in_prog["status"], "in_progress");
+    let failed = translate_gemini_veo_status_response(
+        "op-1",
+        &json!({"done": true, "error": {"message": "safety"}}),
+    );
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["error"]["message"], "safety");
+    let completed = translate_gemini_veo_status_response(
+        "models/veo-2/operations/op-1",
+        &json!({
+            "done": true,
+            "response": {
+                "generateVideoResponse": {
+                    "generatedSamples": [{"video": {"uri": "https://generativelanguage.googleapis.com/v1beta/files/v1:download"}}]
+                }
+            }
+        }),
+    );
+    assert_eq!(completed["status"], "completed");
+    assert_eq!(
+        gemini_video_download_url(completed["video_url"].as_str().unwrap()).expect("dl"),
+        "https://generativelanguage.googleapis.com/v1beta/files/v1:download?alt=media"
+    );
+    assert_eq!(
+        gemini_video_download_url("https://example.com/files/v1?foo=1").expect("dl2"),
+        "https://example.com/files/v1?foo=1&alt=media"
+    );
+    assert_eq!(
+        gemini_video_download_url("https://example.com/files/v1?alt=media").expect("dl3"),
+        "https://example.com/files/v1?alt=media"
+    );
+    assert!(gemini_video_download_url("ftp://bad").is_err());
+}

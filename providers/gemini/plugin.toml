@@ -1,0 +1,37 @@
+schema_version = 1
+id = "provider-gemini"
+name = "Google Gemini"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入 Google Gemini 官方模型，支持 Gemini 原生协议、OpenAI 兼容接口、Imagen / Nano Banana 生图与 Veo 视频生成。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "Google Gemini"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["generativelanguage.googleapis.com"]
+allow_private_network = false
+allow_local_http = false
+mcp_stdio = false
+use_slots = []
+storage = false
+agent_paths = []
+probe_binaries = []
+
+[limits]
+# 非流式推理与媒体生成需等待上游完整返回，超时预算与网关单次请求对齐（600 s），宿主按硬上限钳制
+call_timeout_ms = 600000

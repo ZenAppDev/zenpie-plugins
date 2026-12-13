@@ -508,6 +508,10 @@ fn verify_registry_value(
     if !index["revision"].is_u64() || !index["updated_at"].is_string() {
         errors.push("缺少 revision / updated_at".into());
     }
+    let replaced_ids: BTreeSet<&str> = dirs
+        .values()
+        .flat_map(|p| p.manifest.replaces.iter().map(String::as_str))
+        .collect();
     let mut seen = BTreeSet::new();
     for e in index["plugins"].as_array().cloned().unwrap_or_default() {
         let id = e["id"].as_str().unwrap_or_default().to_string();
@@ -531,7 +535,27 @@ fn verify_registry_value(
                 errors.push(format!("{id}: 缺少字段 {f}"));
             }
         }
+        if let Some(rep) = e.get("replaces")
+            && !rep
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty() && arr.iter().all(Value::is_string))
+        {
+            errors.push(format!("{id}: replaces 必须是非空字符串数组"));
+        }
+        let sha = e["sha256"].as_str().unwrap_or_default();
+        if sha.len() != 64
+            || !sha
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            errors.push(format!("{id}: sha256 必须是 64 位小写十六进制"));
+        }
         let Some(p) = dirs.get(&id) else {
+            // 发版前 PR 校验（未传 --dist）允许 registry.json 保留已被仓库内插件 replaces 替代的旧条目；
+            // 正式发版校验（传 --dist）必须与仓库目录严格一致。
+            if dist.is_none() && replaced_ids.contains(id.as_str()) {
+                continue;
+            }
             errors.push(format!("{id}: 仓库内没有对应插件目录"));
             continue;
         };
@@ -580,21 +604,6 @@ fn verify_registry_value(
             if entry_replaces != m.replaces {
                 errors.push(format!("{id}: replaces 与 plugin.toml 不一致"));
             }
-        }
-        if let Some(rep) = e.get("replaces")
-            && !rep
-                .as_array()
-                .is_some_and(|arr| !arr.is_empty() && arr.iter().all(Value::is_string))
-        {
-            errors.push(format!("{id}: replaces 必须是非空字符串数组"));
-        }
-        let sha = e["sha256"].as_str().unwrap_or_default();
-        if sha.len() != 64
-            || !sha
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        {
-            errors.push(format!("{id}: sha256 必须是 64 位小写十六进制"));
         }
         if let Some(d) = dist
             && e["version"] == json!(m.version)
@@ -707,5 +716,109 @@ cardinality = "multi"
             "plugins": [bad_license],
         });
         assert!(verify_registry_value(&bad2, &dirs, None).is_err());
+    }
+
+    fn make_test_plugin_dir(id: &str, rel: &str, replaces: &[&str]) -> PluginDir {
+        let replaces_line = if replaces.is_empty() {
+            String::new()
+        } else {
+            let quoted: Vec<String> = replaces.iter().map(|s| format!("\"{s}\"")).collect();
+            format!("replaces = [{}]\n", quoted.join(", "))
+        };
+        let toml = format!(
+            r#"
+schema_version = 1
+id = "{id}"
+name = "Test {id}"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "Test description for {id}"
+{replaces_line}
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+"#
+        );
+        let manifest = Manifest::parse(&toml).expect("parse manifest");
+        PluginDir {
+            rel: rel.to_string(),
+            dir: PathBuf::from(rel),
+            manifest,
+            crate_name: Some(id.to_string()),
+        }
+    }
+
+    #[test]
+    fn verify_registry_allows_replaced_missing_dir_only_without_dist() {
+        let sha = "a".repeat(64);
+        let legacy_std = make_test_plugin_dir("provider-std", "providers/std", &[]);
+        let std_entry = registry_entry(&legacy_std, &sha, None, "2026-12-10T00:00:00Z");
+
+        let custom_replacing =
+            make_test_plugin_dir("provider-custom", "providers/custom", &["provider-std"]);
+        let mut dirs_with_replaces = BTreeMap::new();
+        dirs_with_replaces.insert("provider-custom".to_string(), custom_replacing);
+
+        let index = json!({
+            "schema_version": 1,
+            "repository": REPOSITORY,
+            "revision": 1,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "plugins": [std_entry.clone()],
+        });
+
+        // (a) 未传 --dist 且仓库内有插件声明 replaces = ["provider-std"] 时放行
+        assert_eq!(
+            verify_registry_value(&index, &dirs_with_replaces, None).expect("replaced ok"),
+            1
+        );
+
+        // (b) 没有任何插件声明 replaces 时严格报错
+        let custom_plain = make_test_plugin_dir("provider-custom", "providers/custom", &[]);
+        let mut dirs_without_replaces = BTreeMap::new();
+        dirs_without_replaces.insert("provider-custom".to_string(), custom_plain);
+        let err_unreplaced =
+            verify_registry_value(&index, &dirs_without_replaces, None).expect_err("unreplaced");
+        assert!(
+            err_unreplaced.contains("provider-std: 仓库内没有对应插件目录"),
+            "unexpected error: {err_unreplaced}"
+        );
+
+        // 即使存在其他被替代的条目，未被 replaces 声明的缺失目录仍须报错
+        let legacy_other = make_test_plugin_dir("provider-other", "providers/other", &[]);
+        let other_entry = registry_entry(&legacy_other, &sha, None, "2026-12-10T00:00:00Z");
+        let index_mixed = json!({
+            "schema_version": 1,
+            "repository": REPOSITORY,
+            "revision": 1,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "plugins": [std_entry, other_entry],
+        });
+        let err_mixed =
+            verify_registry_value(&index_mixed, &dirs_with_replaces, None).expect_err("mixed");
+        assert!(
+            err_mixed.contains("provider-other: 仓库内没有对应插件目录"),
+            "unexpected error: {err_mixed}"
+        );
+        assert!(
+            !err_mixed.contains("provider-std"),
+            "provider-std should be allowed: {err_mixed}"
+        );
+
+        // (c) 传了 --dist（发版校验）时，即便被 replaces 声明也必须严格报错
+        let err_with_dist =
+            verify_registry_value(&index, &dirs_with_replaces, Some(Path::new("dist")))
+                .expect_err("dist strict");
+        assert!(
+            err_with_dist.contains("provider-std: 仓库内没有对应插件目录"),
+            "unexpected error: {err_with_dist}"
+        );
     }
 }

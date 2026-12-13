@@ -1,6 +1,6 @@
 [package]
-name = "provider-std"
-description = "ZenPie 标准协议模型供应商插件"
+name = "provider-anthropic"
+description = "ZenPie provider 插件：Anthropic Claude（Messages 官方直连与内置网页搜索）"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,7 +15,11 @@ zenpie-plugin.workspace = true
 zenpie-plugins-kit.workspace = true
 
 [dev-dependencies]
+zenpie-core.workspace = true
 zenpie-decl.workspace = true
+zenpie-host.workspace = true
+zenpie-plugins-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

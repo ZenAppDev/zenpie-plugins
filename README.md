@@ -31,9 +31,9 @@ Use the `zenpie` CLI to browse plugins, check the permissions they request, conf
 
 ```bash
 zenpie plugins discover
-zenpie plugins install provider-std
-zenpie plugins install provider-std --sha256 <new_combined_sha256>
-zenpie plugins enable provider-std
+zenpie plugins install provider-openai
+zenpie plugins install provider-openai --sha256 <new_combined_sha256>
+zenpie plugins enable provider-openai
 ```
 
 The first `install` command only prints the requested permissions and `new_combined_sha256`. It does not write to disk. Run it again with `--sha256` to install. During development, pass `--dev <plugin-dir>` instead of a plugin ID to test a local folder.
@@ -58,7 +58,10 @@ Published plugin packages are on [GitHub Releases](https://github.com/ZenAppDev/
 
 | Plugin ID | Slot | Activation | Runtime | Summary |
 | --- | --- | --- | --- | --- |
-| [`provider-std`](providers/std) | `provider` | `lazy` | `zenpie` | Lets you use OpenAI, Anthropic, or Gemini API keys, or any compatible local service. |
+| [`provider-openai`](providers/openai) | `provider` | `lazy` | `zenpie` | Lets you use official OpenAI models for chat, embeddings, images, and video. |
+| [`provider-anthropic`](providers/anthropic) | `provider` | `lazy` | `zenpie` | Lets you use official Anthropic Claude models with your Anthropic API key. |
+| [`provider-gemini`](providers/gemini) | `provider` | `lazy` | `zenpie` | Lets you use official Google Gemini models for chat, embeddings, images, and video. |
+| [`provider-custom`](providers/custom) | `provider` | `lazy` | `zenpie` | Lets you connect any third-party relay or local server using OpenAI, Anthropic, or Gemini formats (replaces `provider-std`). |
 | [`provider-copilot`](providers/copilot) | `provider` | `lazy` | `zenpie` | Lets you use your GitHub Copilot subscription after signing in with a device code. |
 | [`provider-codex`](providers/codex) | `provider` | `lazy` | `zenpie` | Lets you use your ChatGPT subscription, with token refresh and quota lookup. |
 | [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | Lets you use ZenMux plans or pay-as-you-go keys, and check models, prices, and quota. |

@@ -1,0 +1,22 @@
+# 自定义模型接口（`provider-custom`）
+
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`activation = "lazy"`，见 [plugin.toml](plugin.toml)）。它用来连接你自己指定的第三方中转站或局域网自建模型服务，并声明了 `replaces = ["provider-std"]` 接管原 `provider-std` 的自定义接口能力。
+
+## 怎么配置与拿 Key
+
+这个插件默认不预置任何官方供应商（空配置时不会列出 OpenAI、Anthropic 或 Gemini；官方直连请分别安装 `provider-openai`、`provider-anthropic`、`provider-gemini`）。
+
+在插件设置里填写服务地址 `api_base`（或通过 `instances` 添加多个自定义实例）并选择协议模式（`openai`、`openai_responses`、`anthropic`、`gemini`）。需要鉴权的服务把 API Key 加进对应实例的 KeyPool 即可；局域网免密服务（如自建 vLLM 或 Ollama）可以不填 Key，或将 `auth_mode` 设为 `none`。
+
+插件不预放行任何外网域名（`http_allow_hosts = []`）。填写自定义地址前，需要先在宿主的允许主机列表（`granted_hosts`）里放行对应域名或局域网 IP。
+
+## 用量信息
+
+各家第三方中转和本地服务的计费方式不同，插件不提供统一的用量查询，会返回 `unsupported`。
+
+## 限制与原因
+
+- 为了支持局域网内的 vLLM、Ollama、LiteLLM 等服务，清单声明了 `allow_private_network = true`，安装或更新时 ZenPie 会要求你明确确认。
+- 出于安全原因，宿主始终拦截 `127.0.0.1`、`localhost` 和 `::1` 等回环地址。本机运行的服务请监听局域网网卡，并填写本机的局域网 IP。
+- 当 `api_base` 已经以 `/v1` 结尾时，拼接 `/v1/...` 路径会自动去重，不会拼出 `/v1/v1/...`；上游不支持 `/models`（返回 `404` 或 `405`）时模型列表会回退为空数组。
+- 配置字段、鉴权模式、预设示例模板与路径拼接规则定义在 [src/config.rs](src/config.rs) 和 [src/routing.rs](src/routing.rs)。

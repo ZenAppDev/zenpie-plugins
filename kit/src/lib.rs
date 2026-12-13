@@ -1,6 +1,7 @@
 //! 官方插件共享工具库：
 //! - 根模块：纯 Rust SHA-256 / HMAC-SHA256 / Base64 / RFC 3339 / 金额 / HTTP 头与目录协议归一化；
 //! - [`agent`]：Agent 配置同步宏、私有 MCP 解析与合并原语；
+//! - [`catalog`]：OpenAI 兼容与 Gemini 原生模型目录解析、推理档位、联网搜索能力与媒体模型分类；
 //! - [`media`]：规范媒体路由、参考图提取、宽高比映射、`data:` URL、MIME 推断与 Gemini 多模态生图编解码；
 //! - [`net`]：URL 安全校验、重定向防降级与有界 LRU 缓存；
 //! - [`provider`]：供应商路由、鉴权头、白名单与目录字段归一化；
@@ -9,6 +10,7 @@
 
 pub mod agent;
 pub mod agent_skills;
+pub mod catalog;
 pub mod media;
 pub mod net;
 pub mod provider;

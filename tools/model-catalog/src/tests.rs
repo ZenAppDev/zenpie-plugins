@@ -12,6 +12,7 @@ use crate::catalog::{
     CatalogIo, HttpStreamOutcome, catalog_status, refresh_catalog, save_catalog_snapshot,
 };
 use crate::enrich::enrich_catalog;
+use crate::keys::is_catalog_aggregator;
 use crate::matrix::{OfflineReasoningProfile, offline_reasoning_profile};
 use crate::parser::{
     ModelLimit, ModelModalities, ModelPricing, ModelsDevReasoning, parse_models_dev_reader,
@@ -505,6 +506,19 @@ fn enrich_covers_vendor_mapping_kin_inheritance_offline_matrix_and_capability_fl
                             "reasoning_efforts": ["low", "high"]
                         }
                     ]
+                },
+                {
+                    "plugin_id": "provider-custom",
+                    "provider_id": "my-custom-relay",
+                    "default_protocols": ["openai_chat"],
+                    "models": [
+                        {"id": "[vip]gpt-5.4"},
+                        {
+                            "id": "bedrock/us.anthropic.claude-opus-4-7-v1:0",
+                            "capabilities": {"reasoning": false}
+                        },
+                        {"id": "future-brand-model-2.0"}
+                    ]
                 }
             ]
         }),
@@ -590,6 +604,34 @@ fn enrich_covers_vendor_mapping_kin_inheritance_offline_matrix_and_capability_fl
     assert_eq!(embed["reasoning_efforts"], json!([]));
     assert_eq!(embed["supports_reasoning"], false);
     assert_eq!(embed["recommended"], false);
+
+    let custom = res["results"][2]["models"].as_array().expect("custom");
+    assert_eq!(
+        by_id(custom, "[vip]gpt-5.4")["reasoning_efforts"],
+        json!(["none", "low", "medium", "high", "xhigh"])
+    );
+    let custom_opus = by_id(custom, "bedrock/us.anthropic.claude-opus-4-7-v1:0");
+    assert_eq!(custom_opus["capabilities"]["reasoning"], true);
+    assert_eq!(
+        custom_opus["reasoning_efforts"],
+        json!(["low", "medium", "high", "xhigh", "max"])
+    );
+    assert_eq!(
+        by_id(custom, "future-brand-model-2.0")["reasoning_efforts"],
+        json!(["low", "medium", "high", "max"])
+    );
+}
+
+#[test]
+fn is_catalog_aggregator_supports_provider_custom_and_legacy_std_without_single_vendor() {
+    assert!(is_catalog_aggregator("provider-custom", "my-relay"));
+    assert!(is_catalog_aggregator("provider-custom", "custom"));
+    assert!(is_catalog_aggregator("PROVIDER-CUSTOM", "custom"));
+    assert!(is_catalog_aggregator("provider-std", "my-custom-gateway"));
+
+    assert!(!is_catalog_aggregator("provider-openai", "openai"));
+    assert!(!is_catalog_aggregator("provider-anthropic", "anthropic"));
+    assert!(!is_catalog_aggregator("provider-gemini", "gemini"));
 }
 
 #[test]
