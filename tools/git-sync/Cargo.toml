@@ -1,0 +1,25 @@
+[package]
+name = "tools-git-sync"
+description = "ZenPie tools 插件：基于纯 HTTPS GitHub REST API 的跨设备私有仓库配置同步"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json.workspace = true
+zenpie-decl.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[dev-dependencies]
+zenpie-core.workspace = true
+zenpie-host.workspace = true
+zenpie-plugins-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

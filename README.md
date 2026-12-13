@@ -102,6 +102,7 @@ Official AI tool plugins never edit your files directly: they read existing sett
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | Exports request traces, latency, and token metrics in batches to Grafana, Jaeger, Tempo, Langfuse, or any OTLP/HTTP collector. |
 | [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | Reflects `web_search` and `fetch` as standard MCP tools with multi-source failover, mix/dedup, domain filters, and declarative `ui-decl` KeyPool settings (`AnySearch`, `Tavily`, `Exa`, `Brave`, `SearXNG`). |
 | [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | Reflects `generate_image`, `generate_video`, and `generation_result` as standard MCP tools with 20s sync/async hybrid polling and zero duplicated keys (delegates via `Slot::Provider`). |
+| [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | Syncs ZenPie configs, rules, and optional E2EE secrets to a personal private GitHub repository over pure HTTPS REST API (`api.github.com`) with zero system `git` or MSYS2 dependency. |
 
 ## How plugin slots work
 
