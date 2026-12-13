@@ -273,7 +273,7 @@ pub(crate) struct PartitionParams<'a> {
     pub(crate) route_name: &'a str,
 }
 
-/// 两档选路（14-protocol-translation.md §5.1）：
+/// 两档选路（12-protocol-translation.md §5.1）：
 /// Tier 1：同协议直通候选永远排在最前；
 /// Tier 2：允许跨协议转换且命中 `translatable_protocols` 的异协议候选排在 Tier 1 之后。
 pub(crate) fn partition_and_order_candidates(

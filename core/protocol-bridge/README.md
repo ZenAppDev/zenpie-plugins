@@ -1,19 +1,22 @@
-# Protocol Bridge (`protocol-bridge`)
+# Protocol Bridge（`protocol-bridge`）
 
-ZenPie 官方 M×N 模型协议转换独占插件（`slot = "protocol"`，`abi_version = "1.1"`，纯 Rust `wasm32-unknown-unknown`，零网络权限 `http_allow_hosts = []`）。
+`protocol-bridge` 是 ZenPie 的独占协议转换插件，使用 `protocol` 槽位（`cardinality = "exclusive"`，ABI 1.1），以 eager 方式启用，运行在 `zenpie` 里。它把不同接口格式的请求改写成另一种格式的请求，再把上游回复改写回调用方使用的格式。这样客户端可以用自己习惯的接口格式调用只支持另一种格式的模型供应商，不必为此更换客户端。
 
-## 支持协议矩阵（4 × 4 = 12 条跨协议路径）
+## 支持的接口格式
 
-- `openai_chat`（`POST /v1/chat/completions`）
-- `openai_responses`（`POST /v1/responses`）
-- `anthropic`（`POST /v1/messages`）
-- `gemini`（`POST /v1beta/models/{model}:generateContent` / `:streamGenerateContent?alt=sse`）
+支持的端点与转换路径见 [`src/lib.rs`](src/lib.rs) 开头的注释，以及同文件里的 `ENDPOINTS_JSON`。插件通过 `protocol.capabilities` 把端点表告诉宿主，宿主据此匹配请求。
 
-## 核心特性
+## 转换时保留什么
 
-- 内部星型架构：`M → Canonical IR → N`，支持文本、系统指令、多轮对话、图片多模态、Tool Definition / Call / Result、Thinking / Reasoning、Structured Output、Usage 与 Finish Reason；
-- 通过 `protocol.capabilities` 返回动态 `endpoints` 描述表（路由匹配规则、流式后缀、错误风格与工具兼容策略），并在同/跨协议下统一处理推理强度注入、Token 上限钳制、400 拒收强度解析及多轮仿真搜索（`ws-*`）编解码；
-- 增量流式 SSE 状态机：经宿主 `early-return` 与 `BodyHandle` 管道逐事件实时转换，零全量缓冲；
-- `best_effort`（保留主语义并输出结构化 `warnings`）与 `strict`（遇到不可无损表达字段返回 `invalid-input` / HTTP `400`）双降级策略；
-- 最终非 2xx 上游错误体规范化映射为入站协议标准错误结构；
-- 提供 `zenpie-decl 1.1` `StatusView`，在界面展示 4×4 协议矩阵、ABI `1.1` 及零网络权限状态。
+请求转换覆盖文本正文、系统指令、多轮对话、图片输入、工具定义与工具调用结果、思考内容、结构化输出、用量统计和结束原因。转换统一经过一层中间表示：先把入站请求读成中间表示，再按目标格式写出。流式回复逐段转换，不必等整段回复结束。
+
+有两种处理不可无损表达字段的策略。宽松模式下，插件保留请求的主要内容，并用 `warnings` 说明哪些字段被改动或丢弃。严格模式下，插件返回 `invalid-input` 和 HTTP 400，拒绝这一次请求。
+
+上游返回非 2xx 错误时，插件把错误内容改写成入站格式的标准错误结构，所以客户端按自己所用格式的规则读错误即可。
+
+## 限制
+
+- 插件不联网，清单里的 `http_allow_hosts` 为空。所有上游请求仍由宿主发送给供应商插件，转换插件只处理请求和回复内容。
+- 某种格式特有、另一种格式表达不了的字段，在严格模式下会让请求被拒绝；使用宽松模式时，这类字段可能被改动或丢弃，具体情况看回复里的 `warnings`。
+
+界面上的状态页展示当前支持的格式、转换路径数量和网络权限状态，内容定义在 [`src/lib.rs`](src/lib.rs) 的 `DESCRIBE_JSON` 中。

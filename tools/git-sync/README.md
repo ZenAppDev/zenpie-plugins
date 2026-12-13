@@ -1,15 +1,18 @@
-# tools-git-sync
+# GitHub 私有仓库同步（`tools-git-sync`）
 
-通过纯 Rust Core Wasm 与 GitHub REST API（`https://api.github.com`）实现 ZenPie 跨设备私有仓库配置同步，彻底告别本机 `git` CLI、SSH 密钥配置与 Windows 下 MSYS2 / DLL 缺失报错。
+`tools-git-sync` 是 ZenPie 的工具槽位插件（`tools` 多例，lazy 启用），运行在 `zenpie` 里。它通过 GitHub 的 HTTPS 接口（`https://api.github.com`）把 ZenPie 配置同步到你自己的私有仓库，不需要本机装 Git，也不需要配置 SSH 密钥，在 Windows 上尤其省事。
 
-## 核心能力
+## 怎么用
 
-- **极简仓库绑定**：只需填写 GitHub 用户名、私有仓库名与个人访问令牌（PAT），也兼容粘贴 `owner/repo`、`https://github.com/owner/repo` 或 `git@github.com:owner/repo.git`（通过 `sync-normalize-target` 规范化）。
-- **纯哈希三方合并规划**：通过 `sync-plan-merge` 在插件侧执行纯 SHA-256 三方差异比对与 `latest_wins` 自动裁决，不接触任何明文配置或加密凭据。
-- **强制私有仓库守卫**：每次连接检查、拉取与推送都会核验仓库的 `private: true` 标志，严禁绑定公开仓库。
-- **空仓自动初始化与原子提交**：新建的空私有仓库自动初始化 `.gitignore` 并通过 GitHub Git Data API 一次性原子提交全部同步文件；未变更文件自动复用已有 Git Blob SHA-1，减少网络请求。
-- **离线缓存与零代理配置**：自动继承 ZenPie 全局网络/代理设置（`config/network.toml`），并将远端树与文件内容缓存到插件隔离 KV 存储（`storage`）中，实现瞬时离线状态比对。
+在设置里填三样东西：GitHub 用户名或组织名、私有仓库名、个人访问令牌（PAT）。仓库地址也可以直接粘贴，插件会识别 `owner/repo`、`https://github.com/owner/repo` 和 `git@github.com:owner/repo.git` 这几种写法并整理成统一格式。
 
-## Token 权限要求
+推荐用 GitHub 的 Fine-grained Personal Access Token，只授权目标私有仓库，权限给 Contents 的读写即可。用经典 PAT 时，需要勾选 `repo` 权限。令牌由宿主保存，插件只在每次同步时从宿主拿到它。
 
-推荐使用 GitHub Fine-grained Personal Access Token，并仅授予目标私有同步仓库的 **Contents: Read and write** 权限（或 Classic PAT 勾选 `repo` 权限）。
+插件的动作名（规范化地址、三方比对、远端检查、读取、推送等）定义在 [`src/lib.rs`](src/lib.rs) 开头的注释中。
+
+## 同步规则
+
+- 同步前插件先比较三份状态：上次同步时的远端内容、本次要同步的本地内容、当前远端内容，然后算出要推哪些文件。本地和远端都改过同一文件时，按你设置的策略处理，默认是较新的一方胜出。
+- 每次连接、拉取和推送前，插件都检查目标仓库是私有仓库（`private: true`）。如果是公开仓库，同步拒绝执行。这样令牌即使填错，也不会把配置推到公开仓库里。
+- 新建的空私有仓库会自动初始化并写入第一批文件。没有变化的文件直接复用远端已有的内容，不重复上传。
+- 网络设置（代理等）沿用 ZenPie 的全局网络设置，定义在主仓的 `~/.zenpie/config/network.toml` 中（见主仓 `crates/zenpie-api/src/lib.rs`），插件不另配代理。远端文件的清单和内容会缓存在插件存储里，断网时插件仍能拿缓存做状态比对。

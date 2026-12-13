@@ -1,81 +1,14 @@
 # MiniMax (`provider-minimax`)
 
-MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，`activation = "lazy"`），在 `zenpie` 里运行，界面在「模型供应商」页（插件 ABI 1.0）。
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`activation = "lazy"`，见 [plugin.toml](plugin.toml)）。它接的是 MiniMax 的国际站（`api.minimax.io`）和国内站（`api.minimaxi.com`）。两个站点的账号互不通用，Key 不能混用。
 
-支持 **国际站（Global）** 与 **国内站（China）** 区域选择，按量付费（Pay As You Go）与编程 / Token 套餐（Coding Plan，`sk-cp-`）Key 共用各自站点的接口地址：
+## 怎么拿 Key
 
-| provider id | 区域 | 默认上游主机 | 缺省 KeyPool | 控制台 |
-| --- | --- | --- | --- | --- |
-| `minimax` | 国际站（`global`） | `api.minimax.io` | `provider-minimax/minimax` | `https://platform.minimax.io` |
-| `minimax-cn` | 国内站（`cn`） | `api.minimaxi.com`（可选 `api.minimax.cn`） | `provider-minimax/minimax-cn` | `https://platform.minimaxi.com` |
+在控制台创建 API Key：国际站在 <https://platform.minimax.io/user-center/basic-information/interface-key>，国内站在 <https://platform.minimaxi.com/user-center/basic-information/interface-key>。把 Key 加进对应站点的 KeyPool。同一个站点里，按量付费 Key 和编程套餐 Key（以 `sk-cp-` 开头）可以放进同一个池，MiniMax 服务端会按 Key 自动判断怎么计费。
 
-国际站与国内站账号彼此独立，Key 互不通用；同一站点内按量付费 Key 与 `sk-cp-` 编程套餐 Key 均可直接放进该站点的 KeyPool，MiniMax 服务端按 Key 自动计费。
+模块设置 `default` 的 `region` 选 `both`（默认，两站都启用）、`cn` 或 `global`。国内站主机可以用 `cn_host` 在 `api.minimaxi.com` 和 `api.minimax.cn` 之间切换，别的域名会被拒绝，这是为了防止 Key 被发往非官方主机。
 
-## 网关入口与上游
-
-| 网关路径 | 协议 | MiniMax 上游（`{host}` 按站点选择） |
-| --- | --- | --- |
-| `/v1/chat/completions` | `openai` | `https://{host}/v1/chat/completions` |
-| `/v1/responses` | `openai_responses` | `https://{host}/v1/responses` |
-| `/v1/messages` | `anthropic` | `https://{host}/anthropic/v1/messages` |
-| `/v1/messages/count_tokens` | `anthropic` | `https://{host}/anthropic/v1/messages/count_tokens` |
-| `/v1/embeddings` | `embeddings` | `https://{host}/v1/embeddings` |
-| `/v1/rerank` | `rerank` | `https://{host}/v1/rerank` |
-| `/v1/systemone` | `systemone` | `https://{host}/v1/systemone` |
-| `POST /v1/images/generations` / `/v1/images/edits` | `images` | `https://{host}/v1/image_generation` |
-| `POST /v1/videos` | `videos` | `https://{host}/v1/video_generation` |
-| `GET /v1/videos/{id}` | `videos` | `https://{host}/v1/query/video_generation?task_id={id}` + `/v1/files/retrieve` |
-| `GET /v1/videos/{id}/content` | `videos` | 解析 `file.download_url` 后零拷贝流式拉取 |
-
-- 其它路径、含未知查询串 / `#` 片段的路径或非 `POST` 方法一律返回 `invalid-input`，不向未知地址发请求。
-- **请求头与原生 UA 透传**：转发前仅剥离客户端自带凭据头（`authorization`、`x-api-key`、`x-goog-api-key`、`api-key`、`proxy-authorization`、`cookie`）与宿主保留 / 逐跳头（`host`、`content-length`、`transfer-encoding`、`connection`、`upgrade`、`te`、`trailer`、`keep-alive`），再挂上 `Authorization: Bearer <key>`。客户端自带的 `User-Agent` 及 `anthropic-beta`、`openai-beta`、`x-stainless-*` 等原生 Agent 头**原样透传**，插件从不改写或私自注入 `User-Agent`。Anthropic 路径缺 `anthropic-version` 时补 `2023-06-01`。
-- 上游状态码、响应头与响应体原样交回网关，是否跨源回退由网关决定。
-
-## Key 健康判定
-
-| 上游应答 | 含义 | 回报 | 效果 |
-| --- | --- | --- | --- |
-| 其它 2xx / 4xx（`400`、`404` 等） | 请求本身的问题 | `ok` | Key 保持健康 |
-| `429` 或 `base_resp` `1002` / `2045` / `1039`（瞬时限流） | 频率或并发限流 | `rate-limited` + `Retry-After` | 仅记录指标，不拉黑 Key（由网关检查响应体或重试） |
-| `402` 或 `1008` / `2056` / `insufficient_balance_error` | 余额不足或套餐额度已用尽 | `quota-exhausted` | 冷却，让池内下一把 Key 接手 |
-| `401`，或 `403` 含 `1004` / `2049` / `authorized_error` / `authentication_error` / `permission_error` / `access_denied` | Key 无效或放错国际 / 国内站点 | `unauthorized` | 立即摘除 |
-| 推理接口 `403` 含 `1026` / `1027` / `safety_check_failed` 或无法识别 | 内容安全审核拦截 | `ok` | 与 Key 健康无关，不误摘 |
-| `quota` 端点对按量付费 Key（非 `sk-cp-`）返回 `2049` / `1004` | 按量付费 Key 无编程套餐窗口 | `ok` + `unsupported` | 保持推理 Key 健康，不误摘 |
-| `5xx` 或传输层超时 / 不可达 | 上游暂时性故障 | `transient-error` | 允许重试，不拉黑 Key |
-
-## Configuration
-
-### 1. 区域选择（国内站 / 国际站）
-
-在插件模块 `default` 设置中选择区域：
-
-```json
-{
-  "region": "both",
-  "cn_host": "api.minimaxi.com"
-}
-```
-
-- `region`：
-  - `"both"`（默认）：同时导出 `minimax`（国际站 `api.minimax.io`）与 `minimax-cn`（国内站 `api.minimaxi.com` / `api.minimax.cn`）；
-  - `"cn"`（也接受 `"china"` / `"domestic"`）：仅启用国内站；此时即使路由写成 `provider = "minimax"` 也会自动走国内站主机并默认使用 `minimax-cn` KeyPool（除非 `cred.pool` 显式指定其它池）；
-  - `"global"`（也接受 `"international"` / `"intl"`）：仅启用国际站，拒绝 `minimax-cn`。
-- `cn_host`（可选）：国内站域名，默认 `"api.minimaxi.com"`，也支持 `"api.minimax.cn"`；其它域名一律拒绝以防 Key 泄露。
-- 可选按站点模型白名单（未配置时返回全部对话模型）：
-
-```json
-{
-  "region": "cn",
-  "cn_host": "api.minimaxi.com",
-  "minimax-cn": { "models": ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7"] }
-}
-```
-
-### 2. KeyPool 与 `router-core` 配置
-
-1. 在控制台创建 API Key（国际站 `https://platform.minimax.io/user-center/basic-information/interface-key` 或国内站 `https://platform.minimaxi.com/user-center/basic-information/interface-key`；编程套餐 Key 以 `sk-cp-` 开头）。
-2. 把 Key 加进对应站点的 KeyPool（`provider-minimax/minimax` 或 `provider-minimax/minimax-cn`）。同一池可放多把 Key，由宿主按 `failover` / `round_robin` / `random` 调度。
-3. 在 `router-core` 中指向对应站点（示例）：
+在 `router-core` 里这样指向本插件：
 
 ```json
 {
@@ -89,30 +22,15 @@ MiniMax 模型供应商插件（`slot = "provider"`，`cardinality = "multi"`，
 }
 ```
 
-### 3. `quota` 统一输出
+## 用量信息
 
-对编程 / Token 套餐 Key（`sk-cp-`），`provider.quota` 返回 ZenPie 统一配额视图：
+编程套餐 Key（`sk-cp-`）能看到主额度当前窗口和 7 天窗口的用量、剩余额度和重置时间。按量付费 Key 没有编程套餐窗口，查用量时会返回不支持，这个结果不会影响 Key 继续用于推理。
 
-```json
-{
-  "plan": "minimax-cn",
-  "label": "MiniMax (China)",
-  "region": "cn",
-  "tier": "coding_plan",
-  "healthy": true,
-  "windows": [
-    {
-      "name": "5 hours",
-      "bucket": "general",
-      "used": null,
-      "limit": null,
-      "usage_percent": 25.0,
-      "remaining_percent": 75.0,
-      "resets_at": "2026-12-09T10:00:00Z",
-      "span_secs": 18000,
-      "status": 1,
-      "aside": false
-    }
-  ]
-}
-```
+## 限制与原因
+
+- 密钥被判定不可用，原因是这些上游应答，定义在 [src/routing.rs](src/routing.rs) 的 `key_outcome`：
+  - `1002`、`2045`、`1039`：限流，只记录，不摘 Key；
+  - `1008`、`2056`：余额或套餐耗尽，冷却后换下一把 Key；
+  - `401`，或 `403` 带 `1004`、`2049` 这类鉴权错误：Key 无效或放错了站点，立即摘除；
+  - `403` 带 `1026`、`1027`：内容安全拦截，和 Key 本身无关，不摘 Key。
+- 网关路径和上游地址的对应关系定义在 [src/routing.rs](src/routing.rs)，用量窗口的解析在 [src/quota.rs](src/quota.rs)。

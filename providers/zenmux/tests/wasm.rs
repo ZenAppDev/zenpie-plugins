@@ -1,6 +1,6 @@
 //! 真实 `plugin.wasm` 在 `zenpie-host` 的 wasmi 运行时里的端到端测试。
 //!
-//! 做法与主仓 `tests/e2e` 的进程内夹具相同（06-e2e-testing.md §5.2 第 2 条）：测试运行时用 cargo 把本 crate
+//! 做法与主仓 `tests/e2e` 的进程内夹具相同（05-e2e-testing.md §5.2 第 2 条）：测试运行时用 cargo 把本 crate
 //! 编译成 `wasm32-unknown-unknown`，再注入假 HTTP 传输与真实 KeyPool，按真实的 `plugin.toml` 走一遍 Stage 4 后
 //! 调用导出函数。纯函数的单测在 `src/lib.rs`；这里只验证 Wasm 胶水层：参数键名、宿主导入的线格式、
 //! 句柄直通与 KeyPool 回报。

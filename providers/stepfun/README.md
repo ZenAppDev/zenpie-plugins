@@ -1,21 +1,15 @@
-# `provider-stepfun`（阶跃星辰 StepFun）
+# StepFun (`provider-stepfun`)
 
-接入阶跃星辰 StepFun 国内站（`api.stepfun.com`）与国际站（`api.stepfun.ai`）的 Step Plan 与按量付费（PAYG）渠道：
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`activation = "lazy"`，见 [`plugin.toml`](plugin.toml)）。它接阶跃星辰 StepFun 一家服务，国内站和国际站都有 Step Plan 与按量付费渠道。
 
-| Provider ID | 区域 | 计费方式 | OpenAI 根地址 | Anthropic 根地址 |
-| --- | --- | --- | --- | --- |
-| `stepfun-plan-cn` | 国内 | Step Plan | `https://api.stepfun.com/step_plan/v1` | `https://api.stepfun.com/step_plan` |
-| `stepfun-cn` | 国内 | 按量付费（PAYG） | `https://api.stepfun.com/v1` | `https://api.stepfun.com` |
-| `stepfun-plan-global` | 国际 | Step Plan | `https://api.stepfun.ai/step_plan/v1` | `https://api.stepfun.ai/step_plan` |
-| `stepfun-global` | 国际 | 按量付费（PAYG） | `https://api.stepfun.ai/v1` | `https://api.stepfun.ai` |
+## 怎么拿 Key
 
-## 能力说明
+在 StepFun 控制台拿到对应站点的 API Key，放进对应渠道的 KeyPool。Key 不能为空，也不能带空白或控制字符。渠道清单和各自的根地址见 [`src/lib.rs`](src/lib.rs)。
 
-- **协议直通**：支持 `/v1/chat/completions`（OpenAI）与 `/v1/messages` / `/v1/messages/count_tokens`（Anthropic），PAYG 额外支持 `/v1/embeddings`；
-- **额度与余额查询**：Step Plan 调用 `/step_plan/v1/usage` 汇总 `windows[]` 与 `credit_buckets[]`；PAYG 调用 `/v1/accounts` 汇总 `total_cash_balance` 与 `total_voucher_balance`（CNY `¥` / USD `$`）。
+## 用量信息
 
-## 权限声明
+Step Plan 能查到额度窗口和额度桶。按量付费能查到现金余额和赠金余额，国内站是人民币，国际站是美元。窗口规则在 [`src/quota.rs`](src/quota.rs)。
 
-- `http_allow_hosts`：`api.stepfun.com`、`api.stepfun.ai`
-- `storage`：`false`
-- `use_slots`：`[]`
+## 限制与原因
+
+- 网关路径对应的上游地址和支持的接口见 [`src/lib.rs`](src/lib.rs) 和 [`src/routing.rs`](src/routing.rs)。

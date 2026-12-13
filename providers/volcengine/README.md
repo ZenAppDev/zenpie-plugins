@@ -1,22 +1,18 @@
-# `provider-volcengine`（Volcengine Ark）
+# Volcengine Ark (`provider-volcengine`)
 
-接入火山引擎方舟 Volcengine Ark 三套渠道：
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`activation = "lazy"`，见 [`plugin.toml`](plugin.toml)）。它接火山引擎方舟一家服务，导出 Coding Plan、Agent Plan 和按量付费三个渠道。
 
-| Provider ID | 类型 | OpenAI / Responses 根地址 | Anthropic 根地址 |
-| --- | --- | --- | --- |
-| `volcengine-coding` | Coding Plan | `https://ark.cn-beijing.volces.com/api/coding/v3` | `https://ark.cn-beijing.volces.com/api/coding` |
-| `volcengine-agent` | Agent Plan | `https://ark.cn-beijing.volces.com/api/plan/v3` | `https://ark.cn-beijing.volces.com/api/plan` |
-| `volcengine` | 按量付费（PAYG） | `https://ark.cn-beijing.volces.com/api/v3` | — |
+## 怎么拿 Key
 
-## 能力说明
+在方舟控制台拿到对应渠道的 API Key，放进这个渠道的 KeyPool。Key 不能为空，也不能带空白或控制字符。渠道清单和各自的根地址见 [`src/lib.rs`](src/lib.rs)。
 
-- **多协议直通**：支持 `/v1/chat/completions`、`/v1/responses`、Coding/Agent Plan `/v1/messages` 与 `/v1/messages/count_tokens`，以及 PAYG `/v1/embeddings`；
-- **规范媒体路由（Seedream 生图 & Seedance 视频）**：支持 `POST /v1/images/generations`、`POST /v1/images/edits`（映射至 Ark `/images/generations`）、`POST /v1/videos`（映射至 `/contents/generations/tasks`）、`GET /v1/videos/{id}` 与 `GET /v1/videos/{id}/content`（零拷贝 `BodyHandle` 流式下载）；
-- **原生联网搜索**：所有对话模型声明 `web_search: {"protocols": ["openai_responses"], "with_function_tools": true, "quirks": ["ark_minimal_tool"]}`；
-- **Plan 种子目录**：Coding / Agent Plan 在 `/models` 返回空或 404 时回退到内置 `arkPlanModels`、`arkPlanImages`（Seedream）与 `arkPlanVideos`（Seedance）。
+## 用量信息
 
-## 权限声明
+这家不提供用量接口。插件查不到用量时会如实说 `unsupported`。
 
-- `http_allow_hosts`：`ark.cn-beijing.volces.com`、`ark-content-generation-cn-beijing.tos-cn-beijing.volces.com`、`ark-content-generation-v2-cn-beijing.tos-cn-beijing.volces.com`（新增后两项用于 `GET /v1/videos/{id}/content` 从方舟官方 TOS 零拷贝流式拉取生成视频，绝不向 TOS 域名转发 API Key）
-- `storage`：`false`
-- `use_slots`：`[]`
+## 限制与原因
+
+- 只有 Coding Plan 和 Agent Plan 支持 Anthropic 协议。按量付费渠道只有 OpenAI 和 Responses 协议，也只有它支持向量嵌入。见 [`src/lib.rs`](src/lib.rs)。
+- 视频下载走方舟官方 TOS 域名，下载时不发 API Key。哪些主机能用见 [`plugin.toml`](plugin.toml) 的 `http_allow_hosts`。
+- Coding Plan 和 Agent Plan 在上游返回空目录时，会改用内置的种子目录。这份目录在 [`src/catalog.rs`](src/catalog.rs)。
+- 网关路径对应的上游地址和支持的协议见 [`src/lib.rs`](src/lib.rs) 和 [`src/routing.rs`](src/routing.rs)。

@@ -1,21 +1,26 @@
 # ZenPie Browser (`zenpie-browser`)
 
-Standalone pure-Rust browser MCP server and Chromium Manifest V3 extension relay for [ZenPie](https://github.com/ZenAppDev/zenpie) (and any Streamable HTTP or stdio MCP host).
+Standalone native MCP server and Chromium MV3 extension relay for [ZenPie](https://github.com/ZenAppDev/zenpie), and for any other MCP host that supports Streamable HTTP or stdio. It is not a plugin: it runs as its own program, outside the plugin sandbox.
 
-Lets AI coding agents operate inside **your own Chromium browser** (Chrome, Edge, Brave, Arc, Vivaldi) — reusing your existing signed-in sessions inside isolated background `"ZenPie"` tab groups without hijacking or closing your own open tabs, and requiring **zero changes** to the `zenpie` core binary or Wasm host ABI.
+It lets an AI coding agent work in your own Chromium browser (Chrome, Edge, Brave, Arc, Vivaldi), using tabs where you are already signed in. The agent works in separate "ZenPie" tab groups in the background. It does not change the `zenpie` program or the Wasm host interface.
 
-## Highlights
+## What it protects
 
-- **Zero-C Pure Rust (`#![forbid(unsafe_code)]`)**: WebSocket relay, Streamable HTTP `/mcp`, concurrent stdio bridge, inline JPEG screenshot downscaling, and `record_start` / `record_stop` H.264 MP4 (`avc1`) & animated GIF encoders are 100% pure Rust.
-- **Stealth & Privacy-Preserving MV3 Extension**:
-  - Locked deterministic Extension ID (`kbcgmfaijpifecgpiammnoihnpghlkfj`) via embedded RSA public key — local loopback connections enforce strict `Origin` verification with zero manual token setup.
-  - Minimal permissions (`debugger`, `tabs`, `tabGroups`, `storage`, `alarms` — no `<all_urls>` or `scripting` host injection).
-  - Leaves `Runtime.enable`, `DOM.enable`, and `Accessibility.enable` **off** by default (auto-enabling console capture only on `localhost` / `.test` or when `action: "console"` is explicitly called), runs internal probes in an isolated world (`"zenpie"`), never mutates page DOM attributes, and detaches `chrome.debugger` automatically after 20s of inactivity.
-  - Captures tab screenshots strictly via `Page.captureScreenshot` on the agent's target tab (never `chrome.tabs.captureVisibleTab`, preventing foreground tab privacy leaks).
-  - Cloning protection for user tabs: referencing one of your own tabs opens its URL in a background tab inside the agent's `"ZenPie"` tab group instead of taking over your tab.
-- **Dual ZenPie MCP Integration**:
-  - **Loopback HTTP MCP**: Connect ZenPie `mcp-hub` directly to `http://127.0.0.1:3627/mcp`.
-  - **Stdio MCP (`zenpie-browser mcp`)**: Automatically checks `/healthz` and double-spawns a detached `zenpie-browser serve` background daemon in its own process group if not running, surviving per-call stdio process-group cleanup.
+- Your open tabs stay yours. If the agent points at one of your tabs, it opens that URL in its own background tab instead of taking over your tab.
+- Screenshots are taken from the agent's target tab only. It does not read your foreground tab to do that.
+- The extension does not turn on console reading by default. Console capture starts only on local developer hosts (such as `localhost` or a `.test` address), or when the `console` action is called. Internal checks run in an isolated page world, and the extension does not change page contents.
+- The debugger connection is released automatically after 20 seconds without a tool call, so the browser is not left attached.
+
+## What the extension needs
+
+The bundled extension asks for these permissions: `debugger`, `tabs`, `tabGroups`, `storage`, and `alarms`. It does not ask for access to all URLs, and it has no page content scripts.
+
+On a loopback connection, the fixed extension ID and the embedded public key tell the server which extension is calling, so you do not need to set up a token by hand.
+
+## How it connects
+
+- **Loopback HTTP:** point ZenPie `mcp-hub` at `http://127.0.0.1:3627/mcp`.
+- **Stdio:** `zenpie-browser mcp` starts `zenpie-browser serve` in the background on its first call if the server is not already running.
 
 ## Quick Start
 
@@ -25,15 +30,15 @@ Lets AI coding agents operate inside **your own Chromium browser** (Chrome, Edge
 cargo install --git https://github.com/ZenAppDev/zenpie-plugins zenpie-browser
 ```
 
-*(Or from a local checkout: `cargo install --path servers/zenpie-browser`.)*
+From a local checkout, use `cargo install --path servers/zenpie-browser` instead.
 
-### 2. Unpack & load the Chromium extension
+### 2. Unpack and load the Chromium extension
 
 ```bash
 zenpie-browser setup
 ```
 
-This writes the unpacked extension to `~/ZenPie Browser Extension` and reveals it in Finder / Explorer.
+This writes the unpacked extension to `~/ZenPie Browser Extension` and opens that folder in Finder or Explorer.
 
 1. Open `chrome://extensions` (or `edge://extensions`).
 2. Turn on **Developer mode** (top-right).
@@ -41,30 +46,32 @@ This writes the unpacked extension to `~/ZenPie Browser Extension` and reveals i
 
 ### 3. Connect to ZenPie (or Claude Code / Codex / Cursor)
 
-#### Option A — Stdio MCP (zero manual daemon startup)
+#### Option A — Stdio MCP (no manual daemon startup)
 
-Add a local **stdio** MCP server in ZenPie (`MCP 服务 → 添加本机 stdio 服务`):
+Add a local **stdio** MCP server in ZenPie (**MCP 服务 → 添加本机 stdio 服务**):
 
 - **Command**: `zenpie-browser`
 - **Args**: `["mcp"]`
 
-`zenpie-browser mcp` automatically starts `zenpie-browser serve` on `127.0.0.1:3627` in the background on first call.
+`zenpie-browser mcp` starts `zenpie-browser serve` on `127.0.0.1:3627` in the background on its first call.
 
 #### Option B — Loopback HTTP MCP
 
-Run the persistent daemon (e.g. in a terminal or login service):
+Run the persistent daemon in a terminal or as a login service:
 
 ```bash
 zenpie-browser serve
 ```
 
-Then add a local **HTTP** MCP server in ZenPie (`MCP 服务 → 添加 HTTP 服务`):
+Then add a local **HTTP** MCP server in ZenPie (**MCP 服务 → 添加 HTTP 服务**):
 
 - **URL**: `http://127.0.0.1:3627/mcp`
 
-### Remote / Docker Setup
+To check whether the daemon is running and which browsers are connected, run `zenpie-browser status`.
 
-When `zenpie-browser serve` runs inside a container or remote host:
+### Remote / Docker setup
+
+When `zenpie-browser serve` runs in a container or on a remote host:
 
 ```bash
 # On the server / container:
@@ -74,12 +81,29 @@ zenpie-browser serve --listen 0.0.0.0:3627 --public-url https://browser-relay.ex
 zenpie-browser setup --zip ./zenpie-browser-extension.zip --gateway wss://browser-relay.example.com --key <secret-key>
 ```
 
-## Unified `browser` Tool Actions
+## Browser actions
 
-`tools/list` exposes a single `browser` tool with 27 actions (reducing tool-schema token overhead while remaining backward-compatible with direct `browser_*` tool calls):
+The `tools/list` response has one `browser` tool with 27 actions. Older direct `browser_*` tool calls still work.
 
-- **Tabs & Browsers**: `tabs`, `tab_new`, `tab_select`, `tab_close`, `browsers`, `use_browser`
-- **Navigation**: `navigate`, `back`, `forward`, `reload`
-- **Inspection**: `snapshot` (AXTree + stable `e1`/`e2` refs, including cross-site OOPIF iframes), `screenshot`, `text`, `console`, `evaluate`
-- **Human-Paced Interaction**: `click` (curved Bézier movement + occlusion detection + `NO_EFFECT` check), `hover`, `type` (keystroke cadence + CJK IME composition), `press`, `select`, `scroll`, `drag`, `upload`, `wait`, `dialog`
-- **Session Recording**: `record_start`, `record_stop` (`mp4` or `gif` via 1-hour HMAC-SHA256 signed `/v1/media/{id}` URL)
+Tabs and browsers:
+
+- `tabs`, `tab_new`, `tab_select`, `tab_close`
+- `browsers`, `use_browser`
+
+Navigation:
+
+- `navigate`, `back`, `forward`, `reload`
+
+Reading a page:
+
+- `snapshot` — page structure with stable `e1`/`e2` references, including cross-site OOPIF iframes
+- `screenshot`, `text`, `console`, `evaluate`
+
+Clicking and typing:
+
+- `click`, `hover`, `press`, `select`, `scroll`, `drag`, `upload`, `wait`, `dialog`
+- `type` — sends text, including CJK input method composition
+
+Recording:
+
+- `record_start`, `record_stop` — saves MP4 or GIF. The download link is a signed address that expires after one hour.

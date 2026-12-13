@@ -1,11 +1,15 @@
-# tools-media-gen
+# Media Generation Tools (`tools-media-gen`)
 
-Official ZenPie `tools` plugin reflecting image & video generation into `/mcp` via the standard `Slot::Tools` contract.
+`tools-media-gen` is a ZenPie `tools` slot plugin with `cardinality = "multi"` and lazy activation. It runs inside `zenpie` and registers image and video generation as MCP tools (`generate_image`, `generate_video`, and `generation_result`) through the `tools` slot contract. It holds no provider keys of its own. Every generation is sent through a configured `provider` slot plugin, so key pools, failover, and request tracing work exactly as they do for ordinary model calls.
 
-- **Tools (Magpie-aligned hybrid sync/async design)**:
-  - `generate_image`: text-to-image and reference-image editing (`prompt`, `model`, `size`, `n`, `reference_images`, `quality`, `complexity`, `background`, `resolution`). Supports matching by full id, `upstream_model`, suffix, or bare model name (e.g. `google/gemini-nano-banana-3` or `gemini-nano-banana-3`), automatic multimodal fallback (`:generateContent` / `/v1/chat/completions`) when a provider lacks `/v1/images/*`, and extracting OpenAI/Gemini multimodal image payloads.
-  - `generate_video`: text-to-video and image-to-video generation (`prompt`, `model`, `seconds`, `size`, `image`, `reference_images`).
-  - `generation_result`: poll a pending generation job by `id` (stateless `vid_<provider>.<upstream_id>.<started>` IDs, `<= 20s` per call, `5s` poll interval).
-- **Zero duplicated credentials**: Delegates all upstream calls to configured `Slot::Provider` plugins (`use_slots = ["provider"]`), inheriting KeyPools, failover, and request traces.
-- **Zero video bytes in Wasm memory**: Emits `_meta["zenpie/media_blobs"]` for generated images (host caches & inlines `<= 5 MiB`) and `_meta["zenpie/video_stream"]` for videos (host serves signed streaming download URL).
-- **Structured execution telemetry**: Attaches `_meta["zenpie/telemetry"]` (`provider_plugin_id`, `provider_id`, `actual_model`, `upstream_model`, `served_model`, `protocol`, `upstream_status`, `stop_reason`, and optional `input_tokens`/`output_tokens`) on every post-resolve `generate_image`, `generate_video`, and `generation_result` outcome (success, pending, and upstream failures) for gateway request tracing; stripped before returning to MCP clients.
+## How to use
+
+Configure at least one provider plugin that supports image or video generation, then call `generate_image` or `generate_video` from an MCP client with a prompt and, optionally, a model name and reference images. You can name a model by its full id, by the provider's upstream model name, by suffix, or by bare model name. When a provider has no `/v1/images/*` endpoint, the plugin falls back to multimodal chat endpoints (`:generateContent` or `/v1/chat/completions`) for providers that support them. Video jobs that take longer than one call return a pending id. Call `generation_result` with that id to collect the finished result.
+
+Generated images come back as MCP `image` content blocks when they fit the inline limit, and larger images are cached by the host and handed back through `_meta["zenpie/media_blobs"]` instead. Videos are not held in Wasm memory at all: the host receives the upstream stream through `_meta["zenpie/video_stream"]` and serves the client a signed download URL. Each call also attaches `_meta["zenpie/telemetry"]` with the provider plugin, provider id, actual and upstream model, protocol, upstream status, and token counts when the provider reports them. That telemetry is stripped before the result reaches MCP clients, so clients only see the generated media.
+
+## Limitations
+
+- One call waits at most a bounded time before returning a pending result instead of blocking the MCP client. The wait budget, poll interval, and inline size limit are defined in [`src/lib.rs`](src/lib.rs) as `WAIT_BUDGET_MS`, `POLL_INTERVAL_MS`, and `MAX_INLINE_IMAGE_BYTES`.
+- The plugin has no network hosts of its own. If no supported provider is configured, generation fails with a clear error rather than silently using another endpoint.
+- Model matching depends on the models the host reports as available. A name that matches no available model is rejected instead of being guessed.
