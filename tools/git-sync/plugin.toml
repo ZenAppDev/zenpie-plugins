@@ -1,0 +1,33 @@
+schema_version = 1
+id = "tools-git-sync"
+name = "GitHub 私有仓库同步"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "通过纯 HTTPS GitHub REST API 将 ZenPie 配置、规则与端到端加密密钥同步到个人私有仓库，零系统 Git / MSYS2 依赖。"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "GitHub 同步"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["api.github.com"]
+use_slots = []
+storage = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+call_timeout_ms = 60000
