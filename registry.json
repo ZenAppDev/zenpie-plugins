@@ -288,32 +288,32 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-custom-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-custom-v0.0.3",
       "decl_version": "1.0",
       "description": "接入任意自定义 api_base 与协议模式（OpenAI Chat / Responses / Anthropic Messages / Google Gemini）的第三方中转或局域网模型服务。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-custom-v0.0.2/provider-custom-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-custom-v0.0.3/provider-custom-0.0.3.zenpie-plugin",
       "id": "provider-custom",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "自定义模型接口",
       "path": "providers/custom",
-      "published_at": "2026-12-14T06:47:45Z",
+      "published_at": "2026-12-14T07:14:04Z",
       "replaces": [
         "provider-std"
       ],
-      "sha256": "b4ef1add9d622efd9eaee29e93be927e7ea290e0e6fe17c9a4c7d3057ea409ea",
+      "sha256": "652e411ba63da64299abdac417cea5e27378bfd3981d9822629b393b65aa30bf",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-custom-v0.0.2",
+      "tag": "provider-custom-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
@@ -655,29 +655,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-ollama-v0.0.3",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-ollama-v0.0.4",
       "decl_version": "1.0",
       "description": "接入局域网自建 Ollama 服务或 Ollama Cloud 云端模型，自动发现已拉取模型并支持免密调用。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-ollama-v0.0.3/provider-ollama-0.0.3.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-ollama-v0.0.4/provider-ollama-0.0.4.zenpie-plugin",
       "id": "provider-ollama",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Ollama",
       "path": "providers/ollama",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "9a938f66e3ca4ee3d22754e8cfaa0a543f1a2922faed2be856a7b1ead5650f94",
+      "published_at": "2026-12-14T07:14:04Z",
+      "sha256": "e8ea493ac72bea24763e568942ad93793ea0b8ee8a32c0841f880cb06967a570",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-ollama-v0.0.3",
+      "tag": "provider-ollama-v0.0.4",
       "targets": [
         "*"
       ],
-      "version": "0.0.3"
+      "version": "0.0.4"
     },
     {
       "abi_version": "1.0",
@@ -1721,7 +1721,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 12,
+  "revision": 13,
   "schema_version": 1,
-  "updated_at": "2026-12-14T06:47:45Z"
+  "updated_at": "2026-12-14T07:14:04Z"
 }
