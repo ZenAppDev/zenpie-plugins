@@ -1,0 +1,29 @@
+schema_version = 1
+id = "provider-modelscope"
+name = "魔搭 ModelScope"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入魔搭社区 ModelScope API-Inference（api-inference.modelscope.cn），支持 OpenAI Chat Completions 与 Responses。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "ModelScope"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["api-inference.modelscope.cn"]
+
+[limits]
+call_timeout_ms = 600000

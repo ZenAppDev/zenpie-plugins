@@ -3,8 +3,8 @@
 use serde_json::Value;
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::str_of;
 use zenpie_plugins_kit::wasm::settings;
+use zenpie_plugins_kit::{action_call, str_of};
 
 use crate::{
     GENERATE_IMAGE, GENERATE_VIDEO, GENERATION_RESULT, MediaIo, describe_ui,
@@ -69,8 +69,7 @@ pub fn ui_describe(_args: Value) -> Option<Value> {
 }
 
 pub fn invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    let action = str_of(call, "action");
+    let (_call, action) = action_call(&args);
     result(Err(PluginError::unsupported(format!(
         "tools-media-gen 不支持界面动作 `{action}`"
     ))))

@@ -1,15 +1,15 @@
 schema_version = 1
 id = "provider-qwen"
 name = "Alibaba Qwen"
-version = "0.0.4"
+version = "0.0.5"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.1"
+min_host_version = "0.0.6"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "接入阿里云百炼 DashScope 与 Qwen Token Plan 五套渠道，支持 OpenAI、Anthropic、Embeddings、Rerank 与 SystemOne。"
+description = "接入阿里云百炼 DashScope 与 Qwen Token Plan 五套渠道，支持 OpenAI、Anthropic、Embeddings、Rerank、SystemOne 以及通义万相/Qwen-Image 图像与视频生成。"
 
 [[modules]]
 slot = "provider"
@@ -34,10 +34,6 @@ http_allow_hosts = [
   "dashscope-result-wlcb.oss-cn-wulanchabu.aliyuncs.com",
   "dashscope-result-sgp.oss-ap-southeast-1.aliyuncs.com",
 ]
-use_slots = []
-storage = false
-agent_paths = []
-probe_binaries = []
 
 [limits]
 call_timeout_ms = 600000

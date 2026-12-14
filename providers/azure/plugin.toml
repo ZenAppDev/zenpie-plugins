@@ -1,0 +1,31 @@
+schema_version = 1
+id = "provider-azure"
+name = "Azure OpenAI"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入 Azure OpenAI / Azure AI Foundry 私有资源端点（/openai/v1），使用 api-key 鉴权并支持 OpenAI Chat、Responses 与 Embeddings。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "Azure OpenAI"
+icon = "icon.svg"
+
+[capabilities]
+# Azure OpenAI 位于用户私有资源域名（<resource>.openai.azure.com / .cognitiveservices.azure.com / .services.ai.azure.com），
+# 按最小权限原则不预放行任意外部主机，由用户在运行期通过 granted_hosts 放行自己的资源域名。
+http_allow_hosts = []
+
+[limits]
+call_timeout_ms = 600000

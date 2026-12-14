@@ -3,11 +3,16 @@
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugins_kit::{
-    header, retry_after_ms, str_of, uuid_v4_from_seed,
+    retry_after_ms, str_of, uuid_v4_from_seed,
     wasm::{
         acquire_key, bearer_json_headers as bearer, drop_req_body, http, http_status_error,
-        load_json, pool_of as kit_pool_of, read_body_bounded, report_send_failure, save_json,
-        settings,
+        load_json,
+        oauth::{
+            clear_cached_oauth, load_cached_oauth_json, next_entropy as kit_next_entropy,
+            oauth_flow_storage_key as flow_storage_key, post_form_json, save_cached_oauth_json,
+        },
+        pool_of as kit_pool_of, read_body_bounded, report_send_failure, run_test_connection,
+        save_json, settings,
     },
 };
 
@@ -18,33 +23,14 @@ const CONTROL_TIMEOUT_MS: u32 = 20_000;
 const CALL_TIMEOUT_MS: u64 = 600_000;
 const MAX_OAUTH_RETRY_BODY_BYTES: usize = 32 * 1024 * 1024;
 const DEVICE_ID_STORAGE_KEY: &str = "oauth-device-id-v1";
-const ENTROPY_KEY: &str = "oauth-entropy-v1";
+const INITIAL_ENTROPY_SEED: &str = "zenpie-provider-kimi-initial-seed";
 
 fn pool_of(args: &Value, spec: &ProviderSpec) -> String {
     kit_pool_of(args, spec.id)
 }
 
-fn flow_storage_key(auth_id: &str) -> String {
-    format!("oauth-flow-{auth_id}")
-}
-
-fn token_cache_key(pool: &str, key_id: &str) -> String {
-    format!("oauth-token-{pool}-{key_id}")
-}
-
 fn next_entropy(label: &str, extra: &str) -> [u8; 32] {
-    let mut st = load_json(ENTROPY_KEY);
-    let prev = st
-        .get("seed")
-        .and_then(Value::as_str)
-        .unwrap_or("zenpie-provider-kimi-initial-seed");
-    let counter = st.get("counter").and_then(Value::as_u64).unwrap_or(0) + 1;
-    let material = format!("{prev}\0{counter}\0{label}\0{extra}");
-    let digest = zenpie_plugins_kit::sha256_digest(material.as_bytes());
-    let next_hex = zenpie_plugins_kit::hex_lower(&digest);
-    st = json!({ "seed": next_hex, "counter": counter });
-    let _ = save_json(ENTROPY_KEY, &st);
-    digest
+    kit_next_entropy(INITIAL_ENTROPY_SEED, label, extra)
 }
 
 /// 读取或生成持久化的 `X-Msh-Device-Id`（UUIDv4）。
@@ -68,21 +54,7 @@ fn post_oauth_form(
     device_id: &str,
     form_body: &str,
 ) -> Result<(u16, Value, Value), PluginError> {
-    let mut headers = vec![
-        header("accept", "application/json"),
-        header("content-type", "application/x-www-form-urlencoded"),
-    ];
-    headers.extend(msh_headers(device_id));
-    let (status, resp_headers, raw) = http(
-        "POST",
-        url,
-        headers,
-        Some(form_body.as_bytes()),
-        CONTROL_TIMEOUT_MS,
-    )?;
-    let parsed = serde_json::from_slice(&raw)
-        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned()));
-    Ok((status, resp_headers, parsed))
+    post_form_json(url, msh_headers(device_id), form_body, CONTROL_TIMEOUT_MS)
 }
 
 fn acquire_credential(pool: &str) -> Result<(String, StoredCredential), PluginError> {
@@ -97,10 +69,9 @@ fn acquire_credential(pool: &str) -> Result<(String, StoredCredential), PluginEr
 }
 
 fn load_effective_oauth(pool: &str, key_id: &str, base: &OAuthCredential) -> OAuthCredential {
-    let cached = load_json(&token_cache_key(pool, key_id));
-    if str_of(&cached, "seed_hash") != base.seed_hash() {
+    let Some(cached) = load_cached_oauth_json(pool, key_id, &base.seed_hash()) else {
         return base.clone();
-    }
+    };
     match parse_credential_json(&cached) {
         Ok(StoredCredential::OAuth(mut fresh)) => {
             if fresh.refresh_token.is_none() {
@@ -122,11 +93,7 @@ fn load_effective_oauth(pool: &str, key_id: &str, base: &OAuthCredential) -> OAu
 }
 
 fn save_refreshed_oauth(pool: &str, key_id: &str, seed_hash: &str, refreshed: &OAuthCredential) {
-    let mut payload = refreshed.to_json();
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert("seed_hash".into(), json!(seed_hash));
-    }
-    let _ = save_json(&token_cache_key(pool, key_id), &payload);
+    save_cached_oauth_json(pool, key_id, seed_hash, refreshed.to_json());
 }
 
 fn refresh_oauth_token(
@@ -171,7 +138,7 @@ fn try_refresh_for_pool(
         }
         Err(e) => {
             if e.code == "needs-reauth" {
-                let _ = host::storage_delete(&token_cache_key(pool, key_id));
+                clear_cached_oauth(pool, key_id);
                 host::keypool_report(pool, key_id, "unauthorized", None);
             }
             Err(e)
@@ -316,7 +283,7 @@ pub fn refresh(args: Value) -> Option<Value> {
             Err(e) => {
                 if let Some((pool, key_id)) = &pool_lease {
                     if e.code == "needs-reauth" {
-                        let _ = host::storage_delete(&token_cache_key(pool, key_id));
+                        clear_cached_oauth(pool, key_id);
                         host::keypool_report(pool, key_id, "unauthorized", None);
                     } else {
                         report_send_failure(pool, key_id, &e);
@@ -400,8 +367,14 @@ pub fn models(args: Value) -> Option<Value> {
 
 pub fn call(args: Value) -> Option<Value> {
     result((|| {
-        let spec = resolve_provider(str_of(&args, "provider-id"))?;
         let req = &args["req"];
+        let spec = match resolve_provider(str_of(&args, "provider-id")) {
+            Ok(s) => s,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         if !is_allowed_inference_method(method) {
             drop_req_body(req);
@@ -418,7 +391,13 @@ pub fn call(args: Value) -> Option<Value> {
             )));
         };
         let pool = pool_of(&args, spec);
-        let (key_id, base_cred) = acquire_credential(&pool)?;
+        let (key_id, base_cred) = match acquire_credential(&pool) {
+            Ok(pair) => pair,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
         let timeout_ms = req
             .get("timeout-ms")
             .and_then(Value::as_u64)
@@ -580,31 +559,15 @@ pub fn quota(args: Value) -> Option<Value> {
     })())
 }
 
+pub fn ui_describe(_: Value) -> Option<Value> {
+    result(Ok(describe()))
+}
+
 pub fn ui_invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    if str_of(call, "action") != "test_connection" {
-        return result(Err(PluginError::unsupported(
-            "provider-kimi 不支持该界面操作",
-        )));
-    }
-    let target_id = call
-        .get("provider_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(CODE_CN.id);
-    let Some(reply) = models(json!({ "provider-id": target_id, "cred": {} })) else {
-        return result(Err(PluginError::internal("测试连接未返回结果")));
-    };
-    match zenpie_plugin::unwrap_result(reply) {
-        Ok(list) => {
-            let count = list.as_array().map_or(0, Vec::len);
-            result(Ok(json!({
-                "ok": true,
-                "provider_id": target_id,
-                "models_count": count,
-                "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
-            })))
-        }
-        Err(e) => result(Err(e)),
-    }
+    run_test_connection(
+        &args,
+        &[CODE_CN.id, CODE_GLOBAL.id, PAYG_CN.id, PAYG_GLOBAL.id],
+        "provider-kimi 不支持该界面操作",
+        |id| models(json!({ "provider-id": id, "cred": {} })),
+    )
 }

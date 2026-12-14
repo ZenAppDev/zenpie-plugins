@@ -1,4 +1,4 @@
-//! ZenMux 管理接口额度 / 余额响应归一化（与 ZenMux 官方 Management API 文档及 `magpie-zenmux/src/usage.mjs` 对齐）。
+//! ZenMux 管理接口额度 / 余额响应归一化（对齐 ZenMux 官方 Management API 文档）。
 //!
 //! 端点（均需个人 Management API Key，`Authorization: Bearer <sk-mg-v1-... | sk-mgmt-...>`）：
 //! - Builder Plan：`GET https://zenmux.ai/api/v1/management/subscription/detail`
@@ -64,11 +64,7 @@ pub fn quota_view(plan: &Plan, data: &Value) -> Result<Value, PluginError> {
             return Err(incomplete());
         }
         let total = finite_number(data, "total_credits").ok_or_else(incomplete)?;
-        let display = if total < 0.0 {
-            format!("-${:.4}", -total)
-        } else {
-            format!("${total:.4}")
-        };
+        let display = zenpie_plugins_kit::quota::format_currency_display_dp("USD", total, 4);
         let mut reply = QuotaReply::ok(plan.id, plan.label)
             .currency(Some("usd".into()))
             .balance(Some(total))

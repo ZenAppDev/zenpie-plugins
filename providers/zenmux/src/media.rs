@@ -23,7 +23,7 @@ use zenpie_plugins_kit::media::{
     extract_gemini_generate_content_images, parse_media_route_with_operation_id,
 };
 
-use crate::{API_BASE, GEMINI_BASE};
+use crate::{PRIMARY_DOMAIN, api_base_for, gemini_base_for};
 
 /// 媒体生成类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,15 +55,21 @@ pub fn parse_media_route(method: &str, gateway_path: &str) -> Option<MediaRoute>
     parse_media_route_with_operation_id(method, gateway_path, false)
 }
 
-/// 非 Gemini 媒体路由对应的 ZenMux 上游 URL。
-pub fn direct_media_upstream_url(route: &MediaRoute) -> String {
+/// 非 Gemini 媒体路由对应的指定域名 ZenMux 上游 URL。
+pub fn direct_media_upstream_url_for(host: &str, route: &MediaRoute) -> String {
+    let api_base = api_base_for(host);
     match route {
-        MediaRoute::ImageGenerations => format!("{API_BASE}/images/generations"),
-        MediaRoute::ImageEdits => format!("{API_BASE}/images/edits"),
-        MediaRoute::VideoCreate => format!("{API_BASE}/videos"),
-        MediaRoute::VideoStatus(id) => format!("{API_BASE}/videos/{id}"),
-        MediaRoute::VideoContent(id) => format!("{API_BASE}/videos/{id}/content"),
+        MediaRoute::ImageGenerations => format!("{api_base}/images/generations"),
+        MediaRoute::ImageEdits => format!("{api_base}/images/edits"),
+        MediaRoute::VideoCreate => format!("{api_base}/videos"),
+        MediaRoute::VideoStatus(id) => format!("{api_base}/videos/{id}"),
+        MediaRoute::VideoContent(id) => format!("{api_base}/videos/{id}/content"),
     }
+}
+
+/// 非 Gemini 媒体路由对应的默认主域名（`zenmux.ai`）ZenMux 上游 URL。
+pub fn direct_media_upstream_url(route: &MediaRoute) -> String {
+    direct_media_upstream_url_for(PRIMARY_DOMAIN, route)
 }
 
 /// 剥离 `vendor/` 后返回小写裸模型名。
@@ -363,8 +369,9 @@ fn vertex_publisher_and_model(model: &str) -> Result<(String, String), PluginErr
     Ok((publisher.to_string(), name.to_string()))
 }
 
-/// 将 OpenAI `/v1/images/generations` 或 `/v1/images/edits` 请求转换为 ZenMux Vertex `:generateContent`。
-pub fn build_vertex_gemini_image_request(
+/// 将 OpenAI `/v1/images/generations` 或 `/v1/images/edits` 请求转换为指定域名 ZenMux Vertex `:generateContent`。
+pub fn build_vertex_gemini_image_request_for(
+    host: &str,
     req: &Value,
     _is_edit: bool,
 ) -> Result<(String, Value), PluginError> {
@@ -395,8 +402,17 @@ pub fn build_vertex_gemini_image_request(
         Some("ZenMux Gemini 参考图仅支持 data:image/...;base64,... 或公网 https:// 图片地址"),
         false,
     )?;
-    let url = format!("{GEMINI_BASE}/publishers/{publisher}/models/{name}:generateContent");
+    let gemini_base = gemini_base_for(host);
+    let url = format!("{gemini_base}/publishers/{publisher}/models/{name}:generateContent");
     Ok((url, body))
+}
+
+/// 将 OpenAI `/v1/images/generations` 或 `/v1/images/edits` 请求转换为默认主域名 ZenMux Vertex `:generateContent`。
+pub fn build_vertex_gemini_image_request(
+    req: &Value,
+    is_edit: bool,
+) -> Result<(String, Value), PluginError> {
+    build_vertex_gemini_image_request_for(PRIMARY_DOMAIN, req, is_edit)
 }
 
 /// 将 ZenMux Vertex `:generateContent` 响应转换为 OpenAI `/v1/images/generations` JSON。

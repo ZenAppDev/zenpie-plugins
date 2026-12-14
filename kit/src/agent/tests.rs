@@ -26,6 +26,7 @@ static P: Profile = Profile {
         skills: Some("~/.x/skills"),
     },
     workspace: None,
+    ..Profile::DEFAULTS
 };
 
 #[test]
@@ -121,9 +122,11 @@ fn list_agents_exports_skills_dir_short_label_and_aliases() {
             "short_label": "XT",
             "aliases": ["x-tool", "x_tool"],
             "binary": "x",
+            "probe_paths": [],
             "scopes": ["global"],
             "skills": true,
             "skills_dir": "~/.x/skills",
+            "rules_paths": ["~/.x/AGENTS.md"],
         }])
     );
 }
@@ -164,6 +167,7 @@ fn list_agents_falls_back_cleanly_with_defaults_and_sanitizes_metadata() {
             rules: None,
             skills: None,
         }),
+        ..Profile::DEFAULTS
     };
     let listed_noisy = list_agents(&noisy);
     assert_eq!(listed_noisy[0]["short_label"], "Oh My Pi");

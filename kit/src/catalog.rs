@@ -68,112 +68,94 @@ pub fn parse_claude_version(bare: &str) -> Option<(&'static str, u32, u32)> {
     None
 }
 
-/// 根据已知模型家族命名规则推断是否支持推理及其 `reasoning_efforts` 档位列表。
-pub fn infer_known_reasoning(model_id: &str) -> Option<(bool, &'static [&'static str])> {
-    let lower = model_id.trim().to_ascii_lowercase();
-    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
-    if bare.contains("non-reasoning")
-        || bare.ends_with("-chat")
-        || bare.contains("-chat-latest")
-        || bare.starts_with("gpt-4")
-        || bare.starts_with("gpt-3.5")
-        || bare.starts_with("chatgpt-4o")
-    {
-        return Some((false, &[]));
-    }
-    if let Some((family, maj, min)) = parse_claude_version(bare) {
-        if maj >= 5 || (maj == 4 && min >= 7) {
-            return Some((true, &["low", "medium", "high", "xhigh", "max"]));
-        }
-        if maj == 4 && min == 6 {
-            return Some((true, &["low", "medium", "high", "max"]));
-        }
-        if maj == 4 && min == 5 && family == "opus" {
-            return Some((true, &["low", "medium", "high"]));
-        }
-        if (maj == 4 && min <= 5) || (maj == 3 && min >= 7) {
-            return Some((true, &["low", "medium", "high", "max"]));
-        }
-        return Some((false, &[]));
-    }
-    if bare == "gpt-5-pro" || bare.starts_with("gpt-5-pro-") {
-        return Some((true, &["high"]));
-    }
-    if bare.starts_with("gpt-5.") && bare.contains("-pro") {
-        return Some((true, &["medium", "high", "xhigh"]));
-    }
-    if bare.starts_with("gpt-6") || bare.starts_with("gpt-5.6") || bare.starts_with("gpt-daybreak")
-    {
-        if bare.contains("astra") || bare.starts_with("gpt-6.1-sol") || bare.starts_with("gpt-6.2")
-        {
-            return Some((true, &["low", "medium", "high", "xhigh", "max"]));
-        }
-        return Some((true, &["none", "low", "medium", "high", "xhigh", "max"]));
-    }
-    if bare.starts_with("gpt-5.2")
-        || bare.starts_with("gpt-5.3")
-        || bare.starts_with("gpt-5.4")
-        || bare.starts_with("gpt-5.5")
-    {
-        if bare.starts_with("gpt-5.2-codex") {
-            return Some((true, &["low", "medium", "high", "xhigh"]));
-        }
-        return Some((true, &["none", "low", "medium", "high", "xhigh"]));
-    }
-    if bare.starts_with("gpt-5.1") {
-        if bare.contains("-codex-max") {
-            return Some((true, &["low", "medium", "high", "xhigh"]));
-        }
-        if bare.contains("-codex") {
-            return Some((true, &["low", "medium", "high"]));
-        }
-        return Some((true, &["none", "low", "medium", "high"]));
-    }
-    if bare == "gpt-5"
-        || bare.starts_with("gpt-5-mini")
-        || bare.starts_with("gpt-5-nano")
-        || bare.starts_with("gpt-5-2025")
-    {
-        return Some((true, &["minimal", "low", "medium", "high"]));
-    }
-    if bare.starts_with("gpt-5-codex") {
-        return Some((true, &["low", "medium", "high"]));
-    }
-    if bare.starts_with("o1") || bare.starts_with("o3") || bare.starts_with("o4") {
-        let next = bare.as_bytes().get(2).copied();
-        if matches!(next, None | Some(b'-' | b'.' | b'_')) {
-            return Some((true, &["low", "medium", "high"]));
-        }
-    }
-    if bare.starts_with("gemini-4-neon") || bare.starts_with("gemini-4-hydrogen") {
-        return Some((true, &["low", "medium", "high", "xhigh"]));
-    }
-    if bare.starts_with("gemini-4-") {
-        return Some((true, &["low", "medium", "high"]));
-    }
-    if bare.starts_with("gemini-3") {
-        if bare.contains("-image") {
-            if bare.contains("flash") {
-                return Some((true, &["minimal", "high"]));
-            }
-            return Some((true, &["low", "high"]));
-        }
-        if bare.contains("flash")
-            && !bare.starts_with("gemini-3.7")
-            && !bare.starts_with("gemini-3.8")
-        {
-            return Some((true, &["minimal", "low", "medium", "high"]));
-        }
-        return Some((true, &["low", "medium", "high"]));
-    }
-    if bare.starts_with("gemini-2.5-pro") {
-        return Some((true, &["low", "medium", "high", "max"]));
-    }
-    if bare.starts_with("gemini-2.5-flash") && !bare.contains("-image") && !bare.contains("-tts") {
-        return Some((true, &["none", "low", "medium", "high", "max"]));
-    }
-    None
+/// 规范推理强度阶梯顺序（由低到高）。
+pub const EFFORT_ORDER: &[&str] = &[
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+/// 判断字符串是否为合法规范推理强度级别（大小写不敏感）。
+pub fn is_canonical_effort(raw: &str) -> bool {
+    let norm = raw.trim().to_ascii_lowercase();
+    EFFORT_ORDER.contains(&norm.as_str())
 }
+
+/// 返回规范推理强度在 [`EFFORT_ORDER`] 中的排序权重。
+pub fn effort_rank(level: &str) -> Option<usize> {
+    EFFORT_ORDER.iter().position(|&e| e == level)
+}
+
+/// 归一化、去重并按 [`EFFORT_ORDER`] 排序推理强度列表（剔除空值与 `"default"`）。
+pub fn normalize_effort_list(raw: &[String]) -> Vec<String> {
+    let mut canonical: Vec<(usize, String)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in raw {
+        let norm = item.trim().to_ascii_lowercase();
+        if norm.is_empty() || norm == "default" {
+            continue;
+        }
+        if let Some(rank) = effort_rank(&norm)
+            && seen.insert(norm.clone())
+        {
+            canonical.push((rank, norm));
+        }
+    }
+    canonical.sort_by_key(|(rank, _)| *rank);
+    canonical.into_iter().map(|(_, s)| s).collect()
+}
+
+/// 判断模型标识是否属于 OpenAI `o` 系列推理模型（`o1`、`o3`、`o4-mini` 等）。
+pub fn is_openai_o_series(bare: &str) -> bool {
+    let bytes = bare.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'o' || !bytes[1].is_ascii_digit() {
+        return false;
+    }
+    bytes.len() == 2 || matches!(bytes[2], b'-' | b'.' | b'_')
+}
+
+/// 剥离中转渠道方括号前缀（`[vip]`）、路径前缀（`vendor/`）与 Bedrock 区域前缀。
+pub fn bare_model_id(model_id: &str) -> String {
+    let mut s = model_id.trim().to_ascii_lowercase();
+    if s.starts_with('[')
+        && let Some(end) = s.find(']')
+    {
+        let tail = s[end + 1..].trim();
+        if !tail.is_empty() {
+            s = tail.to_string();
+        }
+    }
+    let tail = s.rsplit_once('/').map_or(s.as_str(), |(_, t)| t).trim();
+    for bedrock_prefix in [
+        "us.anthropic.",
+        "eu.anthropic.",
+        "apac.anthropic.",
+        "global.anthropic.",
+        "anthropic.",
+    ] {
+        if let Some(rest) = tail.strip_prefix(bedrock_prefix)
+            && !rest.is_empty()
+        {
+            return rest.to_string();
+        }
+    }
+    tail.to_string()
+}
+
+/// 解析两段式版本号（`major[.|-|_|@|:]minor`）。
+pub fn parse_two_part_version(rest: &str) -> Option<(u32, u32)> {
+    let mut parts = rest.split(['.', '-', '_', '@', ':']);
+    let maj = parts.next()?.parse::<u32>().ok()?;
+    let min = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    Some((maj, min))
+}
+
+mod reasoning;
+
+pub use reasoning::{
+    OfflineReasoningProfile, infer_known_reasoning, is_dated_snapshot, offline_reasoning_profile,
+};
 
 /// 将上游显式声明或已知模型推导的推理元数据（`capabilities.reasoning`、`reasoning_efforts`、`default_reasoning_effort`）写入目录项。
 pub fn attach_reasoning_metadata(

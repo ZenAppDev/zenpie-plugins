@@ -7,6 +7,7 @@ use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
     CanonicalSearchHit, CanonicalStreamEvent, CanonicalUsage, FinishReason, PromptUsageTracker,
     ProtocolKind, RequestMeta, arguments_to_string, get_non_empty_str_val, parse_arguments_object,
+    wrap_foreign_signature,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -362,13 +363,18 @@ impl StreamEncoder {
                 protocol,
                 signature,
             } => {
-                if protocol == ProtocolKind::Gemini && !signature.is_empty() {
+                if !signature.is_empty() {
+                    let wire_sig = if protocol == ProtocolKind::Gemini {
+                        signature
+                    } else {
+                        wrap_foreign_signature(protocol, &signature)
+                    };
                     let chunk = json!({
                         "candidates": [{
                             "index": 0,
                             "content": {
                                 "role": "model",
-                                "parts": [{"text": "", "thought": true, "thoughtSignature": signature}]
+                                "parts": [{"text": "", "thought": true, "thoughtSignature": wire_sig}]
                             },
                         }],
                         "modelVersion": self.model,

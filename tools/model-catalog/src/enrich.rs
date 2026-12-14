@@ -1,18 +1,23 @@
 //! 模型目录批量富化引擎（`model-catalog-enrich`）：应用 `models.dev` 索引、离线矩阵、上限钳制与能力标签分类。
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
-use crate::catalog::{CatalogIo, load_catalog, lookup_catalog_metadata, lookup_reasoning_entry};
+use crate::catalog::{
+    CatalogIo, IndexedCatalog, load_catalog, lookup_catalog_metadata, lookup_reasoning_entry,
+};
 use crate::keys::{is_catalog_aggregator, resolve_lookup_keys};
 use crate::matrix::{
-    OfflineReasoningProfile, cap_bool, classify_supports_image_gen,
+    OfflineReasoningProfile, cap_map_bool, classify_supports_image_gen,
     classify_supports_reasoning_flag, classify_supports_video_gen, classify_supports_vision,
     classify_supports_web_search, derive_protocols_from_supported_apis, is_canonical_effort,
-    is_dated_snapshot, is_media_only_model, is_non_chat_model, is_pure_passthrough_protocols,
-    normalize_effort_list, offline_reasoning_profile,
+    is_dated_snapshot, is_hard_non_canonical_variant, is_legacy_generation, is_media_only_model,
+    is_non_chat_model, is_pure_passthrough_protocols, model_generation_key, normalize_effort_list,
+    offline_reasoning_profile,
 };
-use crate::parser::{ModelLimit, ModelPricing, ModelsDevMatch, ParsedCatalog};
+use crate::parser::{ModelLimit, ModelPricing, ModelsDevMatch};
 
 fn capabilities_has_reasoning(capabilities: &Option<Value>) -> bool {
     capabilities
@@ -152,13 +157,20 @@ fn reconcile_effective_protocols(
     out
 }
 
+struct EnrichedCandidate {
+    out: Value,
+    eligible_for_recommendation: bool,
+    generation: Option<(String, Vec<u32>, bool)>,
+    is_secondary_unversioned: bool,
+}
+
 fn enrich_single_model(
-    catalog: Option<&ParsedCatalog>,
-    plugin_id: &str,
+    catalog: Option<&IndexedCatalog>,
+    is_agg: bool,
     provider_id: &str,
     default_protocols: &[String],
     raw_model: &Value,
-) -> Option<Value> {
+) -> Option<EnrichedCandidate> {
     let obj = raw_model.as_object()?;
     let id = obj
         .get("id")
@@ -212,7 +224,6 @@ fn enrich_single_model(
             }),
     );
     let existing_efforts = normalize_effort_list(&existing_raw_efforts);
-    let is_agg = is_catalog_aggregator(plugin_id, provider_id);
     let is_generic_fallback = existing_efforts.len() == 3
         && existing_efforts[0] == "low"
         && existing_efforts[1] == "medium"
@@ -339,7 +350,13 @@ fn enrich_single_model(
         classify_supports_web_search(id, capabilities.as_ref(), obj.get("web_search"));
     let dated_snapshot = is_dated_snapshot(id);
     let non_chat = is_non_chat_model(id, &eff_protocols, &supported_apis, &output_mods);
-    let recommended = !non_chat && !dated_snapshot;
+    let eligible_for_recommendation = !non_chat
+        && !dated_snapshot
+        && !is_legacy_generation(id)
+        && !is_hard_non_canonical_variant(id);
+    let generation = model_generation_key(id);
+    let is_secondary_unversioned = id.trim().to_ascii_lowercase().ends_with("-preview")
+        || id.trim().to_ascii_lowercase().ends_with(":free");
 
     let pricing = obj
         .get("pricing")
@@ -377,32 +394,16 @@ fn enrich_single_model(
     if !cap_map.contains_key("reasoning") && supports_reasoning {
         cap_map.insert("reasoning".into(), Value::Bool(true));
     }
-    if cap_bool(Some(&Value::Object(cap_map.clone())), &["vision"]).is_none() {
+    if cap_map_bool(&cap_map, &["vision"]).is_none() {
         cap_map.insert("vision".into(), Value::Bool(supports_vision));
     }
-    if cap_bool(
-        Some(&Value::Object(cap_map.clone())),
-        &["image_generation", "image_gen"],
-    )
-    .is_none()
-        && supports_image_gen
-    {
+    if cap_map_bool(&cap_map, &["image_generation", "image_gen"]).is_none() && supports_image_gen {
         cap_map.insert("image_generation".into(), Value::Bool(true));
     }
-    if cap_bool(
-        Some(&Value::Object(cap_map.clone())),
-        &["video_generation", "video_gen"],
-    )
-    .is_none()
-        && supports_video_gen
-    {
+    if cap_map_bool(&cap_map, &["video_generation", "video_gen"]).is_none() && supports_video_gen {
         cap_map.insert("video_generation".into(), Value::Bool(true));
     }
-    if cap_bool(
-        Some(&Value::Object(cap_map.clone())),
-        &["web_search", "search", "grounding"],
-    )
-    .is_none()
+    if cap_map_bool(&cap_map, &["web_search", "search", "grounding"]).is_none()
         && supports_web_search
     {
         cap_map.insert("web_search".into(), Value::Bool(true));
@@ -433,7 +434,7 @@ fn enrich_single_model(
     {
         cap_map.insert("release_date".into(), json!(rd));
     }
-    cap_map.insert("recommended".into(), Value::Bool(recommended));
+    cap_map.insert("recommended".into(), Value::Bool(false));
     cap_map.insert("dated_snapshot".into(), Value::Bool(dated_snapshot));
 
     let mut out_obj = Map::new();
@@ -477,16 +478,29 @@ fn enrich_single_model(
         Value::Bool(supports_web_search),
     );
     out_obj.insert("dated_snapshot".into(), Value::Bool(dated_snapshot));
-    out_obj.insert("recommended".into(), Value::Bool(recommended));
+    out_obj.insert("recommended".into(), Value::Bool(false));
     out_obj.insert("catalog_source".into(), json!(catalog_source));
 
-    Some(Value::Object(out_obj))
+    Some(EnrichedCandidate {
+        out: Value::Object(out_obj),
+        eligible_for_recommendation,
+        generation,
+        is_secondary_unversioned,
+    })
 }
 
-/// 批量富化模型列表（`model-catalog-enrich`）。
+/// 批量富化模型列表（`model-catalog-enrich`，内部加载并构建索引）。
 pub fn enrich_catalog(io: &dyn CatalogIo, call: &Value) -> Result<Value, PluginError> {
-    let catalog = load_catalog(io);
-    let catalog_populated = catalog.as_ref().is_some_and(|c| !c.providers.is_empty());
+    let indexed = load_catalog(io).map(IndexedCatalog::new);
+    enrich_catalog_with_index(indexed.as_ref(), call)
+}
+
+/// 复用已加载的 [`IndexedCatalog`] 执行批量富化（供 Wasm 线程本地缓存热路径调用）。
+pub fn enrich_catalog_with_index(
+    indexed: Option<&IndexedCatalog>,
+    call: &Value,
+) -> Result<Value, PluginError> {
+    let catalog_populated = indexed.is_some_and(|c| !c.is_empty());
 
     let requests: Vec<&Value> = if let Some(arr) = call.get("requests").and_then(Value::as_array) {
         arr.iter().collect()
@@ -508,24 +522,65 @@ pub fn enrich_catalog(io: &dyn CatalogIo, call: &Value) -> Result<Value, PluginE
             .get("provider_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let is_agg = req
+            .get("is_aggregator")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| is_catalog_aggregator(plugin_id, provider_id));
         let default_protocols = string_vec(req.get("default_protocols"));
-        let models = req
+
+        // 第一遍：富化每个模型，并收集每个模型家族的最高版本与规范性等级。
+        let mut candidates: Vec<EnrichedCandidate> = req
             .get("models")
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
                     .filter_map(|m| {
-                        enrich_single_model(
-                            catalog.as_ref(),
-                            plugin_id,
-                            provider_id,
-                            &default_protocols,
-                            m,
-                        )
+                        enrich_single_model(indexed, is_agg, provider_id, &default_protocols, m)
                     })
-                    .collect::<Vec<_>>()
+                    .collect()
             })
             .unwrap_or_default();
+
+        let mut best_by_family: HashMap<String, (Vec<u32>, bool)> = HashMap::new();
+        for cand in &candidates {
+            if !cand.eligible_for_recommendation {
+                continue;
+            }
+            if let Some((ref fam, ref ver, is_secondary)) = cand.generation {
+                let rank = (ver.clone(), !is_secondary);
+                best_by_family
+                    .entry(fam.clone())
+                    .and_modify(|cur| {
+                        if rank > *cur {
+                            *cur = rank.clone();
+                        }
+                    })
+                    .or_insert(rank);
+            }
+        }
+
+        // 第二遍：严格仅对每个家族最新代的规范正式模型标记 `recommended = true`。
+        let mut models = Vec::with_capacity(candidates.len());
+        for cand in &mut candidates {
+            let recommended = if !cand.eligible_for_recommendation {
+                false
+            } else if let Some((ref fam, ref ver, is_secondary)) = cand.generation {
+                best_by_family
+                    .get(fam.as_str())
+                    .is_some_and(|(best_ver, best_canon)| {
+                        ver == best_ver && (!is_secondary) == *best_canon
+                    })
+            } else {
+                !cand.is_secondary_unversioned
+            };
+            if let Some(obj) = cand.out.as_object_mut() {
+                obj.insert("recommended".into(), Value::Bool(recommended));
+                if let Some(cap) = obj.get_mut("capabilities").and_then(Value::as_object_mut) {
+                    cap.insert("recommended".into(), Value::Bool(recommended));
+                }
+            }
+            models.push(std::mem::take(&mut cand.out));
+        }
 
         results.push(json!({
             "plugin_id": plugin_id,

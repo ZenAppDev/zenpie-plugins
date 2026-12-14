@@ -3,65 +3,38 @@
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::wasm::{
-    acquire_key, http, http_json, http_status_error, json_response, load_json,
-    pool_of as kit_pool_of, read_body_bounded, report_send_failure, save_json, settings,
+use zenpie_plugins_kit::wasm::oauth::{
+    clear_cached_oauth, load_cached_oauth_json, next_entropy as kit_next_entropy,
+    oauth_flow_storage_key as flow_storage_key, post_form_json as kit_post_form_json,
+    save_cached_oauth_json,
 };
-use zenpie_plugins_kit::{header, header_value, retry_after_ms, str_of};
+use zenpie_plugins_kit::wasm::{
+    acquire_key, drop_req_body, http, http_json, http_status_error, json_response, load_json,
+    pool_of as kit_pool_of, read_body_bounded, report_send_failure, run_test_connection, save_json,
+    settings,
+};
+use zenpie_plugins_kit::{header_value, retry_after_ms, str_of};
 
 use super::*;
 use crate::oauth::{device_callback_uri, parse_credential_json};
-use crate::routing::metadata_headers;
+use crate::routing::{device_auth_headers, metadata_headers};
 
 const CONTROL_TIMEOUT_MS: u32 = 20_000;
 const CALL_TIMEOUT_MS: u64 = 600_000;
 const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SSE_AGGREGATE_BYTES: usize = 32 * 1024 * 1024;
-const ENTROPY_KEY: &str = "oauth-entropy-v1";
+const INITIAL_ENTROPY_SEED: &str = "zenpie-provider-codex-initial-seed";
 
 fn pool_of(args: &Value) -> String {
     kit_pool_of(args, PROVIDER_ID)
 }
 
-fn flow_storage_key(auth_id: &str) -> String {
-    format!("oauth-flow-{auth_id}")
-}
-
-fn token_cache_key(pool: &str, key_id: &str) -> String {
-    format!("oauth-token-{pool}-{key_id}")
-}
-
-/// 推进插件持久熵状态并返回新的 32 字节种子（Core Wasm 无 `getrandom`）。
 fn next_entropy(label: &str, extra: &str) -> [u8; 32] {
-    let mut st = load_json(ENTROPY_KEY);
-    let prev = st
-        .get("seed")
-        .and_then(Value::as_str)
-        .unwrap_or("zenpie-provider-codex-initial-seed");
-    let counter = st.get("counter").and_then(Value::as_u64).unwrap_or(0) + 1;
-    let material = format!("{prev}\0{counter}\0{label}\0{extra}");
-    let digest = zenpie_plugins_kit::sha256_digest(material.as_bytes());
-    let next_hex = zenpie_plugins_kit::hex_lower(&digest);
-    st = json!({ "seed": next_hex, "counter": counter });
-    let _ = save_json(ENTROPY_KEY, &st);
-    digest
+    kit_next_entropy(INITIAL_ENTROPY_SEED, label, extra)
 }
 
 fn post_form_json(url: &str, body: &str) -> Result<(u16, Value, Value), PluginError> {
-    let headers = vec![
-        header("accept", "application/json"),
-        header("content-type", "application/x-www-form-urlencoded"),
-    ];
-    let (status, resp_headers, raw) = http(
-        "POST",
-        url,
-        headers,
-        Some(body.as_bytes()),
-        CONTROL_TIMEOUT_MS,
-    )?;
-    let parsed = serde_json::from_slice(&raw)
-        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned()));
-    Ok((status, resp_headers, parsed))
+    kit_post_form_json(url, Vec::new(), body, CONTROL_TIMEOUT_MS)
 }
 
 fn acquire_credential(pool: &str) -> Result<(String, StoredCredential), PluginError> {
@@ -89,12 +62,9 @@ fn load_effective_credential(
     key_id: &str,
     base: &StoredCredential,
 ) -> StoredCredential {
-    let cache_key = token_cache_key(pool, key_id);
-    let cached = load_json(&cache_key);
-    let expected_seed = base.seed_hash();
-    if str_of(&cached, "seed_hash") != expected_seed {
+    let Some(cached) = load_cached_oauth_json(pool, key_id, &base.seed_hash()) else {
         return base.clone();
-    }
+    };
     match parse_credential_json(&cached) {
         Ok(mut fresh) => {
             if fresh.refresh_token.is_none() {
@@ -121,11 +91,7 @@ fn save_refreshed_credential(
     seed_hash: &str,
     refreshed: &StoredCredential,
 ) {
-    let mut payload = refreshed.to_json();
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert("seed_hash".into(), json!(seed_hash));
-    }
-    let _ = save_json(&token_cache_key(pool, key_id), &payload);
+    save_cached_oauth_json(pool, key_id, seed_hash, refreshed.to_json());
 }
 
 fn refresh_with_oauth(
@@ -158,7 +124,7 @@ fn try_refresh_for_pool(
         }
         Err(e) => {
             if e.code == "needs-reauth" {
-                let _ = host::storage_delete(&token_cache_key(pool, key_id));
+                clear_cached_oauth(pool, key_id);
                 host::keypool_report(pool, key_id, "unauthorized", None);
             }
             Err(e)
@@ -176,7 +142,7 @@ pub fn authorize(args: Value) -> Option<Value> {
                 let (status, _, resp) = http_json(
                     "POST",
                     &device_usercode_url(&cfg.auth_base),
-                    Vec::new(),
+                    device_auth_headers(&cfg.client_version),
                     Some(&json!({ "client_id": cfg.client_id })),
                     CONTROL_TIMEOUT_MS,
                 )?;
@@ -220,8 +186,9 @@ pub fn authorize(args: Value) -> Option<Value> {
                 Ok(json!({
                     "auth_id": pkce.state,
                     "verification_uri": pkce.authorize_url,
+                    "redirect_uri": pkce.redirect_uri,
                     "interval": 15,
-                    "instructions": "请在浏览器打开链接完成 ChatGPT 登录；跳转到 http://localhost:1455/auth/callback（提示无法访问属正常现象）后，复制地址栏完整链接粘贴到下方「回填授权码」，再点击「立即验证登录」。",
+                    "instructions": "请在浏览器打开链接完成 ChatGPT 登录；桌面端会自动接收本地回调，若未能自动完成可复制地址栏完整链接粘贴到下方「回填授权码」。",
                 }))
             }
         }
@@ -251,7 +218,7 @@ pub fn finish(args: Value) -> Option<Value> {
                 let (status, _, resp) = http_json(
                     "POST",
                     &device_token_url(&cfg.auth_base),
-                    Vec::new(),
+                    device_auth_headers(&cfg.client_version),
                     Some(&json!({
                         "device_auth_id": auth_id,
                         "user_code": user_code,
@@ -345,7 +312,7 @@ pub fn refresh(args: Value) -> Option<Value> {
             Err(e) => {
                 if let Some((pool, key_id)) = &pool_lease {
                     if e.code == "needs-reauth" {
-                        let _ = host::storage_delete(&token_cache_key(pool, key_id));
+                        clear_cached_oauth(pool, key_id);
                         host::keypool_report(pool, key_id, "unauthorized", None);
                     } else {
                         report_send_failure(pool, key_id, &e);
@@ -381,7 +348,11 @@ pub fn models(args: Value) -> Option<Value> {
         let mut refreshed_once = false;
 
         loop {
-            let hdrs = metadata_headers(&active.access_token, active.account_id.as_deref());
+            let hdrs = metadata_headers(
+                &active.access_token,
+                active.account_id.as_deref(),
+                &cfg.client_version,
+            );
             let (status, headers, raw) = match http("GET", &url, hdrs, None, CONTROL_TIMEOUT_MS) {
                 Ok(r) => r,
                 Err(e) => {
@@ -406,6 +377,10 @@ pub fn models(args: Value) -> Option<Value> {
             }
             let v: Value = serde_json::from_slice(&raw)
                 .map_err(|_| PluginError::internal("ChatGPT Codex 模型列表不是合法 JSON"))?;
+            let instr_map = extract_base_instructions_map(&v);
+            if !instr_map.is_empty() {
+                let _ = save_json(BASE_INSTRUCTIONS_MEM_KEY, &json!(instr_map));
+            }
             let list = catalog_models(&v, allowlist.as_deref());
             if list.is_empty() {
                 return Ok(Value::Array(seed_models(allowlist.as_deref())));
@@ -417,11 +392,14 @@ pub fn models(args: Value) -> Option<Value> {
 
 pub fn call(args: Value) -> Option<Value> {
     result((|| {
-        validate_provider_id(str_of(&args, "provider-id"))?;
         let req = &args["req"];
+        if let Err(e) = validate_provider_id(str_of(&args, "provider-id")) {
+            drop_req_body(req);
+            return Err(e);
+        }
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         if !is_allowed_inference_method(method) {
-            zenpie_plugins_kit::wasm::drop_req_body(req);
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-codex 推理接口只支持 POST，收到 `{method}`"
             )));
@@ -429,7 +407,7 @@ pub fn call(args: Value) -> Option<Value> {
         let cfg = Settings::from_value(&settings("default"));
         let gateway_path = str_of(req, "url");
         let Some(url) = upstream_url(&cfg.codex_base, gateway_path) else {
-            zenpie_plugins_kit::wasm::drop_req_body(req);
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-codex 不支持推理路径 `{gateway_path}`（仅支持 `/v1/responses`）"
             )));
@@ -449,9 +427,26 @@ pub fn call(args: Value) -> Option<Value> {
             PreparedRequest {
                 body: raw_body,
                 client_wants_stream: true,
+                prompt_cache_key: None,
+                model: None,
+                service_tier: None,
             }
         } else {
-            normalize_responses_body(&raw_body)?
+            let cached_instr = serde_json::from_slice::<Value>(&raw_body)
+                .ok()
+                .and_then(|v| {
+                    v.get("model")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                })
+                .filter(|m| !m.is_empty())
+                .and_then(|model_id| {
+                    load_json(BASE_INSTRUCTIONS_MEM_KEY)
+                        .get(&model_id)
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                });
+            normalize_responses_body_with_instructions(&raw_body, cached_instr.as_deref())?
         };
 
         let pool = pool_of(&args);
@@ -465,11 +460,17 @@ pub fn call(args: Value) -> Option<Value> {
         let mut refreshed_once = false;
 
         loop {
-            let headers = auth_headers(
+            let headers = auth_headers_with_context(
                 &req["headers"],
-                &active.access_token,
-                active.account_id.as_deref(),
-                !is_compact,
+                &CodexHeaderCtx {
+                    access_token: &active.access_token,
+                    account_id: active.account_id.as_deref(),
+                    client_version: &cfg.client_version,
+                    expect_sse: !is_compact,
+                    prompt_cache_key: prepared.prompt_cache_key.as_deref(),
+                    model: prepared.model.as_deref(),
+                    service_tier: prepared.service_tier.as_deref(),
+                },
             );
             let resp = match host::http_send(&json!({
                 "method": "POST",
@@ -540,7 +541,11 @@ pub fn quota(args: Value) -> Option<Value> {
         let mut refreshed_once = false;
 
         loop {
-            let hdrs = metadata_headers(&active.access_token, active.account_id.as_deref());
+            let hdrs = metadata_headers(
+                &active.access_token,
+                active.account_id.as_deref(),
+                &cfg.client_version,
+            );
             let (status, headers, raw) = match http("GET", &url, hdrs, None, CONTROL_TIMEOUT_MS) {
                 Ok(r) => r,
                 Err(e) => {
@@ -571,25 +576,10 @@ pub fn ui_describe(_: Value) -> Option<Value> {
 }
 
 pub fn ui_invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    if str_of(call, "action") != "test_connection" {
-        return result(Err(PluginError::unsupported(
-            "provider-codex 不支持该界面操作",
-        )));
-    }
-    let Some(reply) = models(json!({ "provider-id": PROVIDER_ID, "cred": {} })) else {
-        return result(Err(PluginError::internal("测试连接未返回结果")));
-    };
-    match zenpie_plugin::unwrap_result(reply) {
-        Ok(list) => {
-            let count = list.as_array().map_or(0, Vec::len);
-            result(Ok(json!({
-                "ok": true,
-                "provider_id": PROVIDER_ID,
-                "models_count": count,
-                "message": format!("已连接到 ChatGPT Codex（获取到 {count} 个可用模型）。"),
-            })))
-        }
-        Err(e) => result(Err(e)),
-    }
+    run_test_connection(
+        &args,
+        &[PROVIDER_ID],
+        "provider-codex 不支持该界面操作",
+        |id| models(json!({ "provider-id": id, "cred": {} })),
+    )
 }

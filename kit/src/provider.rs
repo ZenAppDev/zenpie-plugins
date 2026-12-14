@@ -1,10 +1,12 @@
 //! 多模型供应商插件共用的纯函数：路径判定、鉴权请求头组装、KeyPool 回报、
 //! 模型白名单解析、目录字段归一化与 API Key 鉴权描述符构造。
 
-use serde_json::Value;
+pub mod oauth;
+
+use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
-use crate::{STRIPPED_HEADERS, header, header_value, without_headers};
+use crate::{STRIPPED_HEADERS, canonical_supported_api, header, header_value, without_headers};
 
 /// 网关 Anthropic Messages 对话入口。
 pub const MESSAGES_PATH: &str = "/v1/messages";
@@ -214,4 +216,632 @@ pub fn parse_simple_allowlist(settings_val: &Value) -> Option<Vec<String>> {
         .filter(|s| !s.is_empty())
         .collect();
     (!list.is_empty()).then_some(list)
+}
+
+/// 严格解析单/多渠道设置中的 `models` 白名单（支持按 `section_keys` 作用域覆盖与可选顶层回退）。
+///
+/// 未配置或为 `null` 返回 `Ok(None)`（不过滤）；显式传入空数组 `[]` 返回 `Ok(Some(vec![]))`（允许调用方短路返回空目录）。
+pub fn parse_scoped_allowlist(
+    settings: &Value,
+    plugin_id: &str,
+    section_keys: &[&str],
+    fallback_top_level: bool,
+    id_valid: fn(&str) -> bool,
+    invalid_item_msg: &str,
+) -> Result<Option<Vec<String>>, PluginError> {
+    if settings.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = settings.as_object() else {
+        return Err(PluginError::invalid_input(format!(
+            "{plugin_id} 设置必须是 JSON 对象"
+        )));
+    };
+    let mut models_val = None;
+    for key in section_keys {
+        if let Some(section) = obj.get(*key) {
+            let Some(sec_obj) = section.as_object() else {
+                return Err(PluginError::invalid_input(format!(
+                    "`{key}` 设置必须是 JSON 对象"
+                )));
+            };
+            if let Some(val) = sec_obj.get("models") {
+                models_val = Some(val);
+                break;
+            }
+        }
+    }
+    if models_val.is_none() && fallback_top_level {
+        models_val = obj.get("models");
+    }
+    let Some(val) = models_val else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(arr) = val.as_array() else {
+        return Err(PluginError::invalid_input(
+            "`models` 必须是模型 ID 字符串数组",
+        ));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(id) = item.as_str().map(str::trim).filter(|s| id_valid(s)) else {
+            return Err(PluginError::invalid_input(invalid_item_msg));
+        };
+        out.push(id.to_string());
+    }
+    Ok(Some(out))
+}
+
+/// 为纯透传模型（`embeddings` / `rerank` / `systemone`）写入统一目录字段并剥离对话/思考字段。
+pub fn apply_pure_passthrough_metadata(
+    obj: &mut Map<String, Value>,
+    extracted_protos: &[String],
+    extracted_apis: &[String],
+) {
+    let pref_proto = extracted_protos
+        .first()
+        .map(String::as_str)
+        .unwrap_or("embeddings");
+    let pref_api = canonical_supported_api(pref_proto).unwrap_or("embeddings");
+    obj.insert(
+        "capabilities".into(),
+        json!({"reasoning": false, "tool_call": false, "supports_images": false}),
+    );
+    obj.remove("reasoning_efforts");
+    obj.remove("default_reasoning_effort");
+    if !obj.get("supported_apis").is_some_and(Value::is_array) && !extracted_apis.is_empty() {
+        obj.insert("supported_apis".into(), json!(extracted_apis));
+    }
+    obj.insert("protocols".into(), json!(extracted_protos));
+    obj.insert("preferred_api".into(), json!(pref_api));
+    obj.insert("preferred_protocol".into(), json!(pref_proto));
+}
+
+/// 结构化登录方式描述符（供桌面端登录弹窗动态渲染，消除硬编码标签）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthMethodSpec {
+    /// 传给 `provider.authorize` 的 `method` 标识符（如 `"api_key"`、`"device_code"`、`"bigmodel"`）。
+    pub id: String,
+    /// 面向用户的展示名称（如 `"设备码登录"`、`"智谱 BigModel 账号"`）。
+    pub label: String,
+    /// 可选交互流类别（`"api_key"` / `"device_code"` / `"oauth"` / `"pkce"`）。
+    pub flow: Option<String>,
+}
+
+impl AuthMethodSpec {
+    /// 构造标准认证方式条目。
+    pub fn new(id: impl Into<String>, label: impl Into<String>, flow: Option<&str>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            flow: flow.map(str::to_string),
+        }
+    }
+
+    /// 常见 API Key 登录方式快捷构造。
+    pub fn api_key() -> Self {
+        Self::new("api_key", "API 密钥", Some("api_key"))
+    }
+
+    /// 常见设备码登录方式快捷构造。
+    pub fn device_code(label: &str) -> Self {
+        Self::new("device_code", label, Some("device_code"))
+    }
+
+    /// 转为规范 JSON 对象。
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("id".into(), json!(self.id));
+        obj.insert("label".into(), json!(self.label));
+        if let Some(f) = &self.flow {
+            obj.insert("flow".into(), json!(f));
+        }
+        Value::Object(obj)
+    }
+}
+
+/// 附加命名 KeyPool 描述符（如独立管理密钥 / 配额密钥池）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraPoolSpec {
+    pub pool: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub purpose: Option<String>,
+    pub optional: bool,
+    pub prefixes: Vec<String>,
+    pub console_url: Option<String>,
+}
+
+impl ExtraPoolSpec {
+    /// 转为规范 JSON 对象。
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("pool".into(), json!(self.pool));
+        obj.insert("label".into(), json!(self.label));
+        if let Some(d) = &self.description {
+            obj.insert("description".into(), json!(d));
+        }
+        if let Some(p) = &self.purpose {
+            obj.insert("purpose".into(), json!(p));
+        }
+        obj.insert("optional".into(), json!(self.optional));
+        if !self.prefixes.is_empty() {
+            obj.insert("prefixes".into(), json!(self.prefixes));
+        }
+        if let Some(u) = &self.console_url {
+            obj.insert("console_url".into(), json!(u));
+        }
+        Value::Object(obj)
+    }
+}
+
+/// 统一 `provider#list-providers` 条目构建器，消除各插件字段漂移与宿主硬编码。
+#[derive(Debug, Clone)]
+pub struct ProviderDescriptor {
+    obj: Map<String, Value>,
+}
+
+impl ProviderDescriptor {
+    /// 构造必填核心字段：`id`、`name`、`kind`、`protocols`、`auth`、`quota_supported`。
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        kind: impl Into<String>,
+        protocols: &[&str],
+        auth: &[&str],
+        quota_supported: bool,
+    ) -> Self {
+        let mut obj = Map::new();
+        obj.insert("id".into(), json!(id.into()));
+        obj.insert("name".into(), json!(name.into()));
+        obj.insert("kind".into(), json!(kind.into()));
+        obj.insert("protocols".into(), json!(protocols));
+        obj.insert("auth".into(), json!(auth));
+        obj.insert("quota_supported".into(), json!(quota_supported));
+        Self { obj }
+    }
+
+    pub fn brand_label(mut self, label: impl Into<String>) -> Self {
+        self.obj.insert("brand_label".into(), json!(label.into()));
+        self
+    }
+
+    pub fn short_label(mut self, label: impl Into<String>) -> Self {
+        self.obj.insert("short_label".into(), json!(label.into()));
+        self
+    }
+
+    pub fn aliases(mut self, aliases: &[&str]) -> Self {
+        if !aliases.is_empty() {
+            self.obj.insert("aliases".into(), json!(aliases));
+        }
+        self
+    }
+
+    pub fn default_base_url(mut self, url: impl Into<String>) -> Self {
+        let u = url.into();
+        if !u.trim().is_empty() {
+            self.obj.insert("default_base_url".into(), json!(u));
+        }
+        self
+    }
+
+    pub fn region(mut self, region: impl Into<String>) -> Self {
+        let r = region.into();
+        if !r.trim().is_empty() {
+            self.obj.insert("region".into(), json!(r));
+        }
+        self
+    }
+
+    pub fn plan(mut self, plan: impl Into<String>, plan_label: impl Into<String>) -> Self {
+        self.obj.insert("plan".into(), json!(plan.into()));
+        self.obj
+            .insert("plan_label".into(), json!(plan_label.into()));
+        self
+    }
+
+    pub fn key_prefixes(mut self, prefixes: &[&str]) -> Self {
+        if !prefixes.is_empty() {
+            self.obj.insert("key_prefixes".into(), json!(prefixes));
+        }
+        self
+    }
+
+    pub fn console_url(mut self, url: impl Into<String>) -> Self {
+        let u = url.into();
+        if !u.trim().is_empty() {
+            self.obj.insert("console_url".into(), json!(u));
+        }
+        self
+    }
+
+    pub fn auth_methods(mut self, methods: &[AuthMethodSpec]) -> Self {
+        if !methods.is_empty() {
+            self.obj.insert(
+                "auth_methods".into(),
+                Value::Array(methods.iter().map(AuthMethodSpec::to_json).collect()),
+            );
+        }
+        self
+    }
+
+    pub fn quota_pool(mut self, pool: impl Into<String>) -> Self {
+        self.obj.insert("quota_pool".into(), json!(pool.into()));
+        self
+    }
+
+    pub fn extra_pools(mut self, pools: &[ExtraPoolSpec]) -> Self {
+        if !pools.is_empty() {
+            self.obj.insert(
+                "extra_pools".into(),
+                Value::Array(pools.iter().map(ExtraPoolSpec::to_json).collect()),
+            );
+        }
+        self
+    }
+
+    pub fn supports_custom_endpoints(mut self, yes: bool) -> Self {
+        if yes {
+            self.obj
+                .insert("supports_custom_endpoints".into(), json!(true));
+        }
+        self
+    }
+
+    pub fn extra(mut self, key: impl Into<String>, value: Value) -> Self {
+        self.obj.insert(key.into(), value);
+        self
+    }
+
+    pub fn into_value(self) -> Value {
+        Value::Object(self.obj)
+    }
+}
+
+/// 统一导出 `provider-plugin` 全部 WIT 入口与原生空桩，消除各供应商 crate 的重复导出样板。
+#[macro_export]
+macro_rules! export_provider_plugin {
+    // 1. 纯 API Key，不支持 quota
+    (
+        list_providers: $list:path,
+        models: $models:path,
+        call: $call:path,
+        ui_describe: $ui_describe:path,
+        ui_invoke_action: $ui_invoke_action:path,
+        api_key_only_msg: $auth_msg:expr,
+        quota_unsupported_msg: $quota_msg:expr $(,)?
+    ) => {
+        $crate::__export_provider_abi_core!(
+            list_providers: $list,
+            models: $models,
+            call: $call,
+            ui_describe: $ui_describe,
+            ui_invoke_action: $ui_invoke_action,
+        );
+        zenpie_plugin::export!("provider", "authorize", __zp_api_key_only);
+        zenpie_plugin::export!("provider", "finish", __zp_api_key_only);
+        zenpie_plugin::export!("provider", "refresh", __zp_api_key_only);
+        zenpie_plugin::export!("provider", "quota", __zp_quota_unsupported);
+
+        fn __zp_api_key_only(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            zenpie_plugin::result(Err(zenpie_plugin::PluginError::unsupported($auth_msg)))
+        }
+
+        fn __zp_quota_unsupported(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            zenpie_plugin::result(Err(zenpie_plugin::PluginError::unsupported($quota_msg)))
+        }
+    };
+    // 2. 纯 API Key，支持 quota
+    (
+        list_providers: $list:path,
+        models: $models:path,
+        call: $call:path,
+        quota: $quota:path,
+        ui_describe: $ui_describe:path,
+        ui_invoke_action: $ui_invoke_action:path,
+        api_key_only_msg: $auth_msg:expr $(,)?
+    ) => {
+        $crate::__export_provider_abi_core!(
+            list_providers: $list,
+            models: $models,
+            call: $call,
+            ui_describe: $ui_describe,
+            ui_invoke_action: $ui_invoke_action,
+        );
+        zenpie_plugin::export!("provider", "authorize", __zp_api_key_only);
+        zenpie_plugin::export!("provider", "finish", __zp_api_key_only);
+        zenpie_plugin::export!("provider", "refresh", __zp_api_key_only);
+        zenpie_plugin::export!("provider", "quota", __zp_quota);
+
+        fn __zp_api_key_only(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            zenpie_plugin::result(Err(zenpie_plugin::PluginError::unsupported($auth_msg)))
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_quota(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $quota(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_quota(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+    };
+    // 3. 完整 OAuth（authorize + finish + refresh）+ quota
+    (
+        list_providers: $list:path,
+        authorize: $authorize:path,
+        finish: $finish:path,
+        refresh: $refresh:path,
+        models: $models:path,
+        call: $call:path,
+        quota: $quota:path,
+        ui_describe: $ui_describe:path,
+        ui_invoke_action: $ui_invoke_action:path $(,)?
+    ) => {
+        $crate::__export_provider_abi_core!(
+            list_providers: $list,
+            models: $models,
+            call: $call,
+            ui_describe: $ui_describe,
+            ui_invoke_action: $ui_invoke_action,
+        );
+        zenpie_plugin::export!("provider", "authorize", __zp_authorize);
+        zenpie_plugin::export!("provider", "finish", __zp_finish);
+        zenpie_plugin::export!("provider", "refresh", __zp_refresh);
+        zenpie_plugin::export!("provider", "quota", __zp_quota);
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_authorize(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $authorize(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_authorize(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_finish(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $finish(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_finish(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_refresh(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $refresh(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_refresh(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_quota(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $quota(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_quota(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+    };
+    // 4. 设备码 OAuth（authorize + finish），不支持 refresh / quota（如 Copilot）
+    (
+        list_providers: $list:path,
+        authorize: $authorize:path,
+        finish: $finish:path,
+        models: $models:path,
+        call: $call:path,
+        ui_describe: $ui_describe:path,
+        ui_invoke_action: $ui_invoke_action:path,
+        unsupported_msg: $unsup_msg:expr $(,)?
+    ) => {
+        $crate::__export_provider_abi_core!(
+            list_providers: $list,
+            models: $models,
+            call: $call,
+            ui_describe: $ui_describe,
+            ui_invoke_action: $ui_invoke_action,
+        );
+        zenpie_plugin::export!("provider", "authorize", __zp_authorize);
+        zenpie_plugin::export!("provider", "finish", __zp_finish);
+        zenpie_plugin::export!("provider", "refresh", __zp_unsupported);
+        zenpie_plugin::export!("provider", "quota", __zp_unsupported);
+
+        fn __zp_unsupported(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            zenpie_plugin::result(Err(zenpie_plugin::PluginError::unsupported($unsup_msg)))
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_authorize(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $authorize(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_authorize(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_finish(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $finish(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_finish(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_provider_abi_core {
+    (
+        list_providers: $list:path,
+        models: $models:path,
+        call: $call:path,
+        ui_describe: $ui_describe:path,
+        ui_invoke_action: $ui_invoke_action:path $(,)?
+    ) => {
+        zenpie_plugin::abi_section!("provider-plugin");
+        zenpie_plugin::export!("provider", "list-providers", __zp_list_providers);
+        zenpie_plugin::export!("provider", "models", __zp_models);
+        zenpie_plugin::export!("provider", "call", __zp_call);
+        zenpie_plugin::export!("ui-decl", "describe", __zp_ui_describe);
+        zenpie_plugin::export!("ui-decl", "render-view", __zp_ui_describe);
+        zenpie_plugin::export!("ui-decl", "invoke-action", __zp_ui_invoke_action);
+
+        fn __zp_list_providers(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $list(args)
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_models(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $models(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_models(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_call(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $call(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_call(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_ui_describe(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $ui_describe(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_ui_describe(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn __zp_ui_invoke_action(
+            args: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            $ui_invoke_action(args)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn __zp_ui_invoke_action(
+            _: zenpie_plugin::serde_json::Value,
+        ) -> Option<zenpie_plugin::serde_json::Value> {
+            None
+        }
+    };
+}
+
+/// 分类可选 KeyPool 领取结果：仅未配置池（`invalid-input` / `not-found` / `unconfigured`）
+/// 或空白凭据回退为 `Ok(None)`；`quota-exhausted`、`needs-reauth` 等错误原样透传。
+pub fn classify_optional_key_result(
+    res: Result<(String, String), PluginError>,
+) -> Result<Option<(String, String)>, PluginError> {
+    match res {
+        Ok((key_id, secret)) => {
+            let trimmed = secret.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some((key_id, trimmed.to_string())))
+            }
+        }
+        Err(e)
+            if matches!(
+                e.code.as_str(),
+                "invalid-input" | "not-found" | "unconfigured"
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod optional_key_tests {
+    use super::*;
+
+    #[test]
+    fn optional_key_treats_unconfigured_as_none_and_propagates_quota_exhausted() {
+        assert_eq!(
+            classify_optional_key_result(Ok(("1".into(), "  sk-test  ".into()))).unwrap(),
+            Some(("1".into(), "sk-test".into()))
+        );
+        assert_eq!(
+            classify_optional_key_result(Ok(("1".into(), "   ".into()))).unwrap(),
+            None
+        );
+        for unconfigured in ["invalid-input", "not-found", "unconfigured"] {
+            assert_eq!(
+                classify_optional_key_result(Err(PluginError::new(unconfigured, "no pool")))
+                    .unwrap(),
+                None
+            );
+        }
+        for fatal in ["quota-exhausted", "needs-reauth", "capability-denied"] {
+            let err = classify_optional_key_result(Err(PluginError::new(fatal, "pool failed")))
+                .expect_err("must propagate non-unconfigured keypool errors");
+            assert_eq!(err.code, fatal);
+        }
+    }
 }

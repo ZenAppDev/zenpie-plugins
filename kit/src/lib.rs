@@ -130,6 +130,16 @@ pub fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
+/// Compute 64-bit FNV-1a hash (fast non-cryptographic digest for sharding / call-id hashing).
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 /// Compute 64-char lowercase hex SHA-256 digest.
 pub fn sha256_hex(data: &[u8]) -> String {
     hex_lower(&sha256_digest(data))
@@ -169,6 +179,77 @@ pub fn percent_encode(input: &str) -> String {
         }
     }
     out
+}
+
+/// Strict RFC 3986 percent-decoding; returns `None` on malformed `%XX` or non-UTF-8 bytes.
+pub fn percent_decode(input: &str) -> Option<String> {
+    let hex_val = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Split a shell-like command line respecting single/double quotes and backslash escapes.
+pub fn tokenize_shell_like(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == '\\' && q == '"' {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                } else {
+                    current.push(c);
+                }
+            }
+            None => match c {
+                '\'' | '"' => quote = Some(c),
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if !current.is_empty() {
+                        tokens.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(c),
+            },
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
 }
 
 /// `application/x-www-form-urlencoded` 表单编码（空格编码为 `+`）。
@@ -648,6 +729,51 @@ pub fn join_url(base: &str, path: &str) -> String {
 /// 取字符串字段。
 pub fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Extract `(call_object, action_name)` from `ui-decl#invoke-action` arguments.
+pub fn action_call(args: &Value) -> (&Value, &str) {
+    let call = args.get("call").unwrap_or(args);
+    let action = str_of(call, "action");
+    (call, action)
+}
+
+/// Wrap a JSON payload or text string as a standard MCP `CallToolResult` (`isError: false`).
+pub fn mcp_text_result(payload: &Value) -> Value {
+    let text = match payload {
+        Value::String(s) => s.clone(),
+        other => serde_json::to_string(other).unwrap_or_else(|_| other.to_string()),
+    };
+    json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": false,
+    })
+}
+
+/// Wrap a tool error message as a standard MCP `CallToolResult` (`isError: true`).
+pub fn mcp_error_result(message: impl Into<String>) -> Value {
+    json!({
+        "content": [{"type": "text", "text": message.into()}],
+        "isError": true,
+    })
+}
+
+/// Infer standard chat wire protocol ID from a request URL path (fallback when `ctx.protocol` is absent).
+pub fn infer_protocol_from_path(path: &str) -> Option<&'static str> {
+    let clean = path.split('?').next().unwrap_or(path).trim_end_matches('/');
+    if clean == "/v1/messages" || clean == "/messages" || clean == "/v1/messages/count_tokens" {
+        return Some("anthropic");
+    }
+    if clean == "/v1/chat/completions" || clean == "/chat/completions" {
+        return Some("openai_chat");
+    }
+    if clean == "/v1/responses" || clean == "/responses" {
+        return Some("openai_responses");
+    }
+    if clean.ends_with(":generateContent") || clean.ends_with(":streamGenerateContent") {
+        return Some("gemini");
+    }
+    None
 }
 
 /// 网关向量嵌入透传入口。

@@ -410,7 +410,9 @@ fn skills_discover_parses_repo_urls_branches_commits_and_preserves_symlink_mode(
     assert_eq!(out["repo"], "skills");
     assert_eq!(out["repository_url"], "https://github.com/example/skills");
     assert_eq!(out["commit_sha"], commit_sha);
-    assert_eq!(out["from_skills_sh"], false);
+    assert_eq!(out["source_id"], "github");
+    assert_eq!(out["source_label"], "GitHub");
+    assert!(out.get("from_skills_sh").is_none());
 
     let cands = out["candidates"].as_array().expect("candidates");
     assert_eq!(cands.len(), 2);
@@ -552,6 +554,18 @@ fn skills_curated_meta_exports_topics_rules_and_enriches_hits() {
     )
     .expect("skills-curated-meta");
     assert_eq!(meta["schema_version"], 1);
+    assert_eq!(meta["source_id"], "skills_sh");
+    assert_eq!(meta["source_label"], "skills.sh");
+    assert!(
+        meta["search_placeholder"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        meta["directory_subtitle"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
     let entries = meta["entries"].as_array().expect("entries");
     assert!(entries.len() >= 18);
     assert!(entries.iter().any(|e| {

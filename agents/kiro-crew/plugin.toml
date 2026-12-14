@@ -1,0 +1,34 @@
+schema_version = 1
+id = "agent-kiro-crew"
+name = "Kiro Crew"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 Kiro CLI / Kiro Crew 同步 ACP 后端配置（~/.kiro-crew/config.json）、MCP 聚合网关（~/.kiro/settings/mcp.json）、技能库与 Steering 规则。"
+
+[[modules]]
+slot = "agent"
+name = "kiro-crew"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "Kiro Crew"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.kiro-crew/config.json",
+  "~/.kiro/settings/mcp.json",
+  "~/.kiro/steering/zenpie.md",
+  "~/.kiro/skills/**",
+  "$WORKSPACE/.kiro/settings/mcp.json",
+  "$WORKSPACE/.kiro/steering/zenpie.md",
+]
+probe_binaries = ["kiro-cli"]

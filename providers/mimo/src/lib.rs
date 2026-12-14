@@ -177,63 +177,38 @@ pub fn check_key(spec: &ProviderSpec, secret: &str) -> Result<String, PluginErro
     Ok(key.to_string())
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", api_key_only);
-zenpie_plugin::export!("provider", "finish", api_key_only);
-zenpie_plugin::export!("provider", "refresh", api_key_only);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn api_key_only(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "Xiaomi MiMo 仅支持通过 API 密钥接入，请在设置页中配置密钥",
-    )))
-}
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    models: wasm::models,
+    call: wasm::call,
+    quota: wasm::quota,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+    api_key_only_msg: "Xiaomi MiMo 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+);
 
 fn list_providers(_: Value) -> Option<Value> {
+    use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
     let list: Vec<Value> = PROVIDERS
         .iter()
         .map(|p| {
-            serde_json::json!({
-                "id": p.id,
-                "name": p.label,
-                "kind": "mimo",
-                "region": p.region,
-                "endpoint": format!("https://{}", p.host),
-                "protocols": PROTOCOLS,
-                "auth": ["api_key"],
-                "quota_supported": true,
-            })
+            let (plan, plan_label, prefixes): (&str, &str, &[&str]) = if p.is_plan {
+                ("token_plan", "Token Plan", &["tp-", "ttp-"])
+            } else {
+                ("payg", "按量付费", &["sk-"])
+            };
+            ProviderDescriptor::new(p.id, p.label, "mimo", &PROTOCOLS, &["api_key"], true)
+                .brand_label("Xiaomi MiMo")
+                .short_label("MiMo")
+                .aliases(&["xiaomi-mimo", "小米"])
+                .region(p.region)
+                .plan(plan, plan_label)
+                .default_base_url(format!("https://{}", p.host))
+                .key_prefixes(prefixes)
+                .console_url("https://platform.xiaomimimo.com")
+                .auth_methods(&[AuthMethodSpec::api_key()])
+                .into_value()
         })
         .collect();
     result(Ok(Value::Array(list)))
-}
-
-fn ui_describe(_: Value) -> Option<Value> {
-    result(Ok(describe()))
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{call, models, quota, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn quota(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
 }

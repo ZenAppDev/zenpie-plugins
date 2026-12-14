@@ -31,8 +31,9 @@ mod wasm;
 #[cfg(test)]
 mod tests;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
+use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
 
 pub use auth::{
     CLI_VERSION, CONTROL_KEY_PREFIX, Credential, DEFAULT_API_BASE, DEFAULT_CONTROL_BASE,
@@ -108,62 +109,38 @@ pub fn validate_provider_id(id: &str) -> Result<(), PluginError> {
     }
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", authorize);
-zenpie_plugin::export!("provider", "finish", finish);
-zenpie_plugin::export!("provider", "refresh", refresh);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    authorize: wasm::authorize,
+    finish: wasm::finish,
+    refresh: wasm::refresh,
+    models: wasm::models,
+    call: wasm::call,
+    quota: wasm::quota,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+);
 
 fn list_providers(_: Value) -> Option<Value> {
-    result(Ok(json!([{
-        "id": PROVIDER_ID,
-        "name": PROVIDER_NAME,
-        "kind": PROVIDER_ID,
-        "protocols": PROTOCOLS,
-        "auth": AUTH_METHODS,
-        "quota_supported": true,
-    }])))
-}
-
-fn ui_describe(_: Value) -> Option<Value> {
-    result(Ok(describe()))
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{authorize, call, finish, models, quota, refresh, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn authorize(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn finish(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn refresh(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn quota(_: Value) -> Option<Value> {
-    None
+    let auth_methods = [
+        AuthMethodSpec::device_code("OpenDesign 设备码登录"),
+        AuthMethodSpec::api_key(),
+    ];
+    let desc = ProviderDescriptor::new(
+        PROVIDER_ID,
+        PROVIDER_NAME,
+        PROVIDER_ID,
+        &PROTOCOLS,
+        &AUTH_METHODS,
+        true,
+    )
+    .brand_label("Open Design")
+    .short_label("Open Design")
+    .aliases(&["open-design"])
+    .plan("design_plan", "Design Plan")
+    .default_base_url(DEFAULT_API_BASE)
+    .key_prefixes(&[RUNTIME_KEY_PREFIX])
+    .console_url("https://open-design.ai")
+    .auth_methods(&auth_methods);
+    result(Ok(Value::Array(vec![desc.into_value()])))
 }

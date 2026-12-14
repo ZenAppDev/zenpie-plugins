@@ -291,7 +291,12 @@ pub fn tool_descriptor(tool: &str, ctx: &Value, settings: &Value) -> Result<Valu
                 "destructiveHint": false,
                 "openWorldHint": true
             },
-            "category": "media"
+            "category": "media",
+            "category_label": "媒体生成",
+            "keywords": [
+                "image", "draw", "paint", "picture", "photo", "illustration", "edit",
+                "生图", "画图", "图片", "修图", "绘图", "配图"
+            ]
         })),
         GENERATE_VIDEO => Ok(json!({
             "name": GENERATE_VIDEO,
@@ -318,7 +323,12 @@ pub fn tool_descriptor(tool: &str, ctx: &Value, settings: &Value) -> Result<Valu
                 "destructiveHint": false,
                 "openWorldHint": true
             },
-            "category": "media"
+            "category": "media",
+            "category_label": "媒体生成",
+            "keywords": [
+                "video", "movie", "clip", "animate", "motion",
+                "生视频", "视频", "动画", "短片"
+            ]
         })),
         GENERATION_RESULT => Ok(json!({
             "name": GENERATION_RESULT,
@@ -336,7 +346,12 @@ pub fn tool_descriptor(tool: &str, ctx: &Value, settings: &Value) -> Result<Valu
                 "destructiveHint": false,
                 "openWorldHint": false
             },
-            "category": "media"
+            "category": "media",
+            "category_label": "媒体生成",
+            "keywords": [
+                "result", "status", "poll", "job", "image", "video",
+                "生成结果", "进度", "查询"
+            ]
         })),
         other => Err(PluginError::invalid_input(format!(
             "tools-media-gen 未知工具 `{other}`"
@@ -344,13 +359,17 @@ pub fn tool_descriptor(tool: &str, ctx: &Value, settings: &Value) -> Result<Valu
     }
 }
 
-/// `tools#discover-tools` 返回值：`{"tools": [...]}`。
+/// `tools#discover-tools` 返回值：`{"plugin_description": ..., "category_label": ..., "tools": [...]}`。
 pub fn discover_tools_response(ctx: &Value, settings: &Value) -> Value {
     let tools: Vec<Value> = TOOLS
         .iter()
         .filter_map(|t| tool_descriptor(t, ctx, settings).ok())
         .collect();
-    json!({ "tools": tools })
+    json!({
+        "plugin_description": "复用已配置供应商模型生成图片与短视频，支持参考图编辑与异步任务轮询。",
+        "category_label": "媒体生成",
+        "tools": tools,
+    })
 }
 
 zenpie_plugin::abi_section!("tools-plugin");

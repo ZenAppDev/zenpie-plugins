@@ -647,16 +647,20 @@ impl<'a> Sse<'a> {
         self.stream.miss
     }
 
-    /// 喂一段上游字节，把能发的写进 `out`。
+    /// 喂一段上游字节，把能发的写进 `out`（游标推进 + 末尾单次 `drain`，O(N) 复杂度）。
     pub fn push(&mut self, chunk: &[u8], out: &mut Vec<u8>) {
-        // 只在新到的数据附近找分隔，避免长消息被反复扫描
-        let from = self.buf.len().saturating_sub(3);
+        let old_len = self.buf.len();
         self.buf.extend_from_slice(chunk);
-        let mut start = from;
-        while let Some(end) = boundary(&self.buf[start..]).map(|e| start + e) {
-            let msg: Vec<u8> = self.buf.drain(..end).collect();
-            self.message(&msg, out);
-            start = 0;
+        let mut cursor = 0usize;
+        let mut search_from = old_len.saturating_sub(3);
+        while let Some(rel_end) = boundary(&self.buf[search_from..]) {
+            let end = search_from + rel_end;
+            process_sse_message(&mut self.stream, &self.buf[cursor..end], out);
+            cursor = end;
+            search_from = end;
+        }
+        if cursor > 0 {
+            self.buf.drain(..cursor);
         }
     }
 
@@ -664,63 +668,63 @@ impl<'a> Sse<'a> {
     pub fn finish(&mut self, out: &mut Vec<u8>) {
         if !self.buf.is_empty() {
             let msg = std::mem::take(&mut self.buf);
-            self.message(&msg, out);
+            process_sse_message(&mut self.stream, &msg, out);
         }
         for (name, v) in self.stream.finish() {
             write_event(out, name, &v);
         }
     }
+}
 
-    fn message(&mut self, msg: &[u8], out: &mut Vec<u8>) {
-        let Ok(text) = std::str::from_utf8(msg) else {
-            out.extend_from_slice(msg);
-            return;
-        };
-        let mut data: Option<String> = None;
-        for line in text.lines() {
-            if let Some(d) = line.strip_prefix("data:") {
-                let d = d.strip_prefix(' ').unwrap_or(d);
-                match &mut data {
-                    Some(acc) => {
-                        acc.push('\n');
-                        acc.push_str(d);
-                    }
-                    None => data = Some(d.to_string()),
+fn process_sse_message(stream: &mut Stream<'_>, msg: &[u8], out: &mut Vec<u8>) {
+    let Ok(text) = std::str::from_utf8(msg) else {
+        out.extend_from_slice(msg);
+        return;
+    };
+    let mut data: Option<String> = None;
+    for line in text.lines() {
+        if let Some(d) = line.strip_prefix("data:") {
+            let d = d.strip_prefix(' ').unwrap_or(d);
+            match &mut data {
+                Some(acc) => {
+                    acc.push('\n');
+                    acc.push_str(d);
                 }
+                None => data = Some(d.to_string()),
             }
         }
-        let parsed = data
-            .as_deref()
-            .and_then(|d| serde_json::from_str::<Value>(d).ok())
-            .filter(|v| v.is_object() || v.is_array());
-        let Some(mut v) = parsed else {
-            if data.is_some() {
-                // 非 JSON 的 data（如 OpenAI 的 [DONE]）之前先把尾巴补发
-                for (name, ev) in self.stream.finish() {
-                    write_event(out, name, &ev);
-                }
-            }
-            out.extend_from_slice(msg);
-            return;
-        };
-        let e = self.stream.event(&mut v);
-        for (name, ev) in &e.before {
-            write_event(out, *name, ev);
-        }
-        if !e.changed {
-            out.extend_from_slice(msg);
-            return;
-        }
-        for line in text.lines() {
-            if !line.is_empty() && !line.starts_with("data:") {
-                out.extend_from_slice(line.as_bytes());
-                out.push(b'\n');
-            }
-        }
-        out.extend_from_slice(b"data: ");
-        out.extend_from_slice(v.to_string().as_bytes());
-        out.extend_from_slice(b"\n\n");
     }
+    let parsed = data
+        .as_deref()
+        .and_then(|d| serde_json::from_str::<Value>(d).ok())
+        .filter(|v| v.is_object() || v.is_array());
+    let Some(mut v) = parsed else {
+        if data.is_some() {
+            // 非 JSON 的 data（如 OpenAI 的 [DONE]）之前先把尾巴补发
+            for (name, ev) in stream.finish() {
+                write_event(out, name, &ev);
+            }
+        }
+        out.extend_from_slice(msg);
+        return;
+    };
+    let e = stream.event(&mut v);
+    for (name, ev) in &e.before {
+        write_event(out, *name, ev);
+    }
+    if !e.changed {
+        out.extend_from_slice(msg);
+        return;
+    }
+    for line in text.lines() {
+        if !line.is_empty() && !line.starts_with("data:") {
+            out.extend_from_slice(line.as_bytes());
+            out.push(b'\n');
+        }
+    }
+    out.extend_from_slice(b"data: ");
+    out.extend_from_slice(v.to_string().as_bytes());
+    out.extend_from_slice(b"\n\n");
 }
 
 #[cfg(test)]

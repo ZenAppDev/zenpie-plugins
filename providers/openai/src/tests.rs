@@ -280,26 +280,30 @@ fn parse_models_enriches_protocols_reasoning_web_search_and_media() {
 fn list_providers_and_unsupported_contracts() {
     let listed = zenpie_plugin::unwrap_result(list_providers(Value::Null).expect("reply"))
         .expect("list-providers ok");
+    assert_eq!(listed[0]["id"], "openai");
+    assert_eq!(listed[0]["name"], "OpenAI");
+    assert_eq!(listed[0]["kind"], "openai");
+    assert_eq!(listed[0]["brand_label"], "OpenAI");
+    assert_eq!(listed[0]["short_label"], "OpenAI");
     assert_eq!(
-        listed,
-        json!([{
-            "id": "openai",
-            "name": "OpenAI",
-            "kind": "openai",
-            "protocols": ["openai", "openai_responses"],
-            "auth": ["api_key"],
-            "quota_supported": false,
-            "default_base_url": "https://api.openai.com",
-        }])
+        listed[0]["protocols"],
+        json!(["openai", "openai_responses"])
     );
+    assert_eq!(listed[0]["auth"], json!(["api_key"]));
+    assert_eq!(listed[0]["quota_supported"], false);
+    assert_eq!(listed[0]["default_base_url"], "https://api.openai.com");
+    assert_eq!(listed[0]["key_prefixes"], json!(["sk-proj-", "sk-"]));
+    assert_eq!(listed[0]["console_url"], API_KEYS_URL);
+    assert_eq!(listed[0]["auth_methods"][0]["id"], "api_key");
 
-    let auth_err = zenpie_plugin::unwrap_result(api_key_only(Value::Null).expect("reply"))
+    let auth_err = zenpie_plugin::unwrap_result(__zp_api_key_only(Value::Null).expect("reply"))
         .expect_err("authorize unsupported");
     assert_eq!(auth_err.code, "unsupported");
     assert!(auth_err.message.contains("API 密钥"));
 
-    let quota_err = zenpie_plugin::unwrap_result(quota_unsupported(Value::Null).expect("reply"))
-        .expect_err("quota unsupported");
+    let quota_err =
+        zenpie_plugin::unwrap_result(__zp_quota_unsupported(Value::Null).expect("reply"))
+            .expect_err("quota unsupported");
     assert_eq!(quota_err.code, "unsupported");
     assert!(quota_err.message.contains("配额"));
 }

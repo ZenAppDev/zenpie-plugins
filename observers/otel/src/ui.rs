@@ -8,7 +8,7 @@ use zenpie_decl::{
 
 use crate::{
     AUTH_SECRET_POOL, DEFAULT_BATCH_SIZE, DEFAULT_MAX_QUEUE, DEFAULT_TIMEOUT_MS, ExportStats,
-    OtelSettings,
+    MAX_TIMEOUT_MS, OtelSettings,
 };
 
 /// 构造 `zenpie-decl 1.1` 配置表单 Schema。
@@ -24,11 +24,12 @@ pub fn config_schema() -> ConfigSchema {
                 key: "endpoint".into(),
                 label: "接收端根地址".into(),
                 description: Some(
-                    "监控服务的 HTTPS 根地址（插件会自动拼接 /v1/traces 与 /v1/metrics）。".into(),
+                    "监控服务的 HTTP / HTTPS 根地址（支持内网与本机，插件会自动拼接 /v1/traces 与 /v1/metrics）。"
+                        .into(),
                 ),
                 group: Some("接收端设置".into()),
                 kind: FieldKind::Text,
-                placeholder: Some("https://otlp.example.com".into()),
+                placeholder: Some("https://otlp.example.com 或 http://otel-collector:4318".into()),
                 ..FieldSpec::default()
             },
             FieldSpec {
@@ -55,7 +56,7 @@ pub fn config_schema() -> ConfigSchema {
             FieldSpec {
                 key: "granted_hosts".into(),
                 label: "允许访问的接收域名".into(),
-                description: Some("放行监控接收地址所在的域名（仅支持 HTTPS）。".into()),
+                description: Some("放行监控接收地址所在的域名或主机（支持 HTTP / HTTPS）。".into()),
                 group: Some("接收端设置".into()),
                 kind: FieldKind::AllowHosts,
                 ..FieldSpec::default()
@@ -127,7 +128,7 @@ pub fn config_schema() -> ConfigSchema {
                 group: Some("批量与缓存".into()),
                 kind: FieldKind::Integer {
                     min: Some(500),
-                    max: Some(30_000),
+                    max: Some(MAX_TIMEOUT_MS as i64),
                 },
                 default: Some(json!(DEFAULT_TIMEOUT_MS)),
                 advanced: true,

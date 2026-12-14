@@ -138,73 +138,45 @@ pub fn resolve_provider(id: &str) -> Result<&'static ProviderSpec, PluginError> 
 
 /// 校验 StepFun API Key 非空且为可见 ASCII。
 pub fn check_key(secret: &str) -> Result<String, PluginError> {
-    let key = secret.trim();
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(PluginError::new(
-            "unauthorized",
-            "StepFun API 密钥不能为空，且不能包含空白或控制字符",
-        ));
-    }
-    Ok(key.to_string())
+    zenpie_plugins_kit::check_non_blank_key(secret, "StepFun")
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", api_key_only);
-zenpie_plugin::export!("provider", "finish", api_key_only);
-zenpie_plugin::export!("provider", "refresh", api_key_only);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn api_key_only(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "StepFun 仅支持通过 API 密钥接入，请在设置页中配置密钥",
-    )))
-}
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    models: wasm::models,
+    call: wasm::call,
+    quota: wasm::quota,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+    api_key_only_msg: "StepFun 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+);
 
 fn list_providers(_: Value) -> Option<Value> {
+    use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
     let list: Vec<Value> = PROVIDERS
         .iter()
         .map(|p| {
-            serde_json::json!({
-                "id": p.id,
-                "name": p.label,
-                "kind": "stepfun",
-                "region": p.region,
-                "endpoint": p.openai_base,
-                "protocols": PROTOCOLS,
-                "auth": ["api_key"],
-                "quota_supported": true,
-            })
+            let (plan, plan_label) = if p.is_plan {
+                ("step_plan", "Step Plan")
+            } else {
+                ("payg", "按量付费")
+            };
+            let console = if p.region == "cn" {
+                "https://platform.stepfun.com/interface-key"
+            } else {
+                "https://platform.stepfun.ai/interface-key"
+            };
+            ProviderDescriptor::new(p.id, p.label, "stepfun", &PROTOCOLS, &["api_key"], true)
+                .brand_label("StepFun")
+                .short_label("StepFun")
+                .aliases(&["阶跃星辰"])
+                .region(p.region)
+                .plan(plan, plan_label)
+                .default_base_url(p.openai_base)
+                .console_url(console)
+                .auth_methods(&[AuthMethodSpec::api_key()])
+                .into_value()
         })
         .collect();
     result(Ok(Value::Array(list)))
-}
-
-fn ui_describe(_: Value) -> Option<Value> {
-    result(Ok(describe()))
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{call, models, quota, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn quota(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
 }

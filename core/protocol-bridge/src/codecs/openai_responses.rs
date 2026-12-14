@@ -12,7 +12,7 @@ pub use response::{decode_response, encode_response};
 pub use stream_decode::StreamDecoder;
 pub use stream_encode::StreamEncoder;
 
-use crate::codecs::openai_chat::is_known_effort_family;
+use crate::codecs::openai_chat::clamp_chat_effort;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,136 +96,7 @@ fn responses_reasoning_tier(model: &str) -> ResponsesReasoningTier {
 }
 
 fn clamp_responses_effort(model: &str, effort: &str) -> &'static str {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
-    let stripped_glm = bare.strip_prefix("zai-").unwrap_or(bare);
-    let norm = effort.trim().to_ascii_lowercase();
-    if !is_known_effort_family(bare) {
-        return match norm.as_str() {
-            "minimal" => "minimal",
-            "low" => "low",
-            "medium" => "medium",
-            "high" => "high",
-            "xhigh" => "xhigh",
-            "max" | "ultra" => "max",
-            _ => "medium",
-        };
-    }
-    // gpt-5-pro（初代）仅支持 high；gpt-5.2-pro 等后续 pro 支持 medium / high / xhigh
-    if bare == "gpt-5-pro" || bare.starts_with("gpt-5-pro-") {
-        return "high";
-    }
-    if bare.starts_with("gpt-5.") && bare.contains("-pro") {
-        return match norm.as_str() {
-            "minimal" | "low" | "medium" => "medium",
-            "high" => "high",
-            "xhigh" | "max" | "ultra" => "xhigh",
-            _ => "medium",
-        };
-    }
-    if stripped_glm.starts_with("glm-5.2") || stripped_glm.starts_with("glm-5-2") {
-        return match norm.as_str() {
-            "max" | "ultra" => "max",
-            _ => "high",
-        };
-    }
-    if stripped_glm.starts_with("glm-5.3")
-        || stripped_glm.starts_with("glm-5-3")
-        || stripped_glm.starts_with("glm-5.4")
-        || stripped_glm.starts_with("glm-5-4")
-        || stripped_glm.starts_with("glm-6")
-        || bare.starts_with("deepseek-v4")
-        || bare.starts_with("deepseek-flash")
-        || bare == "kimi-k3"
-        || (bare.starts_with("kimi-k3-") && !bare.starts_with("kimi-k3-1"))
-    {
-        return match norm.as_str() {
-            "minimal" | "low" => "low",
-            "max" | "ultra" => "max",
-            _ => "high",
-        };
-    }
-    if bare.starts_with("kimi-k3.1") || bare.starts_with("kimi-k3-1") {
-        return match norm.as_str() {
-            "minimal" | "low" => "low",
-            "medium" => "medium",
-            "max" | "ultra" => "max",
-            _ => "high",
-        };
-    }
-    let tier = responses_reasoning_tier(model);
-    // Meta Muse 受限旧型号档位规范（muse-ember* / muse-wonder* / muse-spark-1.3 非 contributor / 未来型号走上方默认透传）：
-    // - muse-spark-1.1 / muse-spark-1.2* / muse-spark-1.3-contributor：minimal..=xhigh
-    // - muse-spark-open* / muse-glimmer*：low..=xhigh
-    let is_muse_xhigh_with_minimal = bare.starts_with("muse-spark-1.1")
-        || bare.starts_with("muse-spark-1.2")
-        || (bare.starts_with("muse-spark-1.3") && bare.contains("-contributor"));
-    let is_muse_xhigh_no_minimal =
-        bare.starts_with("muse-spark-open") || bare.starts_with("muse-glimmer");
-    let allows_muse_minimal = is_muse_xhigh_with_minimal;
-    let (claude_max, claude_xhigh) = crate::codecs::anthropic::claude_effort_caps(bare);
-    let supports_max = bare.starts_with("gpt-5.6")
-        || bare.starts_with("gpt-6")
-        || bare.starts_with("gpt-daybreak")
-        || bare.starts_with("minimax-m3.1")
-        || bare.starts_with("minimax-m3-1")
-        || bare.starts_with("minimax-m4")
-        || claude_max;
-    let supports_xhigh = (supports_max && !claude_max)
-        || claude_xhigh
-        || is_muse_xhigh_with_minimal
-        || is_muse_xhigh_no_minimal
-        || bare.contains("codex-max")
-        || bare.starts_with("gpt-5.2")
-        || bare.starts_with("gpt-5.3")
-        || bare.starts_with("gpt-5.4")
-        || bare.starts_with("gpt-5.5")
-        || bare.starts_with("grok-4.3")
-        || bare.starts_with("grok-4.5")
-        || bare.starts_with("grok-4.6")
-        || bare.starts_with("grok-4.7")
-        || bare.starts_with("grok-5")
-        || bare.starts_with("qwen3.8")
-        || bare.starts_with("qwen4")
-        || (tier == ResponsesReasoningTier::Adaptive && !bare.starts_with("gpt-5.1"));
-    let rejects_minimal = tier == ResponsesReasoningTier::Fixed
-        || (tier == ResponsesReasoningTier::Compatible && !allows_muse_minimal)
-        || bare.starts_with("gpt-5.1")
-        || bare.starts_with("gpt-5.2")
-        || bare.starts_with("gpt-5.3")
-        || bare.starts_with("gpt-5.4")
-        || bare.starts_with("gpt-5.5")
-        || bare.starts_with("gpt-5.6")
-        || bare.starts_with("gpt-6");
-    match norm.as_str() {
-        "minimal" => {
-            if rejects_minimal {
-                "low"
-            } else {
-                "minimal"
-            }
-        }
-        "low" => "low",
-        "medium" => "medium",
-        "high" => "high",
-        "xhigh" => {
-            if supports_xhigh {
-                "xhigh"
-            } else {
-                "high"
-            }
-        }
-        "max" | "ultra" => {
-            if supports_max {
-                "max"
-            } else if supports_xhigh {
-                "xhigh"
-            } else {
-                "high"
-            }
-        }
-        _ => "medium",
-    }
+    clamp_chat_effort(model, effort)
 }
 
 fn qualify_tool_name(item: &Value) -> String {

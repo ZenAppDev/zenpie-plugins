@@ -16,18 +16,22 @@ async fn stage4_list_providers_unsupported_ops_and_native_openai_routing() {
         .provider("list-providers", json!({}))
         .await
         .expect("list-providers");
+    let arr = listed.as_array().expect("providers array");
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], "gemini");
+    assert_eq!(arr[0]["name"], "Google Gemini");
+    assert_eq!(arr[0]["kind"], "gemini");
+    assert_eq!(arr[0]["protocols"], json!(["gemini", "openai"]));
+    assert_eq!(arr[0]["auth"], json!(["api_key"]));
+    assert_eq!(arr[0]["quota_supported"], false);
     assert_eq!(
-        listed,
-        json!([{
-            "id": "gemini",
-            "name": "Google Gemini",
-            "kind": "gemini",
-            "protocols": ["gemini", "openai"],
-            "auth": ["api_key"],
-            "quota_supported": false,
-            "default_base_url": "https://generativelanguage.googleapis.com"
-        }])
+        arr[0]["default_base_url"],
+        "https://generativelanguage.googleapis.com"
     );
+    assert!(arr[0].get("endpoint").is_none());
+    assert_eq!(arr[0]["brand_label"], "Google Gemini");
+    assert_eq!(arr[0]["short_label"], "Gemini");
+    assert_eq!(arr[0]["key_prefixes"], json!(["AIza"]));
 
     for op in ["authorize", "finish", "refresh", "quota"] {
         let err = empty

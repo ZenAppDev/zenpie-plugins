@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 pub use zenpie_plugins_kit::media::{MediaRoute, parse_media_route};
 use zenpie_plugins_kit::media::{
-    collect_image_urls, infer_image_mime as infer_mime, size_to_aspect_ratio,
+    collect_image_urls, size_to_aspect_ratio, translate_openai_image_response,
 };
 
 /// Grok Imagine 生图上游地址。
@@ -81,47 +81,8 @@ pub fn translate_xai_image_response(fallback_model: &str, upstream: &Value) -> V
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_model);
-    let mut data = Vec::new();
-    if let Some(items) = upstream.get("data").and_then(Value::as_array) {
-        for item in items {
-            let b64 = item
-                .get("b64_json")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty());
-            let url = item
-                .get("url")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty());
-            if b64.is_none() && url.is_none() {
-                continue;
-            }
-            let mut entry = Map::new();
-            if let Some(b) = b64 {
-                entry.insert("b64_json".into(), json!(b));
-            }
-            if let Some(u) = url {
-                entry.insert("url".into(), json!(u));
-            }
-            let mime = item
-                .get("mime_type")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| infer_mime(b64, url));
-            entry.insert("mime_type".into(), json!(mime));
-            if let Some(rp) = item
-                .get("revised_prompt")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                entry.insert("revised_prompt".into(), json!(rp));
-            }
-            data.push(Value::Object(entry));
-        }
-    }
-    json!({
-        "model": model,
-        "data": data,
-    })
+    translate_openai_image_response(model, upstream, "")
+        .unwrap_or_else(|_| json!({ "model": model, "data": [] }))
 }
 
 /// 构造 xAI Grok Imagine 视频生成请求体（`POST /v1/videos/generations`）。

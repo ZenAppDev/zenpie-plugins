@@ -540,7 +540,22 @@ fn describe_includes_valid_status_view() {
 fn capabilities_endpoints_and_dispatch_ops_cover_reasoning_and_refusal() {
     let caps = capabilities_json();
     let endpoints = caps["endpoints"].as_array().expect("endpoints array");
-    assert_eq!(endpoints.len(), 4);
+    assert_eq!(endpoints.len(), 9);
+    assert!(
+        caps["quota_exhausted_markers"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    );
+    assert!(
+        caps["web_search_markers"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    );
+    assert!(
+        caps["reasoning_markers"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    );
     for ep in endpoints {
         let id = ep["id"].as_str().unwrap();
         let expected_style = if id == "gemini" {
@@ -549,15 +564,18 @@ fn capabilities_endpoints_and_dispatch_ops_cover_reasoning_and_refusal() {
             "openai"
         };
         assert_eq!(ep["error_style"], expected_style, "endpoint {id}");
-        for alias in ep["aliases"].as_array().unwrap() {
-            assert!(
-                ir::ProtocolKind::parse(alias.as_str().unwrap()).is_ok(),
-                "declared alias must parse: {alias}"
-            );
+        if ep["is_passthrough"] == false {
+            for alias in ep["aliases"].as_array().unwrap() {
+                assert!(
+                    ir::ProtocolKind::parse(alias.as_str().unwrap()).is_ok(),
+                    "declared alias must parse: {alias}"
+                );
+            }
         }
     }
     let gem = endpoints.iter().find(|e| e["id"] == "gemini").unwrap();
     assert_eq!(gem["supports_native_web_search_with_function_tools"], false);
+    assert_eq!(gem["allow_query_api_key"], true);
     assert_eq!(gem["stream_action_suffix"], ":streamGenerateContent");
     assert_eq!(
         gem["path_prefixes"],

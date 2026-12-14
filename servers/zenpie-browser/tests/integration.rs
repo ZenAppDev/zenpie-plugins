@@ -136,6 +136,7 @@ fn manifest_key_derives_exact_chromium_extension_id_and_packages_assets() {
     let derived = compute_extension_id(&key).expect("derive extension id");
     assert_eq!(derived, EXT_ID);
     assert_eq!(EXT_ORIGIN, format!("chrome-extension://{EXT_ID}"));
+    assert_eq!(bundled_version(), env!("CARGO_PKG_VERSION"));
 
     assert!(is_older_version("0.0.9", "0.1.0"));
     assert!(!is_older_version("0.1.0", "0.1.0"));
@@ -507,10 +508,15 @@ async fn stdio_auto_spawns_daemon_that_survives_process_group_termination() {
     assert_eq!(health["extension_id"], EXT_ID);
 
     // Clean up the background test daemon listening on `addr` so no orphan process remains.
-    terminate_daemon_on_port(addr.port());
+    let daemon_pid = health["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
+    terminate_daemon(daemon_pid, addr.port());
 }
 
-fn terminate_daemon_on_port(port: u16) {
+fn terminate_daemon(pid: Option<u32>, port: u16) {
+    if let Some(pid) = pid {
+        let _ = zenpie_x::process::force_terminate_pid(pid);
+        return;
+    }
     #[cfg(unix)]
     {
         if let Ok(out) = std::process::Command::new("lsof")

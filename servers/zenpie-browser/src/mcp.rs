@@ -15,8 +15,9 @@ use tokio::task::JoinHandle;
 
 use crate::ext::normalize_ws_url;
 use crate::media::{
-    MediaStore, RecordingBook, downscale_screenshot_jpeg, encode_gif, encode_mp4,
-    is_recording_worthy, media_download_handler, recording_caption, render_recording_frame,
+    MediaStore, RecordingBook, decode_screenshot_image, downscale_decoded_jpeg, encode_gif,
+    encode_mp4, is_recording_worthy, media_download_handler, recording_caption,
+    render_recording_frame_from_image,
 };
 use crate::relay::{BrowserRelay, bearer_token, ws_upgrade_handler};
 use crate::schema::{
@@ -355,7 +356,7 @@ async fn handle_tool_call(
                         .and_then(Value::as_str)
                         .unwrap_or_default();
                     let stop = u.action == "record_stop";
-                    return Ok(handle_recording(state, headers, &session, stop, format));
+                    return Ok(handle_recording(state, headers, &session, stop, format).await);
                 }
                 (u.action, u.tool, u.args, u.want_screenshot)
             }
@@ -466,13 +467,35 @@ async fn handle_tool_call(
 
     if (want_shot || record_frame) && !is_err {
         let (pic_b64, why) = capture_window_base64(&state.relay, &session).await;
-        if want_shot {
-            append_inline_screenshot(&mut result, &pic_b64, &why);
-        }
-        if record_frame && !pic_b64.is_empty() {
-            let step = state.recordings.frame_count(&session) + 1;
-            let caption = recording_caption(step, &action_label, raw_args);
-            if let Ok(frame) = render_recording_frame(&pic_b64, &caption) {
+        if pic_b64.is_empty() {
+            if want_shot {
+                append_inline_screenshot_result(&mut result, None, &why);
+            }
+        } else {
+            let caption = if record_frame {
+                let step = state.recordings.frame_count(&session) + 1;
+                Some(recording_caption(step, &action_label, raw_args))
+            } else {
+                None
+            };
+            // Decode PNG once and run CPU-bound image scaling/encoding off the async reactor.
+            let processed = tokio::task::spawn_blocking(move || {
+                let img = decode_screenshot_image(&pic_b64).ok()?;
+                let inline_jpeg = want_shot.then(|| downscale_decoded_jpeg(&img)).flatten();
+                let rec_frame = caption
+                    .as_deref()
+                    .and_then(|c| render_recording_frame_from_image(&img, c).ok());
+                Some((inline_jpeg, rec_frame))
+            })
+            .await
+            .ok()
+            .flatten();
+
+            let (inline_jpeg, rec_frame) = processed.unwrap_or((None, None));
+            if want_shot {
+                append_inline_screenshot_result(&mut result, inline_jpeg, &why);
+            }
+            if let Some(frame) = rec_frame {
                 state.recordings.push_frame(&session, frame);
             }
         }
@@ -513,13 +536,11 @@ async fn capture_window_base64(relay: &Arc<BrowserRelay>, session: &str) -> (Str
     }
 }
 
-fn append_inline_screenshot(result: &mut Value, b64_data: &str, why: &str) {
+fn append_inline_screenshot_result(result: &mut Value, inline_jpeg: Option<String>, why: &str) {
     let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else {
         return;
     };
-    if !b64_data.is_empty()
-        && let Some(small) = downscale_screenshot_jpeg(b64_data)
-    {
+    if let Some(small) = inline_jpeg {
         content.push(json!({
             "type": "image",
             "data": small,
@@ -538,7 +559,7 @@ fn append_inline_screenshot(result: &mut Value, b64_data: &str, why: &str) {
     }));
 }
 
-fn handle_recording(
+async fn handle_recording(
     state: &AppState,
     headers: &HeaderMap,
     session: &str,
@@ -577,27 +598,35 @@ fn handle_recording(
         );
     }
 
-    let encoded = if is_gif {
-        encode_gif(&completed.frames)
-    } else {
-        encode_mp4(&completed.frames)
-    };
+    let frame_count = completed.frames.len();
+    let truncated = completed.truncated;
+    let elapsed = completed.elapsed;
+    let frames = completed.frames;
+    let encoded = tokio::task::spawn_blocking(move || {
+        if is_gif {
+            encode_gif(&frames)
+        } else {
+            encode_mp4(&frames)
+        }
+    })
+    .await
+    .map_err(|e| format!("encoder worker failed: {e}"))
+    .and_then(|res| res);
     let data = match encoded {
         Ok(bytes) => bytes,
         Err(e) => return tool_result(format!("Failed to encode {kind_label}: {e}"), true),
     };
 
-    let rel_path = state.media.put(data.clone(), mime_type);
+    let kb = data.len().div_ceil(1024);
+    let rel_path = state.media.put(data, mime_type);
     let base = media_base_url(state, headers);
     let url = format!("{base}{rel_path}");
     let ext = if is_gif { ".gif" } else { ".mp4" };
-    let kb = data.len().div_ceil(1024);
-    let secs = completed.elapsed.as_secs();
+    let secs = elapsed.as_secs();
     let mut msg = format!(
-        "Recorded {} frames over {secs}s, a {kb} KB {kind_label}. Download within 1 hour (signed URL, no auth header needed), e.g. curl -o recording{ext} '{url}'\n{url}",
-        completed.frames.len()
+        "Recorded {frame_count} frames over {secs}s, a {kb} KB {kind_label}. Download within 1 hour (signed URL, no auth header needed), e.g. curl -o recording{ext} '{url}'\n{url}"
     );
-    if completed.truncated {
+    if truncated {
         msg.push_str(&format!(
             "\n(Kept the first {} frames; subsequent actions were omitted.)",
             RecordingBook::max_frames()

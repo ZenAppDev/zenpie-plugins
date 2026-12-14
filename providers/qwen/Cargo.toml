@@ -15,7 +15,6 @@ zenpie-plugin.workspace = true
 zenpie-plugins-kit.workspace = true
 
 [dev-dependencies]
-zenpie-core.workspace = true
 zenpie-decl.workspace = true
 zenpie-host.workspace = true
 zenpie-plugins-test-support.workspace = true

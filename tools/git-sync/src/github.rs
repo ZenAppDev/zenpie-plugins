@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::net::{LruCache, Store};
 use zenpie_plugins_kit::{b64_decode, b64_encode, header, percent_encode};
 
 use crate::{
@@ -17,10 +18,12 @@ use crate::{
 };
 
 const API_VERSION: &str = "2022-11-28";
-const USER_AGENT: &str = "ZenPie-Git-Sync/0.0.2";
+const USER_AGENT: &str = "ZenPie-Git-Sync/0.0.4";
 const DEFAULT_TIMEOUT_MS: u32 = 30_000;
 const MAX_BLOB_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TREE_FILES: usize = 512;
+const TREE_CACHE: LruCache = LruCache::new("tree.idx.json", "tree.c.", 32);
+const BLOB_CACHE: LruCache = LruCache::new("blob.idx.json", "blob.c.", 256);
 
 /// GitHub API 所需 I/O 抽象（Wasm 走宿主 `http-send` + `storage_*`，原生单测走内存桩）。
 pub trait GitHubIo {
@@ -39,6 +42,25 @@ pub trait GitHubIo {
 
     /// 写入插件隔离存储中的原始字节。
     fn storage_write(&self, key: &str, data: &[u8]) -> Result<(), PluginError>;
+
+    /// 删除插件隔离存储中的键（供有界 LRU 淘汰旧树/旧 Blob）。
+    fn storage_delete(&self, _key: &str) {}
+}
+
+struct IoStore<'a>(&'a dyn GitHubIo);
+
+impl Store for IoStore<'_> {
+    fn read(&self, key: &str) -> Option<Vec<u8>> {
+        self.0.storage_read(key)
+    }
+
+    fn write(&self, key: &str, data: &[u8]) {
+        let _ = self.0.storage_write(key, data);
+    }
+
+    fn delete(&self, key: &str) {
+        self.0.storage_delete(key);
+    }
 }
 
 /// 仓库连接与权限检查结果。
@@ -168,19 +190,13 @@ fn is_valid_git_sha(sha: &str) -> bool {
     sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn tree_cache_key(commit_sha: &str) -> Option<String> {
-    let clean = commit_sha.trim().to_ascii_lowercase();
-    is_valid_git_sha(&clean).then(|| format!("tree.{clean}"))
-}
-
-fn blob_cache_key(blob_sha: &str) -> Option<String> {
-    let clean = blob_sha.trim().to_ascii_lowercase();
-    is_valid_git_sha(&clean).then(|| format!("blob.{clean}"))
-}
-
 fn load_cached_tree_index(io: &dyn GitHubIo, commit_sha: &str) -> Option<BTreeMap<String, String>> {
-    let key = tree_cache_key(commit_sha)?;
-    let raw = io.storage_read(&key)?;
+    let clean = commit_sha.trim().to_ascii_lowercase();
+    if !is_valid_git_sha(&clean) {
+        return None;
+    }
+    let store = IoStore(io);
+    let raw = TREE_CACHE.get_bytes(&store, &clean, 0)?;
     let val: Value = serde_json::from_slice(&raw).ok()?;
     let obj = val.as_object()?;
     let mut map = BTreeMap::new();
@@ -193,10 +209,29 @@ fn load_cached_tree_index(io: &dyn GitHubIo, commit_sha: &str) -> Option<BTreeMa
 }
 
 fn save_cached_tree_index(io: &dyn GitHubIo, commit_sha: &str, index: &BTreeMap<String, String>) {
-    if let Some(key) = tree_cache_key(commit_sha)
+    let clean = commit_sha.trim().to_ascii_lowercase();
+    if is_valid_git_sha(&clean)
         && let Ok(bytes) = serde_json::to_vec(index)
     {
-        let _ = io.storage_write(&key, &bytes);
+        let store = IoStore(io);
+        TREE_CACHE.put_bytes(&store, &clean, &bytes, 1);
+    }
+}
+
+fn load_cached_blob(io: &dyn GitHubIo, blob_sha: &str) -> Option<Vec<u8>> {
+    let clean = blob_sha.trim().to_ascii_lowercase();
+    if !is_valid_git_sha(&clean) {
+        return None;
+    }
+    let store = IoStore(io);
+    BLOB_CACHE.get_bytes(&store, &clean, 0)
+}
+
+fn save_cached_blob(io: &dyn GitHubIo, blob_sha: &str, bytes: &[u8]) {
+    let clean = blob_sha.trim().to_ascii_lowercase();
+    if is_valid_git_sha(&clean) {
+        let store = IoStore(io);
+        BLOB_CACHE.put_bytes(&store, &clean, bytes, 1);
     }
 }
 
@@ -206,6 +241,14 @@ pub fn verify_private_repo(
     target: &GitHubTarget,
     token: &str,
 ) -> Result<RepoCheckResult, PluginError> {
+    Ok(verify_private_repo_with_probe(io, target, token)?.0)
+}
+
+fn verify_private_repo_with_probe(
+    io: &dyn GitHubIo,
+    target: &GitHubTarget,
+    token: &str,
+) -> Result<(RepoCheckResult, RefProbe), PluginError> {
     let headers = github_headers(token)?;
     let (status, body) = io.http_json(
         "GET",
@@ -251,16 +294,23 @@ pub fn verify_private_repo(
         .unwrap_or(&target.branch)
         .to_string();
 
-    let head_commit = fetch_branch_ref_only(io, target, token)?;
-    Ok(RepoCheckResult {
-        owner: target.owner.clone(),
-        repo: target.repo.clone(),
-        branch: target.branch.clone(),
-        default_branch,
-        is_private: true,
-        can_push,
-        head_commit,
-    })
+    let probe = probe_branch_ref(io, target, token)?;
+    let head_commit = match &probe {
+        RefProbe::Commit(sha) => Some(sha.clone()),
+        RefProbe::BranchMissing | RefProbe::RepoEmpty => None,
+    };
+    Ok((
+        RepoCheckResult {
+            owner: target.owner.clone(),
+            repo: target.repo.clone(),
+            branch: target.branch.clone(),
+            default_branch,
+            is_private: true,
+            can_push,
+            head_commit,
+        },
+        probe,
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,17 +349,6 @@ fn probe_branch_ref(
         404 => Ok(RefProbe::BranchMissing),
         409 => Ok(RefProbe::RepoEmpty),
         _ => Err(map_github_error(status, &body, "读取远端分支引用")),
-    }
-}
-
-fn fetch_branch_ref_only(
-    io: &dyn GitHubIo,
-    target: &GitHubTarget,
-    token: &str,
-) -> Result<Option<String>, PluginError> {
-    match probe_branch_ref(io, target, token)? {
-        RefProbe::Commit(sha) => Ok(Some(sha)),
-        RefProbe::BranchMissing | RefProbe::RepoEmpty => Ok(None),
     }
 }
 
@@ -365,7 +404,7 @@ fn fetch_tree_index_from_remote(
         let Some(rel) = entry.get("path").and_then(Value::as_str) else {
             continue;
         };
-        if rel == ".gitignore" || is_excluded_sync_path(rel) {
+        if rel != ".gitignore" && is_excluded_sync_path(rel) {
             continue;
         }
         let Some(sha) = entry
@@ -375,7 +414,7 @@ fn fetch_tree_index_from_remote(
         else {
             continue;
         };
-        if index.len() >= MAX_TREE_FILES {
+        if index.len() > MAX_TREE_FILES {
             return Err(PluginError::internal(format!(
                 "远端同步仓库受管文件数超过上限（{MAX_TREE_FILES}）"
             )));
@@ -392,9 +431,7 @@ fn fetch_blob_bytes(
     token: &str,
     blob_sha: &str,
 ) -> Result<Vec<u8>, PluginError> {
-    if let Some(key) = blob_cache_key(blob_sha)
-        && let Some(cached) = io.storage_read(&key)
-    {
+    if let Some(cached) = load_cached_blob(io, blob_sha) {
         return Ok(cached);
     }
     let headers = github_headers(token)?;
@@ -428,9 +465,7 @@ fn fetch_blob_bytes(
             bytes.len()
         )));
     }
-    if let Some(key) = blob_cache_key(blob_sha) {
-        let _ = io.storage_write(&key, &bytes);
-    }
+    save_cached_blob(io, blob_sha, &bytes);
     Ok(bytes)
 }
 
@@ -456,10 +491,10 @@ pub fn read_tree(
         };
         let mut files = BTreeMap::new();
         for (rel, sha) in index {
-            let Some(key) = blob_cache_key(&sha) else {
+            if rel == ".gitignore" {
                 continue;
-            };
-            let Some(bytes) = io.storage_read(&key) else {
+            }
+            let Some(bytes) = load_cached_blob(io, &sha) else {
                 return Ok(TreeReadResult {
                     cached: false,
                     files: BTreeMap::new(),
@@ -476,6 +511,9 @@ pub fn read_tree(
     let index = fetch_tree_index_from_remote(io, target, token, commit_sha)?;
     let mut files = BTreeMap::new();
     for (rel, sha) in index {
+        if rel == ".gitignore" {
+            continue;
+        }
         let bytes = fetch_blob_bytes(io, target, token, &sha)?;
         files.insert(rel, bytes);
     }
@@ -546,9 +584,7 @@ fn create_remote_blob(
         .map(str::trim)
         .filter(|s| is_valid_git_sha(s))
         .ok_or_else(|| PluginError::internal("创建 Git Blob 后未返回有效 SHA"))?;
-    if let Some(key) = blob_cache_key(sha) {
-        let _ = io.storage_write(&key, bytes);
-    }
+    save_cached_blob(io, sha, bytes);
     Ok(sha.to_string())
 }
 
@@ -566,8 +602,8 @@ pub fn commit_and_push(
         }
     }
 
-    // 1. 强校验私有仓库与写权限
-    let _checked = verify_private_repo(io, params.target, params.token)?;
+    // 1. 强校验私有仓库与写权限（复用同一次分支探测结果，避免 base_commit 为 None 时重复请求 ref）
+    let (_checked, probe) = verify_private_repo_with_probe(io, params.target, params.token)?;
 
     // 2. 确定父提交与分支创建方式（自动初始化空仓，并发变更返回 non_fast_forward）
     let (parent_commit, branch_exists) = match params.base_commit {
@@ -579,7 +615,7 @@ pub fn commit_and_push(
             }
             (Some(base.to_string()), true)
         }
-        None => match probe_branch_ref(io, params.target, params.token)? {
+        None => match probe {
             RefProbe::Commit(_) => {
                 return Ok(CommitPushResult {
                     commit: None,
@@ -604,14 +640,23 @@ pub fn commit_and_push(
         None => BTreeMap::new(),
     };
 
-    // 4. 组装完整目标文件集（包含默认 .gitignore），按需上传新增/修改 Blob
+    // 4. 组装完整目标文件集（包含默认 .gitignore），未变更文件（含 .gitignore）直接复用远端 Blob SHA-1
     let mut tree_entries = Vec::with_capacity(params.files.len() + 1);
     let mut next_tree_index = BTreeMap::new();
     let mut uploaded_blobs = 0usize;
     let mut reused_blobs = 0usize;
 
     let gitignore_bytes = DEFAULT_GITIGNORE.as_bytes();
-    let gitignore_sha = create_remote_blob(io, params.target, params.token, gitignore_bytes)?;
+    let gitignore_local_sha = git_blob_sha1(gitignore_bytes);
+    let gitignore_sha = if existing_tree
+        .get(".gitignore")
+        .is_some_and(|s| s == &gitignore_local_sha)
+    {
+        gitignore_local_sha
+    } else {
+        create_remote_blob(io, params.target, params.token, gitignore_bytes)?
+    };
+    next_tree_index.insert(".gitignore".into(), gitignore_sha.clone());
     tree_entries.push(json!({
         "path": ".gitignore",
         "mode": "100644",
@@ -626,9 +671,7 @@ pub fn commit_and_push(
         let local_sha = git_blob_sha1(bytes);
         let blob_sha = if existing_tree.get(rel).is_some_and(|s| s == &local_sha) {
             reused_blobs += 1;
-            if let Some(key) = blob_cache_key(&local_sha) {
-                let _ = io.storage_write(&key, bytes);
-            }
+            save_cached_blob(io, &local_sha, bytes);
             local_sha
         } else {
             uploaded_blobs += 1;
@@ -799,6 +842,10 @@ mod tests {
                 .insert(key.to_string(), data.to_vec());
             Ok(())
         }
+
+        fn storage_delete(&self, key: &str) {
+            self.storage.borrow_mut().remove(key);
+        }
     }
 
     fn sha(ch: char) -> String {
@@ -827,29 +874,25 @@ mod tests {
     #[test]
     fn bootstraps_empty_repo_and_pushes_atomically() {
         let init_sha = sha('1');
-        let gitignore_sha = sha('2');
+        let gitignore_sha = git_blob_sha1(DEFAULT_GITIGNORE.as_bytes());
         let manifest_sha = sha('3');
         let tree_sha = sha('4');
         let commit_sha = sha('5');
 
         let io = MockIo::new(vec![
-            // verify_private_repo -> GET repo + GET ref (409 empty)
+            // verify_private_repo_with_probe -> GET repo + single GET ref (409 empty)
             (
                 200,
                 json!({"private": true, "default_branch": "main", "permissions": {"push": true}}),
             ),
             (409, json!({"message": "Git Repository is empty."})),
-            // probe_branch_ref -> 409 empty
-            (409, json!({"message": "Git Repository is empty."})),
             // bootstrap_empty_repo -> PUT contents/.gitignore
             (201, json!({"commit": {"sha": init_sha}})),
-            // fetch_tree_index_from_remote(init_sha)
+            // fetch_tree_index_from_remote(init_sha) already has matching .gitignore -> reused without POST /git/blobs!
             (
                 200,
                 json!({"truncated": false, "tree": [{"path": ".gitignore", "type": "blob", "sha": gitignore_sha}]}),
             ),
-            // POST blob .gitignore
-            (201, json!({"sha": gitignore_sha})),
             // POST blob manifest.json
             (201, json!({"sha": manifest_sha})),
             // POST tree

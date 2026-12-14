@@ -1,6 +1,7 @@
 //! 内置精选 Skills 黄页（编译期打包 `catalogs/skills-curated.json`，空查询与 `source = "curated"` 零网络延迟返回）。
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::str_of;
@@ -191,12 +192,25 @@ pub fn parse_curated_skills(body: &Value) -> Result<Vec<CuratedSkill>, String> {
     Ok(out)
 }
 
-/// 加载编译期内置精选 Skills 列表。
-pub fn bundled_curated_skills() -> Vec<CuratedSkill> {
-    serde_json::from_str::<Value>(BUNDLED_CURATED_JSON)
-        .ok()
-        .and_then(|v| parse_curated_skills(&v).ok())
-        .unwrap_or_default()
+/// 规范目录来源展示名称。
+pub fn source_label_for(source_id: &str) -> &'static str {
+    match source_id.trim().to_ascii_lowercase().as_str() {
+        "curated" => "官方精选",
+        "skills_sh" | "skills.sh" => "skills.sh",
+        "github" => "GitHub",
+        _ => "技能目录",
+    }
+}
+
+/// 编译期内置精选 Skills 缓存切片（仅解析一次）。
+pub fn bundled_curated_slice() -> &'static [CuratedSkill] {
+    static BUNDLED: OnceLock<Vec<CuratedSkill>> = OnceLock::new();
+    BUNDLED.get_or_init(|| {
+        serde_json::from_str::<Value>(BUNDLED_CURATED_JSON)
+            .ok()
+            .and_then(|v| parse_curated_skills(&v).ok())
+            .unwrap_or_default()
+    })
 }
 
 /// 按关键词与可选分类检索精选 Skills。
@@ -279,9 +293,9 @@ pub fn enrich_skill_metadata(
 }
 
 /// `ui-decl#invoke-action("skills-curated-meta")` 实现：从 `catalogs/skills-curated.json` 导出
-/// 主题定义、分类推断规则与精选条目中文简介；若请求附带 `hits`，同步返回富化后的 `enriched_hits`。
+/// 主题定义、分类推断规则、来源文案与精选条目中文简介；若请求附带 `hits`，同步返回富化后的 `enriched_hits`。
 pub fn curated_meta_action(call: &Value) -> Value {
-    let curated = bundled_curated_skills();
+    let curated = bundled_curated_slice();
     let entries: Vec<Value> = curated
         .iter()
         .map(|s| {
@@ -308,6 +322,15 @@ pub fn curated_meta_action(call: &Value) -> Value {
 
     let mut out = json!({
         "schema_version": 1,
+        "source_id": "skills_sh",
+        "source_label": source_label_for("skills_sh"),
+        "search_placeholder": "搜索技能关键词，如 rust、playwright、code review",
+        "directory_subtitle": "从官方精选与 skills.sh 公开目录浏览并安全审阅技能",
+        "sources": [
+            {"id": "curated", "label": source_label_for("curated")},
+            {"id": "skills_sh", "label": source_label_for("skills_sh")},
+            {"id": "github", "label": source_label_for("github")},
+        ],
         "topics": curated_topics_json(),
         "topic_rules": topic_rules,
         "fallback_summary_template": FALLBACK_SUMMARY_TEMPLATE,
@@ -332,7 +355,7 @@ pub fn curated_meta_action(call: &Value) -> Value {
                     .and_then(Value::as_str);
                 let explicit_summary = item.get("summary_zh").and_then(Value::as_str);
                 let (topic, summary_zh, is_curated) = enrich_skill_metadata(
-                    &curated,
+                    curated,
                     repo,
                     skill_id,
                     name,

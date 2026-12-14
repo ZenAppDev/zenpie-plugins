@@ -1,0 +1,35 @@
+schema_version = 1
+id = "agent-roo"
+name = "Roo Code"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 Roo Code 同步 OpenAI 兼容网关设置（settings.json）、MCP 聚合网关（mcp.json）、技能库与规则。"
+
+[[modules]]
+slot = "agent"
+name = "roo"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "Roo Code"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.roo/settings.json",
+  "~/.roo/mcp.json",
+  "~/.roo/rules/zenpie.md",
+  "~/.roo/skills/**",
+  "$WORKSPACE/.roo/mcp.json",
+  "$WORKSPACE/.roo/rules/zenpie.md",
+  "$WORKSPACE/.roo/skills/**",
+]
+probe_binaries = ["roo"]

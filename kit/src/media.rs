@@ -694,3 +694,59 @@ pub fn gemini_video_download_url(raw_uri: &str) -> Result<String, PluginError> {
         Ok(trimmed.to_string())
     }
 }
+
+/// 将 OpenAI 兼容生图响应（`data[].{b64_json, url, mime_type, revised_prompt}`）归一化为标准生图 JSON。
+pub fn translate_openai_image_response(
+    model: &str,
+    upstream: &Value,
+    empty_err: &str,
+) -> Result<Value, PluginError> {
+    let mut data = Vec::new();
+    if let Some(items) = upstream.get("data").and_then(Value::as_array) {
+        for item in items {
+            let b64 = item
+                .get("b64_json")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let url = item
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if b64.is_none() && url.is_none() {
+                continue;
+            }
+            let mime = item
+                .get("mime_type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| infer_image_mime(b64, url));
+            let mut out = Map::new();
+            if let Some(b) = b64 {
+                out.insert("b64_json".into(), json!(b));
+            }
+            if let Some(u) = url {
+                out.insert("url".into(), json!(u));
+            }
+            out.insert("mime_type".into(), json!(mime));
+            if let Some(rp) = item
+                .get("revised_prompt")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.insert("revised_prompt".into(), json!(rp));
+            }
+            data.push(Value::Object(out));
+        }
+    }
+    if data.is_empty() {
+        return Err(PluginError::internal(empty_err));
+    }
+    Ok(json!({
+        "model": model.trim(),
+        "data": data,
+    }))
+}

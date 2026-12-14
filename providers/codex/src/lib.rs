@@ -20,10 +20,11 @@ mod wasm;
 #[cfg(test)]
 mod tests;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
+use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
 
-pub use catalog::{catalog_models, parse_allowlist, seed_models};
+pub use catalog::{catalog_models, extract_base_instructions_map, parse_allowlist, seed_models};
 pub use oauth::{
     DeviceStart, DeviceTokenPoll, JwtClaims, OAuthMethod, PkceAuthRequest, StoredCredential,
     build_pkce_authorize_url, build_pkce_token_exchange_body, build_refresh_body,
@@ -33,8 +34,9 @@ pub use oauth::{
 };
 pub use quota::parse_usage_response;
 pub use routing::{
-    PreparedRequest, auth_headers, extract_completed_response_from_sse,
-    is_allowed_inference_method, key_outcome, normalize_responses_body, upstream_url,
+    CodexHeaderCtx, PreparedRequest, auth_headers, auth_headers_with_context, codex_user_agent,
+    extract_completed_response_from_sse, is_allowed_inference_method, key_outcome,
+    normalize_responses_body, normalize_responses_body_with_instructions, upstream_url,
 };
 pub use ui::describe;
 
@@ -52,8 +54,10 @@ pub const DEFAULT_CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub const DEFAULT_PKCE_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
 /// Codex `originator` 请求头默认值。
 pub const DEFAULT_ORIGINATOR: &str = "codex_cli_rs";
-/// 拉取 `/models` 时携带的默认客户端版本。
-pub const DEFAULT_CLIENT_VERSION: &str = "0.101.0";
+/// 拉取 `/models` 及请求头携带的默认客户端版本。
+pub const DEFAULT_CLIENT_VERSION: &str = "0.169.1";
+/// 易失存储键：按模型缓存上游 `/codex/models` 返回的 `base_instructions`。
+pub const BASE_INSTRUCTIONS_MEM_KEY: &str = "mem.codex.base_instructions";
 /// `429` 缺少 `Retry-After` 时的缺省退避毫秒数。
 pub const RATE_LIMIT_RETRY_MS: u64 = 5_000;
 /// 网关 Responses 对话入口。
@@ -143,62 +147,37 @@ pub fn validate_provider_id(id: &str) -> Result<(), PluginError> {
     }
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", authorize);
-zenpie_plugin::export!("provider", "finish", finish);
-zenpie_plugin::export!("provider", "refresh", refresh);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    authorize: wasm::authorize,
+    finish: wasm::finish,
+    refresh: wasm::refresh,
+    models: wasm::models,
+    call: wasm::call,
+    quota: wasm::quota,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+);
 
 fn list_providers(_: Value) -> Option<Value> {
-    result(Ok(json!([{
-        "id": PROVIDER_ID,
-        "name": PROVIDER_LABEL,
-        "kind": "codex",
-        "endpoint": DEFAULT_CODEX_BASE,
-        "protocols": PROTOCOLS,
-        "auth": AUTH_METHODS,
-        "quota_supported": true,
-    }])))
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{authorize, call, finish, models, quota, refresh, ui_describe, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn authorize(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn finish(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn refresh(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn quota(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_describe(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
+    let auth_methods = [
+        AuthMethodSpec::device_code("OpenAI 设备码登录"),
+        AuthMethodSpec::new("oauth", "浏览器 OAuth (PKCE)", Some("pkce")),
+    ];
+    let desc = ProviderDescriptor::new(
+        PROVIDER_ID,
+        PROVIDER_LABEL,
+        "codex",
+        &PROTOCOLS,
+        &AUTH_METHODS,
+        true,
+    )
+    .brand_label("ChatGPT Codex")
+    .short_label("Codex")
+    .aliases(&["chatgpt-codex", "openai-codex"])
+    .plan("subscription", "ChatGPT 订阅")
+    .default_base_url(DEFAULT_CODEX_BASE)
+    .console_url("https://chatgpt.com/codex")
+    .auth_methods(&auth_methods);
+    result(Ok(Value::Array(vec![desc.into_value()])))
 }

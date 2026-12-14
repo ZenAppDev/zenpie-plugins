@@ -44,12 +44,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-aider"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "agent-claude"
 version = "0.0.1"
 dependencies = [
  "serde_json",
+ "tokio",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "agent-cline"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
@@ -57,8 +81,43 @@ name = "agent-codex"
 version = "0.0.1"
 dependencies = [
  "serde_json",
+ "tokio",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "agent-copilot-cli"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "agent-crush"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "agent-cursor"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
@@ -66,8 +125,54 @@ name = "agent-dsh"
 version = "0.0.1"
 dependencies = [
  "serde_json",
+ "tokio",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "agent-gemini-cli"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "agent-goose"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "agent-kimi-cli"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "agent-kiro-crew"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
@@ -86,8 +191,10 @@ name = "agent-opencode"
 version = "0.0.1"
 dependencies = [
  "serde_json",
+ "tokio",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
@@ -102,12 +209,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-qwen-cli"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "agent-roo"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "agent-trae"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "agent-zed"
 version = "0.0.1"
 dependencies = [
  "serde_json",
+ "tokio",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
@@ -1255,6 +1397,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "observer-usage"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1346,6 +1503,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-302ai"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-aihubmix"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "provider-anthropic"
 version = "0.0.1"
 dependencies = [
@@ -1360,14 +1541,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-azure"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-baidu"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "provider-codex"
 version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
- "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -1378,9 +1581,11 @@ name = "provider-copilot"
 version = "0.0.1"
 dependencies = [
  "serde_json",
+ "tokio",
  "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]
@@ -1389,7 +1594,6 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",
@@ -1403,9 +1607,19 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
- "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-fireworks"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -1445,9 +1659,7 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
- "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -1459,9 +1671,19 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
- "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-kiro"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -1501,9 +1723,43 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
- "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-modelscope"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-nebius"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-nvidia"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -1515,7 +1771,6 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",
@@ -1557,9 +1812,7 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
- "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -1571,7 +1824,6 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",
@@ -1587,7 +1839,6 @@ dependencies = [
  "tokio",
  "zenpie-core",
  "zenpie-decl",
- "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -1599,9 +1850,31 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
- "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-tencent"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-together"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -1613,9 +1886,7 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
- "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -1627,9 +1898,20 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
+name = "provider-voyage"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -1641,9 +1923,7 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
- "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
  "zenpie-plugins-test-support",
@@ -2249,7 +2529,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -2992,11 +3272,11 @@ dependencies = [
 [[package]]
 name = "zenpie-abi"
 version = "0.0.6"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#ad2e827bd0a888a0a41c9a254dc3df94c0ca63e9"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#a9e310721a42db05f4f213182564b435e41e07a8"
 
 [[package]]
 name = "zenpie-browser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3021,7 +3301,7 @@ dependencies = [
 [[package]]
 name = "zenpie-core"
 version = "0.0.6"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#ad2e827bd0a888a0a41c9a254dc3df94c0ca63e9"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#a9e310721a42db05f4f213182564b435e41e07a8"
 dependencies = [
  "reqwest",
  "serde",
@@ -3034,7 +3314,7 @@ dependencies = [
 [[package]]
 name = "zenpie-decl"
 version = "0.0.6"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#ad2e827bd0a888a0a41c9a254dc3df94c0ca63e9"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#a9e310721a42db05f4f213182564b435e41e07a8"
 dependencies = [
  "serde",
  "serde_json",
@@ -3044,7 +3324,7 @@ dependencies = [
 [[package]]
 name = "zenpie-host"
 version = "0.0.6"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#ad2e827bd0a888a0a41c9a254dc3df94c0ca63e9"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#a9e310721a42db05f4f213182564b435e41e07a8"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -3066,7 +3346,7 @@ dependencies = [
 [[package]]
 name = "zenpie-plugin"
 version = "0.0.6"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#ad2e827bd0a888a0a41c9a254dc3df94c0ca63e9"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#a9e310721a42db05f4f213182564b435e41e07a8"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -3093,7 +3373,7 @@ dependencies = [
 [[package]]
 name = "zenpie-x"
 version = "0.0.6"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#ad2e827bd0a888a0a41c9a254dc3df94c0ca63e9"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#a9e310721a42db05f4f213182564b435e41e07a8"
 dependencies = [
  "base64 0.23.1",
  "dunce",

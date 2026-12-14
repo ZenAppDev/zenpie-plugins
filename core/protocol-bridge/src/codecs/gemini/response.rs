@@ -2,7 +2,8 @@ use super::{decode_gemini_func_name, gemini_func_name, synth_gemini_call_id};
 use crate::ir::{
     CanonicalError, CanonicalPart, CanonicalResponse, CanonicalSearchHit, CanonicalUsage,
     FileSource, FinishReason, ImageSource, ProtocolKind, RequestMeta, WarningSink,
-    get_non_empty_str_val, get_u64_any, parse_arguments_object,
+    get_non_empty_str_val, get_u64_any, is_foreign_signature_envelope, parse_arguments_object,
+    wrap_foreign_signature,
 };
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
@@ -271,10 +272,27 @@ pub fn encode_response(
                 text,
                 signature,
                 signature_protocol,
-                ..
+                sealed,
             } => {
-                if *signature_protocol == Some(ProtocolKind::Gemini)
-                    && let Some(sig) = signature.as_deref().filter(|s| !s.is_empty())
+                if let Some(s) = sealed
+                    && s.protocol == ProtocolKind::OpenAiResponses
+                {
+                    let mut clean = s.raw.clone();
+                    if let Some(m) = clean.as_object_mut() {
+                        m.remove("content");
+                        m.remove("status");
+                    }
+                    let wrapped =
+                        wrap_foreign_signature(ProtocolKind::OpenAiResponses, &clean.to_string());
+                    parts.push(json!({
+                        "text": text,
+                        "thought": true,
+                        "thoughtSignature": wrapped,
+                    }));
+                } else if *signature_protocol == Some(ProtocolKind::Gemini)
+                    && let Some(sig) = signature
+                        .as_deref()
+                        .filter(|s| !s.is_empty() && !is_foreign_signature_envelope(s))
                 {
                     if text.is_empty()
                         && let Some(prev) = parts.last_mut()
@@ -290,6 +308,17 @@ pub fn encode_response(
                             "thoughtSignature": sig,
                         }));
                     }
+                } else if let (Some(proto), Some(raw_sig)) = (
+                    *signature_protocol,
+                    signature.as_deref().filter(|s| !s.is_empty()),
+                ) && proto != ProtocolKind::Gemini
+                {
+                    let wrapped = wrap_foreign_signature(proto, raw_sig);
+                    parts.push(json!({
+                        "text": text,
+                        "thought": true,
+                        "thoughtSignature": wrapped,
+                    }));
                 } else {
                     if signature.is_some() {
                         warnings.note("dropped:thinking.signature");

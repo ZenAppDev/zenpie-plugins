@@ -11,6 +11,89 @@ use serde_json::Value;
 /// 单文件最大允许行数红线。
 pub const MAX_FILE_LINES: usize = 1100;
 
+/// 检查全部工作区成员 crate 的 `Cargo.toml` 是否显式继承 `[lints] workspace = true`。
+pub fn check_workspace_lints_inherited(root: &Path) -> Result<usize, String> {
+    let mut violations = Vec::new();
+    let mut checked = 0usize;
+    scan_cargo_lints(root, root, &mut checked, &mut violations)?;
+    if violations.is_empty() {
+        Ok(checked)
+    } else {
+        Err(format!(
+            "工作区 lints 继承门禁发现 {} 处违规：\n{}",
+            violations.len(),
+            violations.join("\n")
+        ))
+    }
+}
+
+fn scan_cargo_lints(
+    root: &Path,
+    dir: &Path,
+    checked: &mut usize,
+    violations: &mut Vec<String>,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("读取目录 {}：{e}", dir.display()))?;
+    let mut paths = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        paths.push(entry.path());
+    }
+    paths.sort();
+
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if path.is_dir() {
+            if matches!(name, "target" | ".git" | ".zenpie-src" | "dist" | "dist2") {
+                continue;
+            }
+            scan_cargo_lints(root, &path, checked, violations)?;
+            continue;
+        }
+        if name != "Cargo.toml" || path == root.join("Cargo.toml") {
+            continue;
+        }
+        *checked += 1;
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("读取 {rel}：{e}"))?;
+        if !has_workspace_lints_table(&text) {
+            violations.push(format!(
+                "{rel}: 缺少 `[lints]\\nworkspace = true`（所有工作区 crate 必须继承根 lints）"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 校验单个成员 crate `Cargo.toml` 是否包含 `[lints]` 且其下声明 `workspace = true`。
+pub fn has_workspace_lints_table(cargo_toml: &str) -> bool {
+    let mut in_lints = false;
+    for raw in cargo_toml.lines() {
+        let line = raw.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_lints = line == "[lints]";
+            continue;
+        }
+        if in_lints {
+            let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            if compact == "workspace=true" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// 检查全部受跟踪/源码目录中的 `.rs` 文件是否违反仓库 Rust 门禁。
 pub fn check_rust_gate(root: &Path) -> Result<usize, String> {
     let mut violations = Vec::new();
@@ -297,12 +380,13 @@ pub fn validate_curated_catalog_value(val: &Value) -> Result<usize, String> {
     }
 
     let mut seen_names = BTreeSet::new();
+    let mut seen_urls = BTreeSet::new();
     for (idx, item) in servers.iter().enumerate() {
         let label = item["name"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .map_or_else(|| format!("servers[{idx}]"), str::to_string);
-        for field in ["name", "title", "description", "url", "host"] {
+        for field in ["name", "title", "category", "description", "url", "host"] {
             if item[field].as_str().is_none_or(|s| s.trim().is_empty()) {
                 errors.push(format!("{label}: 缺少非空字符串字段 {field}"));
             }
@@ -313,6 +397,10 @@ pub fn validate_curated_catalog_value(val: &Value) -> Result<usize, String> {
             errors.push(format!("{name}: servers 条目重复"));
         }
         if let (Some(url), Some(host)) = (item["url"].as_str(), item["host"].as_str()) {
+            let norm_url = url.trim().trim_end_matches('/').to_ascii_lowercase();
+            if !norm_url.is_empty() && !seen_urls.insert(norm_url) {
+                errors.push(format!("{label}: url `{url}` 与其他条目重复"));
+            }
             if let Some(rest) = url.strip_prefix("https://") {
                 let url_host = rest
                     .split(['/', '?', '#'])
@@ -333,21 +421,28 @@ pub fn validate_curated_catalog_value(val: &Value) -> Result<usize, String> {
                 errors.push(format!("{label}: host `{host}` 不是合法主机名"));
             }
         }
-        if let Some(cat_val) = item.get("category") {
-            let valid = cat_val
-                .as_str()
-                .is_some_and(|c| MCP_CURATED_CATEGORIES.contains(&c));
-            if !valid {
-                errors.push(format!(
-                    "{label}: category 必须属于 {:?}",
-                    MCP_CURATED_CATEGORIES
-                ));
-            }
+        if let Some(cat) = item["category"].as_str()
+            && !MCP_CURATED_CATEGORIES.contains(&cat)
+        {
+            errors.push(format!(
+                "{label}: category `{cat}` 必须属于 {:?}",
+                MCP_CURATED_CATEGORIES
+            ));
         }
         if let Some(headers) = item["headers"].as_array() {
+            let mut seen_header_names = BTreeSet::new();
             for (hidx, h) in headers.iter().enumerate() {
-                if h["name"].as_str().is_none_or(|s| s.trim().is_empty()) {
+                let hname = h["name"].as_str().map(str::trim).unwrap_or_default();
+                if hname.is_empty() {
                     errors.push(format!("{label}: headers[{hidx}] 缺少非空 name"));
+                } else if !seen_header_names.insert(hname.to_ascii_lowercase()) {
+                    errors.push(format!("{label}: headers[{hidx}] 重复声明请求头 `{hname}`"));
+                }
+                if h["description"]
+                    .as_str()
+                    .is_none_or(|s| s.trim().is_empty())
+                {
+                    errors.push(format!("{label}: headers[{hidx}] 缺少非空 description"));
                 }
                 if !h["required"].is_boolean() || !h["bearer"].is_boolean() {
                     errors.push(format!(
@@ -573,6 +668,49 @@ mod tests {
             }]
         });
         assert!(validate_curated_catalog_value(&bad).is_err());
+
+        let dup_url = json!({
+            "schema_version": 1,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "servers": [
+                {
+                    "name": "io.example/one",
+                    "title": "One",
+                    "category": "dev",
+                    "description": "First",
+                    "url": "https://mcp.example.com/mcp",
+                    "host": "mcp.example.com",
+                    "headers": [],
+                    "keywords": ["one"]
+                },
+                {
+                    "name": "io.example/two",
+                    "title": "Two",
+                    "category": "dev",
+                    "description": "Duplicate URL",
+                    "url": "https://mcp.example.com/mcp/",
+                    "host": "mcp.example.com",
+                    "headers": [
+                        {"name": "Authorization", "description": "", "required": true, "bearer": true},
+                        {"name": "authorization", "description": "dup", "required": true, "bearer": true}
+                    ],
+                    "keywords": ["two"]
+                }
+            ]
+        });
+        let dup_err = validate_curated_catalog_value(&dup_url).unwrap_err();
+        assert!(dup_err.contains("重复"));
+        assert!(dup_err.contains("description"));
+    }
+
+    #[test]
+    fn workspace_lints_table_check_requires_inheritance() {
+        assert!(has_workspace_lints_table(
+            "[package]\nname = \"demo\"\n\n[lints]\nworkspace = true\n"
+        ));
+        assert!(!has_workspace_lints_table(
+            "[package]\nname = \"demo\"\n\n[dependencies]\nserde_json.workspace = true\n"
+        ));
     }
 
     #[test]

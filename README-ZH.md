@@ -52,7 +52,7 @@ zenpie plugins enable provider-openai
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | 审阅和管理可复用的技能说明，再把它们同步给你的 AI 工具。 |
 
 > [!NOTE]
-> ZenPie 主程序自带基础请求代理、加密密钥存储、域名白名单、配置同步和本地技能库。路由、格式转换、MCP 聚合和技能管理是独立插件，可以单独更新。精选列表在 [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) 和 [`catalogs/skills-curated.json`](catalogs/skills-curated.json) 中。
+> ZenPie 主程序自带基础请求代理、加密密钥存储、域名白名单和本地技能库。路由、格式转换、MCP 聚合、技能管理与 Git 配置同步（`tools-git-sync`）都是独立插件，可以单独更新。精选列表在 [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) 和 [`catalogs/skills-curated.json`](catalogs/skills-curated.json) 中。
 
 ### 模型供应商（`providers/`）
 
@@ -64,23 +64,35 @@ zenpie plugins enable provider-openai
 | [`provider-custom`](providers/custom) | `provider` | `lazy` | `zenpie` | 用 OpenAI、Anthropic 或 Gemini 格式连接任意第三方中转或局域网服务（替代 `provider-std`）。 |
 | [`provider-copilot`](providers/copilot) | `provider` | `lazy` | `zenpie` | 用设备码登录后，使用你的 GitHub Copilot 订阅。 |
 | [`provider-codex`](providers/codex) | `provider` | `lazy` | `zenpie` | 使用你的 ChatGPT 订阅，并自动刷新登录状态、查询额度。 |
-| [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | 使用 ZenMux 套餐或按量付费密钥，并查看模型、价格和额度。 |
-| [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | 使用 MiniMax 的 API 密钥，并查看 Coding 与 Token Plan 额度。 |
-| [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | 用浏览器登录或 API 密钥使用 Open Design Cloud。 |
-| [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | 用 API 密钥或浏览器登录使用智谱 BigModel 与 Z.ai 模型。 |
+| [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | 使用 ZenMux Builder Plan 订阅或按量付费密钥，支持对话、生图与生视频，并同步模型、价格与额度。 |
+| [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | 使用 MiniMax 国内/国际站 API 密钥，支持对话、生图、生视频、向量与重排，并查看 Coding / Token Plan 额度。 |
+| [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | 用浏览器设备码登录或 API 密钥使用 Open Design Cloud，支持对话、透传、媒体生成及 Design Plan 额度查询。 |
+| [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | 用 API 密钥或浏览器登录使用智谱 BigModel 与 Z.ai Coding Plan / 按量付费模型，并查看额度与余额。 |
 | [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | 使用 DeepSeek 官方模型，并查看账户余额。 |
 | [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | 用一个 OpenRouter 密钥使用多家供应商的模型。 |
-| [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | 使用本机 Ollama 服务或 Ollama Cloud，并自动查找已安装的模型。 |
+| [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | 使用本机 Ollama 服务或 Ollama Cloud，自动发现已安装模型，支持 Chat、Responses 与 Embeddings。 |
 | [`provider-mimo`](providers/mimo) | `provider` | `lazy` | `zenpie` | 使用小米 MiMo 套餐，并查看额度和每日用量。 |
 | [`provider-stepfun`](providers/stepfun) | `provider` | `lazy` | `zenpie` | 使用阶跃星辰模型，并查看额度窗口和账户余额。 |
-| [`provider-kimi`](providers/kimi) | `provider` | `lazy` | `zenpie` | 在国内和国际站使用 Kimi Coding Plan 或按量付费密钥。 |
-| [`provider-qwen`](providers/qwen) | `provider` | `lazy` | `zenpie` | 使用阿里云百炼与 Qwen Token Plan 的模型。 |
-| [`provider-volcengine`](providers/volcengine) | `provider` | `lazy` | `zenpie` | 使用火山引擎方舟 Coding Plan、Agent Plan 或按量付费模型。 |
+| [`provider-kimi`](providers/kimi) | `provider` | `lazy` | `zenpie` | 在国内和国际站使用 Kimi Coding Plan（设备码 OAuth 或 API 密钥）或按量付费密钥，支持额度与余额查询。 |
+| [`provider-qwen`](providers/qwen) | `provider` | `lazy` | `zenpie` | 使用阿里云百炼与 Qwen Token Plan 模型，支持对话、透传以及通义万相/Qwen-Image 生图与生视频。 |
+| [`provider-volcengine`](providers/volcengine) | `provider` | `lazy` | `zenpie` | 使用火山引擎方舟 Coding Plan、Agent Plan 或按量付费模型，支持对话、Seedream 生图与 Seedance 生视频。 |
 | [`provider-siliconflow`](providers/siliconflow) | `provider` | `lazy` | `zenpie` | 使用硅基流动的对话、向量和重排模型，并查看余额。 |
-| [`provider-xai`](providers/xai) | `provider` | `lazy` | `zenpie` | 使用 xAI 官方 Grok 模型。 |
+| [`provider-xai`](providers/xai) | `provider` | `lazy` | `zenpie` | 使用 xAI 官方 Grok 模型，支持对话、向量以及 Grok Imagine 生图与生视频。 |
 | [`provider-vercel`](providers/vercel) | `provider` | `lazy` | `zenpie` | 使用 Vercel AI Gateway 模型，并查看 Credits 与 Token Pass 余额。 |
 | [`provider-groq`](providers/groq) | `provider` | `lazy` | `zenpie` | 使用 Groq 的快速推理模型。 |
 | [`provider-mistral`](providers/mistral) | `provider` | `lazy` | `zenpie` | 使用 Mistral AI 官方模型。 |
+| [`provider-kiro`](providers/kiro) | `provider` | `lazy` | `zenpie` | 通过 AWS Builder ID 设备码、Kiro 桌面 OAuth 或 API Key 使用 Kiro 模型，内置 AWS EventStream 转 Anthropic 协议与额度查询。 |
+| [`provider-baidu`](providers/baidu) | `provider` | `lazy` | `zenpie` | 使用百度千帆个人/企业 Token Plan 与 v2 按量付费端点，支持 OpenAI、Responses 与 Anthropic 格式。 |
+| [`provider-tencent`](providers/tencent) | `provider` | `lazy` | `zenpie` | 使用腾讯云 TokenHub 国内/国际 Token Plan 与按量付费模型，支持 OpenAI、Responses 与 Anthropic 格式。 |
+| [`provider-together`](providers/together) | `provider` | `lazy` | `zenpie` | 使用 Together AI 托管的对话、向量嵌入与重排模型。 |
+| [`provider-fireworks`](providers/fireworks) | `provider` | `lazy` | `zenpie` | 使用 Fireworks AI 按量付费与 Fireworks Nexus（支持 Chat、Responses、Anthropic 及 `auto` 路由）。 |
+| [`provider-nvidia`](providers/nvidia) | `provider` | `lazy` | `zenpie` | 使用 NVIDIA NIM 托管的对话与向量嵌入模型。 |
+| [`provider-modelscope`](providers/modelscope) | `provider` | `lazy` | `zenpie` | 使用魔搭 ModelScope API-Inference 对话、Responses 与向量模型。 |
+| [`provider-aihubmix`](providers/aihubmix) | `provider` | `lazy` | `zenpie` | 使用 AIHubMix 多模型聚合网关（OpenAI Chat、Anthropic Messages 与 Embeddings）。 |
+| [`provider-302ai`](providers/302ai) | `provider` | `lazy` | `zenpie` | 使用 302.AI 多模型聚合网关（OpenAI Chat、Anthropic Messages、Embeddings 与 Rerank）。 |
+| [`provider-voyage`](providers/voyage) | `provider` | `lazy` | `zenpie` | 使用 Voyage AI 专用向量嵌入（Embeddings）与文档重排（Rerank）模型。 |
+| [`provider-nebius`](providers/nebius) | `provider` | `lazy` | `zenpie` | 使用 Nebius Token Factory 对话与向量嵌入模型。 |
+| [`provider-azure`](providers/azure) | `provider` | `lazy` | `zenpie` | 接入你自己的 Azure OpenAI / AI Foundry 资源（`/openai/v1`、`api-key` 鉴权与部署自动发现）。 |
 
 ### AI 工具接入（`agents/`）
 
@@ -94,7 +106,19 @@ AI 工具插件不会直接改你的文件。它们读取你现在的设置，�
 | [`agent-pi`](agents/pi) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、原生 `mcp.json` 工具、技能和 `AGENTS.md` 规则同步给 Pi。 |
 | [`agent-omp`](agents/omp) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、原生 `mcp.json` 工具、技能和 `AGENTS.md` 规则同步给 Oh My Pi。 |
 | [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、MCP 工具、技能和 `AGENTS.md` 规则同步给 Dsh。 |
-| [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、MCP 工具、技能和规则同步给 Zed。 |
+| [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、系统钥匙串密钥、MCP 工具、Prompt 模板和规则同步给 Zed Editor。 |
+| [`agent-gemini-cli`](agents/gemini-cli) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把网关设置、MCP 工具、技能和 `GEMINI.md` 规则同步给 Gemini CLI。 |
+| [`agent-cursor`](agents/cursor) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 MCP 工具、技能和 `zenpie.mdc` 规则同步给 Cursor。 |
+| [`agent-cline`](agents/cline) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把供应商配置、MCP 工具、技能和规则同步给 Cline。 |
+| [`agent-roo`](agents/roo) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把供应商配置、MCP 工具、技能和规则同步给 Roo Code。 |
+| [`agent-goose`](agents/goose) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把自定义供应商配置、MCP 工具、技能与 `AGENTS.md`/`.goosehints` 规则同步给 Goose。 |
+| [`agent-aider`](agents/aider) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 `.aider.conf.yml` 网关配置和 `CONVENTIONS.md` 规则同步给 Aider。 |
+| [`agent-copilot-cli`](agents/copilot-cli) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把配置、MCP 工具、技能和 `copilot-instructions.md` 规则同步给 GitHub Copilot CLI。 |
+| [`agent-crush`](agents/crush) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 `crush.json` 配置、技能和 `CRUSH.md` 规则同步给 Crush。 |
+| [`agent-qwen-cli`](agents/qwen-cli) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把配置、MCP 工具、技能和 `QWEN.md` 规则同步给 Qwen Code CLI。 |
+| [`agent-kimi-cli`](agents/kimi-cli) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 `config.toml` 配置、技能和 `AGENTS.md` 规则同步给 Kimi CLI。 |
+| [`agent-trae`](agents/trae) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 MCP 工具、技能和规则同步给 Trae。 |
+| [`agent-kiro-crew`](agents/kiro-crew) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 Kiro / Kiro Crew 配置、MCP 工具、技能与 steering 规则同步到位。 |
 
 ### 请求处理、用量统计与实用工具（`middleware/`、`observers/`、`tools/`）
 
@@ -102,6 +126,7 @@ AI 工具插件不会直接改你的文件。它们读取你现在的设置，�
 | --- | --- | --- | --- | --- |
 | [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | 发送请求前隐藏密钥、邮箱、手机号等隐私内容，回复时再还原。 |
 | [`observer-budget`](observers/budget) | `observer` | `lazy` | `zenpie` | 显示 Token 用量和预估花费，达到每日或每月预算时提醒你。 |
+| [`observer-usage`](observers/usage) | `observer` | `lazy` | `zenpie` | 记录请求历史、Token 与费用汇总，以及单次请求的上下文占比明细（系统提示词、各工具、技能、记忆与文件），与用量页和实时流转图联动。 |
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | 把请求耗时和 Token 用量发给 Grafana、Jaeger 或 Langfuse 等追踪服务。 |
 | [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | 让 AI 工具通过多个搜索服务联网搜索和读取网页。 |
 | [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | 用你已添加的供应商密钥，让 AI 工具生成图片和视频。 |
@@ -170,6 +195,7 @@ cargo xtask new provider provider-example
 1. 运行 `cargo xtask new <slot> <plugin-id>`，或把插件放进 `core/`、`providers/`、`agents/`、`middleware/`、`observers/` 或 `tools/`，包含 `plugin.toml`、`icon.svg` 和 `README.md`。在根 [`Cargo.toml`](Cargo.toml) 注册这个 crate。
 2. 在 `plugin.toml` 里设置或调高 `version`。不要手工改 [`registry.json`](registry.json)。
 3. 提交 Pull Request。[`.github/workflows/validate.yml`](.github/workflows/validate.yml) 会运行格式检查、Clippy、Rust 检查、测试、Wasm 编译、清单与接口校验、Wasm 体积预算、打包和注册表校验。
+4. 维护者将 PR 以 Squash 合并到 `main` 且提交说明包含 `[release]`（或手动触发发布工作流）后，CI 会自动打包上传 `.zenpie-plugin` 到 GitHub Releases，并自动发起 `release/sync-registry-*` PR 更新 [`registry.json`](registry.json)。
 
 ### 通过独立 GitHub 仓库分发
 

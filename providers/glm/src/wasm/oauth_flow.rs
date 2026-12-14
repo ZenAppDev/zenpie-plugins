@@ -1,8 +1,12 @@
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
+use zenpie_plugins_kit::wasm::oauth::{
+    mix_server_entropy as kit_mix_server_entropy, next_entropy as kit_next_entropy,
+    oauth_flow_storage_key as flow_storage_key, oauth_token_cache_key as pat_cache_key,
+};
 use zenpie_plugins_kit::wasm::{http, load_json, report_send_failure, save_json};
-use zenpie_plugins_kit::{header, header_value, str_of};
+use zenpie_plugins_kit::{header, str_of};
 
 use super::{METADATA_TIMEOUT_MS, acquire_cred, pool_of, spec_of};
 use crate::{
@@ -13,35 +17,14 @@ use crate::{
     team_biz_headers, unwrap_biz_envelope,
 };
 
-const ENTROPY_KEY: &str = "oauth-entropy-v1";
+const INITIAL_ENTROPY_SEED: &str = "zenpie-provider-glm-initial-seed";
 
-/// 推进插件持久熵状态并返回新的 32 字节种子（Core Wasm 无 `getrandom`）。
 fn next_entropy(label: &str, extra: &str) -> [u8; 32] {
-    let mut st = load_json(ENTROPY_KEY);
-    let prev = st
-        .get("seed")
-        .and_then(Value::as_str)
-        .unwrap_or("zenpie-provider-glm-initial-seed");
-    let counter = st.get("counter").and_then(Value::as_u64).unwrap_or(0) + 1;
-    let material = format!("{prev}\0{counter}\0{label}\0{extra}");
-    let digest = zenpie_plugins_kit::sha256_digest(material.as_bytes());
-    let next_hex = zenpie_plugins_kit::hex_lower(&digest);
-    st = json!({ "seed": next_hex, "counter": counter });
-    let _ = save_json(ENTROPY_KEY, &st);
-    digest
+    kit_next_entropy(INITIAL_ENTROPY_SEED, label, extra)
 }
 
-/// 把服务端响应头/业务 ID 混入持久熵池，提高后续 OAuth 流程不可预测性。
 fn mix_server_entropy(headers: &Value, salt: &str) {
-    let date = header_value(headers, "date").unwrap_or_default();
-    let req_id = header_value(headers, "x-request-id")
-        .or_else(|| header_value(headers, "cf-ray"))
-        .unwrap_or_default();
-    let _ = next_entropy("server-mix", &format!("{date}|{req_id}|{salt}"));
-}
-
-fn pat_cache_key(pool: &str, key_id: &str) -> String {
-    format!("pat-{pool}-{key_id}")
+    kit_mix_server_entropy(INITIAL_ENTROPY_SEED, headers, salt);
 }
 
 /// 走 ZCode 4.0 项目短期访问令牌接口（`POST .../api_keys/{id}/access_tokens`）签发 PAT。
@@ -361,7 +344,7 @@ pub fn authorize(args: Value) -> Option<Value> {
         let verification_uri = build_authorize_url(raw_url, login)?;
         mix_server_entropy(&resp_headers, flow_id);
 
-        let flow_key = format!("oauth-flow-{flow_id}");
+        let flow_key = flow_storage_key(flow_id);
         save_json(
             &flow_key,
             &json!({
@@ -406,7 +389,7 @@ pub fn finish(args: Value) -> Option<Value> {
         if auth_id.is_empty() {
             return Err(PluginError::invalid_input("缺少 auth-id"));
         }
-        let flow_key = format!("oauth-flow-{auth_id}");
+        let flow_key = flow_storage_key(auth_id);
         let flow = load_json(&flow_key);
         let poll_auth = flow
             .get("poll")
@@ -616,20 +599,52 @@ pub(super) fn resolve_key_or_report(
 pub fn refresh(args: Value) -> Option<Value> {
     result((|| {
         let spec = spec_of(&args)?;
-        let pool = pool_of(spec, &args);
-        let (key_id, cred) = acquire_cred(spec, &pool)?;
+        let cred_arg = &args["cred"];
+        let (pool_lease, cred) = if cred_arg.is_object() && cred_arg.get("auth_type").is_some() {
+            let raw = serde_json::to_string(cred_arg)
+                .map_err(|_| PluginError::invalid_input("GLM 凭据 JSON 序列化失败"))?;
+            (None, crate::parse_stored_credential(spec, &raw)?)
+        } else if let Some(raw) = cred_arg.get("secret").and_then(Value::as_str) {
+            (None, crate::parse_stored_credential(spec, raw)?)
+        } else {
+            let pool = pool_of(spec, &args);
+            let (key_id, cred) = acquire_cred(spec, &pool)?;
+            (Some((pool, key_id)), cred)
+        };
         match &cred {
-            StoredCredential::OAuthPat { .. } => {
-                let _ = resolve_key_or_report(&pool, &key_id, &cred, true)?;
-                host::keypool_report(&pool, &key_id, "ok", None);
+            StoredCredential::OAuthPat {
+                site,
+                biz_root,
+                org,
+                project,
+                api_key_id,
+                biz_token,
+                team,
+            } => {
+                if let Some((pool, key_id)) = &pool_lease {
+                    let _ = resolve_key_or_report(pool, key_id, &cred, true)?;
+                    host::keypool_report(pool, key_id, "ok", None);
+                } else {
+                    let extra = if *team {
+                        team_biz_headers(*site, org, project)
+                    } else {
+                        Vec::new()
+                    };
+                    let _ =
+                        mint_project_token(biz_root, org, project, api_key_id, biz_token, &extra)?;
+                }
                 Ok(json!({ "refreshed": true, "mode": "oauth_pat" }))
             }
             StoredCredential::OAuthKey { .. } => {
-                host::keypool_report(&pool, &key_id, "ok", None);
+                if let Some((pool, key_id)) = &pool_lease {
+                    host::keypool_report(pool, key_id, "ok", None);
+                }
                 Ok(json!({ "refreshed": false, "mode": "oauth_key" }))
             }
             StoredCredential::ApiKey(_) => {
-                host::keypool_report(&pool, &key_id, "ok", None);
+                if let Some((pool, key_id)) = &pool_lease {
+                    host::keypool_report(pool, key_id, "ok", None);
+                }
                 Ok(json!({ "refreshed": false, "mode": "api_key" }))
             }
         }

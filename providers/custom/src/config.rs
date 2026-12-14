@@ -96,8 +96,48 @@ pub struct CustomTemplate {
     pub builtin: bool,
 }
 
-/// 通用自建与中转服务参考模板（不包含 OpenAI / Anthropic / Gemini 官方内置项）。
+/// 通用自建、本地推理与中转服务参考模板（不包含 OpenAI / Anthropic / Gemini 官方内置项）。
 pub const TEMPLATES: &[CustomTemplate] = &[
+    CustomTemplate {
+        id: "lmstudio",
+        label: "LM Studio (本地)",
+        kind: "openai",
+        protocols: &["openai"],
+        base_url: "http://localhost:1234/v1",
+        builtin: false,
+    },
+    CustomTemplate {
+        id: "llamacpp",
+        label: "llama.cpp (llama-server)",
+        kind: "openai",
+        protocols: &["openai", "anthropic"],
+        base_url: "http://localhost:9931/v1",
+        builtin: false,
+    },
+    CustomTemplate {
+        id: "gpustack",
+        label: "GPUStack",
+        kind: "openai",
+        protocols: &["openai"],
+        base_url: "http://localhost/v1",
+        builtin: false,
+    },
+    CustomTemplate {
+        id: "mlx-serve",
+        label: "MLX-Serve (Apple Silicon)",
+        kind: "openai",
+        protocols: &["openai", "openai_responses", "anthropic"],
+        base_url: "http://localhost:11234/v1",
+        builtin: false,
+    },
+    CustomTemplate {
+        id: "omlx",
+        label: "oMLX (Apple Silicon)",
+        kind: "openai",
+        protocols: &["openai", "openai_responses", "anthropic"],
+        base_url: "http://localhost:8000/v1",
+        builtin: false,
+    },
     CustomTemplate {
         id: "vllm-lan",
         label: "vLLM (局域网)",

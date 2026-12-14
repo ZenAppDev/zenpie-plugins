@@ -2,7 +2,7 @@ use crate::ir::{
     CanonicalCitation, CanonicalError, CanonicalPart, CanonicalResponse, CanonicalSearchHit,
     CanonicalUsage, FinishReason, ImageSource, ProtocolKind, RequestMeta, SealedThinking,
     WarningSink, decode_safe_anthropic_id, encode_safe_anthropic_id, ensure_id_prefix,
-    parse_arguments_object,
+    is_foreign_signature_envelope, parse_arguments_object, wrap_foreign_signature,
 };
 use crate::web_search::{MAX_CITED_TEXT_CHARS, clip_chars, match_text_citations};
 use serde_json::{Value, json};
@@ -177,10 +177,28 @@ pub fn encode_response(
                     content.push(s.raw.clone());
                     continue;
                 }
-                let sig = if *signature_protocol == Some(ProtocolKind::Anthropic) {
-                    signature.as_deref().unwrap_or("")
+                let sig = if let Some(s) = sealed
+                    && s.protocol == ProtocolKind::OpenAiResponses
+                {
+                    let mut clean = s.raw.clone();
+                    if let Some(m) = clean.as_object_mut() {
+                        m.remove("content");
+                        m.remove("status");
+                    }
+                    wrap_foreign_signature(ProtocolKind::OpenAiResponses, &clean.to_string())
+                } else if *signature_protocol == Some(ProtocolKind::Anthropic) {
+                    signature
+                        .as_deref()
+                        .filter(|s| !is_foreign_signature_envelope(s))
+                        .unwrap_or("")
+                        .to_string()
+                } else if let (Some(proto), Some(raw_sig)) = (
+                    *signature_protocol,
+                    signature.as_deref().filter(|s| !s.is_empty()),
+                ) {
+                    wrap_foreign_signature(proto, raw_sig)
                 } else {
-                    ""
+                    String::new()
                 };
                 if text.is_empty() && sig.is_empty() {
                     continue;
@@ -242,8 +260,15 @@ pub fn encode_response(
                 id,
                 name,
                 arguments,
-                ..
+                thought_signature,
             } => {
+                if let Some(gem_sig) = thought_signature.as_deref().filter(|s| !s.is_empty()) {
+                    content.push(json!({
+                        "type": "thinking",
+                        "thinking": "",
+                        "signature": wrap_foreign_signature(ProtocolKind::Gemini, gem_sig),
+                    }));
+                }
                 content.push(json!({
                     "type": "tool_use",
                     "id": encode_safe_anthropic_id(id),

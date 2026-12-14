@@ -197,7 +197,7 @@ pub fn key_outcome(status: u16, retry_after_ms: Option<u64>) -> (&'static str, O
     }
 }
 
-/// 增量式 Anthropic Messages SSE 改写器（对应 Magpie `plainThinkingSse`，plugins#1607）。
+/// 增量式 Anthropic Messages SSE 改写器（修正 `redacted_thinking` 流式块）。
 ///
 /// `amr-link` 在 Anthropic `/v1/messages` 流式思考轮里会以 `{"type":"redacted_thinking","thinking":"","signature":"","data":"..."}`
 /// 开块，随后继续往该块推送 `thinking_delta` 和 `signature_delta`，导致 Claude Code 判定为非法流并主动断开（499）。

@@ -6,9 +6,10 @@ use zenpie_plugins_kit::{
     media::MAX_MEDIA_REQ_BYTES,
     retry_after_ms, str_of,
     wasm::{
-        acquire_valid_key as kit_acquire_valid_key, bearer_json_headers as bearer, drop_req_body,
-        http, json_response, pool_of as kit_pool_of, read_req_json as kit_read_req_json,
-        report_send_failure, settings,
+        ForwardCall, acquire_valid_key as kit_acquire_valid_key, bearer_json_headers as bearer,
+        drop_req_body, forward_inference_call, forward_video_content_download, http,
+        http_status_error, json_response, pool_of as kit_pool_of,
+        read_req_json as kit_read_req_json, report_send_failure, run_test_connection, settings,
     },
 };
 
@@ -23,6 +24,10 @@ fn pool_of(args: &Value, spec: &ProviderSpec) -> String {
 
 fn acquire_valid_key(pool: &str) -> Result<(String, String), PluginError> {
     kit_acquire_valid_key(pool, check_key)
+}
+
+pub fn ui_describe(_: Value) -> Option<Value> {
+    result(Ok(describe()))
 }
 
 pub fn models(args: Value) -> Option<Value> {
@@ -57,12 +62,11 @@ pub fn models(args: Value) -> Option<Value> {
         let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
         host::keypool_report(&pool, &key_id, outcome, retry);
         if status >= 400 {
-            let msg = format!("获取 {} 模型列表失败：HTTP {status}", spec.label);
-            return Err(match outcome {
-                "unauthorized" => PluginError::new("unauthorized", msg),
-                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
-                _ => PluginError::internal(msg),
-            });
+            return Err(http_status_error(
+                outcome,
+                retry,
+                format!("获取 {} 模型列表失败：HTTP {status}", spec.label),
+            ));
         }
         let v: Value = serde_json::from_slice(&body)
             .map_err(|_| PluginError::internal("Alibaba Qwen 模型列表不是合法 JSON"))?;
@@ -213,40 +217,35 @@ fn call_media(
             if !video_url.starts_with("https://") {
                 return Err(PluginError::internal("DashScope 返回了非 HTTPS 视频地址"));
             }
-            let mut dl_headers = Vec::new();
-            if let Some(range) = zenpie_plugins_kit::header_value(&req["headers"], "range") {
-                dl_headers.push(zenpie_plugins_kit::header("range", &range));
-            }
-            if video_url.starts_with(&format!("https://{}/", spec.host)) {
-                dl_headers.push(zenpie_plugins_kit::header(
-                    "authorization",
-                    &format!("Bearer {}", lease.key),
-                ));
-            }
-            let resp = match host::http_send(&json!({
-                "method": "GET",
-                "url": video_url,
-                "headers": dl_headers,
-                "body": Value::Null,
-                "timeout-ms": lease.timeout_ms,
-            })) {
-                Ok(r) => r,
-                Err(e) => {
-                    report_send_failure(lease.pool, lease.key_id, &e);
-                    return Err(e);
-                }
-            };
-            Ok(resp)
+            let bearer_val = format!("Bearer {}", lease.key);
+            let auth = video_url
+                .starts_with(&format!("https://{}/", spec.host))
+                .then_some(("authorization", bearer_val.as_str()));
+            forward_video_content_download(
+                req,
+                video_url,
+                auth,
+                lease.pool,
+                Some(lease.key_id),
+                CALL_TIMEOUT_MS,
+            )
         }
     }
 }
 
 pub fn call(args: Value) -> Option<Value> {
     result((|| {
-        let spec = resolve_provider(str_of(&args, "provider-id"))?;
         let req = &args["req"];
+        let spec = match resolve_provider(str_of(&args, "provider-id")) {
+            Ok(s) => s,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         if !is_allowed_inference_method(method) {
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-qwen 推理接口只支持 POST / GET，收到 `{method}`"
             )));
@@ -254,7 +253,13 @@ pub fn call(args: Value) -> Option<Value> {
         let gateway_path = str_of(req, "url");
         if let Some(route) = parse_media_route(method, gateway_path) {
             let pool = pool_of(&args, spec);
-            let (key_id, key) = acquire_valid_key(&pool)?;
+            let (key_id, key) = match acquire_valid_key(&pool) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    drop_req_body(req);
+                    return Err(e);
+                }
+            };
             let timeout_ms = req
                 .get("timeout-ms")
                 .and_then(Value::as_u64)
@@ -269,61 +274,52 @@ pub fn call(args: Value) -> Option<Value> {
             return call_media(spec, route, req, &lease);
         }
         if !method.eq_ignore_ascii_case("POST") {
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-qwen 对话接口 `{gateway_path}` 只支持 POST，收到 `{method}`"
             )));
         }
-        let url = upstream_url(spec, gateway_path).ok_or_else(|| {
-            PluginError::invalid_input(format!(
+        let Some(url) = upstream_url(spec, gateway_path) else {
+            drop_req_body(req);
+            return Err(PluginError::invalid_input(format!(
                 "provider-qwen `{}` 不支持推理路径 `{gateway_path}`",
                 spec.id
-            ))
-        })?;
+            )));
+        };
         let pool = pool_of(&args, spec);
-        let (key_id, key) = acquire_valid_key(&pool)?;
-        let resp = match host::http_send(&json!({
-            "method": "POST",
-            "url": url,
-            "headers": auth_headers(&req["headers"], &key, gateway_path),
-            "body": req.get("body").cloned().unwrap_or(Value::Null),
-            "timeout-ms": req.get("timeout-ms").and_then(Value::as_u64).unwrap_or(CALL_TIMEOUT_MS),
-        })) {
-            Ok(r) => r,
+        let (key_id, key) = match acquire_valid_key(&pool) {
+            Ok(pair) => pair,
             Err(e) => {
-                report_send_failure(&pool, &key_id, &e);
+                drop_req_body(req);
                 return Err(e);
             }
         };
-        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-        let (outcome, retry) = key_outcome(status, retry_after_ms(&resp["headers"]));
-        host::keypool_report(&pool, &key_id, outcome, retry);
-        Ok(resp)
+        forward_inference_call(
+            ForwardCall {
+                req,
+                method: "POST",
+                url: &url,
+                headers: auth_headers(&req["headers"], &key, gateway_path),
+                pool: &pool,
+                key_id: Some(&key_id),
+                default_timeout_ms: CALL_TIMEOUT_MS,
+            },
+            key_outcome,
+        )
     })())
 }
 
 pub fn ui_invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    if str_of(call, "action") != "test_connection" {
-        return api_key_only(args);
-    }
-    let target_id = call
-        .get("provider_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(QWEN_CN.id);
-    let Some(reply) = models(json!({ "provider-id": target_id, "cred": {} })) else {
-        return result(Err(PluginError::internal("测试连接未返回结果")));
-    };
-    match zenpie_plugin::unwrap_result(reply) {
-        Ok(list) => {
-            let count = list.as_array().map_or(0, Vec::len);
-            result(Ok(json!({
-                "ok": true,
-                "provider_id": target_id,
-                "models_count": count,
-                "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
-            })))
-        }
-        Err(e) => result(Err(e)),
-    }
+    run_test_connection(
+        &args,
+        &[
+            QWEN_CN.id,
+            QWEN_GLOBAL.id,
+            BAILIAN_PLAN.id,
+            QWEN_PLAN.id,
+            ALIBABA_PLAN.id,
+        ],
+        "provider-qwen 不支持该操作",
+        |pid| models(json!({ "provider-id": pid, "cred": {} })),
+    )
 }

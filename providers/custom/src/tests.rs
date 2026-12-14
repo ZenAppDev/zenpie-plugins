@@ -413,7 +413,23 @@ fn list_presets_has_empty_builtins_four_protocols_and_valid_decl() {
     assert_eq!(payload["ok"], true);
     assert_eq!(payload["builtins"], json!([]));
     let templates = payload["templates"].as_array().expect("templates array");
-    assert_eq!(templates.len(), 4);
+    assert_eq!(templates.len(), 9);
+    for id in [
+        "lmstudio",
+        "llamacpp",
+        "gpustack",
+        "mlx-serve",
+        "omlx",
+        "vllm-lan",
+        "ollama-lan",
+        "new-api",
+        "litellm",
+    ] {
+        assert!(
+            templates.iter().any(|t| t["id"] == id),
+            "missing preset template `{id}`"
+        );
+    }
     assert!(templates.iter().all(|t| t["builtin"] == false));
     assert_eq!(payload["presets"], payload["templates"]);
     assert_eq!(

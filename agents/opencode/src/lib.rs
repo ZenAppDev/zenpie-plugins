@@ -16,7 +16,12 @@
 //! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本。
 
 use serde_json::{Map, Value, json};
-use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
+use zenpie_plugins_kit::agent::{
+    Entry, Gateway, Profile, Scope, Structured, clamp_agent_thinking_level, clamp_token_limits,
+    entry,
+};
+
+const OPENCODE_DEFAULT_MAX_TOKENS: u64 = 16_384;
 
 fn normalize_opencode_effort(raw: &str) -> String {
     let norm = raw.trim().to_ascii_lowercase();
@@ -34,10 +39,12 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         if let Some(k) = &gw.key {
             settings["apiKey"] = json!(k);
         }
-        let resolved = gw.resolved_models();
+        let resolved = gw.unique_resolved_models();
+        let mut default_efforts: Vec<String> = Vec::new();
         let models: Map<String, Value> = resolved
             .iter()
-            .map(|m| {
+            .enumerate()
+            .map(|(idx, m)| {
                 let mut normalized_efforts: Vec<String> = Vec::new();
                 for effort in &m.reasoning_efforts {
                     let norm = normalize_opencode_effort(effort);
@@ -45,9 +52,17 @@ fn config(gw: &Gateway) -> Vec<Entry> {
                         normalized_efforts.push(norm);
                     }
                 }
+                if idx == 0 {
+                    default_efforts = normalized_efforts.clone();
+                }
+                let input = if m.supports_images == Some(true) {
+                    json!(["text", "image"])
+                } else {
+                    json!(["text"])
+                };
                 let mut capabilities = json!({
                     "tools": true,
-                    "input": ["text"],
+                    "input": input,
                     "output": ["text"],
                 });
                 if !normalized_efforts.is_empty() {
@@ -60,11 +75,16 @@ fn config(gw: &Gateway) -> Vec<Entry> {
                     "name": m.label,
                     "capabilities": capabilities,
                 });
+                let (ctx, out) = clamp_token_limits(
+                    m.max_tokens,
+                    m.max_output_tokens,
+                    OPENCODE_DEFAULT_MAX_TOKENS,
+                );
                 let mut limit = Map::new();
-                if let Some(ctx) = m.max_tokens {
+                if let Some(ctx) = ctx {
                     limit.insert("context".to_string(), json!(ctx));
                 }
-                if let Some(out) = m.max_output_tokens {
+                if let Some(out) = out {
                     limit.insert("output".to_string(), json!(out));
                 }
                 if !limit.is_empty() {
@@ -104,15 +124,18 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         }
         if let Some(default_model) = resolved.first() {
             let model_ref = match &gw.reasoning_effort {
-                Some(effort) => {
-                    let norm = normalize_opencode_effort(effort);
-                    if norm.is_empty() {
-                        format!("zenpie/{}", default_model.id)
-                    } else {
-                        format!("zenpie/{}#{norm}", default_model.id)
+                Some(effort) if !default_efforts.is_empty() => {
+                    match clamp_agent_thinking_level(
+                        effort,
+                        &default_model.reasoning_efforts,
+                        false,
+                    ) {
+                        Some("off") => format!("zenpie/{}#none", default_model.id),
+                        Some(clamped) => format!("zenpie/{}#{clamped}", default_model.id),
+                        None => format!("zenpie/{}", default_model.id),
                     }
                 }
-                None => format!("zenpie/{}", default_model.id),
+                _ => format!("zenpie/{}", default_model.id),
             };
             edits.push(entry(&["model"], json!(model_ref)));
         }
@@ -172,6 +195,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/AGENTS.md"),
         skills: Some("$WORKSPACE/.opencode/skills"),
     }),
+    ..Profile::DEFAULTS
 };
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);

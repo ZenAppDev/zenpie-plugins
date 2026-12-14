@@ -6,7 +6,10 @@
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
-    check_non_blank_key, format_money, header, parse_json_f64, without_headers,
+    check_non_blank_key, format_money, parse_json_f64,
+    provider::{
+        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, auth_headers_for_path,
+    },
 };
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
@@ -27,13 +30,18 @@ pub const COUNT_TOKENS_URL: &str = "https://api.deepseek.com/anthropic/v1/messag
 pub const MODELS_URL: &str = "https://api.deepseek.com/models";
 /// 账户余额地址。
 pub const BALANCE_URL: &str = "https://api.deepseek.com/user/balance";
+/// DeepSeek 控制台地址。
+pub const CONSOLE_URL: &str = "https://platform.deepseek.com/api_keys";
 /// Anthropic 默认版本头。
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub const ANTHROPIC_VERSION: &str = DEFAULT_ANTHROPIC_VERSION;
 /// 支持协议列表。
 pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 
 /// 网关路径 → DeepSeek 上游 URL。
 pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
+    if gateway_path.contains('#') {
+        return None;
+    }
     let path = gateway_path.split('?').next().unwrap_or(gateway_path);
     match path {
         "/v1/chat/completions" => Some(CHAT_URL),
@@ -46,17 +54,7 @@ pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
 
 /// 组装转发给 DeepSeek 的请求头（保留原生 `User-Agent`，剥离客户端凭据与逐跳头）。
 pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -> Vec<Value> {
-    let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
-    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
-    if matches!(path, "/v1/messages" | "/v1/messages/count_tokens") {
-        headers.push(header("x-api-key", api_key));
-        if zenpie_plugins_kit::header_value(client_headers, "anthropic-version").is_none() {
-            headers.push(header("anthropic-version", ANTHROPIC_VERSION));
-        }
-    } else {
-        headers.push(header("authorization", &format!("Bearer {api_key}")));
-    }
-    headers
+    auth_headers_for_path(client_headers, api_key, gateway_path, ANTHROPIC_VERSION)
 }
 
 /// 校验 API Key 非空且不含空白/控制字符。
@@ -206,48 +204,49 @@ pub fn describe() -> Value {
     })
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", api_key_only);
-zenpie_plugin::export!("provider", "finish", api_key_only);
-zenpie_plugin::export!("provider", "refresh", api_key_only);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn api_key_only(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "DeepSeek 仅支持通过 API 密钥接入，请在设置页中配置密钥",
-    )))
-}
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    models: wasm::models,
+    call: wasm::call,
+    quota: wasm::quota,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+    api_key_only_msg: "DeepSeek 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+);
 
 fn list_providers(_: Value) -> Option<Value> {
-    result(Ok(json!([{
-        "id": PROVIDER_ID,
-        "name": "DeepSeek",
-        "kind": PROVIDER_ID,
-        "protocols": PROTOCOLS,
-        "auth": ["api_key"],
-        "quota_supported": true,
-    }])))
-}
-
-fn ui_describe(_: Value) -> Option<Value> {
-    result(Ok(describe()))
+    result(Ok(Value::Array(vec![
+        ProviderDescriptor::new(
+            PROVIDER_ID,
+            "DeepSeek",
+            PROVIDER_ID,
+            &PROTOCOLS,
+            &["api_key"],
+            true,
+        )
+        .brand_label("DeepSeek")
+        .short_label("DeepSeek")
+        .aliases(&["deep-seek"])
+        .default_base_url(API_BASE)
+        .key_prefixes(&["sk-"])
+        .console_url(CONSOLE_URL)
+        .auth_methods(&[AuthMethodSpec::api_key()])
+        .into_value(),
+    ])))
 }
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
-    use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        key_outcome, retry_after_ms, str_of,
+        key_outcome,
+        provider::parse_simple_allowlist,
+        quota::QuotaReply,
+        str_of,
         wasm::{
-            acquire_valid_key, bearer_json_headers, http, pool_of as kit_pool_of,
-            report_send_failure, settings,
+            ForwardCall, KeyedJsonReq, acquire_valid_key, bearer_json_headers, drop_req_body,
+            fetch_json_with_keypool, forward_inference_call, is_unconfigured_error,
+            pool_of as kit_pool_of, run_test_connection, settings,
         },
     };
 
@@ -258,51 +257,25 @@ mod wasm {
         kit_pool_of(args, PROVIDER_ID)
     }
 
-    fn acquire_valid(pool: &str) -> Result<(String, String), PluginError> {
-        acquire_valid_key(pool, check_key)
+    pub fn ui_describe(_: Value) -> Option<Value> {
+        result(Ok(describe()))
     }
 
     pub fn models(args: Value) -> Option<Value> {
         result((|| {
             let pool = pool_of(&args);
-            let cfg = settings("default");
-            let allowlist: Option<Vec<String>> =
-                cfg.get("models").and_then(Value::as_array).map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                });
-            let (key_id, key) = acquire_valid(&pool)?;
-            let (status, headers, body) = match http(
-                "GET",
-                MODELS_URL,
-                bearer_json_headers(&key),
-                None,
-                METADATA_TIMEOUT_MS,
-            ) {
-                Ok(r) => r,
-                Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
-                    return Err(e);
-                }
-            };
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            if status >= 400 {
-                return Err(match outcome {
-                    "unauthorized" => {
-                        PluginError::new("unauthorized", format!("DeepSeek 返回 {status}"))
-                    }
-                    "rate-limited" => PluginError::quota_exhausted("DeepSeek 限流", retry),
-                    _ => {
-                        PluginError::internal(format!("获取 DeepSeek 模型列表失败：HTTP {status}"))
-                    }
-                });
-            }
-            let v: Value = serde_json::from_slice(&body)
-                .map_err(|_| PluginError::internal("DeepSeek 模型列表不是合法 JSON"))?;
+            let allowlist = parse_simple_allowlist(&settings("default"));
+            let (key_id, key) = acquire_valid_key(&pool, check_key)?;
+            let v = fetch_json_with_keypool(KeyedJsonReq {
+                method: "GET",
+                url: MODELS_URL,
+                headers: bearer_json_headers(&key),
+                body: None,
+                timeout_ms: METADATA_TIMEOUT_MS,
+                pool: &pool,
+                key_id: &key_id,
+                error_prefix: "获取 DeepSeek 模型列表失败",
+            })?;
             Ok(Value::Array(parse_models(&v, allowlist.as_deref())))
         })())
     }
@@ -312,45 +285,45 @@ mod wasm {
             let req = &args["req"];
             let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
             if !method.eq_ignore_ascii_case("POST") {
+                drop_req_body(req);
                 return Err(PluginError::invalid_input(format!(
                     "provider-deepseek 推理接口只支持 POST，收到 `{method}`"
                 )));
             }
             let gateway_path = str_of(req, "url");
-            let url = upstream_url(gateway_path).ok_or_else(|| {
-                PluginError::invalid_input(format!(
+            let Some(url) = upstream_url(gateway_path) else {
+                drop_req_body(req);
+                return Err(PluginError::invalid_input(format!(
                     "provider-deepseek 不支持推理路径 `{gateway_path}`"
-                ))
-            })?;
+                )));
+            };
             let pool = pool_of(&args);
-            let (key_id, key) = acquire_valid(&pool)?;
-            let resp = match host::http_send(&json!({
-                "method": "POST",
-                "url": url,
-                "headers": auth_headers(&req["headers"], &key, gateway_path),
-                "body": req.get("body").cloned().unwrap_or(Value::Null),
-                "timeout-ms": req.get("timeout-ms").and_then(Value::as_u64).unwrap_or(CALL_TIMEOUT_MS),
-            })) {
-                Ok(r) => r,
+            let (key_id, key) = match acquire_valid_key(&pool, check_key) {
+                Ok(pair) => pair,
                 Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
+                    drop_req_body(req);
                     return Err(e);
                 }
             };
-            let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&resp["headers"]));
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            Ok(resp)
+            forward_inference_call(
+                ForwardCall {
+                    req,
+                    method: "POST",
+                    url,
+                    headers: auth_headers(&req["headers"], &key, gateway_path),
+                    pool: &pool,
+                    key_id: Some(&key_id),
+                    default_timeout_ms: CALL_TIMEOUT_MS,
+                },
+                key_outcome,
+            )
         })())
     }
 
     pub fn quota(args: Value) -> Option<Value> {
-        use zenpie_plugins_kit::quota::QuotaReply;
-        use zenpie_plugins_kit::wasm::is_unconfigured_error;
-
         result((|| {
             let pool = pool_of(&args);
-            let (key_id, key) = match acquire_valid(&pool) {
+            let (key_id, key) = match acquire_valid_key(&pool, check_key) {
                 Ok(pair) => pair,
                 Err(e) if is_unconfigured_error(&e) => {
                     return Ok(QuotaReply::unconfigured(e.message)
@@ -361,73 +334,28 @@ mod wasm {
                 }
                 Err(e) => return Err(e),
             };
-            let (status, headers, body) = match http(
-                "GET",
-                BALANCE_URL,
-                bearer_json_headers(&key),
-                None,
-                METADATA_TIMEOUT_MS,
-            ) {
-                Ok(r) => r,
-                Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
-                    return Err(e);
-                }
-            };
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            if status >= 400 {
-                return Err(PluginError::internal(format!(
-                    "查询 DeepSeek 余额失败：HTTP {status}"
-                )));
-            }
-            let v: Value = serde_json::from_slice(&body)
-                .map_err(|_| PluginError::internal("DeepSeek 余额响应不是合法 JSON"))?;
+            let v = fetch_json_with_keypool(KeyedJsonReq {
+                method: "GET",
+                url: BALANCE_URL,
+                headers: bearer_json_headers(&key),
+                body: None,
+                timeout_ms: METADATA_TIMEOUT_MS,
+                pool: &pool,
+                key_id: &key_id,
+                error_prefix: "查询 DeepSeek 余额失败",
+            })?;
             parse_balance_quota(&v)
         })())
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        let call = args.get("call").unwrap_or(&args);
-        if str_of(call, "action") != "test_connection" {
-            return api_key_only(args);
-        }
-        let Some(reply) = models(json!({ "provider-id": PROVIDER_ID, "cred": {} })) else {
-            return result(Err(PluginError::internal("测试连接未返回结果")));
-        };
-        match zenpie_plugin::unwrap_result(reply) {
-            Ok(list) => {
-                let count = list.as_array().map_or(0, Vec::len);
-                result(Ok(json!({
-                    "ok": true,
-                    "provider_id": PROVIDER_ID,
-                    "models_count": count,
-                    "message": format!("已连接到 DeepSeek（获取到 {count} 个可用模型）。"),
-                })))
-            }
-            Err(e) => result(Err(e)),
-        }
+        run_test_connection(
+            &args,
+            &[PROVIDER_ID],
+            "provider-deepseek 不支持该操作",
+            |pid| models(json!({ "provider-id": pid, "cred": {} })),
+        )
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{call, models, quota, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn quota(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
 }
 
 #[cfg(test)]

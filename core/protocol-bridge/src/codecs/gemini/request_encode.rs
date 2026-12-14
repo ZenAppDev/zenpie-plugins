@@ -4,7 +4,7 @@ use super::{gemini_func_name, gemini_generation, is_gemini_2_5_pro, normalize_ge
 use crate::ir::{
     CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalToolChoice, FileSource,
     GEMINI_SKIP_THOUGHT_SIGNATURE, INTERRUPTED_TOOL_NOTE, ImageSource, ProtocolKind, Role,
-    WarningSink,
+    WarningSink, is_foreign_signature_envelope,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,6 +54,7 @@ pub fn encode_request(
         }
         let mut response_parts = Vec::new();
         let mut normal_parts = Vec::new();
+        let mut pending_gemini_sig: Option<String> = None;
 
         for p in &msg.parts {
             match p {
@@ -134,7 +135,9 @@ pub fn encode_request(
                     // Gemini 3 普通文本附带的 thoughtSignature 还原回前一个非 thought 文本块；
                     // 绝不将跨厂商历史 thinking 作为 thought:true 回传给 Gemini，防止 Google 校验签名拒收。
                     if *signature_protocol == Some(ProtocolKind::Gemini)
-                        && let Some(sig) = signature.as_deref().filter(|s| !s.is_empty())
+                        && let Some(sig) = signature
+                            .as_deref()
+                            .filter(|s| !s.is_empty() && !is_foreign_signature_envelope(s))
                     {
                         if text.is_empty()
                             && let Some(prev) = normal_parts.last_mut()
@@ -149,6 +152,8 @@ pub fn encode_request(
                                 "thought": true,
                                 "thoughtSignature": sig,
                             }));
+                        } else {
+                            pending_gemini_sig = Some(sig.to_string());
                         }
                     } else if signature.is_some() {
                         warnings.note("dropped:thinking.signature");
@@ -172,7 +177,12 @@ pub fn encode_request(
                         fc["id"] = json!(id);
                     }
                     let mut part = json!({ "functionCall": fc });
-                    if let Some(sig) = thought_signature.as_deref().filter(|s| !s.is_empty()) {
+                    if let Some(sig) = thought_signature
+                        .as_deref()
+                        .filter(|s| !s.is_empty() && !is_foreign_signature_envelope(s))
+                        .map(str::to_string)
+                        .or_else(|| pending_gemini_sig.take())
+                    {
                         part["thoughtSignature"] = json!(sig);
                     }
                     normal_parts.push(part);
@@ -340,7 +350,7 @@ pub fn encode_request(
             .unwrap_or(lower_model.rsplit('/').next().unwrap_or(&lower_model));
         let is_flash = lower_model.contains("flash");
         // Gemini 3.0 Pro 仅支持 low / high；Flash、Gemini 3.1+ 及 4+ 支持 medium；
-        // Gemini 4 Neon / Hydrogen 原生支持 xhigh（models.dev v2 + Magpie chat.go）
+        // Gemini 4 Neon / Hydrogen 原生支持 xhigh（参考 models.dev v2 与官方端点规格）
         let supports_medium = is_flash || lower_model.contains("gemini-3.1") || generation >= 4;
         let supports_xhigh =
             bare.starts_with("gemini-4-neon") || bare.starts_with("gemini-4-hydrogen");

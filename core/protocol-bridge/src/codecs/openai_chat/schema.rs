@@ -3,7 +3,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 /// 将正则 `pattern` 中未转义的 `\0`（奇数个反斜杠后紧跟非八进制数字的 `0`）归一化为 `\u0000`，
-/// 避免 DeepSeek 语法编译器拒绝 ECMAScript `\0` 转义（对齐 magpie `unicodeNullEscape`）。
+/// 避免 DeepSeek 语法编译器拒绝 ECMAScript `\0` 转义。
 fn escape_deepseek_null_in_pattern(pattern: &str) -> String {
     if !pattern.contains("\\0") {
         return pattern.to_string();
@@ -137,7 +137,7 @@ fn infer_kimi_literal_type(vals: &[Value]) -> Option<&'static str> {
     inferred
 }
 
-/// 清洗 Kimi / Moonshot 自研 JSON Schema 校验器的三大拒绝形态（参考 magpie `kimi_schema.go`）：
+/// 清洗 Kimi / Moonshot 自研 JSON Schema 校验器的三大拒绝形态：
 /// 1. `enum` / `const` 缺少 `"type"` 时按字面量自动推断（忽略与单一非空类型混排的 `null`）；
 /// 2. 本地 `$ref` 指向缺少直接 `"type"` 的定义（如 `anyOf` 联合）时安全内联展开（带环检测与深度上限）；
 /// 3. 同级并存 `"type"` 与 `"anyOf"`（或 `"type"` 与 `"$ref"`）时移除并列 `"type"`。

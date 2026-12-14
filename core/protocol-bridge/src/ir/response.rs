@@ -11,7 +11,7 @@ pub enum FinishReason {
     Other,
 }
 
-/// 规范化 Token 用量（统一口径，对齐 magpie）：
+/// 规范化 Token 用量（统一网关口径）：
 /// - `input_tokens`：**未命中缓存且未写入缓存的净输入 Token**（Anthropic 语义）。
 ///   总 Prompt Token = `input_tokens + cached_tokens + cache_write_tokens`（见 [`Self::prompt_tokens`]）。
 /// - `output_tokens`：**含推理思考在内的总输出 Token**（OpenAI / Anthropic 语义；

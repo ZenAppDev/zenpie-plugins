@@ -82,9 +82,8 @@ pub fn auth_headers(client_headers: &Value, key: &str, gateway_path: &str) -> Ve
     headers
 }
 
-/// 解析 MiniMax 响应体里的 `base_resp` 非零错误：`(status_code, status_msg)`。
-pub fn base_resp_error(body: &[u8]) -> Option<(i64, String)> {
-    let v: Value = serde_json::from_slice(body).ok()?;
+/// 从已解析 JSON 值提取 MiniMax `base_resp` 非零错误：`(status_code, status_msg)`。
+pub fn base_resp_error_val(v: &Value) -> Option<(i64, String)> {
     let base = v.get("base_resp")?;
     let code = base.get("status_code")?.as_i64()?;
     if code == 0 {
@@ -99,15 +98,26 @@ pub fn base_resp_error(body: &[u8]) -> Option<(i64, String)> {
     Some((code, msg))
 }
 
-/// 解析 OpenAI / Anthropic 风格错误体里的 `error.type`（以及可能内嵌在消息中的 MiniMax 错误码）。
-pub fn error_type(body: &[u8]) -> Option<String> {
+/// 解析 MiniMax 响应体里的 `base_resp` 非零错误：`(status_code, status_msg)`。
+pub fn base_resp_error(body: &[u8]) -> Option<(i64, String)> {
     let v: Value = serde_json::from_slice(body).ok()?;
+    base_resp_error_val(&v)
+}
+
+/// 从已解析 JSON 值提取 OpenAI / Anthropic 风格错误体里的 `error.type`。
+pub fn error_type_val(v: &Value) -> Option<String> {
     v.get("error")?
         .get("type")?
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// 解析 OpenAI / Anthropic 风格错误体里的 `error.type`（以及可能内嵌在消息中的 MiniMax 错误码）。
+pub fn error_type(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    error_type_val(&v)
 }
 
 /// 判断错误码或类型是否代表凭据无效 / 站点不匹配。

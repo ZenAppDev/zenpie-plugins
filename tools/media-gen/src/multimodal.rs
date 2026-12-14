@@ -9,25 +9,27 @@ use zenpie_plugins_kit::str_of;
 
 use crate::AvailableMediaModel;
 
-/// 判断模型名是否属于需要多模态生图协议兼容的 Gemini / Nano Banana 家族。
+/// 判断模型名是否属于需要多模态生图协议兼容的 Gemini 家族（复用 `kit::media` 统一判定）。
 pub fn is_gemini_multimodal_image_model(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
-    if bare.starts_with("imagen") {
-        return false;
-    }
-    bare.contains("nano-banana")
-        || bare.contains("banana")
-        || (bare.starts_with("gemini-") && (bare.contains("-image") || bare.contains("image-")))
+    zenpie_plugins_kit::media::is_gemini_multimodal_image_model(model)
 }
 
-/// 判断候选模型是否为同时支持文本与图像输出的多模态生图模型。
+/// 判断候选模型是否支持经多模态对话/Gemini 端点生图（优先依据 `output_modalities`、`protocols` 与 `preferred_api`）。
 pub fn is_multimodal_image_candidate(model: &AvailableMediaModel) -> bool {
     let has_text = model
         .output_modalities
         .iter()
         .any(|m| m.eq_ignore_ascii_case("text"));
-    (has_text && model.supports_image())
+    let has_chat_or_gemini_proto = model.protocols.iter().any(|p| {
+        matches!(
+            p.as_str(),
+            "gemini" | "google" | "google_gemini" | "openai" | "openai_chat"
+        )
+    }) || matches!(
+        model.preferred_api.as_deref(),
+        Some("gemini" | "google" | "google_gemini" | "openai" | "openai_chat")
+    );
+    (model.supports_image() && (has_text || has_chat_or_gemini_proto))
         || is_gemini_multimodal_image_model(&model.upstream_model)
         || is_gemini_multimodal_image_model(&model.id)
 }

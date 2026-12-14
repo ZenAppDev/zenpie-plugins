@@ -1,41 +1,14 @@
 //! 四协议推理强度（Reasoning Effort）入站解析、跨协议安全注入、Token 上限钳制与 400 拒收自适应解析。
 
-use std::collections::BTreeSet;
-
 use serde_json::{Map, Value, json};
+use zenpie_plugins_kit::catalog::{effort_rank, parse_two_part_version};
 
 use crate::codecs::openai_chat::models::{
     is_gemini_4_xhigh_model, is_glm_always_thinking_model, is_glm_effort_model,
 };
 use crate::ir::ProtocolKind;
 
-/// 规范推理强度阶梯（由弱到强排序）。
-pub const EFFORT_ORDER: &[&str] = &[
-    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
-];
-
-fn effort_rank(level: &str) -> Option<usize> {
-    EFFORT_ORDER.iter().position(|&e| e == level)
-}
-
-/// 将原始推理强度列表规范化、去重并按阶梯顺序排列。
-pub fn normalize_effort_list(raw: &[String]) -> Vec<String> {
-    let mut canonical: Vec<(usize, String)> = Vec::new();
-    let mut seen = BTreeSet::new();
-    for item in raw {
-        let norm = item.trim().to_ascii_lowercase();
-        if norm.is_empty() || norm == "default" {
-            continue;
-        }
-        if let Some(rank) = effort_rank(&norm)
-            && seen.insert(norm.clone())
-        {
-            canonical.push((rank, norm));
-        }
-    }
-    canonical.sort_by_key(|(rank, _)| *rank);
-    canonical.into_iter().map(|(_, s)| s).collect()
-}
+pub use zenpie_plugins_kit::catalog::{EFFORT_ORDER, normalize_effort_list};
 
 fn strip_relay_and_bedrock_prefix(model_id: &str) -> String {
     let mut s = model_id.trim().to_ascii_lowercase();
@@ -96,16 +69,6 @@ fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {
         }
     }
     None
-}
-
-fn parse_two_part_version(rest: &str) -> Option<(u32, u32)> {
-    let mut parts = rest.split(['.', '-', '_', '@', ':']);
-    let maj = parts.next()?.parse::<u32>().ok()?;
-    let min = parts
-        .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-    Some((maj, min))
 }
 
 fn is_claude_4_6_model(model_id: &str) -> bool {
@@ -206,9 +169,45 @@ fn legacy_budget_for_effort(eff: &str) -> u64 {
         "medium" => 10_000,
         "high" => 24_000,
         "xhigh" => 28_000,
-        "max" => 31_999,
+        "max" => 32_000,
         _ => 10_000,
     }
+}
+
+/// 当宿主传入已富化的 `model_capabilities.reasoning_efforts` 时，将目标强度对齐到模型声明支持的最近档位。
+fn snap_effort_to_model_caps(eff: &str, model_caps: Option<&Value>) -> String {
+    let Some(raw_arr) = model_caps
+        .and_then(|c| c.get("reasoning_efforts"))
+        .and_then(Value::as_array)
+    else {
+        return eff.to_string();
+    };
+    let raw_list: Vec<String> = raw_arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let allowed = normalize_effort_list(&raw_list);
+    let enabled_levels: Vec<&str> = allowed
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !matches!(*s, "off" | "none"))
+        .collect();
+    if enabled_levels.is_empty() || enabled_levels.contains(&eff) {
+        return eff.to_string();
+    }
+    let Some(target_rank) = effort_rank(eff) else {
+        return eff.to_string();
+    };
+    // 优先选择不超过目标强度的最高档，若所有支持档位均高于目标则取最低支持档
+    enabled_levels
+        .iter()
+        .filter_map(|&lvl| effort_rank(lvl).map(|r| (r, lvl)))
+        .filter(|(r, _)| *r <= target_rank)
+        .max_by_key(|(r, _)| *r)
+        .map(|(_, lvl)| lvl.to_string())
+        .or_else(|| enabled_levels.first().map(|s| (*s).to_string()))
+        .unwrap_or_else(|| eff.to_string())
 }
 
 fn is_responses_none_capable(model_id: &str) -> bool {
@@ -469,14 +468,32 @@ pub fn inject_reasoning_effort(
     max_output: Option<u64>,
     effort: &str,
 ) -> bool {
+    inject_reasoning_effort_with_caps(body, target_protocol, model_id, max_output, effort, None)
+}
+
+/// 同 [`inject_reasoning_effort`]，支持优先消费宿主富化传入的 `model_capabilities`（如 `reasoning_efforts`）。
+#[inline(never)]
+pub fn inject_reasoning_effort_with_caps(
+    body: &mut Value,
+    target_protocol: ProtocolKind,
+    model_id: &str,
+    max_output: Option<u64>,
+    effort: &str,
+    model_capabilities: Option<&Value>,
+) -> bool {
     let Some(obj) = body.as_object_mut() else {
         return false;
     };
-    let eff = effort.trim().to_ascii_lowercase();
-    if eff.is_empty() || eff == "default" {
+    let eff_raw = effort.trim().to_ascii_lowercase();
+    if eff_raw.is_empty() || eff_raw == "default" {
         return false;
     }
-    let is_off = eff == "off" || eff == "none";
+    let is_off = eff_raw == "off" || eff_raw == "none";
+    let eff = if is_off {
+        eff_raw
+    } else {
+        snap_effort_to_model_caps(&eff_raw, model_capabilities)
+    };
     let bare = bare_model_lower_for_inject(model_id);
     match target_protocol {
         ProtocolKind::OpenAiChat => {
@@ -698,10 +715,17 @@ fn inject_anthropic(
         oc_obj.insert("effort".into(), json!(effective_eff));
     } else if glm_effort {
         obj.insert("thinking".into(), json!({"type": "enabled"}));
+        let lower_id = model_id.to_ascii_lowercase();
+        let is_glm_5_2 = lower_id.contains("glm-5.2") || lower_id.contains("glm-5-2");
         let glm_eff = match eff {
-            "minimal" | "low" | "medium" => "low",
-            "high" | "xhigh" => "high",
-            "max" => "max",
+            "minimal" | "low" => {
+                if is_glm_5_2 {
+                    "high"
+                } else {
+                    "low"
+                }
+            }
+            "max" | "ultra" => "max",
             _ => "high",
         };
         let oc_obj = ensure_nested_object(obj, "output_config");

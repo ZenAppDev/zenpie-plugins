@@ -1,0 +1,33 @@
+schema_version = 1
+id = "agent-goose"
+name = "Goose"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 Block Goose 同步自定义 OpenAI 供应商（custom_providers/zenpie.json）、config.yaml 默认模型与 streamable_http MCP 扩展、技能库与规则。"
+
+[[modules]]
+slot = "agent"
+name = "goose"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "Goose"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.config/goose/custom_providers/zenpie.json",
+  "~/.config/goose/config.yaml",
+  "~/.config/goose/AGENTS.md",
+  "~/.config/goose/skills/**",
+  "$WORKSPACE/.goosehints",
+]
+probe_binaries = ["goose"]

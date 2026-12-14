@@ -1,16 +1,17 @@
-# 模型目录（`tools-model-catalog`）
+# 模型目录与能力元数据（`tools-model-catalog`）
 
-`tools-model-catalog` 是 ZenPie 的工具槽位插件（`tools` 多例，lazy 启用），运行在 `zenpie` 里。它从 models.dev 拉取公开的模型元数据，再结合内置的离线模型矩阵，为各供应商发现到的模型补上上下文上限、输出上限、输入输出模态、价格、发布日期和推理档位等信息。宿主和其他插件查询模型能力时，就不必每个插件都去拉一份远端数据。
+通过零 DOM 流式反序列化同步 `models.dev` 目录，为各供应商插件返回的模型列表补齐上下文/输出上限、多模态能力、定价、发布日期、思考档位矩阵与**严格最新代推荐标记（`recommended`）**。
 
-## 怎么用
+## 核心特点
 
-一般不需要手动操作。插件会按设置的刷新间隔自动更新目录；拉取失败时保留上一次的目录继续用，不会把已经补齐的模型信息清空。桌面端设置页提供手动刷新、查看缓存状态和立即重新富化的入口。
+- **零 DOM 流式拉取与解码**：网络拉取走 `http-send` + 分块 `body-read-chunk` 流式解析，本地索引加载同样使用零 DOM 流式反序列化，并在 Wasm 实例内存（`thread_local!`）中缓存预建的 O(1) 倒排索引（`IndexedCatalog`）。
+- **严格最新代推荐（`recommended`）**：在每个供应商批次内按模型家族（Claude、GPT、o 系列、Gemini、DeepSeek、GLM、Kimi、MiniMax、Qwen、Grok、Doubao Seed 及通用版本号家族）自动筛选最新代规范正式模型；明确过时的老一代、带日期快照（`-YYYYMMDD` / `-YYYY-MM-DD` / `-YYMMDD` / `-MM-DD` / `-MMDD`）以及已被正式版替代的预览/实验变体一律不推荐。
+- **厂商映射与聚合器判定**：复用 `kit::catalog` 单一真相源的离线推理矩阵；聚合器判定优先读取请求显式传入的 `is_aggregator`，缺省时再回退到 `src/keys.rs` 的厂商目录映射。
+- **不污染 AI 工具列表**：`tools#discover-tools` 返回空列表，全部能力通过 `ui-decl#invoke-action`（`model-catalog-info` / `model-catalog-refresh` / `model-catalog-enrich` / `model-catalog-status`）提供。
 
-插件不向 AI 工具提供任何 MCP 工具，`discover-tools` 固定返回空列表。它的能力通过自己定义的动作提供给宿主，动作名和参数定义在 [`src/lib.rs`](src/lib.rs) 开头的注释中。
+## 清单与权限（`plugin.toml`）
 
-## 限制
-
-- 目录数据来自 models.dev 的公开接口，插件只请求这个地址。模型的价格、上下文上限等字段以远端目录为准，远端没有的模型只能用内置矩阵里的信息，内置矩阵也找不到时，价格和上限会留空而不是猜一个数。
-- 厂商名字写法不一致时（例如同一家厂商在不同接口里叫不同的名字），插件按一份内置对照表把名字认成同一家。版本号写法（`4.7` 与 `4-7`）也可以互相识别。对照表定义在 [`src/lib.rs`](src/lib.rs) 里。
-
-模型目录按条件请求和过期时间缓存：未变化时远端返回 304，插件继续用本地缓存；强制刷新之间有最短间隔，避免短时间内重复拉取。
+- 插件 ID：`tools-model-catalog`（版本 `0.0.3`，要求宿主 `>= 0.0.6`）
+- 槽位：`tools`（多例模块 `default`）
+- 最小权限：`http_allow_hosts = ["models.dev"]`、`storage = true`
+- 资源限制：`call_timeout_ms = 60000`、`max_memory_mb = 128`

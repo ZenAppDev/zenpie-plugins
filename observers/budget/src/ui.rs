@@ -124,10 +124,10 @@ pub fn config_schema() -> ConfigSchema {
             FieldSpec {
                 key: "webhook_url".into(),
                 label: "告警通知地址（Webhook）".into(),
-                description: Some("可选的 HTTPS 通知地址，超出预算时自动推送 JSON 提醒。".into()),
+                description: Some("可选的 HTTP / HTTPS 通知地址（支持内网与本机），超出预算时自动推送 JSON 提醒。".into()),
                 group: Some("告警通知".into()),
                 kind: FieldKind::Text,
-                placeholder: Some("https://hooks.example.com/zenpie-budget".into()),
+                placeholder: Some("https://hooks.example.com/zenpie-budget 或 http://alertmanager.internal:9093/hook".into()),
                 ..FieldSpec::default()
             },
             FieldSpec {
@@ -143,7 +143,7 @@ pub fn config_schema() -> ConfigSchema {
             FieldSpec {
                 key: "granted_hosts".into(),
                 label: "允许访问的通知域名".into(),
-                description: Some("放行告警通知地址所在的域名（仅支持 HTTPS）。".into()),
+                description: Some("放行告警通知地址所在的域名或主机（支持 HTTP / HTTPS）。".into()),
                 group: Some("告警通知".into()),
                 kind: FieldKind::AllowHosts,
                 ..FieldSpec::default()
@@ -159,7 +159,7 @@ pub fn actions() -> Vec<ActionSpec> {
         ActionSpec {
             id: "test_alert".into(),
             label: "发送测试告警".into(),
-            description: Some("向已配置的 HTTPS 通知地址发送一条模拟预算提醒。".into()),
+            description: Some("向已配置的 HTTP / HTTPS 通知地址发送一条模拟预算提醒。".into()),
             style: ActionStyle::Default,
             ..ActionSpec::default()
         },

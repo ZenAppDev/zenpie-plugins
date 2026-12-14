@@ -3,7 +3,7 @@
 use serde_json::Value;
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::provider::non_empty_str;
-use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
+use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow, format_window_duration_zh};
 use zenpie_plugins_kit::{
     format_unix_secs_rfc3339, parse_json_f64 as parse_num, parse_unix_timestamp_secs,
 };
@@ -12,9 +12,7 @@ use crate::{PROVIDER_ID, PROVIDER_LABEL};
 
 fn window_name(prefix: &str, secs: Option<u64>, fallback: &str) -> String {
     let dur = match secs {
-        Some(s) if s > 0 && s.is_multiple_of(86_400) => format!("{} 天", s / 86_400),
-        Some(s) if s > 0 && s.is_multiple_of(3_600) => format!("{} 小时", s / 3_600),
-        Some(s) if s > 0 && s.is_multiple_of(60) => format!("{} 分钟", s / 60),
+        Some(s) if s > 0 => format_window_duration_zh(s, fallback),
         _ => fallback.to_string(),
     };
     if prefix.is_empty() {

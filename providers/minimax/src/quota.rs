@@ -1,9 +1,8 @@
-//! MiniMax 编程 / Token 套餐（Coding Plan）额度响应归一化（与 Magpie `readMiniMaxPlan` / `miniMaxCount`
-//! 以及 ZenPie 统一 `provider.quota` Schema 对齐）。
+//! MiniMax 编程 / Token 套餐（Coding Plan）额度响应归一化（对齐 ZenPie 统一 `provider.quota` Schema）。
 //!
 //! 端点：`GET https://{host}/v1/token_plan/remains`（`Authorization: Bearer <key>`）。
 //!
-//! 语义细节（与 `yetone/magpie` `internal/provider/planquota.go` 一致）：
+//! 语义细节：
 //! - MiniMax 对被拒的 Key（含按量付费 Key）仍可能返回 HTTP 200，并在 `base_resp.status_code` 里给错误码（如 `2049` / `1004`）；
 //! - `status == 3` 表示无限额，跳过；两个窗口均为 `status == 3` 且总量均为 `0` 的桶说明套餐不包含该项，整桶跳过；
 //! - `status == 2` 表示已耗尽，无论剩余百分比字段写什么都记为 `100%` 已用；
@@ -50,7 +49,7 @@ fn to_unix_secs(ts: i64) -> Option<i64> {
 /// 纯整数 RFC 3339 UTC 格式化（复用 `zenpie-plugins-kit`）。
 pub use zenpie_plugins_kit::format_unix_secs_rfc3339;
 
-/// 判别 `usage_count` 是已用还是剩余（与 Magpie `miniMaxCount` 保持一致）。
+/// 判别 `usage_count` 是已用还是剩余（按与 `remaining_percent` 的一致性自动判定）。
 ///
 /// 返回 `Some((used, total))`；`total <= 0` 或计数与剩余百分比偏差超过 1 个百分点时返回 `None`。
 pub fn resolve_item_count(

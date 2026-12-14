@@ -1,0 +1,44 @@
+schema_version = 1
+id = "provider-kiro"
+name = "Kiro (AWS)"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入 AWS Kiro（支持 AWS Builder ID / IAM Identity Center 设备码、Kiro Desktop 社交 OAuth 令牌刷新及 ksk_ API Key），通过纯 Rust AWS EventStream 二进制帧转译输出标准 Anthropic Messages 接口，支持动态模型目录与积分额度查询。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "Kiro (AWS)"
+icon = "icon.svg"
+
+[capabilities]
+# oidc.*.amazonaws.com：AWS Builder ID / IAM Identity Center OIDC 客户端注册、设备码授权与令牌刷新
+# prod.*.auth.desktop.kiro.dev：Kiro Desktop Social OAuth refreshToken 刷新
+# management.*.kiro.dev：动态模型目录（ListAvailableModels / List-Available-Models）、Profile 查询与积分额度（getUsageLimits）
+# runtime.*.kiro.dev：推理接口（generateAssistantResponse，AWS EventStream 二进制流）
+http_allow_hosts = [
+  "oidc.us-east-1.amazonaws.com",
+  "oidc.eu-central-1.amazonaws.com",
+  "prod.us-east-1.auth.desktop.kiro.dev",
+  "prod.eu-central-1.auth.desktop.kiro.dev",
+  "management.us-east-1.kiro.dev",
+  "management.eu-central-1.kiro.dev",
+  "runtime.us-east-1.kiro.dev",
+  "runtime.eu-central-1.kiro.dev",
+]
+# 暂存进行中的设备码授权会话（含动态注册的 clientId/clientSecret）与刷新后的短期 access_token 缓存
+storage = true
+
+[limits]
+call_timeout_ms = 600000

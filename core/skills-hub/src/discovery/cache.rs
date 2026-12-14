@@ -321,10 +321,9 @@ pub(super) fn cache_sync(
         ));
     }
 
-    let mut req_headers: Vec<(&str, &str)> = vec![
-        ("accept", "application/json"),
-        ("user-agent", "zenpie-skills-hub/1.2.0"),
-    ];
+    let ua = format!("zenpie-skills-hub/{}", crate::PLUGIN_VERSION);
+    let mut req_headers: Vec<(&str, &str)> =
+        vec![("accept", "application/json"), ("user-agent", ua.as_str())];
     let etag_owned = entry.etag.clone();
     if let Some(etag) = etag_owned.as_deref() {
         req_headers.push(("if-none-match", etag));

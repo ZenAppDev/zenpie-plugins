@@ -1,97 +1,20 @@
-//! 离线厂商推理强度矩阵、协议推导与模型能力标签分类器。
+//! 离线厂商推理强度矩阵代理、协议推导、能力标签分类器与严格最新代推荐筛选。
 
-use std::collections::BTreeSet;
+use serde_json::{Map, Value};
+use zenpie_plugins_kit::catalog::{
+    OfflineReasoningProfile as KitOfflineReasoningProfile, bare_model_id, is_openai_o_series,
+    parse_claude_version, parse_two_part_version,
+};
 
-use serde_json::Value;
+pub use zenpie_plugins_kit::catalog::{
+    EFFORT_ORDER, effort_rank, is_canonical_effort, is_dated_snapshot, normalize_effort_list,
+};
 
-use crate::keys::{bare_model_id, is_openai_o_series};
-
-/// 规范推理强度阶梯顺序（由低到高）。
-pub const EFFORT_ORDER: &[&str] = &[
-    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
-];
-
-/// 判断字符串是否为合法规范推理强度级别（大小写不敏感）。
-pub fn is_canonical_effort(raw: &str) -> bool {
-    let norm = raw.trim().to_ascii_lowercase();
-    EFFORT_ORDER.contains(&norm.as_str())
-}
-
-/// 返回规范推理强度在 [`EFFORT_ORDER`] 中的排序权重。
-pub fn effort_rank(level: &str) -> Option<usize> {
-    EFFORT_ORDER.iter().position(|&e| e == level)
-}
-
-/// 归一化、去重并按 [`EFFORT_ORDER`] 排序推理强度列表（剔除空值与 `"default"`）。
-pub fn normalize_effort_list(raw: &[String]) -> Vec<String> {
-    let mut canonical: Vec<(usize, String)> = Vec::new();
-    let mut seen = BTreeSet::new();
-    for item in raw {
-        let norm = item.trim().to_ascii_lowercase();
-        if norm.is_empty() || norm == "default" {
-            continue;
-        }
-        if let Some(rank) = effort_rank(&norm)
-            && seen.insert(norm.clone())
-        {
-            canonical.push((rank, norm));
-        }
-    }
-    canonical.sort_by_key(|(rank, _)| *rank);
-    canonical.into_iter().map(|(_, s)| s).collect()
-}
+use crate::keys::{infer_maker_from_bare, versionless_kin_and_version};
 
 /// 将静态字符串切片转为 `Vec<String>`。
 pub fn efforts_vec(levels: &[&str]) -> Vec<String> {
     levels.iter().map(|s| (*s).to_string()).collect()
-}
-
-fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {
-    if !bare.contains("claude") {
-        return None;
-    }
-    let tokens: Vec<&str> = bare
-        .split(['-', '_', '@', ':'])
-        .filter(|t| !t.is_empty())
-        .collect();
-    for (idx, tok) in tokens.iter().enumerate() {
-        if let Some((maj_s, min_s)) = tok.split_once('.') {
-            let min_head = min_s.split('.').next().unwrap_or(min_s);
-            if let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_head.parse::<u32>())
-                && (3..=9).contains(&maj)
-                && min <= 99
-            {
-                return Some((maj, min));
-            }
-        }
-        if tok.len() == 1
-            && let Ok(maj) = tok.parse::<u32>()
-            && (3..=9).contains(&maj)
-        {
-            if let Some(next) = tokens.get(idx + 1)
-                && next.len() <= 2
-                && let Ok(min) = next.parse::<u32>()
-            {
-                return Some((maj, min));
-            }
-            return Some((maj, 0));
-        }
-    }
-    None
-}
-
-fn parse_two_part_version(rest: &str) -> Option<(u32, u32)> {
-    let mut parts = rest.split(['.', '-', '_', '@', ':']);
-    let maj = parts.next()?.parse::<u32>().ok()?;
-    let min = parts
-        .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-    Some((maj, min))
-}
-
-fn is_gemini_4_xhigh_model(bare: &str) -> bool {
-    bare.starts_with("gemini-4-neon") || bare.starts_with("gemini-4-hydrogen")
 }
 
 /// 离线模型家族推理画像。
@@ -103,370 +26,14 @@ pub enum OfflineReasoningProfile {
     NonReasoning,
 }
 
-/// 离线对齐各主流模型厂商的推理能力与档位矩阵；未知模型返回 `None`。
+/// 离线对齐各主流模型厂商的推理能力与档位矩阵（委托 `kit::catalog` 单一真相源）。
 pub fn offline_reasoning_profile(model_id: &str) -> Option<OfflineReasoningProfile> {
-    let bare = bare_model_id(model_id);
-    if bare.is_empty() {
-        return None;
+    match zenpie_plugins_kit::catalog::offline_reasoning_profile(model_id)? {
+        KitOfflineReasoningProfile::Reasoning(levels) => {
+            Some(OfflineReasoningProfile::Reasoning(efforts_vec(levels)))
+        }
+        KitOfflineReasoningProfile::NonReasoning => Some(OfflineReasoningProfile::NonReasoning),
     }
-    if bare.contains("non-reasoning")
-        || bare.ends_with("-chat")
-        || bare.ends_with("-chat-latest")
-        || bare.contains("embedding")
-        || bare.contains("tts")
-        || bare.contains("whisper")
-        || bare.contains("dall-e")
-        || bare.contains("moderation")
-        || bare.contains("rerank")
-    {
-        return Some(OfflineReasoningProfile::NonReasoning);
-    }
-
-    // Anthropic / Claude / Fable / Mythos
-    if bare.starts_with("fable-5") || bare.starts_with("mythos-5") {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "low", "medium", "high", "xhigh", "max",
-        ])));
-    }
-    if let Some((maj, min)) = parse_claude_version(&bare) {
-        if maj >= 5 || (maj == 4 && min >= 7) {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "medium", "high", "xhigh", "max",
-            ])));
-        }
-        if maj == 4 && min == 6 {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "medium", "high", "max",
-            ])));
-        }
-        if maj == 4 && min == 5 && bare.contains("opus") {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "medium", "high",
-            ])));
-        }
-        if (maj == 3 && min >= 7) || (maj == 4 && min <= 5) {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "medium", "high", "max",
-            ])));
-        }
-        return Some(OfflineReasoningProfile::NonReasoning);
-    }
-
-    // OpenAI GPT & o-series
-    if bare.starts_with("gpt-4") || bare.starts_with("gpt-3.5") {
-        return Some(OfflineReasoningProfile::NonReasoning);
-    }
-    if bare.starts_with("gpt-daybreak") {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "none", "low", "medium", "high", "xhigh", "max",
-        ])));
-    }
-    if let Some(rest) = bare.strip_prefix("gpt-") {
-        let ver_token = rest.split(['-', '_']).next().unwrap_or_default();
-        let (maj, min) = if let Some((maj_s, min_s)) = ver_token.split_once('.') {
-            (
-                maj_s.parse::<u32>().ok().unwrap_or(0),
-                min_s
-                    .split('.')
-                    .next()
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .unwrap_or(0),
-            )
-        } else {
-            (ver_token.parse::<u32>().ok().unwrap_or(0), 0)
-        };
-        if maj >= 6 || (maj == 5 && min >= 6) {
-            if bare.contains("astra")
-                || bare.starts_with("gpt-6.1-sol")
-                || bare.starts_with("gpt-6.2")
-            {
-                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                    "low", "medium", "high", "xhigh", "max",
-                ])));
-            }
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "none", "low", "medium", "high", "xhigh", "max",
-            ])));
-        }
-        if maj == 5 {
-            let is_pro = bare.split(['-', '_']).any(|s| s == "pro");
-            let is_codex = bare.split(['-', '_']).any(|s| s == "codex");
-            if is_pro {
-                if min == 0 {
-                    return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&["high"])));
-                }
-                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                    "medium", "high", "xhigh",
-                ])));
-            }
-            if min >= 2 {
-                if min == 2 && is_codex {
-                    return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                        "low", "medium", "high", "xhigh",
-                    ])));
-                }
-                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                    "none", "low", "medium", "high", "xhigh",
-                ])));
-            }
-            if min == 1 {
-                if is_codex {
-                    if bare.contains("max") {
-                        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                            "low", "medium", "high", "xhigh",
-                        ])));
-                    }
-                    return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                        "low", "medium", "high",
-                    ])));
-                }
-                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                    "none", "low", "medium", "high",
-                ])));
-            }
-            if is_codex {
-                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                    "low", "medium", "high",
-                ])));
-            }
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "minimal", "low", "medium", "high",
-            ])));
-        }
-    }
-    if is_openai_o_series(&bare) {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "low", "medium", "high",
-        ])));
-    }
-
-    // Google Gemini
-    if bare.starts_with("gemini-") {
-        if is_gemini_4_xhigh_model(&bare) {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "medium", "high", "xhigh",
-            ])));
-        }
-        if bare.starts_with("gemini-4") {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "medium", "high",
-            ])));
-        }
-        if bare.starts_with("gemini-3") {
-            let is_pro = bare.contains("pro");
-            let is_late_flash = bare.starts_with("gemini-3.7") || bare.starts_with("gemini-3.8");
-            if is_pro || is_late_flash {
-                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                    "low", "medium", "high",
-                ])));
-            }
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "minimal", "low", "medium", "high",
-            ])));
-        }
-        if bare.starts_with("gemini-2.5-pro") {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "medium", "high", "max",
-            ])));
-        }
-        if bare.starts_with("gemini-2.5-flash") {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "none", "low", "medium", "high", "max",
-            ])));
-        }
-        if bare.contains("thinking") {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "medium", "high", "max",
-            ])));
-        }
-        return Some(OfflineReasoningProfile::NonReasoning);
-    }
-
-    // DeepSeek
-    if bare.starts_with("deepseek-") {
-        if bare.starts_with("deepseek-v4") || bare.starts_with("deepseek-flash") {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "none", "low", "high", "max",
-            ])));
-        }
-        if bare.starts_with("deepseek-v3.2") || bare.starts_with("deepseek-v3-2") {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "none", "high",
-            ])));
-        }
-        if bare.starts_with("deepseek-r1") || bare.starts_with("deepseek-reasoner") {
-            return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
-        }
-        return Some(OfflineReasoningProfile::NonReasoning);
-    }
-
-    // Z.ai / GLM
-    if let Some(rest) = bare.strip_prefix("glm-")
-        && let Some((maj, min)) = parse_two_part_version(rest)
-    {
-        if maj > 5 || (maj == 5 && min >= 3) {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "high", "max",
-            ])));
-        }
-        if maj == 5 && min == 2 {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "none", "high", "max",
-            ])));
-        }
-        if (maj == 5 && min <= 1) || (maj == 4 && min >= 5) {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "none", "high",
-            ])));
-        }
-        return Some(OfflineReasoningProfile::NonReasoning);
-    }
-
-    // MiniMax
-    if let Some(rest) = bare.strip_prefix("minimax-m")
-        && let Some((maj, min)) = parse_two_part_version(rest)
-    {
-        if maj >= 4 || (maj == 3 && min >= 1) {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "medium", "high", "xhigh", "max",
-            ])));
-        }
-        if maj == 3 {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "none", "high",
-            ])));
-        }
-        if maj == 2 {
-            return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
-        }
-    }
-
-    // Moonshot / Kimi
-    if bare.starts_with("kimi-for-coding") {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "none", "high",
-        ])));
-    }
-    if let Some(rest) = bare.strip_prefix("kimi-k")
-        && let Some((maj, min)) = parse_two_part_version(rest)
-    {
-        if maj > 3 || (maj == 3 && min >= 1) {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "medium", "high", "max",
-            ])));
-        }
-        if maj == 3 {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "low", "high", "max",
-            ])));
-        }
-        if maj == 2 && (min == 5 || min == 6) {
-            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                "none", "high",
-            ])));
-        }
-        if maj == 2 && (min >= 7 || bare.contains("thinking")) {
-            return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
-        }
-    }
-
-    // Alibaba / Qwen
-    if bare.starts_with("qwen4") || bare.starts_with("qwen-4") {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "none", "low", "high", "xhigh",
-        ])));
-    }
-    if bare.starts_with("qwen3.8") || bare.starts_with("qwen3-8") {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "low", "medium", "xhigh",
-        ])));
-    }
-    if bare.starts_with("qwen3") || bare.starts_with("qwq") || bare.starts_with("qvq") {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "none", "low", "medium", "high",
-        ])));
-    }
-
-    // xAI / Grok
-    if let Some(rest) = bare.strip_prefix("grok-") {
-        if rest.starts_with("4.20") || rest.starts_with("4-20") {
-            return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
-        }
-        if let Some((maj, min)) = parse_two_part_version(rest) {
-            if maj >= 5 || (maj == 4 && min >= 5) {
-                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                    "low", "medium", "high", "xhigh",
-                ])));
-            }
-            if maj == 4 && min == 3 {
-                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                    "none", "low", "medium", "high", "xhigh",
-                ])));
-            }
-            if maj == 3 && bare.contains("mini") {
-                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-                    "low", "high",
-                ])));
-            }
-        }
-    }
-
-    // ByteDance / Doubao Seed
-    if bare.starts_with("doubao-seed-1.8")
-        || bare.starts_with("doubao-seed-1-8")
-        || bare.starts_with("doubao-seed-2")
-        || bare.starts_with("doubao-seed-code")
-    {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "minimal", "low", "medium", "high",
-        ])));
-    }
-
-    // StepFun
-    if bare.starts_with("step-3.7") || bare.starts_with("step-3-7") || bare.starts_with("step-5") {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "low", "medium", "high",
-        ])));
-    }
-    if bare.starts_with("step-3.5") || bare.starts_with("step-3-5") {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "low", "high",
-        ])));
-    }
-
-    // Xiaomi / MiMo (levelless reasoning)
-    if bare.starts_with("mimo-") {
-        return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
-    }
-
-    // Meta Muse family
-    if bare.starts_with("muse-ember")
-        || bare.starts_with("muse-wonder")
-        || ((bare.starts_with("muse-spark-1.3") || bare.starts_with("muse-spark-1-3"))
-            && !bare.contains("-contributor"))
-    {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "minimal", "low", "medium", "high", "xhigh", "max",
-        ])));
-    }
-    if bare.starts_with("muse-spark-1.1")
-        || bare.starts_with("muse-spark-1-1")
-        || bare.starts_with("muse-spark-1.2")
-        || bare.starts_with("muse-spark-1-2")
-        || ((bare.starts_with("muse-spark-1.3") || bare.starts_with("muse-spark-1-3"))
-            && bare.contains("-contributor"))
-    {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "minimal", "low", "medium", "high", "xhigh",
-        ])));
-    }
-    if bare.starts_with("muse-spark-open") || bare.starts_with("muse-glimmer") {
-        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
-            "low", "medium", "high", "xhigh",
-        ])));
-    }
-
-    None
 }
 
 fn is_single_passthrough_tag(raw: &str) -> bool {
@@ -564,40 +131,6 @@ pub fn derive_protocols_from_supported_apis(supported_apis: &[String]) -> Vec<St
     out
 }
 
-/// 判断模型 ID 是否为带日期的历史快照版本（如 `-20240229`、`-2025-04-14`、`-0314` 等）。
-pub fn is_dated_snapshot(model_id: &str) -> bool {
-    let lower = model_id.trim().to_ascii_lowercase();
-    if [
-        "-2023", "-2024", "-2025", "-2026", "-0314", "-0613", "-1106", "-0125", "-0409", "-0806",
-        "-1120",
-    ]
-    .iter()
-    .any(|pat| lower.contains(pat))
-    {
-        return true;
-    }
-    // 识别尾部 `-YYYYMMDD` 或 `-YYYY-MM-DD`
-    let bare = bare_model_id(&lower);
-    let bytes = bare.as_bytes();
-    if bytes.len() > 9
-        && bytes[bytes.len() - 9] == b'-'
-        && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit)
-    {
-        return true;
-    }
-    bytes.len() > 11
-        && bytes[bytes.len() - 11] == b'-'
-        && bytes[bytes.len() - 10..bytes.len() - 6]
-            .iter()
-            .all(u8::is_ascii_digit)
-        && bytes[bytes.len() - 6] == b'-'
-        && bytes[bytes.len() - 5..bytes.len() - 3]
-            .iter()
-            .all(u8::is_ascii_digit)
-        && bytes[bytes.len() - 3] == b'-'
-        && bytes[bytes.len() - 2..].iter().all(u8::is_ascii_digit)
-}
-
 /// 判断模型是否为纯媒体输出（有 `image`/`video` 输出但不含 `text` 输出）。
 pub fn is_media_only_model(
     protocols: &[String],
@@ -642,16 +175,351 @@ pub fn is_non_chat_model(
         || lower.contains("tts")
         || lower.contains("moderation")
         || lower.contains("dall-e")
+        || lower.contains("audio-preview")
+        || lower.contains("realtime")
+        || lower.contains("transcribe")
 }
 
-pub fn cap_bool(caps: Option<&Value>, keys: &[&str]) -> Option<bool> {
-    let obj = caps?.as_object()?;
+/// 判断模型是否属于明确已过时的老一代模型（即便列表里没有更新代也绝不标为 `recommended`）。
+pub fn is_legacy_generation(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    if bare.is_empty() {
+        return true;
+    }
+    // OpenAI legacy generations
+    if bare.starts_with("gpt-3")
+        || bare == "gpt-4"
+        || bare.starts_with("gpt-4-")
+        || bare.starts_with("gpt-4o")
+        || bare.starts_with("chatgpt-4o")
+        || bare.starts_with("gpt-4.5")
+        || bare.starts_with("o1")
+        || bare.starts_with("davinci")
+        || bare.starts_with("babbage")
+        || bare.starts_with("curie")
+        || bare.starts_with("ada")
+        || bare.starts_with("text-davinci")
+    {
+        return true;
+    }
+    // Anthropic legacy generations (Claude 2 / Instant / 3.x)
+    if bare.starts_with("claude-2")
+        || bare.starts_with("claude-instant")
+        || bare.starts_with("claude-3-")
+        || bare.starts_with("claude-3.")
+    {
+        return true;
+    }
+    // Google Gemini legacy generations (1.x / 2.0 / unversioned gemini-pro)
+    if bare == "gemini-pro"
+        || bare == "gemini-pro-vision"
+        || bare.starts_with("gemini-1.")
+        || bare.starts_with("gemini-1-")
+        || bare.starts_with("gemini-2.0")
+        || bare.starts_with("gemini-2-0")
+    {
+        return true;
+    }
+    // DeepSeek / GLM / Moonshot / MiniMax / Qwen / xAI / Llama legacy generations
+    if bare.starts_with("deepseek-v2")
+        || bare.starts_with("deepseek-coder")
+        || bare.starts_with("glm-3")
+        || bare == "glm-4"
+        || bare.starts_with("glm-4-")
+        || bare.starts_with("glm-4v")
+        || bare.starts_with("abab")
+        || bare.starts_with("moonshot-v1")
+        || bare.starts_with("qwen1")
+        || bare.starts_with("qwen-1")
+        || bare.starts_with("qwen2")
+        || bare.starts_with("qwen-2")
+        || bare.starts_with("grok-1")
+        || bare.starts_with("grok-2")
+        || bare.starts_with("llama-2")
+        || bare.starts_with("llama-3-")
+        || bare.starts_with("llama-3.1")
+        || bare.starts_with("llama-3.2")
+        || bare.starts_with("mistral-7b")
+        || bare.starts_with("mixtral-8x7b")
+    {
+        return true;
+    }
+    false
+}
+
+/// 判断模型是否为实验/测试/弃用/微调等非正式主线变体（永不标为 `recommended`）。
+pub fn is_hard_non_canonical_variant(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    if bare.starts_with("ft:") || bare.contains(":ft-") {
+        return true;
+    }
+    for tok in bare.split(['-', '_', ':', '@']) {
+        if matches!(
+            tok,
+            "exp"
+                | "experimental"
+                | "alpha"
+                | "beta"
+                | "nightly"
+                | "legacy"
+                | "deprecated"
+                | "instruct"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_secondary_tags(bare: &str) -> (String, bool) {
+    let mut s = bare.to_string();
+    let mut secondary = false;
+    for suffix in [":free", ":exacto", ":nitro", ":floor", ":extended", "-v1:0"] {
+        if let Some(head) = s.strip_suffix(suffix)
+            && !head.is_empty()
+        {
+            s = head.to_string();
+            if suffix != "-v1:0" {
+                secondary = true;
+            }
+        }
+    }
+    for suffix in ["-preview", "-latest"] {
+        if let Some(head) = s.strip_suffix(suffix)
+            && !head.is_empty()
+        {
+            s = head.to_string();
+            if suffix == "-preview" {
+                secondary = true;
+            }
+        }
+    }
+    (s, secondary)
+}
+
+fn first_version_and_tail(rest: &str) -> Option<(Vec<u32>, String)> {
+    let mut parts = rest.split(['-', '_']).filter(|t| !t.is_empty());
+    let first = parts.next()?;
+    let (maj, min) = if let Some((maj_s, min_s)) = first.split_once('.') {
+        (
+            maj_s.parse::<u32>().ok()?,
+            min_s
+                .trim_end_matches(|c: char| !c.is_ascii_digit())
+                .parse::<u32>()
+                .ok()
+                .unwrap_or(0),
+        )
+    } else {
+        let stripped = first.trim_end_matches(|c: char| !c.is_ascii_digit());
+        let maj = stripped.parse::<u32>().ok()?;
+        let mut tail_parts: Vec<&str> = parts.collect();
+        let min = if tail_parts
+            .first()
+            .is_some_and(|t| t.len() <= 2 && t.bytes().all(|b| b.is_ascii_digit()))
+        {
+            tail_parts.remove(0).parse::<u32>().unwrap_or(0)
+        } else {
+            0
+        };
+        return Some((vec![maj, min], tail_parts.join("-")));
+    };
+    let tail = parts.collect::<Vec<_>>().join("-");
+    Some((vec![maj, min], tail))
+}
+
+/// 提取用于"同家族仅推荐最新代"对比的归一化 `(family_key, version, is_secondary_variant)`。
+///
+/// 同家族的不同代（例如 `claude-3-5-sonnet`、`claude-sonnet-4-5`、`claude-sonnet-4-6`）会落到
+/// 相同的 `family_key`（`"anthropic:claude-sonnet"`）并按 `version` 比较，确保仅最新代胜出。
+pub fn model_generation_key(model_id: &str) -> Option<(String, Vec<u32>, bool)> {
+    let bare = bare_model_id(model_id);
+    if bare.is_empty() {
+        return None;
+    }
+    let (cleaned, is_secondary) = strip_secondary_tags(&bare);
+    let vendor_prefix = model_id
+        .trim()
+        .to_ascii_lowercase()
+        .split_once('/')
+        .map(|(v, _)| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| infer_maker_from_bare(&cleaned).map(str::to_string))
+        .unwrap_or_default();
+
+    let scope = |fam: String| -> String {
+        if vendor_prefix.is_empty() {
+            fam
+        } else {
+            format!("{vendor_prefix}:{fam}")
+        }
+    };
+
+    // Anthropic Claude: unify `claude-3-5-sonnet` & `claude-sonnet-4-6` -> `claude-sonnet`
+    if let Some((tier, maj, min)) = parse_claude_version(&cleaned) {
+        let fam = if tier.is_empty() {
+            "claude".to_string()
+        } else {
+            format!("claude-{tier}")
+        };
+        return Some((scope(fam), vec![maj, min], is_secondary));
+    }
+
+    // OpenAI GPT: unify `gpt-4.1`, `gpt-5`, `gpt-5.4` -> `gpt`; `gpt-5.4-mini` -> `gpt-mini`; etc.
+    if let Some(rest) = cleaned.strip_prefix("gpt-")
+        && let Some((ver, tail)) = first_version_and_tail(rest)
+    {
+        let fam = if tail.is_empty() || tail == "turbo" || tail == "chat" {
+            "gpt".to_string()
+        } else {
+            format!("gpt-{tail}")
+        };
+        return Some((scope(fam), ver, is_secondary));
+    }
+
+    // OpenAI o-series (`o1`, `o3`, `o4-mini`, `o3-pro`)
+    if is_openai_o_series(&cleaned) {
+        let rest = &cleaned[1..];
+        if let Some((ver, tail)) = first_version_and_tail(rest) {
+            let fam = if tail.is_empty() {
+                "openai-o".to_string()
+            } else {
+                format!("openai-o-{tail}")
+            };
+            return Some((scope(fam), ver, is_secondary));
+        }
+    }
+
+    // Google Gemini (`gemini-2.5-pro`, `gemini-3-pro`, `gemini-2.5-flash-lite`)
+    if let Some(rest) = cleaned.strip_prefix("gemini-")
+        && let Some((ver, tail)) = first_version_and_tail(rest)
+    {
+        let fam = if tail.is_empty() {
+            "gemini".to_string()
+        } else {
+            format!("gemini-{tail}")
+        };
+        return Some((scope(fam), ver, is_secondary));
+    }
+
+    // DeepSeek (`deepseek-v3.2`, `deepseek-v4`, `deepseek-r1`)
+    if let Some(rest) = cleaned.strip_prefix("deepseek-v")
+        && let Some((ver, tail)) = first_version_and_tail(rest)
+    {
+        let fam = if tail.is_empty() {
+            "deepseek-v".to_string()
+        } else {
+            format!("deepseek-v-{tail}")
+        };
+        return Some((scope(fam), ver, is_secondary));
+    }
+    if let Some(rest) = cleaned.strip_prefix("deepseek-r")
+        && let Some((ver, tail)) = first_version_and_tail(rest)
+    {
+        let fam = if tail.is_empty() {
+            "deepseek-r".to_string()
+        } else {
+            format!("deepseek-r-{tail}")
+        };
+        return Some((scope(fam), ver, is_secondary));
+    }
+
+    // Z.ai / GLM (`glm-4.5`, `glm-5`, `glm-5.3`, `glm-4.5-air`)
+    if let Some(rest) = cleaned.strip_prefix("glm-")
+        && let Some((ver, tail)) = first_version_and_tail(rest)
+    {
+        let fam = if tail.is_empty() {
+            "glm".to_string()
+        } else {
+            format!("glm-{tail}")
+        };
+        return Some((scope(fam), ver, is_secondary));
+    }
+
+    // Moonshot / Kimi (`kimi-k2.5`, `kimi-k3.1`)
+    if let Some(rest) = cleaned.strip_prefix("kimi-k")
+        && let Some((ver, tail)) = first_version_and_tail(rest)
+    {
+        let fam = if tail.is_empty() {
+            "kimi-k".to_string()
+        } else {
+            format!("kimi-k-{tail}")
+        };
+        return Some((scope(fam), ver, is_secondary));
+    }
+
+    // MiniMax (`minimax-m2`, `minimax-m2.5`, `minimax-m3`, `minimax-m4`)
+    if let Some(rest) = cleaned.strip_prefix("minimax-m")
+        && let Some((ver, tail)) = first_version_and_tail(rest)
+    {
+        let fam = if tail.is_empty() {
+            "minimax-m".to_string()
+        } else {
+            format!("minimax-m-{tail}")
+        };
+        return Some((scope(fam), ver, is_secondary));
+    }
+
+    // Alibaba / Qwen (`qwen3-plus`, `qwen3.5-plus`, `qwen4-plus`, `qwen3-coder`)
+    if let Some(rest) = cleaned
+        .strip_prefix("qwen-")
+        .or_else(|| cleaned.strip_prefix("qwen"))
+        && let Some((ver, tail)) = first_version_and_tail(rest)
+    {
+        let fam = if tail.is_empty() {
+            "qwen".to_string()
+        } else {
+            format!("qwen-{tail}")
+        };
+        return Some((scope(fam), ver, is_secondary));
+    }
+
+    // xAI Grok (`grok-3`, `grok-4`, `grok-4.5`, `grok-3-mini`)
+    if let Some(rest) = cleaned.strip_prefix("grok-")
+        && let Some((ver, tail)) = first_version_and_tail(rest)
+    {
+        let fam = if tail.is_empty() {
+            "grok".to_string()
+        } else {
+            format!("grok-{tail}")
+        };
+        return Some((scope(fam), ver, is_secondary));
+    }
+
+    // ByteDance Doubao Seed (`doubao-seed-1.8`, `doubao-seed-2.0`)
+    if let Some(rest) = cleaned.strip_prefix("doubao-seed-")
+        && let Some((maj, min)) = parse_two_part_version(rest)
+    {
+        let tail = rest
+            .split(['-', '_'])
+            .skip_while(|t| t.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+            .collect::<Vec<_>>()
+            .join("-");
+        let fam = if tail.is_empty() {
+            "doubao-seed".to_string()
+        } else {
+            format!("doubao-seed-{tail}")
+        };
+        return Some((scope(fam), vec![maj, min], is_secondary));
+    }
+
+    // Generic fallback for any other versioned vendor/family
+    let (kin, ver) = versionless_kin_and_version(&cleaned)?;
+    Some((scope(kin), ver, is_secondary))
+}
+
+/// 读取能力对象 Map 中的首个布尔键（零克隆热路径助手）。
+pub fn cap_map_bool(obj: &Map<String, Value>, keys: &[&str]) -> Option<bool> {
     for &k in keys {
         if let Some(v) = obj.get(k).and_then(Value::as_bool) {
             return Some(v);
         }
     }
     None
+}
+
+pub fn cap_bool(caps: Option<&Value>, keys: &[&str]) -> Option<bool> {
+    let obj = caps?.as_object()?;
+    cap_map_bool(obj, keys)
 }
 
 /// 判定模型是否支持图像生成输出。

@@ -1,4 +1,4 @@
-use crate::ir::ensure_object_root_schema;
+use crate::ir::{ensure_object_root_schema, resolve_local_ref};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
@@ -124,52 +124,6 @@ fn clean_schema_for_gemini_inner(schema: &Value) -> Value {
     clean_schema_node(schema, schema, &defs, &mut expanding, 0)
 }
 
-fn resolve_local_ref<'a>(
-    ref_str: &str,
-    root: &'a Value,
-    defs: &'a Map<String, Value>,
-) -> Option<&'a Value> {
-    if ref_str == "#" {
-        return Some(root);
-    }
-    if let Some(rest) = ref_str.strip_prefix("#/") {
-        let mut cur = root;
-        let mut ok = true;
-        for seg in rest.split('/') {
-            let unescaped = seg.replace("~1", "/").replace("~0", "~");
-            match cur {
-                Value::Object(m) => {
-                    if let Some(next) = m.get(&unescaped) {
-                        cur = next;
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                Value::Array(arr) => {
-                    if let Ok(idx) = unescaped.parse::<usize>()
-                        && let Some(next) = arr.get(idx)
-                    {
-                        cur = next;
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                _ => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if ok {
-            return Some(cur);
-        }
-    }
-    let tail = ref_str.rsplit('/').next().unwrap_or(ref_str);
-    defs.get(tail)
-}
-
 fn merge_gemini_union_property(props: &mut Map<String, Value>, pk: &str, pv: &Value) {
     let Some(existing) = props.get_mut(pk) else {
         props.insert(pk.to_string(), pv.clone());
@@ -214,7 +168,7 @@ fn clean_schema_node(
         ),
         Value::Object(map) => {
             if let Some(ref_str) = map.get("$ref").and_then(Value::as_str) {
-                let mut res = if let Some(target) = resolve_local_ref(ref_str, root, defs) {
+                let mut res = if let Some(target) = resolve_local_ref(ref_str, root, Some(defs)) {
                     if !expanding.insert(ref_str.to_string()) {
                         let ty = target
                             .get("type")

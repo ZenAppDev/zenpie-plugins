@@ -3,9 +3,11 @@
 //! 统一承载 HTTP 请求、有界 BodyHandle 读写（防句柄泄漏与 OOM）、KeyPool 凭证领取与校验、
 //! JSON 响应封装及存储读写，消除多插件之间的 Wasm 胶水代码重复。
 
+pub mod oauth;
+
 use serde_json::{Value, json};
-use zenpie_plugin::PluginError;
 use zenpie_plugin::guest::host;
+use zenpie_plugin::{PluginError, result};
 
 use crate::str_of;
 
@@ -198,15 +200,11 @@ pub fn report_send_failure(pool: &str, key_id: &str, e: &PluginError) {
     }
 }
 
-/// 尝试从指定 KeyPool 领一把凭据；未配置或凭据为空白时返回 `None`（供免密局域网服务使用）。
-pub fn optional_key(pool: &str) -> Option<(String, String)> {
-    let (key_id, secret) = acquire_key(pool).ok()?;
-    let trimmed = secret.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some((key_id, trimmed.to_string()))
-    }
+/// 尝试从指定 KeyPool 领一把凭据；仅在池尚未配置（`invalid-input` / `not-found` / `unconfigured`）
+/// 或凭据为空白时返回 `Ok(None)`（供免密局域网服务使用）；`quota-exhausted`、`needs-reauth`
+/// 等池状态错误必须原样向上传递，供路由器执行故障转移。
+pub fn optional_key(pool: &str) -> Result<Option<(String, String)>, PluginError> {
+    crate::provider::classify_optional_key_result(acquire_key(pool))
 }
 
 fn send_gemini_media_json(
@@ -382,4 +380,187 @@ pub fn call_gemini_media(
             Ok(resp)
         }
     }
+}
+
+/// [`forward_inference_call`] 的调用参数包。
+pub struct ForwardCall<'a> {
+    pub req: &'a Value,
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: Vec<Value>,
+    pub pool: &'a str,
+    pub key_id: Option<&'a str>,
+    pub default_timeout_ms: u64,
+}
+
+/// 零拷贝转发推理请求并统一保障请求体句柄释放、传输错误回报与 KeyPool 状态上报。
+pub fn forward_inference_call(
+    call: ForwardCall<'_>,
+    outcome_fn: impl FnOnce(u16, Option<u64>) -> (&'static str, Option<u64>),
+) -> Result<Value, PluginError> {
+    let is_get = call.method.eq_ignore_ascii_case("GET");
+    let body = if is_get {
+        drop_req_body(call.req);
+        Value::Null
+    } else {
+        call.req.get("body").cloned().unwrap_or(Value::Null)
+    };
+    let timeout_ms = call
+        .req
+        .get("timeout-ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(call.default_timeout_ms);
+    let resp = match host::http_send(&json!({
+        "method": call.method,
+        "url": call.url,
+        "headers": call.headers,
+        "body": body,
+        "timeout-ms": timeout_ms,
+    })) {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(kid) = call.key_id {
+                report_send_failure(call.pool, kid, &e);
+            }
+            return Err(e);
+        }
+    };
+    if let Some(kid) = call.key_id {
+        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+        let (outcome, retry) = outcome_fn(status, crate::retry_after_ms(&resp["headers"]));
+        host::keypool_report(call.pool, kid, outcome, retry);
+    }
+    Ok(resp)
+}
+
+/// [`fetch_json_with_keypool`] 的元数据 JSON 请求参数包。
+pub struct KeyedJsonReq<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: Vec<Value>,
+    pub body: Option<&'a Value>,
+    pub timeout_ms: u32,
+    pub pool: &'a str,
+    pub key_id: &'a str,
+    pub error_prefix: &'a str,
+}
+
+/// 带 KeyPool 健康状态回报的元数据 JSON 请求（自动检查 402/429 额度耗尽响应体并映射为规范错误）。
+pub fn fetch_json_with_keypool(req: KeyedJsonReq<'_>) -> Result<Value, PluginError> {
+    let (status, resp_headers, parsed) =
+        match http_json(req.method, req.url, req.headers, req.body, req.timeout_ms) {
+            Ok(r) => r,
+            Err(e) => {
+                report_send_failure(req.pool, req.key_id, &e);
+                return Err(e);
+            }
+        };
+    let (outcome, retry) = crate::key_outcome_for_response(
+        status,
+        crate::retry_after_ms(&resp_headers),
+        Some(&parsed),
+    );
+    host::keypool_report(req.pool, req.key_id, outcome, retry);
+    if status >= 400 {
+        let msg = format!("{}：上游返回 {status}", req.error_prefix);
+        return Err(http_status_error(outcome, retry, msg));
+    }
+    Ok(parsed)
+}
+
+/// 零拷贝转发视频流内容下载（保留客户端 `Range` 头，并按需附加鉴权头）。
+pub fn forward_video_content_download(
+    req: &Value,
+    download_url: &str,
+    auth_header: Option<(&str, &str)>,
+    pool: &str,
+    key_id: Option<&str>,
+    default_timeout_ms: u64,
+) -> Result<Value, PluginError> {
+    drop_req_body(req);
+    let mut headers = Vec::new();
+    if let Some(range) = crate::header_value(&req["headers"], "range") {
+        headers.push(crate::header("range", &range));
+    }
+    if let Some((name, value)) = auth_header {
+        headers.push(crate::header(name, value));
+    }
+    let timeout_ms = req
+        .get("timeout-ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(default_timeout_ms);
+    let resp = match host::http_send(&json!({
+        "method": "GET",
+        "url": download_url,
+        "headers": headers,
+        "body": Value::Null,
+        "timeout-ms": timeout_ms,
+    })) {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(kid) = key_id {
+                report_send_failure(pool, kid, &e);
+            }
+            return Err(e);
+        }
+    };
+    Ok(resp)
+}
+
+/// 统一 `ui-decl#invoke-action("test_connection")`：支持多渠道按候选列表依次探测已配置凭据。
+pub fn run_test_connection<F>(
+    args: &Value,
+    candidates: &[&str],
+    unsupported_msg: &str,
+    mut fetch_models: F,
+) -> Option<Value>
+where
+    F: FnMut(&str) -> Option<Value>,
+{
+    let call = args.get("call").unwrap_or(args);
+    if str_of(call, "action") != "test_connection" {
+        return result(Err(PluginError::unsupported(unsupported_msg)));
+    }
+    let explicit = call
+        .get("provider_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let targets: Vec<&str> = match explicit {
+        Some(id) => vec![id],
+        None => candidates.to_vec(),
+    };
+    if targets.is_empty() {
+        return result(Err(PluginError::invalid_input("未找到可测试的供应商渠道")));
+    }
+
+    let mut last_err: Option<PluginError> = None;
+    for target_id in &targets {
+        let Some(reply) = fetch_models(target_id) else {
+            last_err = Some(PluginError::internal("测试连接未返回结果"));
+            continue;
+        };
+        match zenpie_plugin::unwrap_result(reply) {
+            Ok(list) => {
+                let count = list.as_array().map_or(0, Vec::len);
+                return result(Ok(json!({
+                    "ok": true,
+                    "provider_id": target_id,
+                    "models_count": count,
+                    "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
+                })));
+            }
+            Err(e) => {
+                let try_next = explicit.is_none() && is_unconfigured_error(&e);
+                last_err = Some(e);
+                if !try_next {
+                    break;
+                }
+            }
+        }
+    }
+    result(Err(last_err.unwrap_or_else(|| {
+        PluginError::internal("测试连接未返回结果")
+    })))
 }
