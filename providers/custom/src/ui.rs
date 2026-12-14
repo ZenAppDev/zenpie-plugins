@@ -1,7 +1,6 @@
 //! `provider-custom` 声明式设置页与状态视图（MasterDetail 1.0 + `zenpie-decl 1.1`）。
 
 use serde_json::{Value, json};
-use zenpie_plugins_kit::provider::is_loopback_url;
 
 use crate::config::{
     DEFAULT_QUICK_PROVIDER_ID, SUPPORTED_PROTOCOLS, TEMPLATES, instances, quick_provider_id,
@@ -28,11 +27,6 @@ fn auth_mode_select_options() -> Vec<Value> {
 /// 生成 `ui-decl#describe` / `ui-decl#render-view` 载荷。
 pub fn describe(settings: &Value) -> Value {
     let list = instances(settings);
-    let loopback_ids: Vec<&str> = list
-        .iter()
-        .filter(|i| is_loopback_url(&i.base_url))
-        .map(|i| i.id.as_str())
-        .collect();
 
     let nodes = if list.is_empty() {
         json!([
@@ -43,17 +37,17 @@ pub fn describe(settings: &Value) -> Value {
                     {
                         "type": "key_value",
                         "label": "快捷接入",
-                        "value": "在下方填写接口地址（api_base）、选择协议模式并放行对应域名即可启用。"
+                        "value": "在下方填写接口地址（api_base）、选择协议模式并放行对应域名或本机/局域网地址即可启用。"
                     },
                     {
                         "type": "key_value",
                         "label": "多实例接入",
-                        "value": "如需同时接入多个中转站或内网服务，可在高级选项的 instances JSON 中配置多个实例。"
+                        "value": "如需同时接入多个中转站或本地/内网服务，可在高级选项的 instances JSON 中配置多个实例。"
                     },
                     {
                         "type": "key_value",
-                        "label": "免密局域网",
-                        "value": "RFC1918 / ULA 局域网服务（如 vLLM、Ollama）可留空 API 密钥；请填局域网 IP 而非 localhost / 127.0.0.1。"
+                        "label": "免密本机与局域网",
+                        "value": "本机回环（localhost / 127.0.0.1）与局域网服务（如 vLLM、Ollama、LM Studio）可留空 API 密钥，并在允许访问的自定义域名中放行该主机。"
                     }
                 ]
             }
@@ -80,20 +74,7 @@ pub fn describe(settings: &Value) -> Value {
         ])
     };
 
-    let (status_tone, status_summary, notices) = if !loopback_ids.is_empty() {
-        let joined = loopback_ids.join(", ");
-        (
-            "warn",
-            format!(
-                "已配置 {} 个自定义接口（{} 指向回环地址，请求会被宿主 SSRF 防护拦截）",
-                list.len(),
-                joined
-            ),
-            vec![format!(
-                "检测到实例 [{joined}] 使用了 localhost / 127.0.0.1 / ::1：宿主 SSRF 防护始终拦截回环地址，请改用宿主机局域网 IP（如 http://192.168.x.x:8000/v1）并在允许访问的自定义域名中授权该 IP。"
-            )],
-        )
-    } else if list.is_empty() {
+    let (status_tone, status_summary, notices): (&str, String, Vec<String>) = if list.is_empty() {
         (
             "neutral",
             "尚未配置自定义模型接口（不会自动创建 OpenAI / Anthropic / Gemini）".to_string(),
@@ -254,13 +235,9 @@ pub fn describe(settings: &Value) -> Value {
                     "mono": true
                 },
                 {
-                    "label": "局域网访问",
-                    "value": if loopback_ids.is_empty() {
-                        "已允许（支持 RFC1918 / ULA，拦截回环地址）"
-                    } else {
-                        "存在回环地址配置，请改用局域网 IP"
-                    },
-                    "tone": if loopback_ids.is_empty() { "neutral" } else { "warn" },
+                    "label": "本机与内网访问",
+                    "value": "已允许（支持本机回环与内网地址，拦截云元数据等危险地址）",
+                    "tone": "neutral",
                     "mono": false
                 }
             ],

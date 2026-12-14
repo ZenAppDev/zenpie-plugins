@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-ollama"
 name = "Ollama"
-version = "0.0.3"
+version = "0.0.4"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.6"
@@ -24,7 +24,7 @@ icon = "icon.svg"
 
 [capabilities]
 http_allow_hosts = ["ollama.com"]
-# 允许访问 RFC1918（10/8、172.16/12、192.168/16）与 IPv6 ULA（fc00::/7）内的自建/局域网 Ollama；安装/升级时由宿主向用户明确确认。
+# 允许访问本机回环（127.0.0.1 / localhost / ::1）、RFC1918、CGNAT 与 IPv6 ULA（fc00::/7）内的自建 Ollama；安装/升级时由宿主向用户明确确认。
 allow_private_network = true
 
 [limits]

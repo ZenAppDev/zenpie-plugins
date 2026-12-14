@@ -1,8 +1,8 @@
 name: Release Plugins
 
-# main 上提交主题含 [release]（或手动触发）时，为每个「<id>-v<version> 标签尚不存在」的插件
-# 打确定性 .zenpie-plugin + .sha256 并发布 GitHub Release；随后用已发布产物重建 registry.json，
-# 断言每个 download_url 可达且内容哈希一致，再以普通 push（绝不 --force）写回 main。
+# main 上提交主题含 [release]（或手动触发）时，仅编译并打包「<id>-v<version> 尚未发布」的插件，
+# 已发布的版本直接复用 GitHub Release 产物；随后重建 registry.json，
+# 断言每个 download_url 可达且内容哈希一致，再写回 main（受保护分支自动提同步 PR）。
 
 on:
   push:
@@ -48,6 +48,8 @@ jobs:
           toolchain: 1.100.1
           targets: wasm32-unknown-unknown
 
+      - uses: Swatinem/rust-cache@v2
+
       - name: Patch SDK to the checked-out ZenPie
         run: |
           mkdir -p .cargo
@@ -64,11 +66,59 @@ jobs:
           cargo update -p zenpie-plugin -p zenpie-decl -p zenpie-host -p zenpie-abi -p zenpie-core -p zenpie-x
           echo "ZENPIE_SDK_DIR=$PWD/.zenpie-src" >> "$GITHUB_ENV"
 
-      - name: Build, check and pack
+      - name: Resolve unpublished plugin versions and reuse published assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cargo xtask build
-          cargo xtask check
-          cargo xtask pack --out dist
+          set -euo pipefail
+          published=dist/published
+          mkdir -p "$published"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[].tag_name' > dist/released-tags.txt
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import os, subprocess, tomllib
+          released = set()
+          with open("dist/released-tags.txt") as f:
+              for line in f:
+                  t = line.strip()
+                  if t:
+                      released.add(t)
+          to_build = []
+          for cat in ["core", "providers", "agents", "middleware", "observers", "tools"]:
+              if not os.path.isdir(cat):
+                  continue
+              for slug in sorted(os.listdir(cat)):
+                  pdir = os.path.join(cat, slug)
+                  ptoml = os.path.join(pdir, "plugin.toml")
+                  ctoml = os.path.join(pdir, "Cargo.toml")
+                  if not os.path.isfile(ptoml):
+                      continue
+                  with open(ptoml, "rb") as f:
+                      m = tomllib.load(f)
+                  if m.get("kind", "wasm") == "wasm" and not os.path.isfile(ctoml):
+                      continue
+                  pid, ver = m["id"], m["version"]
+                  tag = f"{pid}-v{ver}"
+                  if tag in released:
+                      r = subprocess.run([
+                          "gh", "release", "download", tag,
+                          "--dir", "dist/published",
+                          "--pattern", "*.zenpie-plugin",
+                          "--pattern", "*.sha256",
+                          "--clobber",
+                      ])
+                      if r.returncode == 0:
+                          print(f"reused {tag}", flush=True, file=os.sys.stderr)
+                          continue
+                  to_build.append(pid)
+          print(f"NEW_PLUGIN_IDS={','.join(to_build)}")
+          PY
+
+      - name: Build, check and pack only unpublished plugin versions
+        run: |
+          set -euo pipefail
+          cargo xtask build --only "$NEW_PLUGIN_IDS"
+          cargo xtask check --only "$NEW_PLUGIN_IDS"
+          cargo xtask pack --out dist --only "$NEW_PLUGIN_IDS"
 
       - name: Publish releases for new plugin versions
         env:
@@ -77,21 +127,17 @@ jobs:
           set -euo pipefail
           published=dist/published
           mkdir -p "$published"
+          shopt -s nullglob
           for pkg in dist/*.zenpie-plugin; do
-            name=$(basename "$pkg" .zenpie-plugin)     # <id>-<version>
+            name=$(basename "$pkg" .zenpie-plugin)
             version=${name##*-}
             id=${name%-"$version"}
             tag="${id}-v${version}"
-            if gh release view "$tag" >/dev/null 2>&1; then
-              echo "已发布 $tag：下载已发布产物用于重建索引（不覆盖已发布版本）"
-              gh release download "$tag" --dir "$published" --pattern "*.zenpie-plugin" --pattern "*.sha256" --clobber
-            else
-              gh release create "$tag" "$pkg" "$pkg.sha256" \
-                --title "$id v$version" \
-                --notes "$id v$version — SHA-256 \`$(cut -d' ' -f1 "$pkg.sha256")\`" \
-                --target "$GITHUB_SHA"
-              cp "$pkg" "$pkg.sha256" "$published/"
-            fi
+            gh release create "$tag" "$pkg" "$pkg.sha256" \
+              --title "$id v$version" \
+              --notes "$id v$version — SHA-256 \`$(cut -d' ' -f1 "$pkg.sha256")\`" \
+              --target "$GITHUB_SHA"
+            cp "$pkg" "$pkg.sha256" "$published/"
           done
 
       - name: Rebuild and verify registry.json against published assets
@@ -99,7 +145,6 @@ jobs:
           set -euo pipefail
           cargo xtask registry --dist dist/published
           cargo xtask verify-registry --dist dist/published
-          # 发布前一致性断言：每个 download_url 可达且内容哈希与索引一致
           python3 - <<'PY'
           import hashlib, json, urllib.request
           index = json.load(open("registry.json"))
@@ -123,7 +168,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add registry.json
           git commit -m "chore(registry): 🔧 Update registry.json"
-          # 恢复 CI 期间对 Cargo.lock 等 tracked 文件的临时改动，避免 rebase 拒绝
           git checkout -- .
           for i in 1 2 3; do
             git pull --rebase origin main

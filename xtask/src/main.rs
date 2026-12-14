@@ -1,10 +1,11 @@
 //! 插件仓工具链：
 //!
 //! ```text
-//! cargo xtask build                              # 全部插件编译为 Core Wasm，复制到各插件目录的 plugin.wasm
+//! cargo xtask build [--only id1,id2]             # 编译全部（或指定）插件为 Core Wasm
 //! cargo xtask lint-gate                          # Rust 静态门禁（零 mod.rs / 零 #[allow] / 零 dead_code）与黄页清单校验
-//! cargo xtask check                              # 静态门禁 + Stage 0 清单校验 + Stage 4 wasmi 校验 + Wasm 体积预算
-//! cargo xtask pack [--out dist]                  # 确定性 .zenpie-plugin + .sha256
+//! cargo xtask check [--only id1,id2]             # 静态门禁 + 全量 Stage 0 清单校验 + 全部（或指定）Stage 4 wasmi 校验
+//! cargo xtask pack [--out dist] [--only id1,id2] # 确定性 .zenpie-plugin + .sha256
+//! cargo xtask affected [--since <rev>]           # 按 Git 改动计算增量测试包与 Wasm 插件列表
 //! cargo xtask registry [--dist dist] [--reset-revision] # 重建 registry.json（只有变化才递增 revision）
 //! cargo xtask verify-registry [--dist dist]      # 断言 registry.json 与仓库清单及 dist 一致
 //! cargo xtask new <slot> <id>                    # 创建新插件脚手架（provider / agent / middleware / observer / tools）
@@ -12,6 +13,7 @@
 //!
 //! 规则全部复用主仓 `zenpie-host`（Manifest 校验、Core Wasm ABI 校验、打包），插件仓不另写一套。
 
+mod changed;
 mod lint_gate;
 mod scaffold;
 
@@ -137,7 +139,39 @@ fn remap_flags() -> String {
     flags.join(" ")
 }
 
+/// 解析可选 `--only id1,id2` 过滤参数：`None` 表示全量，`Some(set)` 表示仅限集合中的插件 ID（可为空集合）。
+fn parse_only_filter(
+    args: &[String],
+    list: &[PluginDir],
+) -> Result<Option<BTreeSet<String>>, String> {
+    let Some(raw) = arg_value(args, "--only") else {
+        return Ok(None);
+    };
+    let known: BTreeSet<&str> = list.iter().map(|p| p.manifest.id.as_str()).collect();
+    let mut set = BTreeSet::new();
+    for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if !known.contains(item) {
+            return Err(format!("--only 包含未知插件 ID `{item}`"));
+        }
+        set.insert(item.to_string());
+    }
+    Ok(Some(set))
+}
+
 fn build(args: &[String]) -> Result<(), String> {
+    let list = plugins()?;
+    let only = parse_only_filter(args, &list)?;
+    let selected: Vec<&PluginDir> = list
+        .iter()
+        .filter(|p| {
+            p.crate_name.is_some() && only.as_ref().is_none_or(|set| set.contains(&p.manifest.id))
+        })
+        .collect();
+    if selected.is_empty() {
+        println!("skip  build                  本次无需要编译的 Core Wasm 插件");
+        return Ok(());
+    }
+
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(&cargo);
     cmd.current_dir(root())
@@ -153,8 +187,7 @@ fn build(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let list = plugins()?;
-    for p in &list {
+    for p in &selected {
         if let Some(c) = &p.crate_name {
             cmd.args(["-p", c]);
         }
@@ -168,7 +201,7 @@ fn build(args: &[String]) -> Result<(), String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| root().join("target"));
     let release_dir = target_dir.join("wasm32-unknown-unknown/release");
-    for p in &list {
+    for p in &selected {
         let Some(c) = &p.crate_name else { continue };
         let wasm = release_dir.join(format!("{}.wasm", c.replace('-', "_")));
         std::fs::copy(&wasm, p.dir.join("plugin.wasm"))
@@ -204,10 +237,11 @@ fn run_lint_gate() -> Result<(), String> {
     Ok(())
 }
 
-fn check() -> Result<(), String> {
+fn check(args: &[String]) -> Result<(), String> {
     run_lint_gate()?;
 
     let list = plugins()?;
+    let only = parse_only_filter(args, &list)?;
     let mut ids = BTreeMap::new();
     let rt = WasmRuntime::default();
     let mut errors = Vec::new();
@@ -245,6 +279,11 @@ fn check() -> Result<(), String> {
                 "skip  {:<22} 尚无实现代码（无 Cargo.toml），只校验清单",
                 p.manifest.id
             );
+            continue;
+        }
+        if let Some(set) = &only
+            && !set.contains(&p.manifest.id)
+        {
             continue;
         }
         if p.manifest.kind == PluginKind::Wasm {
@@ -317,9 +356,16 @@ fn check_icon(dir: &Path, manifest: &Manifest) -> Result<(), String> {
 }
 
 fn pack(args: &[String]) -> Result<(), String> {
+    let list = plugins()?;
+    let only = parse_only_filter(args, &list)?;
     let out = root().join(arg_value(args, "--out").unwrap_or_else(|| "dist".into()));
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    for p in plugins()? {
+    for p in list {
+        if let Some(set) = &only
+            && !set.contains(&p.manifest.id)
+        {
+            continue;
+        }
         if p.manifest.kind == PluginKind::Wasm
             && (p.crate_name.is_none() || !p.dir.join("plugin.wasm").is_file())
         {
@@ -340,6 +386,52 @@ fn pack(args: &[String]) -> Result<(), String> {
             p.manifest.id,
             bytes.len()
         );
+    }
+    Ok(())
+}
+
+/// 按 `--since <rev>` 输出受影响的 Rust crate 与 Core Wasm 插件列表；传 `--github-env <path>` 时一并写入环境变量。
+fn affected(args: &[String]) -> Result<(), String> {
+    let list = plugins()?;
+    let plan = match arg_value(args, "--since")
+        .and_then(|rev| changed::git_changed_files_since(&root(), &rev))
+    {
+        Some(files) => {
+            println!("changed files ({}): {}", files.len(), files.join(", "));
+            changed::compute_affected(&files, &list)
+        }
+        None => changed::AffectedPlan {
+            full_workspace: true,
+            rust_packages: Vec::new(),
+            wasm_plugin_ids: Vec::new(),
+        },
+    };
+    let scope = if plan.full_workspace {
+        "full"
+    } else {
+        "incremental"
+    };
+    let pkg_args = plan
+        .rust_packages
+        .iter()
+        .map(|p| format!("-p {p}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let wasm_csv = plan.wasm_plugin_ids.join(",");
+    println!("scope={scope}");
+    println!("rust_packages={}", plan.rust_packages.join(","));
+    println!("wasm_plugins={wasm_csv}");
+    if let Some(env_path) = arg_value(args, "--github-env") {
+        let content =
+            format!("BUILD_SCOPE={scope}\nRUST_PKG_ARGS={pkg_args}\nWASM_ONLY_IDS={wasm_csv}\n");
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&env_path)
+            .map_err(|e| format!("写入 {env_path} 失败：{e}"))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("写入 {env_path} 失败：{e}"))?;
     }
     Ok(())
 }
@@ -643,13 +735,15 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("build") => build(&rest),
         Some("lint-gate") => run_lint_gate(),
-        Some("check") => check(),
+        Some("check") => check(&rest),
         Some("pack") => pack(&rest),
+        Some("affected") => affected(&rest),
         Some("registry") => registry(&rest),
         Some("verify-registry") => verify_registry(&rest),
         Some("new") => scaffold::create_plugin(&root(), &rest),
         _ => Err(
-            "用法：cargo xtask <build|lint-gate|check|pack|registry|verify-registry|new>".into(),
+            "用法：cargo xtask <build|lint-gate|check|pack|affected|registry|verify-registry|new>"
+                .into(),
         ),
     };
     match result {

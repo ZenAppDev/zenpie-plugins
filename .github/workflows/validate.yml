@@ -1,7 +1,8 @@
 name: Validate Plugins
 
-# PR 与 main 推送：Rust 门禁 → 单测 → 编译 Core Wasm → Stage 0 清单 + Stage 4 wasmi 静态校验（复用主仓 zenpie-host）
-# + Wasm 体积预算 + 精选目录校验 → 确定性打包冒烟 → registry.json 结构校验。
+# PR 与 main 推送：全量静态门禁（lint-gate / fmt / Stage 0 清单 / registry.json）
+# + 按 Git 变更增量执行 Clippy / 单测 / Core Wasm 编译 / Stage 4 wasmi 校验 / 确定性打包冒烟。
+# 当工作区根配置或共享库 kit 变更（或手动 workflow_dispatch）时自动回退全量构建。
 
 on:
   push:
@@ -30,6 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Checkout ZenPie SDK
         uses: actions/checkout@v4
@@ -62,6 +65,21 @@ jobs:
           cargo update -p zenpie-plugin -p zenpie-decl -p zenpie-host -p zenpie-abi -p zenpie-core -p zenpie-x
           echo "ZENPIE_SDK_DIR=$PWD/.zenpie-src" >> "$GITHUB_ENV"
 
+      - name: Detect affected crates and Wasm plugins
+        run: |
+          set -euo pipefail
+          BASE_SHA=""
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            BASE_SHA="${{ github.event.before }}"
+          fi
+          if [ -n "$BASE_SHA" ]; then
+            cargo xtask affected --since "$BASE_SHA" --github-env "$GITHUB_ENV"
+          else
+            cargo xtask affected --github-env "$GITHUB_ENV"
+          fi
+
       - name: Rust lint gate & curated catalog validation
         run: cargo xtask lint-gate
 
@@ -69,22 +87,61 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          set -euo pipefail
+          if [ "$BUILD_SCOPE" = "full" ]; then
+            cargo clippy --workspace --all-targets -- -D warnings
+          elif [ -n "$RUST_PKG_ARGS" ]; then
+            # shellcheck disable=SC2086
+            cargo clippy $RUST_PKG_ARGS --all-targets -- -D warnings
+          else
+            echo "本次仅文档或索引变更，跳过 cargo clippy"
+          fi
 
       - name: Unit tests
-        run: cargo test --workspace
+        run: |
+          set -euo pipefail
+          if [ "$BUILD_SCOPE" = "full" ]; then
+            cargo test --workspace
+          elif [ -n "$RUST_PKG_ARGS" ]; then
+            # shellcheck disable=SC2086
+            cargo test $RUST_PKG_ARGS
+          else
+            echo "本次仅文档或索引变更，跳过 cargo test"
+          fi
 
       - name: Build Core Wasm plugins
-        run: cargo xtask build
+        run: |
+          set -euo pipefail
+          if [ "$BUILD_SCOPE" = "full" ]; then
+            cargo xtask build
+          else
+            cargo xtask build --only "$WASM_ONLY_IDS"
+          fi
 
       - name: Stage 0 manifests + Stage 4 wasmi validation + icons
-        run: cargo xtask check
+        run: |
+          set -euo pipefail
+          if [ "$BUILD_SCOPE" = "full" ]; then
+            cargo xtask check
+          else
+            cargo xtask check --only "$WASM_ONLY_IDS"
+          fi
 
       - name: Deterministic pack (smoke)
         run: |
-          cargo xtask pack --out dist
-          cargo xtask pack --out dist2
-          for f in dist/*.sha256; do diff "$f" "dist2/$(basename "$f")"; done
+          set -euo pipefail
+          if [ "$BUILD_SCOPE" = "full" ]; then
+            cargo xtask pack --out dist
+            cargo xtask pack --out dist2
+            for f in dist/*.sha256; do diff "$f" "dist2/$(basename "$f")"; done
+          elif [ -n "$WASM_ONLY_IDS" ]; then
+            cargo xtask pack --out dist --only "$WASM_ONLY_IDS"
+            cargo xtask pack --out dist2 --only "$WASM_ONLY_IDS"
+            for f in dist/*.sha256; do diff "$f" "dist2/$(basename "$f")"; done
+          else
+            echo "本次无 Wasm 插件变更，跳过确定性打包冒烟"
+          fi
 
       - name: Verify registry.json
         run: cargo xtask verify-registry

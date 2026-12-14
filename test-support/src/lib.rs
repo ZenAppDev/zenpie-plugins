@@ -42,16 +42,16 @@ fn find_workspace_root(crate_dir: &Path) -> PathBuf {
 /// 按需把目标插件 crate 编译成 `wasm32-unknown-unknown`，进程内按 `crate_name` 缓存一次。
 pub fn compile_plugin_wasm(crate_dir: &Path, crate_name: &str) -> Arc<Vec<u8>> {
     static CACHE: OnceLock<Mutex<BTreeMap<String, Arc<Vec<u8>>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    if let Some(bytes) = lock(cache).get(crate_name) {
+    let mut cache = lock(CACHE.get_or_init(|| Mutex::new(BTreeMap::new())));
+    if let Some(bytes) = cache.get(crate_name) {
         return Arc::clone(bytes);
     }
 
     let workspace = find_workspace_root(crate_dir);
     let target_root = std::env::var_os("CARGO_TARGET_DIR")
         .map_or_else(|| workspace.join("target"), PathBuf::from);
-    // 独立 target 目录：不与 `cargo xtask build` 的 RUSTFLAGS 互相挤掉增量缓存
-    let target_dir = target_root.join(format!("{crate_name}-wasm"));
+    // 共享独立 target 目录：避免与 `cargo xtask build` 的 `--remap-path-prefix` 互相挤掉缓存，同时跨插件复用依赖产物
+    let target_dir = target_root.join("test-wasm");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut cmd = Command::new(cargo);
     cmd.args([
@@ -83,7 +83,7 @@ pub fn compile_plugin_wasm(crate_dir: &Path, crate_name: &str) -> Arc<Vec<u8>> {
     let bytes = Arc::new(
         std::fs::read(&wasm).unwrap_or_else(|e| panic!("读取 {} 失败：{e}", wasm.display())),
     );
-    lock(cache).insert(crate_name.to_string(), Arc::clone(&bytes));
+    cache.insert(crate_name.to_string(), Arc::clone(&bytes));
     bytes
 }
 

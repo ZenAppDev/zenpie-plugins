@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-custom"
 name = "自定义模型接口"
-version = "0.0.2"
+version = "0.0.3"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.6"
@@ -25,7 +25,7 @@ icon = "icon.svg"
 
 [capabilities]
 # 最小权限：不预放行任何外部主机，所有自定义域名均由用户在运行期通过 granted_hosts 授权。
-# 自定义端点可指向 RFC1918 / IPv6 ULA 局域网内的 vLLM、Ollama 或企业模型服务；安装/升级时需用户确认。
+# 自定义端点可指向本机回环（127.0.0.1 / localhost / ::1）或 RFC1918 / CGNAT / IPv6 ULA 局域网内的 vLLM、Ollama、LM Studio 等服务；安装/升级时需用户确认。
 allow_private_network = true
 
 [limits]

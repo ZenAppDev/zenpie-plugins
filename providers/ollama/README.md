@@ -4,7 +4,7 @@
 
 ## 怎么接入
 
-自建 Ollama 服务无需 API Key。在插件设置中填写服务地址（`base_url`），例如局域网地址 `http://192.168.1.50:11434` 或云端 `https://ollama.com`。访问局域网地址前，请先在设置的「额外放行主机（`allow_hosts`）」中添加对应主机名或 IP。
+自建 Ollama 服务无需 API Key。在插件设置中填写服务地址（`base_url`），例如本机地址 `http://127.0.0.1:11434`、局域网地址 `http://192.168.1.50:11434` 或云端 `https://ollama.com`。访问本机或局域网地址前，请先在设置的「允许访问的主机地址（`granted_hosts`）」中添加对应主机名或 IP（如 `127.0.0.1`、`localhost` 或局域网 IP）。
 
 仅当目标服务需要鉴权（如 Ollama Cloud 或带鉴权的反向代理）时，才需要在 KeyPool 中填入 API Key，插件会自动以 Bearer 令牌发送。
 
@@ -14,5 +14,5 @@
 
 ## 限制与原因
 
-- 出于安全策略，回环地址（如 `127.0.0.1`、`localhost`、`::1`）会被拒绝；若 Ollama 运行在同机，请以 `OLLAMA_HOST=0.0.0.0:11434` 启动监听局域网网卡，再使用局域网 IP 访问。
+- 出于安全策略，宿主始终拦截云元数据（`169.254.0.0/16`）、链路本地（`fe80::/10`）、多播与 `0.0.0.0` / `::` 等危险地址。
 - 支持 OpenAI Chat Completions、OpenAI Responses 与 Embeddings 透传，网关路径与上游地址映射定义在 [`src/lib.rs`](src/lib.rs)。
