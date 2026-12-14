@@ -28,29 +28,29 @@
     },
     {
       "abi_version": "1.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.6",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.7",
       "decl_version": "1.0",
       "description": "在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.6/protocol-bridge-0.0.6.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.7/protocol-bridge-0.0.7.zenpie-plugin",
       "id": "protocol-bridge",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "接口格式转换",
       "path": "core/protocol-bridge",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "a8ecf8d5cbe65b27bb0780dd1c0aa37b5e758c7bfd1be1cac2d339c11c326056",
+      "published_at": "2026-12-14T09:03:29Z",
+      "sha256": "e64120b4556955a1db7985a7b7f15214485368ba56c5aa311f9daf679a842dc2",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "protocol"
         }
       ],
-      "tag": "protocol-bridge-v0.0.6",
+      "tag": "protocol-bridge-v0.0.7",
       "targets": [
         "*"
       ],
-      "version": "0.0.6"
+      "version": "0.0.7"
     },
     {
       "abi_version": "1.0",
@@ -106,55 +106,55 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-302ai-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-302ai-v0.0.2",
       "decl_version": "1.0",
-      "description": "接入 302.AI 多模型聚合平台（api.302.ai），支持 OpenAI Chat、Anthropic Messages、Embeddings 与 Rerank。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-302ai-v0.0.1/provider-302ai-0.0.1.zenpie-plugin",
+      "description": "接入 302.AI 多模型聚合平台（api.302.ai），支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 原生协议、Embeddings 与 Rerank。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-302ai-v0.0.2/provider-302ai-0.0.2.zenpie-plugin",
       "id": "provider-302ai",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "302.AI",
       "path": "providers/302ai",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "f26053951c6c627301549010f30221509166aa11285e340af29757459f43d885",
+      "published_at": "2026-12-14T09:03:29Z",
+      "sha256": "40f1a261439a3b558eb260e309d45bf3ebe2dabb2765bc4ed7cfff9e82dd5768",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-302ai-v0.0.1",
+      "tag": "provider-302ai-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-aihubmix-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-aihubmix-v0.0.2",
       "decl_version": "1.0",
-      "description": "接入 AIHubMix 多模型聚合网关（aihubmix.com），支持 OpenAI Chat Completions、Anthropic Messages 与 Embeddings。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-aihubmix-v0.0.1/provider-aihubmix-0.0.1.zenpie-plugin",
+      "description": "接入 AIHubMix 多模型聚合网关（aihubmix.com），支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 原生协议与 Embeddings。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-aihubmix-v0.0.2/provider-aihubmix-0.0.2.zenpie-plugin",
       "id": "provider-aihubmix",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "AIHubMix",
       "path": "providers/aihubmix",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "043370e37a6074e24dff031c7499328b545b7dfe4f15d9241ab18770707f7ca1",
+      "published_at": "2026-12-14T09:03:29Z",
+      "sha256": "6184731b425c8b5f16a3a7925cbeaa718f3a8382a182465028c4d2c462473962",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-aihubmix-v0.0.1",
+      "tag": "provider-aihubmix-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -288,32 +288,32 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-custom-v0.0.3",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-custom-v0.0.4",
       "decl_version": "1.0",
       "description": "接入任意自定义 api_base 与协议模式（OpenAI Chat / Responses / Anthropic Messages / Google Gemini）的第三方中转或局域网模型服务。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-custom-v0.0.3/provider-custom-0.0.3.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-custom-v0.0.4/provider-custom-0.0.4.zenpie-plugin",
       "id": "provider-custom",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "自定义模型接口",
       "path": "providers/custom",
-      "published_at": "2026-12-14T07:14:04Z",
+      "published_at": "2026-12-14T09:03:29Z",
       "replaces": [
         "provider-std"
       ],
-      "sha256": "652e411ba63da64299abdac417cea5e27378bfd3981d9822629b393b65aa30bf",
+      "sha256": "aa2adfb6e1f71fb0c3caea7738bc2a17fdf6df8d164a2ad545d708328fd5ed6f",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-custom-v0.0.3",
+      "tag": "provider-custom-v0.0.4",
       "targets": [
         "*"
       ],
-      "version": "0.0.3"
+      "version": "0.0.4"
     },
     {
       "abi_version": "1.0",
@@ -1513,29 +1513,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v0.0.6",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v0.0.7",
       "decl_version": "1.0",
       "description": "发送请求前自动将密钥、邮箱、手机号、身份证号、IP、用户名与自定义敏感词替换为占位符，并在模型回复中自动还原。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v0.0.6/middleware-redact-0.0.6.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v0.0.7/middleware-redact-0.0.7.zenpie-plugin",
       "id": "middleware-redact",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "隐私信息脱敏",
       "path": "middleware/redact",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "f9ad84f054dc5e4abd2947285905e8675966b0ea77ec77a05785b262861ddddf",
+      "published_at": "2026-12-14T09:03:29Z",
+      "sha256": "628753f3c3e750467330f31bf737bfcfc5f218d018019f1f19979524f9beec97",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "middleware"
         }
       ],
-      "tag": "middleware-redact-v0.0.6",
+      "tag": "middleware-redact-v0.0.7",
       "targets": [
         "*"
       ],
-      "version": "0.0.6"
+      "version": "0.0.7"
     },
     {
       "abi_version": "1.0",
@@ -1591,29 +1591,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.0.2",
       "decl_version": "1.0",
       "description": "在本地记录请求历史、Token 与费用汇总、缓存命中率及上下文构成拆解（系统提示词、工具定义、文件与对话占比），并与实时流转图和托盘小窗口联动。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.0.1/observer-usage-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.0.2/observer-usage-0.0.2.zenpie-plugin",
       "id": "observer-usage",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "用量记录与上下文分析",
       "path": "observers/usage",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "6b9a9971a59989216c3a44d25dd9f35c3079005775f520cb0dfa04b7ef35ed27",
+      "published_at": "2026-12-14T09:03:29Z",
+      "sha256": "5d0b02a4a17d939c4fb3ec2d6db47d542f4f4892144edac3870c800ef42320f4",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "observer"
         }
       ],
-      "tag": "observer-usage-v0.0.1",
+      "tag": "observer-usage-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -1721,7 +1721,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 13,
+  "revision": 14,
   "schema_version": 1,
-  "updated_at": "2026-12-14T07:14:04Z"
+  "updated_at": "2026-12-14T09:03:29Z"
 }
