@@ -469,6 +469,10 @@ pub fn finish(args: Value) -> Option<Value> {
         }
         let cfg = Settings::from_value(&settings("default"));
         let input = str_of(&args, "input");
+        let now = args
+            .get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
         if let Ok(host_pkce) = serde_json::from_str::<Value>(input)
             && let (Some(callback_url), Some(code_verifier)) = (
                 host_pkce.get("callback_url").and_then(Value::as_str),
@@ -489,6 +493,7 @@ pub fn finish(args: Value) -> Option<Value> {
                 CONTROL_TIMEOUT_MS,
             )?;
             let mut cred = interpret_social_token_exchange(status, &resp, &cb.login_provider)?;
+            crate::oauth::apply_refresh_expiry(&mut cred, &resp, now);
             maybe_discover_profile_arn(&cfg, &mut cred);
             best_effort_enrich_email(&cfg, &mut cred);
             return Ok(cred.to_json());
@@ -501,10 +506,6 @@ pub fn finish(args: Value) -> Option<Value> {
             "local_import" => {
                 let input = str_of(&args, "input");
                 let parsed = parse_import_input(input)?;
-                let now = args
-                    .get("now-unix-secs")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
                 let cred = verify_and_enrich_imported(&cfg, parsed, now)?;
                 let _ = host::storage_delete(&key);
                 Ok(cred.to_json())
@@ -558,6 +559,7 @@ pub fn finish(args: Value) -> Option<Value> {
                     }
                     DevicePollOutcome::Transient(msg) => Err(PluginError::internal(msg)),
                     DevicePollOutcome::Authorized(mut cred) => {
+                        crate::oauth::apply_refresh_expiry(&mut cred, &body, now);
                         maybe_discover_profile_arn(&cfg, &mut cred);
                         best_effort_enrich_email(&cfg, &mut cred);
                         let _ = host::storage_delete(&key);
