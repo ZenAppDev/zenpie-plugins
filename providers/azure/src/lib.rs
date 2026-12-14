@@ -243,6 +243,13 @@ pub fn describe(raw_settings: &Value) -> Value {
                     "placeholder": "https://<resource>.openai.azure.com"
                 },
                 {
+                    "key": "granted_hosts",
+                    "label": "允许访问的 Azure 资源域名",
+                    "description": "按最小权限原则，本插件不预放行任意外部主机；请在此放行你的 Azure 资源域名（如 <resource>.openai.azure.com）或自定义 APIM 网关域名。",
+                    "group": "资源配置",
+                    "kind": { "type": "allow_hosts" }
+                },
+                {
                     "key": "api_key",
                     "label": "Azure API 密钥",
                     "description": "来自 Azure Portal Keys and Endpoint，以 api-key 请求头发送。",
@@ -527,7 +534,15 @@ mod tests {
             json!({}),
             json!({"endpoint": "my-res", "models": ["gpt-5"]}),
         ] {
-            let ui: PluginUiDescribe = serde_json::from_value(describe(&cfg)).expect("decl");
+            let raw = describe(&cfg);
+            let fields = raw["config_schema"]["fields"].as_array().expect("fields");
+            assert!(
+                fields
+                    .iter()
+                    .any(|f| f["key"] == "granted_hosts" && f["kind"]["type"] == "allow_hosts"),
+                "provider-azure must expose allow_hosts field"
+            );
+            let ui: PluginUiDescribe = serde_json::from_value(raw).expect("decl");
             validate_config_schema(ui.config_schema.as_ref().expect("schema")).expect("schema");
             validate_actions(&ui.actions).expect("actions");
             validate_status_view(ui.status.as_ref().expect("status")).expect("status");

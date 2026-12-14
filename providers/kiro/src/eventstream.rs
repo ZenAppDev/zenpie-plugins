@@ -69,7 +69,7 @@ impl EventStreamDecoder {
                     "AWS EventStream 帧长度非法：{total_len}"
                 )));
             }
-            if headers_len + MIN_FRAME_LEN > total_len {
+            if headers_len > total_len - MIN_FRAME_LEN {
                 return Err(PluginError::internal(format!(
                     "AWS EventStream 头部长度 {headers_len} 超出帧总长 {total_len}"
                 )));

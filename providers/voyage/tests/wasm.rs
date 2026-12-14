@@ -58,6 +58,18 @@ async fn stage4_routes_embeddings_rerank_and_probe() {
             json!({ "call": { "action": "test_connection" } }),
         )
         .await
-        .expect("test_connection");
+        .expect("test_connection wrapped");
     assert_eq!(tested["ok"], true);
+
+    fx.http
+        .push(Reply::json(200, &json!({"data": [{"embedding": [0.2]}]})));
+    let tested_flat = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({ "action": "test_connection" }),
+        )
+        .await
+        .expect("test_connection flat");
+    assert_eq!(tested_flat["ok"], true);
 }

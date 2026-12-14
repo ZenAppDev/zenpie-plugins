@@ -171,22 +171,48 @@ fn inspect_responses_200(mut resp: Value) -> Result<(Value, u16, Option<i64>), P
     let mut bytes = Vec::new();
     let mut buf = [0u8; CHUNK];
     let mut exceeded = false;
-    while let Some(n) = host::body_read_chunk(handle, &mut buf)? {
-        bytes.extend_from_slice(&buf[..n]);
-        if bytes.len() > ENVELOPE_INSPECT_CAP {
-            exceeded = true;
-            break;
+    loop {
+        match host::body_read_chunk(handle, &mut buf) {
+            Ok(Some(n)) => {
+                bytes.extend_from_slice(&buf[..n]);
+                if bytes.len() > ENVELOPE_INSPECT_CAP {
+                    exceeded = true;
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                host::body_drop(handle);
+                return Err(e);
+            }
         }
     }
     if exceeded {
         let (read_h, write_h) = host::body_new_pipe();
-        let _ = host::body_write_chunk(write_h, &bytes);
-        while let Some(n) = host::body_read_chunk(handle, &mut buf)? {
-            if host::body_write_chunk(write_h, &buf[..n]).is_err() {
-                break;
+        let mut pipe_err: Option<PluginError> = host::body_write_chunk(write_h, &bytes).err();
+        if pipe_err.is_none() {
+            loop {
+                match host::body_read_chunk(handle, &mut buf) {
+                    Ok(Some(n)) => {
+                        if let Err(e) = host::body_write_chunk(write_h, &buf[..n]) {
+                            pipe_err = Some(e);
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        pipe_err = Some(e);
+                        break;
+                    }
+                }
             }
         }
         host::body_drop(handle);
+        if let Some(err) = pipe_err {
+            host::body_finish(write_h, Some(&err));
+            host::body_drop(read_h);
+            return Err(err);
+        }
         host::body_finish(write_h, None);
         if let Some(obj) = resp.as_object_mut() {
             obj.insert("body".into(), json!(read_h));

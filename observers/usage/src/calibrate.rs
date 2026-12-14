@@ -145,8 +145,8 @@ impl ContextBreakdown {
     ///
     /// - 若未 `held`、当前尚未含 `upstream`、且 `counted >= 2.0 * est` 并且 `counted - est >= 1024`，
     ///   保留请求体估算的各分区大小，将多出的部分单独记入 `upstream` 分区；
-    /// - 否则将各分区和条目按 `counted / est` 线性等比缩放，并将四舍五入余差归入最大分区，
-    ///   确保各分区之和严格等于 `counted`。
+    /// - 否则通过最大余数法（Hamilton）将各分区和条目按比例缩放至 `counted`，
+    ///   严格保证各分区之和等于 `counted` 且每个分区下条目之和等于该分区大小。
     pub fn calibrate(&mut self, counted_input: Option<u64>, model_window: Option<u64>) {
         if let Some(win) = model_window.filter(|&w| w > 0) {
             self.window = Some(win);
@@ -184,29 +184,71 @@ impl ContextBreakdown {
         if est == 0 {
             return false;
         }
-        let ratio = counted as f64 / est as f64;
-        let mut sum: u64 = 0;
-        for part in &mut self.parts {
-            part.tokens = ((part.tokens as f64) * ratio).round().max(0.0) as u64;
-            for item in &mut part.items {
-                item.tokens = ((item.tokens as f64) * ratio).round().max(0.0) as u64;
-            }
-            sum = sum.saturating_add(part.tokens);
-        }
-        if !self.parts.is_empty()
-            && sum != counted
-            && let Some(big) = self.parts.iter_mut().max_by_key(|p| p.tokens)
-        {
-            if counted > sum {
-                big.tokens = big.tokens.saturating_add(counted - sum);
-            } else {
-                big.tokens = big.tokens.saturating_sub(sum - counted);
+        let part_weights: Vec<u64> = self.parts.iter().map(|p| p.tokens).collect();
+        let scaled_parts = distribute_hamilton(&part_weights, counted);
+        for (part, new_tokens) in self.parts.iter_mut().zip(scaled_parts) {
+            part.tokens = new_tokens;
+            if !part.items.is_empty() {
+                let item_weights: Vec<u64> = part.items.iter().map(|i| i.tokens).collect();
+                let scaled_items = distribute_hamilton(&item_weights, new_tokens);
+                for (item, it_tokens) in part.items.iter_mut().zip(scaled_items) {
+                    item.tokens = it_tokens;
+                }
             }
         }
         self.tokens = counted;
         true
     }
+}
 
+/// Hamilton 最大余数法：按 `weights` 比例把 `target` 精确分配为整数，严格保证总和等于 `target`。
+fn distribute_hamilton(weights: &[u64], target: u64) -> Vec<u64> {
+    let n = weights.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if target == 0 {
+        return vec![0; n];
+    }
+    let total: u128 = weights.iter().map(|&w| u128::from(w)).sum();
+    if total == 0 {
+        let base = target / (n as u64);
+        let rem = (target % (n as u64)) as usize;
+        let mut out = vec![base; n];
+        for slot in out.iter_mut().take(rem) {
+            *slot += 1;
+        }
+        return out;
+    }
+    let target128 = u128::from(target);
+    let mut floors = Vec::with_capacity(n);
+    let mut remainders = Vec::with_capacity(n);
+    let mut sum_floors = 0u64;
+    for &w in weights {
+        let num = u128::from(w) * target128;
+        let q = (num / total) as u64;
+        let r = num % total;
+        floors.push(q);
+        remainders.push(r);
+        sum_floors += q;
+    }
+    let leftover = (target - sum_floors) as usize;
+    if leftover > 0 {
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| {
+            remainders[b]
+                .cmp(&remainders[a])
+                .then_with(|| weights[b].cmp(&weights[a]))
+                .then_with(|| a.cmp(&b))
+        });
+        for &idx in order.iter().take(leftover) {
+            floors[idx] += 1;
+        }
+    }
+    floors
+}
+
+impl ContextBreakdown {
     /// 生成列表页使用的精简上下文摘要（仅保留分区汇总，省略细粒度 `items`）。
     pub fn summary_only(&self) -> Self {
         Self {
@@ -316,5 +358,67 @@ mod tests {
         assert_eq!(bd.upstream_tokens(), 0);
         let sum: u64 = bd.parts.iter().map(|p| p.tokens).sum();
         assert_eq!(sum, 11_300);
+    }
+
+    #[test]
+    fn calibrate_hamilton_exact_sum_on_half_tie_downscale() {
+        let mut bd = ContextBreakdown {
+            window: None,
+            tokens: 4,
+            counted: false,
+            held: false,
+            turns: 1,
+            parts: ["system", "tools", "chat", "files"]
+                .into_iter()
+                .map(|kind| ContextPart {
+                    kind: kind.into(),
+                    tokens: 1,
+                    items: vec![
+                        ContextItem {
+                            name: "a".into(),
+                            tag: String::new(),
+                            n: 0,
+                            tokens: 1,
+                        },
+                        ContextItem {
+                            name: "b".into(),
+                            tag: String::new(),
+                            n: 0,
+                            tokens: 1,
+                        },
+                    ],
+                })
+                .collect(),
+        };
+        bd.calibrate(Some(2), Some(8_192));
+        assert!(bd.counted);
+        assert_eq!(bd.tokens, 2);
+        let part_sum: u64 = bd.parts.iter().map(|p| p.tokens).sum();
+        assert_eq!(part_sum, 2);
+        assert_eq!(
+            bd.parts.iter().map(|p| p.tokens).collect::<Vec<_>>(),
+            vec![1, 1, 0, 0]
+        );
+        for part in &bd.parts {
+            let item_sum: u64 = part.items.iter().map(|i| i.tokens).sum();
+            assert_eq!(item_sum, part.tokens);
+        }
+    }
+
+    #[test]
+    fn distribute_hamilton_invariant_across_small_edge_cases() {
+        for (weights, target) in [
+            (vec![1, 1, 1, 1], 2),
+            (vec![1, 1, 1, 1, 1, 1], 3),
+            (vec![1, 1, 1], 2),
+            (vec![3, 3, 3, 3], 5),
+            (vec![10, 0, 20], 5),
+            (vec![0, 0, 0], 4),
+            (vec![5, 5], 0),
+        ] {
+            let out = distribute_hamilton(&weights, target);
+            assert_eq!(out.len(), weights.len());
+            assert_eq!(out.iter().sum::<u64>(), target);
+        }
     }
 }

@@ -301,6 +301,35 @@ fn decodes_chunked_binary_eventstream_to_anthropic_sse_and_json() {
 }
 
 #[test]
+fn rejects_headers_len_overflow_and_truncated_trailing_eventstream() {
+    // Finding #1: headers_len near u32::MAX must not wrap headers_len + MIN_FRAME_LEN on wasm32
+    let mut overflow_frame = Vec::with_capacity(32);
+    overflow_frame.extend_from_slice(&32u32.to_be_bytes());
+    overflow_frame.extend_from_slice(&0xFFFF_FFF4u32.to_be_bytes());
+    overflow_frame.extend_from_slice(&0u32.to_be_bytes());
+    overflow_frame.resize(32, 0);
+    let mut decoder = EventStreamDecoder::new();
+    let err = decoder
+        .push(&overflow_frame)
+        .expect_err("overflow headers_len must fail");
+    assert!(err.message.contains("头部长度"));
+
+    // Finding #2: truncated trailing bytes must fail non-streaming aggregation cleanly
+    let valid = encode_event_frame(
+        &[
+            (":message-type", "event"),
+            (":event-type", "assistantResponseEvent"),
+        ],
+        br#"{"content":"partial"}"#,
+    );
+    let mut truncated = valid.clone();
+    truncated.extend_from_slice(&valid[..valid.len() - 3]);
+    let err = aggregate_eventstream_to_anthropic_json(&truncated, "msg_trunc", "claude-sonnet-4.5")
+        .expect_err("truncated trailing bytes must fail");
+    assert!(err.message.contains("截断"));
+}
+
+#[test]
 fn parses_models_quota_and_validates_decl_ui() {
     let dynamic = catalog_models(
         &json!({

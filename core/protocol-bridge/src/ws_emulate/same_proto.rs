@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{header, without_headers};
 
-use crate::ir::{ProtocolKind, RequestMeta};
+use crate::ir::{
+    GEMINI_SKIP_THOUGHT_SIGNATURE, ProtocolKind, RequestMeta, is_foreign_signature_envelope,
+};
 use crate::reasoning::{clamp_request_token_limits, inject_reasoning_effort_with_caps};
 use crate::web_search::{
     CanonicalWebSearch, STANDIN_SEARCH_TOOL_FALLBACK_NAME, STANDIN_SEARCH_TOOL_NAME,
@@ -543,6 +545,134 @@ pub fn remove_standin_tool_from_target(proto: ProtocolKind, req: &mut Value, sta
     }
 }
 
+/// 同协议请求预处理时剥离历史中残留的跨协议 `zp_sig:*` 思维签名信封，防止切回原生上游时触发 400。
+/// 返回 `(是否修改了请求体, 是否因剥离签名导致工具轮缺少合法签名而需抑制重新注入 thinking)`。
+fn strip_foreign_signatures_in_place(proto: ProtocolKind, body: &mut Value) -> (bool, bool) {
+    let mut changed = false;
+    let mut suppress_thinking = false;
+    match proto {
+        ProtocolKind::Anthropic => {
+            let mut stripped_any = false;
+            let mut has_unsigned_tool_turn = false;
+            if let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) {
+                for msg in msgs {
+                    if msg.get("role").and_then(Value::as_str) != Some("assistant") {
+                        continue;
+                    }
+                    let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) else {
+                        continue;
+                    };
+                    let before = blocks.len();
+                    blocks.retain(|b| {
+                        !(b.get("type").and_then(Value::as_str) == Some("thinking")
+                            && b.get("signature")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_foreign_signature_envelope))
+                    });
+                    if blocks.len() != before {
+                        changed = true;
+                        stripped_any = true;
+                        if blocks.is_empty() {
+                            blocks.push(json!({"type": "text", "text": "."}));
+                        }
+                    }
+                    let has_tool = blocks
+                        .iter()
+                        .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"));
+                    let has_valid_sig = blocks.iter().any(|b| {
+                        let ty = b.get("type").and_then(Value::as_str);
+                        ty == Some("redacted_thinking")
+                            || (ty == Some("thinking")
+                                && b.get("signature").and_then(Value::as_str).is_some_and(|s| {
+                                    !s.is_empty() && !is_foreign_signature_envelope(s)
+                                }))
+                    });
+                    if has_tool && !has_valid_sig {
+                        has_unsigned_tool_turn = true;
+                    }
+                }
+            }
+            if stripped_any && has_unsigned_tool_turn {
+                suppress_thinking = true;
+                if body
+                    .get("thinking")
+                    .and_then(|t| t.get("type"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|ty| matches!(ty, "enabled" | "adaptive"))
+                    && let Some(obj) = body.as_object_mut()
+                {
+                    obj.remove("thinking");
+                    changed = true;
+                }
+            }
+        }
+        ProtocolKind::OpenAiResponses => {
+            if let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) {
+                let before = items.len();
+                items.retain(|item| {
+                    !(item.get("type").and_then(Value::as_str) == Some("reasoning")
+                        && item
+                            .get("encrypted_content")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_foreign_signature_envelope))
+                });
+                if items.len() != before {
+                    changed = true;
+                }
+            }
+        }
+        ProtocolKind::Gemini => {
+            if let Some(contents) = body.get_mut("contents").and_then(Value::as_array_mut) {
+                for c in contents {
+                    let Some(parts) = c.get_mut("parts").and_then(Value::as_array_mut) else {
+                        continue;
+                    };
+                    let mut out = Vec::with_capacity(parts.len());
+                    let mut turn_changed = false;
+                    for mut part in std::mem::take(parts) {
+                        let foreign = part
+                            .get("thoughtSignature")
+                            .or_else(|| part.get("thought_signature"))
+                            .and_then(Value::as_str)
+                            .is_some_and(is_foreign_signature_envelope);
+                        if !foreign {
+                            out.push(part);
+                            continue;
+                        }
+                        changed = true;
+                        turn_changed = true;
+                        let is_fc = part.get("functionCall").is_some()
+                            || part.get("function_call").is_some();
+                        let is_thought = part.get("thought").and_then(Value::as_bool) == Some(true);
+                        if is_fc {
+                            if let Some(m) = part.as_object_mut() {
+                                m.remove("thought_signature");
+                                m.insert(
+                                    "thoughtSignature".into(),
+                                    json!(GEMINI_SKIP_THOUGHT_SIGNATURE),
+                                );
+                            }
+                            out.push(part);
+                        } else if !is_thought {
+                            if let Some(m) = part.as_object_mut() {
+                                m.remove("thoughtSignature");
+                                m.remove("thought_signature");
+                            }
+                            out.push(part);
+                        }
+                    }
+                    if turn_changed && out.is_empty() {
+                        out.push(json!({"text": "."}));
+                    }
+                    *parts = out;
+                }
+            }
+        }
+        ProtocolKind::OpenAiChat => {}
+    }
+    (changed, suppress_thinking)
+}
+
 /// 同协议（非转译）请求体预处理与 400 重试推理/上限改写入口。
 #[inline(never)]
 pub fn prepare_same_protocol_pure(
@@ -575,7 +705,9 @@ pub fn prepare_same_protocol_pure_with_url(
     let mut body_json: Value = serde_json::from_slice(raw_body)
         .map_err(|e| PluginError::invalid_input(format!("invalid JSON request body: {e}")))?;
 
-    let mut mutated = false;
+    let (sig_stripped, suppress_thinking) =
+        strip_foreign_signatures_in_place(proto, &mut body_json);
+    let mut mutated = sig_stripped;
     if ctx
         .get("sanitize_synthetic_search")
         .and_then(Value::as_bool)
@@ -617,7 +749,8 @@ pub fn prepare_same_protocol_pure_with_url(
     }
 
     let mut applied_effort = None;
-    if let Some(eff) = ir::get_non_empty_str_val(ctx, &["reasoning_effort"])
+    if !suppress_thinking
+        && let Some(eff) = ir::get_non_empty_str_val(ctx, &["reasoning_effort"])
         && inject_reasoning_effort_with_caps(
             &mut body_json,
             proto,

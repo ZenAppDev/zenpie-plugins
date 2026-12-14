@@ -312,3 +312,159 @@ pub(super) fn find_available_skills_open(text: &str) -> Option<usize> {
     }
     None
 }
+
+const SECRET_PREFIXES: &[&str] = &[
+    "sk-ant-",
+    "sk-proj-",
+    "sk-or-",
+    "sk-",
+    "ksk_",
+    "zpk_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "github_pat_",
+    "AIza",
+    "nvapi-",
+    "gsk_",
+    "xai-",
+    "tvly-",
+    "AKIA",
+];
+
+const SECRET_KV_KEYS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "x-goog-api-key",
+    "api-key",
+    "api_key",
+    "apikey",
+    "access_token",
+    "refresh_token",
+    "client_secret",
+];
+
+fn is_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b'+' | b'=')
+}
+
+fn is_boundary_before(bytes: &[u8], i: usize) -> bool {
+    i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_'
+}
+
+fn scan_token_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() && is_token_byte(bytes[end]) {
+        end += 1;
+    }
+    end
+}
+
+fn starts_with_ascii_ci(bytes: &[u8], i: usize, needle: &[u8]) -> bool {
+    i + needle.len() <= bytes.len() && bytes[i..i + needle.len()].eq_ignore_ascii_case(needle)
+}
+
+/// 独立无正则词法脱敏，屏蔽预览文本中的 Bearer/Basic 令牌、敏感请求头/键值及常见 API Key 前缀。
+pub(super) fn scrub_preview_secrets(input: &str) -> String {
+    if input.is_empty() {
+        return String::new();
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut copied = 0usize;
+
+    while i < bytes.len() {
+        if is_boundary_before(bytes, i) && starts_with_ascii_ci(bytes, i, b"bearer ") {
+            let mut val_start = i + 7;
+            while val_start < bytes.len() && bytes[val_start] == b' ' {
+                val_start += 1;
+            }
+            let val_end = scan_token_end(bytes, val_start);
+            if val_end.saturating_sub(val_start) >= 6 {
+                out.push_str(&input[copied..val_start]);
+                out.push_str("[REDACTED]");
+                copied = val_end;
+                i = val_end;
+                continue;
+            }
+        }
+
+        if is_boundary_before(bytes, i) {
+            let mut matched_kv = None;
+            for key in SECRET_KV_KEYS {
+                if starts_with_ascii_ci(bytes, i, key.as_bytes()) {
+                    let mut pos = i + key.len();
+                    if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
+                        pos += 1;
+                    }
+                    while pos < bytes.len() && bytes[pos] == b' ' {
+                        pos += 1;
+                    }
+                    if pos < bytes.len() && matches!(bytes[pos], b':' | b'=') {
+                        pos += 1;
+                        while pos < bytes.len() && bytes[pos] == b' ' {
+                            pos += 1;
+                        }
+                        if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
+                            pos += 1;
+                        }
+                        if starts_with_ascii_ci(bytes, pos, b"bearer ") {
+                            pos += 7;
+                            while pos < bytes.len() && bytes[pos] == b' ' {
+                                pos += 1;
+                            }
+                        } else if starts_with_ascii_ci(bytes, pos, b"basic ") {
+                            pos += 6;
+                            while pos < bytes.len() && bytes[pos] == b' ' {
+                                pos += 1;
+                            }
+                        }
+                        let val_end = scan_token_end(bytes, pos);
+                        if val_end.saturating_sub(pos) >= 6 {
+                            matched_kv = Some((pos, val_end));
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some((val_start, val_end)) = matched_kv {
+                out.push_str(&input[copied..val_start]);
+                out.push_str("[REDACTED]");
+                copied = val_end;
+                i = val_end;
+                continue;
+            }
+        }
+
+        if is_boundary_before(bytes, i) {
+            let mut matched_pref = None;
+            for pref in SECRET_PREFIXES {
+                if i + pref.len() <= bytes.len() && &bytes[i..i + pref.len()] == pref.as_bytes() {
+                    let val_end = scan_token_end(bytes, i);
+                    if val_end - i >= pref.len() + 8 {
+                        matched_pref = Some((pref.len(), val_end));
+                        break;
+                    }
+                }
+            }
+            if let Some((plen, val_end)) = matched_pref {
+                out.push_str(&input[copied..i + plen]);
+                out.push_str("[REDACTED]");
+                copied = val_end;
+                i = val_end;
+                continue;
+            }
+        }
+
+        i += 1;
+    }
+
+    if copied == 0 {
+        input.to_string()
+    } else {
+        out.push_str(&input[copied..]);
+        out
+    }
+}

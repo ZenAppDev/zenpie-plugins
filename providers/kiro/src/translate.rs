@@ -17,7 +17,9 @@ use zenpie_plugins_kit::header;
 use crate::RATE_LIMIT_RETRY_MS;
 use crate::oauth::AuthKind;
 
-pub use response::{AnthropicStreamConverter, aggregate_eventstream_to_anthropic_json};
+pub use response::{
+    AnthropicStreamConverter, TRUNCATED_SSE_ERROR, aggregate_eventstream_to_anthropic_json,
+};
 
 /// 转换完成待发往 Kiro Runtime 的请求快照。
 #[derive(Debug, Clone)]

@@ -229,9 +229,18 @@ fn inspect_body(mut resp: Value) -> Result<(Value, Option<String>), PluginError>
     let handle = handle as u32;
     let mut bytes = Vec::new();
     let mut buf = [0u8; CHUNK];
-    while let Some(n) = host::body_read_chunk(handle, &mut buf)? {
-        let keep = n.min(ERROR_BODY_CAP.saturating_sub(bytes.len()));
-        bytes.extend_from_slice(&buf[..keep]);
+    loop {
+        match host::body_read_chunk(handle, &mut buf) {
+            Ok(Some(n)) => {
+                let keep = n.min(ERROR_BODY_CAP.saturating_sub(bytes.len()));
+                bytes.extend_from_slice(&buf[..keep]);
+            }
+            Ok(None) => break,
+            Err(e) => {
+                host::body_drop(handle);
+                return Err(e);
+            }
+        }
     }
     host::body_drop(handle);
     let rebuilt = host::body_from_bytes(&bytes);

@@ -9,6 +9,7 @@
 pub mod calibrate;
 pub mod ledger;
 pub mod queries;
+pub mod scrub;
 pub mod ui;
 
 use serde_json::{Value, json};
@@ -72,16 +73,48 @@ pub fn build_prompt_text_reply(
             .collect();
     }
 
-    let pieces: Vec<&PromptPiece> = matched_sections
+    let pieces: Vec<PromptPiece> = matched_sections
         .iter()
         .flat_map(|s| s.pieces.iter())
+        .map(|p| PromptPiece {
+            role: p.role.clone(),
+            name: p.name.clone(),
+            text: if p.role == "sealed" {
+                p.text.clone()
+            } else {
+                scrub::scrub_preview_secrets(&p.text)
+            },
+            size: p.size,
+        })
+        .collect();
+    let scrubbed_sections: Vec<ContextPreviewSection> = matched_sections
+        .iter()
+        .map(|sec| ContextPreviewSection {
+            kind: sec.kind.clone(),
+            item_name: sec.item_name.clone(),
+            tag: sec.tag.clone(),
+            pieces: sec
+                .pieces
+                .iter()
+                .map(|p| PromptPiece {
+                    role: p.role.clone(),
+                    name: p.name.clone(),
+                    text: if p.role == "sealed" {
+                        p.text.clone()
+                    } else {
+                        scrub::scrub_preview_secrets(&p.text)
+                    },
+                    size: p.size,
+                })
+                .collect(),
+        })
         .collect();
     json!({
         "available": true,
         "request_id": preview.request_id,
         "kind": kind,
         "item_name": item_name,
-        "sections": matched_sections,
+        "sections": scrubbed_sections,
         "pieces": pieces,
     })
 }
@@ -530,5 +563,63 @@ mod tests {
         let status = desc.status.as_ref().expect("status");
         validate_status_view(status).expect("status");
         assert_eq!(status.tone, StatusTone::Neutral);
+    }
+
+    #[test]
+    fn preview_storage_and_prompt_reply_scrub_secrets_standalone() {
+        let cfg = UsageSettings {
+            capture_prompt_preview: true,
+            ..UsageSettings::default()
+        };
+        let payload = json!({
+            "request_id": "req_sec",
+            "preview_sections": [
+                {
+                    "kind": "chat",
+                    "item_name": "1",
+                    "tag": "turn",
+                    "pieces": [
+                        {
+                            "role": "user",
+                            "text": "Authorization: Bearer my_secret_token_8888 sk-ant-1234567890abcdef x-api-key: raw_header_secret_11"
+                        }
+                    ]
+                }
+            ]
+        });
+        let pv = extract_preview_sections(&payload, &cfg).expect("preview extracted");
+        let stored_dump = serde_json::to_string(&pv).unwrap();
+        for leaked in [
+            "my_secret_token_8888",
+            "1234567890abcdef",
+            "raw_header_secret_11",
+        ] {
+            assert!(
+                !stored_dump.contains(leaked),
+                "secret persisted into preview: {leaked} -> {stored_dump}"
+            );
+        }
+        assert!(stored_dump.contains("[REDACTED]"));
+
+        // Defense-in-depth: even pre-existing unredacted ContextPreview is scrubbed on read
+        let legacy = ContextPreview {
+            request_id: "req_legacy".into(),
+            sections: vec![ContextPreviewSection {
+                kind: "system".into(),
+                item_name: "prompt".into(),
+                tag: String::new(),
+                pieces: vec![PromptPiece {
+                    role: "system".into(),
+                    name: String::new(),
+                    text: "ghp_1234567890abcdef api_key=legacy_secret_9999".into(),
+                    size: 0,
+                }],
+            }],
+        };
+        let reply = build_prompt_text_reply(&cfg, Some(&legacy), &json!({ "kind": "system" }));
+        let reply_dump = reply.to_string();
+        assert!(!reply_dump.contains("1234567890abcdef"));
+        assert!(!reply_dump.contains("legacy_secret_9999"));
+        assert!(reply_dump.contains("[REDACTED]"));
     }
 }

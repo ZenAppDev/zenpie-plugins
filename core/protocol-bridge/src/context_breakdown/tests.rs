@@ -428,3 +428,32 @@ fn inspect_inbound_honors_include_context_and_include_preview_flags() {
             .is_empty()
     );
 }
+
+#[test]
+fn preview_sections_scrub_common_secrets_without_redact_middleware() {
+    let req = json!({
+        "model": "claude-sonnet-4",
+        "system": "Use Authorization: Bearer tok_super_secret_12345 and x-api-key: hdr_secret_value_99",
+        "messages": [
+            {
+                "role": "user",
+                "content": "My keys are sk-ant-1234567890abcdef, ksk_1234567890abcdef, ghp_1234567890abcdef, AIzaSyD1234567890abcd and ?api_key=qs_secret_777888"
+            }
+        ]
+    });
+    let out = extract_context_breakdown(ProtocolKind::Anthropic, &req, true);
+    let dump = out["preview_sections"].to_string();
+    for leaked in [
+        "tok_super_secret_12345",
+        "hdr_secret_value_99",
+        "1234567890abcdef",
+        "SyD1234567890abcd",
+        "qs_secret_777888",
+    ] {
+        assert!(
+            !dump.contains(leaked),
+            "secret leaked into protocol-bridge preview_sections: {leaked} -> {dump}"
+        );
+    }
+    assert!(dump.contains("[REDACTED]"));
+}

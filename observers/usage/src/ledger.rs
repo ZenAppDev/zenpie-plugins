@@ -611,8 +611,15 @@ pub fn extract_preview_sections(
     if arr.is_empty() {
         return None;
     }
-    let sections: Vec<ContextPreviewSection> =
+    let mut sections: Vec<ContextPreviewSection> =
         serde_json::from_value(Value::Array(arr.clone())).ok()?;
+    for sec in &mut sections {
+        for pc in &mut sec.pieces {
+            if pc.role != "sealed" && !pc.text.is_empty() {
+                pc.text = crate::scrub::scrub_preview_secrets(&pc.text);
+            }
+        }
+    }
     (!sections.is_empty()).then_some(sections)
 }
 

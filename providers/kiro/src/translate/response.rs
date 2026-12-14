@@ -513,6 +513,9 @@ fn map_stop_reason(raw: &str) -> &'static str {
     }
 }
 
+/// 流式解析在 EOF 发现残余未完成 EventStream 帧时输出的 Anthropic SSE 错误事件。
+pub const TRUNCATED_SSE_ERROR: &[u8] = b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Kiro EventStream stream truncated mid-frame\"}}\n\n";
+
 /// 一次性将完整的 AWS EventStream 响应字节聚合为非流式 Anthropic JSON。
 pub fn aggregate_eventstream_to_anthropic_json(
     bytes: &[u8],
@@ -523,6 +526,11 @@ pub fn aggregate_eventstream_to_anthropic_json(
     let mut conv = AnthropicStreamConverter::new(message_id, model);
     for frame in decoder.push(bytes)? {
         let _ = conv.push_frame(&frame)?;
+    }
+    if decoder.has_pending_bytes() {
+        return Err(PluginError::internal(
+            "Kiro EventStream 响应被截断（尾部存在未完成帧）",
+        ));
     }
     Ok(conv.into_message_json())
 }

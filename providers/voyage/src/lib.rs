@@ -179,6 +179,15 @@ pub fn describe() -> Value {
     })
 }
 
+/// 从 `ui-decl#invoke-action` 参数中提取动作名（兼容包裹在 `call` 对象内与平铺两种形态）。
+pub fn extract_action_name(args: &Value) -> &str {
+    args.get("call")
+        .unwrap_or(args)
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
 fn list_providers(_: Value) -> Option<Value> {
     result(Ok(providers_payload()))
 }
@@ -266,10 +275,7 @@ mod wasm {
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
         result((|| {
-            let action = args
-                .pointer("/call/action")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let action = extract_action_name(&args);
             if action != "test_connection" {
                 return Err(PluginError::unsupported("provider-voyage 不支持该操作"));
             }
@@ -327,6 +333,15 @@ mod tests {
         let filtered = curated_models(Some(&["rerank-3".to_string()]));
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0]["id"], "rerank-3");
+
+        assert_eq!(
+            extract_action_name(&json!({ "call": { "action": "test_connection" } })),
+            "test_connection"
+        );
+        assert_eq!(
+            extract_action_name(&json!({ "action": "test_connection" })),
+            "test_connection"
+        );
 
         let ui: PluginUiDescribe = serde_json::from_value(describe()).expect("decl");
         validate_config_schema(ui.config_schema.as_ref().expect("schema")).expect("schema");

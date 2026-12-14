@@ -140,6 +140,9 @@ impl BreakdownBuilder {
             && let Some(mut pc) = piece
             && self.preview_bytes < MAX_TOTAL_PREVIEW_BYTES
         {
+            if pc.role != "sealed" && !pc.text.is_empty() {
+                pc.text = helpers::scrub_preview_secrets(&pc.text);
+            }
             if pc.text.chars().count() > MAX_PREVIEW_PIECE_CHARS {
                 let total_bytes = pc.text.len() as u64;
                 let truncated: String = pc.text.chars().take(MAX_PREVIEW_PIECE_CHARS).collect();

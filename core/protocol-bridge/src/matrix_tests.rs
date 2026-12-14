@@ -7,8 +7,10 @@ use serde_json::json;
 
 use crate::codecs::format_sse;
 use crate::ir::{
-    ProtocolKind, is_foreign_signature_envelope, unwrap_foreign_signature, wrap_foreign_signature,
+    GEMINI_SKIP_THOUGHT_SIGNATURE, ProtocolKind, is_foreign_signature_envelope,
+    unwrap_foreign_signature, wrap_foreign_signature,
 };
+use crate::ws_emulate::same_proto::prepare_same_protocol_pure;
 use fixtures::{
     parse_sse_json_events, sample_meta_json, sample_multi_turn_request, sample_non_stream_response,
     sample_stream_response, xlat_req, xlat_resp_json, xlat_resp_sse,
@@ -553,4 +555,298 @@ fn claude_code_30_complex_tools_translate_cleanly_to_responses_chat_and_gemini()
     assert!(!gem_tools_dump.contains("\"$defs\""));
     assert!(!gem_tools_dump.contains("\"$ref\""));
     assert!(!gem_tools_dump.contains("\"additionalProperties\""));
+}
+
+#[test]
+fn gemini_client_zp_sig_roundtrip_with_anthropic_and_responses_and_native_guard() {
+    // 1. Gemini client <-> Anthropic (non-streaming JSON + streaming SSE)
+    let anth_resp = json!({
+        "id": "msg_gem_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-6",
+        "content": [
+            { "type": "thinking", "thinking": "Inspecting file.", "signature": "anth_sig_for_gem_1" },
+            { "type": "tool_use", "id": "toolu_g1", "name": "Read", "input": { "path": "Cargo.toml" } }
+        ],
+        "stop_reason": "tool_use",
+        "usage": { "input_tokens": 10, "output_tokens": 5 }
+    });
+    let gem_from_anth = xlat_resp_json(
+        ProtocolKind::Anthropic,
+        ProtocolKind::Gemini,
+        &anth_resp,
+        &sample_meta_json("claude-sonnet-4-6", false),
+    )
+    .expect("Anthropic JSON -> Gemini");
+    let gem_parts = gem_from_anth["candidates"][0]["content"]["parts"]
+        .as_array()
+        .unwrap();
+    let wrapped_anth = gem_parts
+        .iter()
+        .find_map(|p| p.get("thoughtSignature").and_then(|v| v.as_str()))
+        .expect("Gemini JSON must carry zp_sig:anthropic:* inside thoughtSignature");
+    assert!(wrapped_anth.starts_with("zp_sig:anthropic:"));
+
+    // Streaming SSE Anthropic -> Gemini must also wrap signature!
+    let anth_sse = [
+        format_sse(
+            Some("message_start"),
+            &json!({"type":"message_start","message":{"id":"msg_gs1","model":"claude-sonnet-4-6","usage":{"input_tokens":8,"output_tokens":0}}}).to_string(),
+        ),
+        format_sse(
+            Some("content_block_start"),
+            &json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}).to_string(),
+        ),
+        format_sse(
+            Some("content_block_delta"),
+            &json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Step 1"}}).to_string(),
+        ),
+        format_sse(
+            Some("content_block_delta"),
+            &json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"anth_sse_sig_99"}}).to_string(),
+        ),
+        format_sse(
+            Some("content_block_stop"),
+            &json!({"type":"content_block_stop","index":0}).to_string(),
+        ),
+        format_sse(
+            Some("message_delta"),
+            &json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}).to_string(),
+        ),
+        format_sse(Some("message_stop"), &json!({"type":"message_stop"}).to_string()),
+    ]
+    .concat();
+    let gem_sse = xlat_resp_sse(
+        ProtocolKind::Anthropic,
+        ProtocolKind::Gemini,
+        &anth_sse,
+        "claude-sonnet-4-6",
+    );
+    let gem_sse_events = parse_sse_json_events(&gem_sse);
+    let wrapped_anth_sse = gem_sse_events
+        .iter()
+        .find_map(|(_, v)| {
+            v.pointer("/candidates/0/content/parts")
+                .and_then(|p| p.as_array())
+                .and_then(|arr| {
+                    arr.iter()
+                        .find_map(|part| part.get("thoughtSignature").and_then(|s| s.as_str()))
+                })
+        })
+        .expect("Gemini SSE must wrap Anthropic signature_delta as zp_sig:anthropic:*");
+    assert_eq!(
+        unwrap_foreign_signature(wrapped_anth_sse),
+        Some((ProtocolKind::Anthropic, "anth_sse_sig_99".into()))
+    );
+
+    // Turn 2: Gemini client echoes wrapped_anth back -> Anthropic must restore native signature
+    let turn2_gem_anth = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "Read Cargo.toml" }] },
+            { "role": "model", "parts": gem_parts },
+            { "role": "user", "parts": [{ "functionResponse": { "id": "toolu_g1", "name": "Read", "response": { "content": "[package]" } } }] }
+        ]
+    });
+    let (anth_req2, _, _) = xlat_req(
+        ProtocolKind::Gemini,
+        ProtocolKind::Anthropic,
+        &turn2_gem_anth,
+        "claude-sonnet-4-6",
+        false,
+    )
+    .expect("turn 2 Gemini -> Anthropic");
+    let restored = anth_req2["messages"][1]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "thinking")
+        .expect("restored Anthropic thinking block");
+    assert_eq!(restored["signature"], "anth_sig_for_gem_1");
+
+    // Mid-conversation switch: same Turn 2 echoed to native Gemini MUST NOT leak zp_sig:*!
+    let (native_gem_req, _, warnings_gem) = xlat_req(
+        ProtocolKind::Gemini,
+        ProtocolKind::Gemini,
+        &turn2_gem_anth,
+        "gemini-2.5-pro",
+        false,
+    )
+    .expect("mid-conversation switch to native Gemini");
+    assert!(
+        !native_gem_req.to_string().contains("zp_sig:"),
+        "native Gemini request must never contain zp_sig:*"
+    );
+    assert!(
+        warnings_gem
+            .iter()
+            .any(|w| w == "dropped:thinking.signature")
+    );
+
+    // 2. Gemini client <-> OpenAI Responses sealed encrypted_content round-trip
+    let resp_sealed = json!({
+        "id": "resp_g2",
+        "status": "completed",
+        "model": "gpt-5.4",
+        "output": [
+            {
+                "id": "rs_g2",
+                "type": "reasoning",
+                "summary": [{ "type": "summary_text", "text": "Checking types." }],
+                "encrypted_content": "enc_oai_blob_xyz"
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_g2",
+                "name": "Read",
+                "arguments": "{\"path\":\"src/lib.rs\"}"
+            }
+        ],
+        "usage": { "input_tokens": 12, "output_tokens": 6 }
+    });
+    let gem_from_resp = xlat_resp_json(
+        ProtocolKind::OpenAiResponses,
+        ProtocolKind::Gemini,
+        &resp_sealed,
+        &sample_meta_json("gpt-5.4", false),
+    )
+    .expect("Responses JSON -> Gemini");
+    let gem_resp_parts = gem_from_resp["candidates"][0]["content"]["parts"]
+        .as_array()
+        .unwrap();
+    let wrapped_oai = gem_resp_parts
+        .iter()
+        .find_map(|p| p.get("thoughtSignature").and_then(|v| v.as_str()))
+        .expect("Gemini JSON must wrap Responses encrypted_content as zp_sig:openai_responses:*");
+    assert!(wrapped_oai.starts_with("zp_sig:openai_responses:"));
+
+    let turn2_gem_resp = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "Check lib.rs" }] },
+            { "role": "model", "parts": gem_resp_parts },
+            { "role": "user", "parts": [{ "functionResponse": { "id": "call_g2", "name": "Read", "response": { "content": "ok" } } }] }
+        ]
+    });
+    let (resp_req2, _, _) = xlat_req(
+        ProtocolKind::Gemini,
+        ProtocolKind::OpenAiResponses,
+        &turn2_gem_resp,
+        "gpt-5.4",
+        false,
+    )
+    .expect("turn 2 Gemini -> Responses");
+    let restored_rs = resp_req2["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["type"] == "reasoning")
+        .expect("restored Responses reasoning item");
+    assert_eq!(restored_rs["encrypted_content"], "enc_oai_blob_xyz");
+}
+
+#[test]
+fn prepare_same_protocol_strips_foreign_zp_sig_across_anthropic_responses_and_gemini() {
+    let empty_headers = json!([]);
+
+    // 1. Anthropic: strip zp_sig thinking block + remove thinking config + suppress reasoning_effort re-injection
+    let anth_foreign = wrap_foreign_signature(ProtocolKind::OpenAiResponses, "enc_from_oai");
+    let anth_raw = serde_json::to_vec(&json!({
+        "model": "claude-sonnet-4-6",
+        "max_tokens": 4096,
+        "thinking": { "type": "enabled", "budget_tokens": 2048 },
+        "messages": [
+            { "role": "user", "content": "Inspect" },
+            {
+                "role": "assistant",
+                "content": [
+                    { "type": "thinking", "thinking": "foreign", "signature": anth_foreign },
+                    { "type": "tool_use", "id": "toolu_1", "name": "Read", "input": {} }
+                ]
+            },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_1", "content": "ok" }] }
+        ]
+    }))
+    .unwrap();
+    let anth_out = prepare_same_protocol_pure(
+        &json!({
+            "protocol": "anthropic",
+            "inbound_model": "claude-sonnet-4-6",
+            "upstream_model": "claude-sonnet-4-6",
+            "reasoning_effort": "high"
+        }),
+        &empty_headers,
+        &anth_raw,
+    )
+    .expect("prepare_same_protocol anthropic");
+    let anth_val: serde_json::Value = serde_json::from_slice(&anth_out.body).unwrap();
+    assert!(!anth_val.to_string().contains("zp_sig:"));
+    assert!(
+        anth_val.get("thinking").is_none(),
+        "thinking must be removed and not re-injected when foreign sig stripping leaves unsigned tool_use turn"
+    );
+    assert_eq!(anth_out.meta["mutated"], true);
+
+    // 2. OpenAI Responses: remove foreign reasoning item while preserving native items
+    let resp_foreign = wrap_foreign_signature(ProtocolKind::Anthropic, "anth_sig_123");
+    let resp_raw = serde_json::to_vec(&json!({
+        "model": "gpt-5.4",
+        "input": [
+            { "role": "user", "content": [{ "type": "input_text", "text": "Hi" }] },
+            { "id": "rs_f", "type": "reasoning", "summary": [], "encrypted_content": resp_foreign },
+            { "id": "rs_n", "type": "reasoning", "summary": [], "encrypted_content": "native_oai_enc" }
+        ]
+    }))
+    .unwrap();
+    let resp_out = prepare_same_protocol_pure(
+        &json!({
+            "protocol": "openai_responses",
+            "inbound_model": "gpt-5.4",
+            "upstream_model": "gpt-5.4"
+        }),
+        &empty_headers,
+        &resp_raw,
+    )
+    .expect("prepare_same_protocol responses");
+    let resp_val: serde_json::Value = serde_json::from_slice(&resp_out.body).unwrap();
+    let items = resp_val["input"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1]["encrypted_content"], "native_oai_enc");
+    assert!(!resp_val.to_string().contains("zp_sig:"));
+
+    // 3. Gemini: replace foreign thoughtSignature on functionCall with skip sentinel, drop thought part, strip on text part
+    let gem_foreign = wrap_foreign_signature(ProtocolKind::Anthropic, "anth_sig_456");
+    let gem_raw = serde_json::to_vec(&json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "Run" }] },
+            {
+                "role": "model",
+                "parts": [
+                    { "thought": true, "text": "foreign thought", "thoughtSignature": gem_foreign },
+                    { "functionCall": { "name": "Read", "args": {} }, "thoughtSignature": gem_foreign },
+                    { "text": "answer", "thoughtSignature": gem_foreign }
+                ]
+            }
+        ]
+    }))
+    .unwrap();
+    let gem_out = prepare_same_protocol_pure(
+        &json!({
+            "protocol": "gemini",
+            "inbound_model": "gemini-2.5-pro",
+            "upstream_model": "gemini-2.5-pro"
+        }),
+        &empty_headers,
+        &gem_raw,
+    )
+    .expect("prepare_same_protocol gemini");
+    let gem_val: serde_json::Value = serde_json::from_slice(&gem_out.body).unwrap();
+    assert!(!gem_val.to_string().contains("zp_sig:"));
+    let model_parts = gem_val["contents"][1]["parts"].as_array().unwrap();
+    assert_eq!(model_parts.len(), 2);
+    assert_eq!(
+        model_parts[0]["thoughtSignature"],
+        GEMINI_SKIP_THOUGHT_SIGNATURE
+    );
+    assert_eq!(model_parts[1]["text"], "answer");
+    assert!(model_parts[1].get("thoughtSignature").is_none());
 }

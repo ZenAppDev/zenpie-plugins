@@ -603,11 +603,20 @@ pub fn call(args: Value) -> Option<Value> {
                     }
                 },
                 Ok(None) => {
-                    let tail = conv.finish();
-                    if !tail.is_empty()
-                        && let Err(e) = host::body_write_chunk(pipe_writer, &tail)
-                    {
-                        stream_err = Some(e);
+                    if decoder.has_pending_bytes() {
+                        if let Err(e) = host::body_write_chunk(
+                            pipe_writer,
+                            crate::translate::TRUNCATED_SSE_ERROR,
+                        ) {
+                            stream_err = Some(e);
+                        }
+                    } else {
+                        let tail = conv.finish();
+                        if !tail.is_empty()
+                            && let Err(e) = host::body_write_chunk(pipe_writer, &tail)
+                        {
+                            stream_err = Some(e);
+                        }
                     }
                     break 'pump;
                 }

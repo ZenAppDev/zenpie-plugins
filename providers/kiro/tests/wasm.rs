@@ -118,4 +118,41 @@ async fn stage4_kiro_device_oauth_models_quota_and_eventstream_call() {
     let parsed: serde_json::Value = serde_json::from_slice(&resp.body).expect("json");
     assert_eq!(parsed["content"][0]["text"], "Hello from Kiro");
     assert_eq!(parsed["usage"]["input_tokens"], 12);
+
+    // Streaming truncated mid-frame emits SSE `event: error` instead of clean `message_stop`
+    let mut truncated_stream = provider_kiro::encode_event_frame(
+        &[
+            (":message-type", "event"),
+            (":event-type", "assistantResponseEvent"),
+        ],
+        br#"{"content":"Half"}"#,
+    );
+    truncated_stream.extend_from_slice(&frame_bytes[..10]);
+    fx2.http.push(
+        Reply::raw(200, &[&truncated_stream])
+            .with_header("content-type", "application/vnd.amazon.eventstream"),
+    );
+    let stream_req = serde_json::to_vec(&json!({
+        "model": "claude-sonnet-4.5",
+        "stream": true,
+        "messages": [{ "role": "user", "content": "hi" }]
+    }))
+    .expect("stream req");
+    let stream_resp = fx2
+        .inference("kiro", json!({}), "/v1/messages", &[], &stream_req)
+        .await
+        .expect("sse error stream");
+    let sse = String::from_utf8_lossy(&stream_resp.body);
+    assert!(
+        sse.contains("event: error"),
+        "expected SSE error, got: {sse}"
+    );
+    assert!(
+        sse.contains("truncated mid-frame"),
+        "expected truncated message, got: {sse}"
+    );
+    assert!(
+        !sse.contains("event: message_stop"),
+        "truncated stream must not emit message_stop"
+    );
 }
