@@ -1,9 +1,10 @@
 //! `provider-kiro`：AWS Kiro 模型供应商（`provider` 多例槽位）。
 //!
-//! 支持三条凭据路径：
+//! 支持四条凭据路径：
+//! - 从本机已登录的 Kiro CLI（SQLite `auth_kv`）或 Kiro IDE（`~/.aws/sso/cache/kiro-auth-token.json` + `<clientIdHash>.json`）直接导入；
 //! - AWS Builder ID / IAM Identity Center OIDC 设备码授权与 `refresh_token` 自动刷新；
-//! - Kiro Desktop Social OAuth（支持导入 `kiro-auth-token.json` 并经 `refreshToken` 刷新）；
-//! - Kiro API Key（`ksk_...`，以 `tokentype: API_KEY` 认证）。
+//! - Kiro Portal 浏览器 PKCE 登录（Google / GitHub 社交登录）；
+//! - Kiro API Key（`ksk_...`，以 `tokentype: API_KEY` 认证）或手动粘贴多格式 JSON 凭据。
 //!
 //! 推理面将标准 Anthropic `/v1/messages` 请求转换为 Kiro `generateAssistantResponse` 载荷，
 //! 并将上游 AWS EventStream 二进制帧实时转译为标准 Anthropic SSE（或非流式聚合 JSON）。
@@ -27,10 +28,13 @@ use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
 pub use catalog::{catalog_models, parse_allowlist, seed_models};
 pub use eventstream::{EventFrame, EventStreamDecoder, encode_event_frame};
 pub use oauth::{
-    AuthKind, DevicePollOutcome, DeviceStart, KiroCredential, OidcClient, default_profile_arn,
-    extract_region_from_profile_arn, interpret_device_poll, interpret_device_start,
-    interpret_idc_token, interpret_oidc_register, interpret_social_refresh, normalize_kiro_region,
-    parse_credential, parse_credential_json,
+    AuthKind, DevicePollOutcome, DeviceStart, KIRO_PKCE_PORT, KiroCredential, KiroPkceSession,
+    KiroPortalCallback, OidcClient, build_kiro_portal_pkce, build_local_import_descriptor,
+    build_social_token_exchange_body, default_profile_arn, extract_region_from_profile_arn,
+    interpret_device_poll, interpret_device_start, interpret_external_idp_refresh,
+    interpret_idc_token, interpret_oidc_register, interpret_social_refresh,
+    interpret_social_token_exchange, normalize_kiro_region, parse_credential,
+    parse_credential_json, parse_import_input, parse_kiro_portal_callback,
 };
 pub use quota::parse_usage_response;
 pub use translate::{
@@ -57,7 +61,12 @@ pub const RATE_LIMIT_RETRY_MS: u64 = 5_000;
 /// 支持的对话协议列表（标准 Anthropic Messages，由协议桥支持 M×N 互转）。
 pub const PROTOCOLS: [&str; 1] = ["anthropic"];
 /// 支持的认证方式列表。
-pub const AUTH_METHODS: [&str; 2] = ["device_code", "api_key"];
+pub const AUTH_METHODS: [&str; 4] = ["local_import", "device_code", "oauth", "api_key"];
+
+/// 仅对明确的未授权响应，或带已知过期时间的 403 响应刷新；权限/配额类 403 不消耗刷新令牌。
+pub fn is_expired_auth_response(status: u16, expires_at: Option<i64>, now: i64) -> bool {
+    status == 401 || (status == 403 && expires_at.is_some_and(|expires| expires <= now))
+}
 
 /// 插件模块设置（纯函数解析）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +94,7 @@ impl Settings {
                 .map(|s| s.trim_end_matches('/').to_string())
         };
         let region = opt_str("region")
-            .map(|r| normalize_kiro_region(&r).to_string())
+            .filter(|r| crate::oauth::is_valid_aws_region(r))
             .unwrap_or_else(|| DEFAULT_REGION.to_string());
         let start_url = opt_str("start_url").unwrap_or_else(|| DEFAULT_START_URL.to_string());
         Self {
@@ -122,15 +131,15 @@ impl Settings {
         cred.profile_arn
             .clone()
             .or_else(|| self.profile_arn.clone())
-            .or_else(|| default_profile_arn(cred.auth_kind, &self.start_url))
+            .or_else(|| {
+                let start_url = cred.start_url.as_deref().unwrap_or("");
+                default_profile_arn(cred.auth_kind, start_url)
+            })
     }
 
     /// OIDC 服务根地址。
     pub fn oidc_base(&self, region: &str) -> String {
-        format!(
-            "https://oidc.{}.amazonaws.com",
-            normalize_kiro_region(region)
-        )
+        format!("https://oidc.{}.amazonaws.com", region.trim())
     }
 
     /// Kiro Desktop 社交 OAuth 刷新接口地址。
@@ -139,6 +148,11 @@ impl Settings {
             "https://prod.{}.auth.desktop.kiro.dev/refreshToken",
             normalize_kiro_region(region)
         )
+    }
+
+    /// Kiro Portal 社交 OAuth 授权码换令牌接口地址（固定 us-east-1）。
+    pub fn social_token_url(&self) -> String {
+        format!("https://prod.{DEFAULT_REGION}.auth.desktop.kiro.dev/oauth/token")
     }
 
     /// Management 服务根地址。
@@ -193,8 +207,10 @@ zenpie_plugins_kit::export_provider_plugin!(
 /// 列出本插件声明的供应商描述符。
 pub fn list_providers(_: Value) -> Option<Value> {
     let auth_methods = [
-        AuthMethodSpec::device_code("AWS Builder ID / IAM Identity Center 设备码"),
-        AuthMethodSpec::new("api_key", "Kiro API Key / 令牌 JSON", None),
+        AuthMethodSpec::new("local_import", "本机导入", Some("local_import")),
+        AuthMethodSpec::device_code("AWS 设备码"),
+        AuthMethodSpec::new("oauth", "浏览器登录", Some("pkce")),
+        AuthMethodSpec::new("api_key", "API Key / JSON", None),
     ];
     let desc = ProviderDescriptor::new(
         PROVIDER_ID,

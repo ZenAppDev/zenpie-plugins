@@ -12,12 +12,12 @@ use zenpie_plugins_kit::wasm::{
     json_response, load_json, pool_of as kit_pool_of, read_body_bounded, report_send_failure,
     run_test_connection, save_json, settings,
 };
-use zenpie_plugins_kit::{header, percent_encode, retry_after_ms, str_of};
+use zenpie_plugins_kit::{form_urlencoded, header, percent_encode, retry_after_ms, str_of};
 
 use super::*;
 use crate::oauth::{
     build_device_authorization_body, build_device_token_poll_body, build_oidc_refresh_body,
-    build_oidc_register_body,
+    build_oidc_register_body, kiro_ide_user_agent,
 };
 use crate::translate::aggregate_eventstream_to_anthropic_json;
 
@@ -84,15 +84,42 @@ fn load_effective_credential(pool: &str, key_id: &str, base: &KiroCredential) ->
             if fresh.region.is_none() {
                 fresh.region = base.region.clone();
             }
+            if fresh.auth_region.is_none() {
+                fresh.auth_region = base.auth_region.clone();
+            }
+            if fresh.token_endpoint.is_none() {
+                fresh.token_endpoint = base.token_endpoint.clone();
+            }
+            if fresh.scopes.is_none() {
+                fresh.scopes = base.scopes.clone();
+            }
+            if fresh.email.is_none() {
+                fresh.email = base.email.clone();
+            }
+            if fresh.login_provider.is_none() {
+                fresh.login_provider = base.login_provider.clone();
+            }
             fresh
         }
         Err(_) => base.clone(),
     }
 }
 
+fn with_refresh_expiry(
+    result: Result<KiroCredential, PluginError>,
+    body: &Value,
+    now: i64,
+) -> Result<KiroCredential, PluginError> {
+    result.map(|mut cred| {
+        crate::oauth::apply_refresh_expiry(&mut cred, body, now);
+        cred
+    })
+}
+
 fn refresh_credential(
     cfg: &Settings,
     current: &KiroCredential,
+    now: i64,
 ) -> Result<KiroCredential, PluginError> {
     let region = cfg.effective_region(Some(current)).to_string();
     match current.auth_kind {
@@ -107,14 +134,56 @@ fn refresh_credential(
                     "当前 Kiro 社交令牌缺少 refreshToken，无法自动刷新，请重新导入",
                 )
             })?;
+            let refresh_region =
+                if matches!(current.login_provider.as_deref(), Some("Google" | "Github")) {
+                    DEFAULT_REGION
+                } else {
+                    region.as_str()
+                };
             let (status, _, body) = http_json(
                 "POST",
-                &cfg.social_refresh_url(&region),
+                &cfg.social_refresh_url(refresh_region),
                 vec![header("user-agent", "Kiro-Desktop/0.2.13 (darwin; arm64)")],
                 Some(&json!({ "refreshToken": rt })),
                 CONTROL_TIMEOUT_MS,
             )?;
-            interpret_social_refresh(status, &body, current)
+            with_refresh_expiry(interpret_social_refresh(status, &body, current), &body, now)
+        }
+        AuthKind::ExternalIdp => {
+            let (Some(rt), Some(cid), Some(endpoint)) = (
+                current.refresh_token.as_deref(),
+                current.client_id.as_deref(),
+                current.token_endpoint.as_deref(),
+            ) else {
+                return Err(PluginError::new(
+                    "needs-reauth",
+                    "External IdP 凭据缺少 refresh_token/client_id/token_endpoint，请重新导入",
+                ));
+            };
+            let scope = current.scopes.as_deref().unwrap_or("");
+            let form = form_urlencoded(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", rt),
+                ("client_id", cid),
+                ("scope", scope),
+            ]);
+            let (status, _, raw) = http(
+                "POST",
+                endpoint,
+                vec![
+                    header("content-type", "application/x-www-form-urlencoded"),
+                    header("accept", "application/json"),
+                ],
+                Some(form.as_bytes()),
+                CONTROL_TIMEOUT_MS,
+            )?;
+            let body = serde_json::from_slice::<Value>(&raw)
+                .unwrap_or_else(|_| json!({ "message": String::from_utf8_lossy(&raw) }));
+            with_refresh_expiry(
+                interpret_external_idp_refresh(status, &body, current),
+                &body,
+                now,
+            )
         }
         AuthKind::SsoOidc => {
             let (Some(rt), Some(cid), Some(csec)) = (
@@ -127,11 +196,16 @@ fn refresh_credential(
                     "当前 AWS Builder ID / IdC 凭据缺少 client_id/client_secret/refresh_token，请重新登录",
                 ));
             };
-            let url = format!("{}/token", cfg.oidc_base(&region));
+            let oidc_region = current
+                .auth_region
+                .as_deref()
+                .or(current.region.as_deref())
+                .unwrap_or(cfg.region.as_str());
+            let url = format!("{}/token", cfg.oidc_base(oidc_region));
             let body = build_oidc_refresh_body(cid, csec, rt);
             let (status, _, resp) =
                 http_json("POST", &url, Vec::new(), Some(&body), CONTROL_TIMEOUT_MS)?;
-            interpret_idc_token(status, &resp, current)
+            with_refresh_expiry(interpret_idc_token(status, &resp, current), &resp, now)
         }
     }
 }
@@ -142,8 +216,9 @@ fn try_refresh_for_pool(
     key_id: &str,
     seed_hash: &str,
     current: &KiroCredential,
+    now: i64,
 ) -> Result<KiroCredential, PluginError> {
-    match refresh_credential(cfg, current) {
+    match refresh_credential(cfg, current, now) {
         Ok(refreshed) => {
             save_cached_oauth_json(pool, key_id, seed_hash, refreshed.to_json());
             Ok(refreshed)
@@ -155,6 +230,21 @@ fn try_refresh_for_pool(
             }
             Err(e)
         }
+    }
+}
+
+fn ensure_fresh_credential(
+    cfg: &Settings,
+    pool: &str,
+    key_id: &str,
+    seed_hash: &str,
+    current: KiroCredential,
+    now: i64,
+) -> Result<KiroCredential, PluginError> {
+    if current.expires_at.is_some_and(|expires| expires <= now) && current.can_refresh() {
+        try_refresh_for_pool(cfg, pool, key_id, seed_hash, &current, now)
+    } else {
+        Ok(current)
     }
 }
 
@@ -187,7 +277,7 @@ fn maybe_discover_profile_arn(cfg: &Settings, cred: &mut KiroCredential) {
                 cred.profile_arn = Some(arn.to_string());
             }
         }
-        AuthKind::SsoOidc | AuthKind::Social => {
+        AuthKind::SsoOidc | AuthKind::Social | AuthKind::ExternalIdp => {
             let url = format!("{mgmt}/List-Available-Profiles");
             let hdrs = kiro_headers(&cred.access_token, cred.auth_kind, "application/json", None);
             if let Ok((200..=299, _, raw)) =
@@ -206,45 +296,165 @@ fn maybe_discover_profile_arn(cfg: &Settings, cred: &mut KiroCredential) {
     }
 }
 
+/// 向 Kiro Management 查询当前凭据对应的账号邮箱（`Ok(email)`），返回 `Err(status)` 表示上游拒绝。
+fn probe_account_email(cfg: &Settings, cred: &KiroCredential) -> Result<Option<String>, u16> {
+    let region = cfg.effective_region(Some(cred)).to_string();
+    let mgmt = cfg.resolved_management_base(&region);
+    let res = match cred.auth_kind {
+        AuthKind::ApiKey => {
+            let hdrs = kiro_headers(
+                &cred.access_token,
+                cred.auth_kind,
+                "application/x-amz-json-1.0",
+                Some("AmazonCodeWhispererService.GetUsageLimits"),
+            );
+            http(
+                "POST",
+                &mgmt,
+                hdrs,
+                Some(br#"{"origin":"KIRO_CLI","resourceType":"CREDIT"}"#),
+                CONTROL_TIMEOUT_MS,
+            )
+        }
+        AuthKind::SsoOidc | AuthKind::Social | AuthKind::ExternalIdp => {
+            let mut url = format!(
+                "{mgmt}/getUsageLimits?origin=KIRO_CLI&resourceType=CREDIT&isEmailRequired=true"
+            );
+            if let Some(arn) = cfg.effective_profile_arn(cred) {
+                url.push_str("&profileArn=");
+                url.push_str(&percent_encode(&arn));
+            }
+            let hdrs = kiro_headers(&cred.access_token, cred.auth_kind, "application/json", None);
+            http("GET", &url, hdrs, None, CONTROL_TIMEOUT_MS)
+        }
+    };
+    match res {
+        Ok((200..=299, _, raw)) => {
+            let email = serde_json::from_slice::<Value>(&raw).ok().and_then(|v| {
+                v.pointer("/userInfo/email")
+                    .or_else(|| v.get("email"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+            Ok(email)
+        }
+        Ok((status, _, _)) => Err(status),
+        Err(_) => Ok(None),
+    }
+}
+
+fn best_effort_enrich_email(cfg: &Settings, cred: &mut KiroCredential) {
+    if let Ok(Some(email)) = probe_account_email(cfg, cred) {
+        cred.email = Some(email);
+    }
+}
+
+/// 导入凭据的在线校验与按需续期：
+/// - 无 `access_token` 时先刷令牌；
+/// - 有 `access_token` 时优先探活并反查真实邮箱，遇到 401/403 再触发刷新并复核。
+fn verify_and_enrich_imported(
+    cfg: &Settings,
+    mut cred: KiroCredential,
+    now_unix_secs: i64,
+) -> Result<KiroCredential, PluginError> {
+    if cred.auth_kind == AuthKind::ApiKey {
+        maybe_discover_profile_arn(cfg, &mut cred);
+        return Ok(cred);
+    }
+
+    let expired = cred
+        .expires_at
+        .is_some_and(|expires_at| expires_at <= now_unix_secs.saturating_add(120));
+    let mut refreshed = false;
+    if cred.access_token.is_empty() || expired {
+        cred = refresh_credential(cfg, &cred, now_unix_secs)?;
+        refreshed = true;
+    }
+    maybe_discover_profile_arn(cfg, &mut cred);
+
+    match probe_account_email(cfg, &cred) {
+        Ok(Some(email)) => cred.email = Some(email),
+        Err(401) if !refreshed && cred.can_refresh() => {
+            cred = refresh_credential(cfg, &cred, now_unix_secs)?;
+            maybe_discover_profile_arn(cfg, &mut cred);
+            if let Ok(Some(email)) = probe_account_email(cfg, &cred) {
+                cred.email = Some(email);
+            }
+        }
+        _ => {}
+    }
+
+    Ok(cred)
+}
+
 pub fn authorize(args: Value) -> Option<Value> {
     result((|| {
         validate_provider_id(str_of(&args, "provider-id"))?;
-        let method = str_of(&args, "method").trim();
-        if !method.is_empty() && !method.eq_ignore_ascii_case("device_code") {
-            return Err(PluginError::invalid_input(format!(
-                "provider-kiro 的 authorize 仅支持 `device_code`（API Key 请直接写入密钥），收到 `{method}`"
-            )));
-        }
-        let cfg = Settings::from_value(&settings("default"));
-        let oidc = cfg.oidc_base(&cfg.region);
-        let (reg_status, _, reg_body) = http_json(
-            "POST",
-            &format!("{oidc}/client/register"),
-            Vec::new(),
-            Some(&build_oidc_register_body()),
-            CONTROL_TIMEOUT_MS,
-        )?;
-        let client = interpret_oidc_register(reg_status, &reg_body)?;
+        let method = str_of(&args, "method").trim().to_ascii_lowercase();
+        match method.as_str() {
+            "local_import" => {
+                let auth_id = next_hex_id("kiro_imp", "local");
+                save_json(
+                    &flow_storage_key(&auth_id),
+                    &json!({ "flow": "local_import" }),
+                )
+                .map_err(|e| {
+                    PluginError::internal(format!("暂存 Kiro 本机导入会话失败：{}", e.message))
+                })?;
+                Ok(build_local_import_descriptor(&auth_id))
+            }
+            "oauth" | "pkce" | "browser" => Ok(json!({
+                "auth_id": "host-pkce",
+                "host_pkce": {
+                    "authorization_url": "https://app.kiro.dev/signin?redirect_from=KiroIDE",
+                    "redirect_uri": format!("http://localhost:{KIRO_PKCE_PORT}"),
+                },
+                "redirect_uri": format!("http://localhost:{KIRO_PKCE_PORT}"),
+                "callback_paths": ["/oauth/callback", "/signin/callback"],
+                "interval": 15,
+                "instructions": "请在浏览器打开 Kiro 登录页使用 Google 或 GitHub 登录；桌面端会自动接收本地回调。AWS Builder ID / IAM Identity Center 请使用「AWS 设备码」。",
+            })),
+            "" | "device_code" => {
+                let cfg = Settings::from_value(&settings("default"));
+                let oidc = cfg.oidc_base(&cfg.region);
+                let (reg_status, _, reg_body) = http_json(
+                    "POST",
+                    &format!("{oidc}/client/register"),
+                    Vec::new(),
+                    Some(&build_oidc_register_body()),
+                    CONTROL_TIMEOUT_MS,
+                )?;
+                let client = interpret_oidc_register(reg_status, &reg_body)?;
 
-        let (dev_status, _, dev_body) = http_json(
-            "POST",
-            &format!("{oidc}/device_authorization"),
-            Vec::new(),
-            Some(&build_device_authorization_body(&client, &cfg.start_url)),
-            CONTROL_TIMEOUT_MS,
-        )?;
-        let started = interpret_device_start(dev_status, &dev_body)?;
-        save_json(
-            &flow_storage_key(&started.device_code),
-            &json!({
-                "client_id": client.client_id,
-                "client_secret": client.client_secret,
-                "region": cfg.region,
-                "start_url": cfg.start_url,
-            }),
-        )
-        .map_err(|e| PluginError::internal(format!("暂存 Kiro 设备码会话失败：{}", e.message)))?;
-        Ok(started.public_payload)
+                let (dev_status, _, dev_body) = http_json(
+                    "POST",
+                    &format!("{oidc}/device_authorization"),
+                    Vec::new(),
+                    Some(&build_device_authorization_body(&client, &cfg.start_url)),
+                    CONTROL_TIMEOUT_MS,
+                )?;
+                let started = interpret_device_start(dev_status, &dev_body)?;
+                save_json(
+                    &flow_storage_key(&started.device_code),
+                    &json!({
+                        "flow": "device_code",
+                        "client_id": client.client_id,
+                        "client_secret": client.client_secret,
+                        "region": cfg.region,
+                        "start_url": cfg.start_url,
+                    }),
+                )
+                .map_err(|e| {
+                    PluginError::internal(format!("暂存 Kiro 设备码会话失败：{}", e.message))
+                })?;
+                Ok(started.public_payload)
+            }
+            other => Err(PluginError::invalid_input(format!(
+                "provider-kiro 的 authorize 支持 `local_import`、`device_code`、`oauth`（API Key 请直接写入密钥），收到 `{other}`"
+            ))),
+        }
     })())
 }
 
@@ -254,57 +464,108 @@ pub fn finish(args: Value) -> Option<Value> {
         let auth_id = str_of(&args, "auth-id").trim().to_string();
         if auth_id.is_empty() {
             return Err(PluginError::invalid_input(
-                "缺少 auth-id（Kiro 设备码会话 ID）",
+                "缺少 auth-id（Kiro 登录会话 ID）",
             ));
         }
         let cfg = Settings::from_value(&settings("default"));
+        let input = str_of(&args, "input");
+        let now = args
+            .get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if let Ok(host_pkce) = serde_json::from_str::<Value>(input)
+            && let (Some(callback_url), Some(code_verifier)) = (
+                host_pkce.get("callback_url").and_then(Value::as_str),
+                host_pkce.get("code_verifier").and_then(Value::as_str),
+            )
+        {
+            let redirect_origin = host_pkce
+                .get("redirect_origin")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let cb = parse_kiro_portal_callback(callback_url, &auth_id, redirect_origin)?;
+            let body = build_social_token_exchange_body(&cb.code, code_verifier, &cb.redirect_uri);
+            let (status, _, resp) = http_json(
+                "POST",
+                &cfg.social_token_url(),
+                vec![header("user-agent", &kiro_ide_user_agent(&auth_id))],
+                Some(&body),
+                CONTROL_TIMEOUT_MS,
+            )?;
+            let mut cred = interpret_social_token_exchange(status, &resp, &cb.login_provider)?;
+            crate::oauth::apply_refresh_expiry(&mut cred, &resp, now);
+            maybe_discover_profile_arn(&cfg, &mut cred);
+            best_effort_enrich_email(&cfg, &mut cred);
+            return Ok(cred.to_json());
+        }
         let key = flow_storage_key(&auth_id);
         let saved = load_json(&key);
-        let client = OidcClient {
-            client_id: str_of(&saved, "client_id").trim().to_string(),
-            client_secret: str_of(&saved, "client_secret").trim().to_string(),
-        };
-        if client.client_id.is_empty() || client.client_secret.is_empty() {
-            return Err(PluginError::new(
-                "state-mismatch",
-                "找不到对应的 Kiro 设备码会话，请重新发起登录",
-            ));
-        }
-        let region = {
-            let r = str_of(&saved, "region").trim();
-            if r.is_empty() {
-                cfg.region.clone()
-            } else {
-                r.to_string()
-            }
-        };
-        let start_url = {
-            let u = str_of(&saved, "start_url").trim();
-            if u.is_empty() {
-                cfg.start_url.clone()
-            } else {
-                u.to_string()
-            }
-        };
-        let url = format!("{}/token", cfg.oidc_base(&region));
-        let (status, _, body) = http_json(
-            "POST",
-            &url,
-            Vec::new(),
-            Some(&build_device_token_poll_body(&client, &auth_id)),
-            CONTROL_TIMEOUT_MS,
-        )?;
-        match interpret_device_poll(status, &body, &client, &region, &start_url) {
-            DevicePollOutcome::Pending => Err(PluginError::new("refused", "authorization_pending")),
-            DevicePollOutcome::Expired(msg) => {
-                let _ = host::storage_delete(&key);
-                Err(PluginError::new("needs-reauth", msg))
-            }
-            DevicePollOutcome::Transient(msg) => Err(PluginError::internal(msg)),
-            DevicePollOutcome::Authorized(mut cred) => {
-                maybe_discover_profile_arn(&cfg, &mut cred);
+        let flow = str_of(&saved, "flow").trim().to_string();
+
+        match flow.as_str() {
+            "local_import" => {
+                let input = str_of(&args, "input");
+                let parsed = parse_import_input(input)?;
+                let cred = verify_and_enrich_imported(&cfg, parsed, now)?;
                 let _ = host::storage_delete(&key);
                 Ok(cred.to_json())
+            }
+            "pkce" => Err(PluginError::new(
+                "state-mismatch",
+                "旧版 PKCE 会话已失效，请重新发起浏览器登录",
+            )),
+            _ => {
+                let client = OidcClient {
+                    client_id: str_of(&saved, "client_id").trim().to_string(),
+                    client_secret: str_of(&saved, "client_secret").trim().to_string(),
+                };
+                if client.client_id.is_empty() || client.client_secret.is_empty() {
+                    return Err(PluginError::new(
+                        "state-mismatch",
+                        "找不到对应的 Kiro 登录会话，请重新发起登录",
+                    ));
+                }
+                let region = {
+                    let r = str_of(&saved, "region").trim();
+                    if r.is_empty() {
+                        cfg.region.clone()
+                    } else {
+                        r.to_string()
+                    }
+                };
+                let start_url = {
+                    let u = str_of(&saved, "start_url").trim();
+                    if u.is_empty() {
+                        cfg.start_url.clone()
+                    } else {
+                        u.to_string()
+                    }
+                };
+                let url = format!("{}/token", cfg.oidc_base(&region));
+                let (status, _, body) = http_json(
+                    "POST",
+                    &url,
+                    Vec::new(),
+                    Some(&build_device_token_poll_body(&client, &auth_id)),
+                    CONTROL_TIMEOUT_MS,
+                )?;
+                match interpret_device_poll(status, &body, &client, &region, &start_url) {
+                    DevicePollOutcome::Pending => {
+                        Err(PluginError::new("refused", "authorization_pending"))
+                    }
+                    DevicePollOutcome::Expired(msg) => {
+                        let _ = host::storage_delete(&key);
+                        Err(PluginError::new("needs-reauth", msg))
+                    }
+                    DevicePollOutcome::Transient(msg) => Err(PluginError::internal(msg)),
+                    DevicePollOutcome::Authorized(mut cred) => {
+                        crate::oauth::apply_refresh_expiry(&mut cred, &body, now);
+                        maybe_discover_profile_arn(&cfg, &mut cred);
+                        best_effort_enrich_email(&cfg, &mut cred);
+                        let _ = host::storage_delete(&key);
+                        Ok(cred.to_json())
+                    }
+                }
             }
         }
     })())
@@ -336,7 +597,11 @@ pub fn refresh(args: Value) -> Option<Value> {
             (Some((pool, key_id)), sh, effective)
         };
 
-        let refreshed = match refresh_credential(&cfg, &current) {
+        let now = args
+            .get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let refreshed = match refresh_credential(&cfg, &current, now) {
             Ok(r) => r,
             Err(e) => {
                 if let Some((pool, key_id)) = &pool_lease {
@@ -372,7 +637,12 @@ pub fn models(args: Value) -> Option<Value> {
         let pool = pool_of(&args);
         let (key_id, base) = acquire_credential(&pool)?;
         let seed_hash = base.seed_hash();
-        let mut active = load_effective_credential(&pool, &key_id, &base);
+        let now = args
+            .get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let active = load_effective_credential(&pool, &key_id, &base);
+        let mut active = ensure_fresh_credential(&cfg, &pool, &key_id, &seed_hash, active, now)?;
         let mut refreshed_once = false;
 
         loop {
@@ -395,7 +665,7 @@ pub fn models(args: Value) -> Option<Value> {
                         }
                     }
                 }
-                AuthKind::SsoOidc | AuthKind::Social => {
+                AuthKind::SsoOidc | AuthKind::Social | AuthKind::ExternalIdp => {
                     let mut url = format!("{mgmt}/List-Available-Models?origin=KIRO_CLI");
                     if let Some(arn) = cfg.effective_profile_arn(&active) {
                         url.push_str("&profileArn=");
@@ -417,8 +687,11 @@ pub fn models(args: Value) -> Option<Value> {
                 }
             };
 
-            if status == 401 && !refreshed_once && active.can_refresh() {
-                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active)?;
+            if crate::is_expired_auth_response(status, active.expires_at, now)
+                && !refreshed_once
+                && active.can_refresh()
+            {
+                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active, now)?;
                 refreshed_once = true;
                 continue;
             }
@@ -483,7 +756,18 @@ pub fn call(args: Value) -> Option<Value> {
         Err(e) => return result(Err(e)),
     };
     let seed_hash = base.seed_hash();
-    let mut active = load_effective_credential(&pool, &key_id, &base);
+    let now = args
+        .get("now-unix-secs")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let active = load_effective_credential(&pool, &key_id, &base);
+    let mut active = match ensure_fresh_credential(&cfg, &pool, &key_id, &seed_hash, active, now) {
+        Ok(active) => active,
+        Err(e) => {
+            drop_req_body(req);
+            return result(Err(e));
+        }
+    };
     let profile_arn = cfg.effective_profile_arn(&active);
     let conv_id = next_hex_id("kiro", &pool);
     let prepared = match build_kiro_request(&raw_body, profile_arn.as_deref(), &conv_id) {
@@ -521,11 +805,12 @@ pub fn call(args: Value) -> Option<Value> {
         };
 
         let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-        if status == 401 && !refreshed_once && active.can_refresh() {
+        let expired_auth_response = crate::is_expired_auth_response(status, active.expires_at, now);
+        if expired_auth_response && !refreshed_once && active.can_refresh() {
             if let Some(h) = resp.get("body").and_then(Value::as_u64) {
                 host::body_drop(h as u32);
             }
-            match try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active) {
+            match try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active, now) {
                 Ok(fresh) => {
                     active = fresh;
                     refreshed_once = true;
@@ -651,7 +936,12 @@ pub fn quota(args: Value) -> Option<Value> {
             Err(e) => return Err(e),
         };
         let seed_hash = base.seed_hash();
-        let mut active = load_effective_credential(&pool, &key_id, &base);
+        let now = args
+            .get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let active = load_effective_credential(&pool, &key_id, &base);
+        let mut active = ensure_fresh_credential(&cfg, &pool, &key_id, &seed_hash, active, now)?;
         let mut refreshed_once = false;
 
         loop {
@@ -674,7 +964,7 @@ pub fn quota(args: Value) -> Option<Value> {
                         }
                     }
                 }
-                AuthKind::SsoOidc | AuthKind::Social => {
+                AuthKind::SsoOidc | AuthKind::Social | AuthKind::ExternalIdp => {
                     let mut url = format!(
                         "{mgmt}/getUsageLimits?origin=KIRO_CLI&resourceType=CREDIT&isEmailRequired=true"
                     );
@@ -698,8 +988,11 @@ pub fn quota(args: Value) -> Option<Value> {
                 }
             };
 
-            if status == 401 && !refreshed_once && active.can_refresh() {
-                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active)?;
+            if crate::is_expired_auth_response(status, active.expires_at, now)
+                && !refreshed_once
+                && active.can_refresh()
+            {
+                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active, now)?;
                 refreshed_once = true;
                 continue;
             }

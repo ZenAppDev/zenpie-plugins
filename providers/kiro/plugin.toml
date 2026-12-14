@@ -1,15 +1,15 @@
 schema_version = 1
 id = "provider-kiro"
 name = "Kiro (AWS)"
-version = "0.0.1"
+version = "0.1.0"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.6"
+min_host_version = "0.0.7"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "接入 AWS Kiro（支持 AWS Builder ID / IAM Identity Center 设备码、Kiro Desktop 社交 OAuth 令牌刷新及 ksk_ API Key），通过纯 Rust AWS EventStream 二进制帧转译输出标准 Anthropic Messages 接口，支持动态模型目录与积分额度查询。"
+description = "接入 AWS Kiro，支持经权限确认导入本机 Kiro CLI / IDE 凭据、AWS 设备码、浏览器 PKCE、企业 External IdP 与 ksk_ API Key。"
 
 [[modules]]
 slot = "provider"
@@ -29,7 +29,36 @@ icon = "icon.svg"
 # runtime.*.kiro.dev：推理接口（generateAssistantResponse，AWS EventStream 二进制流）
 http_allow_hosts = [
   "oidc.us-east-1.amazonaws.com",
+  "oidc.us-east-2.amazonaws.com",
+  "oidc.us-west-1.amazonaws.com",
+  "oidc.us-west-2.amazonaws.com",
+  "oidc.af-south-1.amazonaws.com",
+  "oidc.ap-east-1.amazonaws.com",
+  "oidc.ap-south-1.amazonaws.com",
+  "oidc.ap-south-2.amazonaws.com",
+  "oidc.ap-northeast-1.amazonaws.com",
+  "oidc.ap-northeast-2.amazonaws.com",
+  "oidc.ap-northeast-3.amazonaws.com",
+  "oidc.ap-southeast-1.amazonaws.com",
+  "oidc.ap-southeast-2.amazonaws.com",
+  "oidc.ap-southeast-3.amazonaws.com",
+  "oidc.ap-southeast-4.amazonaws.com",
+  "oidc.ap-southeast-5.amazonaws.com",
+  "oidc.ca-central-1.amazonaws.com",
+  "oidc.ca-west-1.amazonaws.com",
   "oidc.eu-central-1.amazonaws.com",
+  "oidc.eu-central-2.amazonaws.com",
+  "oidc.eu-west-1.amazonaws.com",
+  "oidc.eu-west-2.amazonaws.com",
+  "oidc.eu-west-3.amazonaws.com",
+  "oidc.eu-south-1.amazonaws.com",
+  "oidc.eu-south-2.amazonaws.com",
+  "oidc.eu-north-1.amazonaws.com",
+  "oidc.il-central-1.amazonaws.com",
+  "oidc.me-south-1.amazonaws.com",
+  "oidc.me-central-1.amazonaws.com",
+  "oidc.sa-east-1.amazonaws.com",
+  "oidc.mx-central-1.amazonaws.com",
   "prod.us-east-1.auth.desktop.kiro.dev",
   "prod.eu-central-1.auth.desktop.kiro.dev",
   "management.us-east-1.kiro.dev",
@@ -39,6 +68,14 @@ http_allow_hosts = [
 ]
 # 暂存进行中的设备码授权会话（含动态注册的 clientId/clientSecret）与刷新后的短期 access_token 缓存
 storage = true
+# 桌面端只会在这些已确认清单路径内响应运行时 local_import descriptor；读取前仍需用户明确确认。
+local_import_paths = [
+  "~/Library/Application Support/kiro-cli/data.sqlite3",
+  "~/.local/share/kiro-cli/data.sqlite3",
+  "$APPDATA/kiro-cli/data.sqlite3",
+  "~/.aws/sso/cache/kiro-auth-token.json",
+  "~/.aws/sso/cache/{clientIdHash}.json",
+]
 
 [limits]
 call_timeout_ms = 600000
