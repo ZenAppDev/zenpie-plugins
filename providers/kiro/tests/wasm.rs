@@ -158,6 +158,56 @@ async fn stage4_kiro_device_oauth_models_quota_and_eventstream_call() {
 }
 
 #[tokio::test]
+async fn stage5_expired_oidc_token_refreshes_once_after_403() {
+    let credential = json!({
+        "auth_type": "sso_oidc",
+        "access_token": "expired_at",
+        "refresh_token": "refresh_rt",
+        "client_id": "cid_runtime",
+        "client_secret": "sec_runtime",
+        "expires_at": 900,
+        "region": "us-east-1"
+    })
+    .to_string();
+    let fx = Fixture::new(&[("kiro", credential.as_str())]);
+    fx.http
+        .push(Reply::json(403, &json!({"message":"expired token"})));
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "accessToken": "fresh_at",
+            "refreshToken": "fresh_rt"
+        }),
+    ));
+    let frame = provider_kiro::encode_event_frame(
+        &[
+            (":message-type", "event"),
+            (":event-type", "assistantResponseEvent"),
+        ],
+        br#"{"content":"recovered"}"#,
+    );
+    fx.http.push(
+        Reply::raw(200, &[&frame])
+            .with_header("content-type", "application/vnd.amazon.eventstream"),
+    );
+    let body = serde_json::to_vec(&json!({
+        "model":"claude-sonnet-4.5",
+        "stream":false,
+        "messages":[{"role":"user","content":"hi"}]
+    }))
+    .expect("request");
+    let response = fx
+        .inference("kiro", json!({}), "/v1/messages", &[], &body)
+        .await
+        .expect("expired 403 refresh");
+    assert_eq!(response.status, 200);
+    let sent = fx.http.sent();
+    assert_eq!(sent.len(), 3);
+    assert!(sent[1].url.ends_with("/token"));
+    assert_eq!(sent[2].header("authorization"), Some("Bearer fresh_at"));
+}
+
+#[tokio::test]
 async fn stage4_kiro_local_import_and_browser_pkce_flows() {
     let fx = Fixture::new(&[]);
 

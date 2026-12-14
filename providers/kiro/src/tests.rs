@@ -55,6 +55,23 @@ fn parses_all_three_credential_paths() {
         cfg.effective_profile_arn(&oidc).as_deref(),
         Some(BUILDER_ID_PROFILE_ARN)
     );
+    let custom_arn = "arn:aws:codewhisperer:us-east-1:123456789012:profile/CUSTOM";
+    let overridden = Settings::from_value(&json!({"profile_arn": custom_arn}));
+    assert_eq!(
+        overridden.effective_profile_arn(&oidc).as_deref(),
+        Some(custom_arn),
+        "设置中的 Profile ARN 必须继续覆盖 Builder ID 默认值"
+    );
+}
+
+#[test]
+fn only_expired_credentials_refresh_on_forbidden_response() {
+    use crate::is_expired_auth_response;
+    assert!(is_expired_auth_response(401, None, 1_000));
+    assert!(is_expired_auth_response(403, Some(1_000), 1_000));
+    assert!(!is_expired_auth_response(403, Some(1_001), 1_000));
+    assert!(!is_expired_auth_response(403, None, 1_000));
+    assert!(!is_expired_auth_response(429, Some(1), 1_000));
 }
 
 #[test]

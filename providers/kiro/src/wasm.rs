@@ -748,7 +748,12 @@ pub fn call(args: Value) -> Option<Value> {
         };
 
         let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-        if status == 401 && !refreshed_once && active.can_refresh() {
+        let now = args
+            .get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let expired_auth_response = crate::is_expired_auth_response(status, active.expires_at, now);
+        if expired_auth_response && !refreshed_once && active.can_refresh() {
             if let Some(h) = resp.get("body").and_then(Value::as_u64) {
                 host::body_drop(h as u32);
             }

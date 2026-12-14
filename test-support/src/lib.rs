@@ -606,6 +606,7 @@ impl WasmFixture {
                     serde_json::to_vec(&json!({
                         "provider-id": provider,
                         "cred": cred,
+                        "now-unix-secs": 1_000,
                         "req": {
                             "method": method, "url": path, "headers": headers,
                             "body": handles[0], "timeout-ms": 600_000,

@@ -63,6 +63,11 @@ pub const PROTOCOLS: [&str; 1] = ["anthropic"];
 /// 支持的认证方式列表。
 pub const AUTH_METHODS: [&str; 4] = ["local_import", "device_code", "oauth", "api_key"];
 
+/// 仅对明确的未授权响应，或带已知过期时间的 403 响应刷新；权限/配额类 403 不消耗刷新令牌。
+pub fn is_expired_auth_response(status: u16, expires_at: Option<i64>, now: i64) -> bool {
+    status == 401 || (status == 403 && expires_at.is_some_and(|expires| expires <= now))
+}
+
 /// 插件模块设置（纯函数解析）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -123,10 +128,13 @@ impl Settings {
 
     /// 推导生效 `profileArn`（API Key 场景可为空；Builder ID 回退固定 Profile ARN）。
     pub fn effective_profile_arn(&self, cred: &KiroCredential) -> Option<String> {
-        cred.profile_arn.clone().or_else(|| {
-            let start_url = cred.start_url.as_deref().unwrap_or("");
-            default_profile_arn(cred.auth_kind, start_url)
-        })
+        self.profile_arn
+            .clone()
+            .or_else(|| cred.profile_arn.clone())
+            .or_else(|| {
+                let start_url = cred.start_url.as_deref().unwrap_or("");
+                default_profile_arn(cred.auth_kind, start_url)
+            })
     }
 
     /// OIDC 服务根地址。
