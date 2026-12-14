@@ -1,3 +1,4 @@
+use super::thinking_cache::record_tool_turn_thinking;
 use crate::ir::{
     CanonicalCitation, CanonicalError, CanonicalPart, CanonicalResponse, CanonicalSearchHit,
     CanonicalUsage, FinishReason, ImageSource, ProtocolKind, RequestMeta, SealedThinking,
@@ -26,6 +27,7 @@ pub fn decode_response(
         .to_string();
     let mut parts = Vec::new();
     let mut has_tool_use = false;
+    let mut tool_ids_for_cache: Vec<String> = Vec::new();
     let mut search_queries: BTreeMap<String, String> = BTreeMap::new();
     if let Some(blocks) = body.get("content").and_then(Value::as_array) {
         for b in blocks {
@@ -111,6 +113,10 @@ pub fn decode_response(
                     has_tool_use = true;
                     let raw_id = b.get("id").and_then(Value::as_str).unwrap_or("toolu_0");
                     let call_id = decode_safe_anthropic_id(raw_id);
+                    tool_ids_for_cache.push(raw_id.to_string());
+                    if call_id != raw_id {
+                        tool_ids_for_cache.push(call_id.clone());
+                    }
                     let name = b
                         .get("name")
                         .and_then(Value::as_str)
@@ -127,6 +133,9 @@ pub fn decode_response(
                 _ => {}
             }
         }
+    }
+    if has_tool_use {
+        record_tool_turn_thinking(&tool_ids_for_cache, &parts);
     }
     let mut finish_reason = parse_stop_reason(body.get("stop_reason").and_then(Value::as_str));
     if has_tool_use && finish_reason == FinishReason::Stop {

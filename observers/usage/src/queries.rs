@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 use zenpie_plugins_kit::str_of;
 
 use crate::ledger::{
-    PreviewIndex, TraceRing, UsageBucket, UsageLedger, UsageSettings, UsageTraceRecord, non_empty,
-    normalize_bucket_key, round_usd, upsert_bucket,
+    PreviewIndex, TraceRing, UsageBucket, UsageLedger, UsageSettings, UsageTraceRecord,
+    is_legacy_mcp_noise_trace, is_mcp_noise_target, non_empty, normalize_bucket_key, round_usd,
+    upsert_bucket,
 };
 
 /// 构造 `usage-recorder-info` 能力探测响应（供宿主动态发现 `capability == "usage-recorder"`）。
@@ -20,8 +21,8 @@ pub fn build_recorder_info(cfg: &UsageSettings, ledger: &UsageLedger, ring: &Tra
         "capture_prompt_preview": cfg.capture_prompt_preview,
         "retention_days": cfg.retention_days,
         "max_traces": cfg.max_traces,
-        "total_requests": ledger.total.requests,
-        "stored_traces": ring.items.len(),
+        "total_requests": ledger.effective_total_requests(),
+        "stored_traces": ring.valid_len(),
     })
 }
 
@@ -67,6 +68,9 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
     let mut by_tool: BTreeMap<String, UsageBucket> = BTreeMap::new();
 
     for tr in &ring.items {
+        if is_legacy_mcp_noise_trace(tr) {
+            continue;
+        }
         if cutoff_ms > 0 && tr.started_at_ms > 0 && tr.started_at_ms < cutoff_ms {
             continue;
         }
@@ -81,7 +85,11 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
 
         let ak = normalize_bucket_key(tr.agent.as_deref().unwrap_or("direct"));
         upsert_bucket(&mut by_agent, &ak).add_trace(tr);
-        let pk = normalize_bucket_key(tr.provider.as_deref().unwrap_or("unknown"));
+        let pk = normalize_bucket_key(tr.provider.as_deref().unwrap_or(if tr.kind == "mcp" {
+            "mcp"
+        } else {
+            "unknown"
+        }));
         upsert_bucket(&mut by_provider, &pk).add_trace(tr);
         let mk = normalize_bucket_key(
             tr.actual_model
@@ -94,6 +102,13 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
             let tk = normalize_bucket_key(&tc.name);
             let b = upsert_bucket(&mut by_tool, &tk);
             b.requests = b.requests.saturating_add(u64::from(tc.count.max(1)));
+        }
+        if tr.kind == "mcp"
+            && tr.tool_calls.is_empty()
+            && let Some(tool_name) = tr.model.as_deref().filter(|m| !is_mcp_noise_target(m))
+        {
+            let tk = normalize_bucket_key(tool_name);
+            upsert_bucket(&mut by_tool, &tk).add_trace(tr);
         }
 
         if let Some(inp) = tr.input_tokens {
@@ -179,7 +194,7 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
         "avg_latency_ms": avg_latency_ms,
         "output_tps": output_tps,
         "estimated_cost_usd": round_usd(cost_usd),
-        "lifetime_requests": ledger.total.requests,
+        "lifetime_requests": ledger.effective_total_requests(),
         "lifetime_cost_usd": round_usd(ledger.total.estimated_cost_usd),
         "by_agent": by_agent,
         "by_provider": by_provider,
@@ -209,6 +224,9 @@ pub fn query_list_traces(ring: &TraceRing, previews: &PreviewIndex, call: &Value
         .iter()
         .rev()
         .filter(|tr| {
+            if is_legacy_mcp_noise_trace(tr) {
+                return false;
+            }
             if let Some(id) = f_req_id.as_deref()
                 && tr.request_id != id
             {
@@ -247,15 +265,16 @@ pub fn query_list_traces(ring: &TraceRing, previews: &PreviewIndex, call: &Value
                 return false;
             }
             if let Some(m) = f_model.as_deref() {
-                let target = tr
-                    .actual_model
-                    .as_deref()
-                    .or(tr.model.as_deref())
-                    .unwrap_or_default();
-                if !target
-                    .to_ascii_lowercase()
-                    .contains(&m.to_ascii_lowercase())
-                {
+                let needle = m.to_ascii_lowercase();
+                let matches_any = [
+                    tr.model.as_deref(),
+                    tr.actual_model.as_deref(),
+                    tr.served_model.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|cand| cand.to_ascii_lowercase().contains(&needle));
+                if !matches_any {
                     return false;
                 }
             }
@@ -293,7 +312,10 @@ pub fn query_trace_detail(ring: &TraceRing, previews: &PreviewIndex, call: &Valu
     if req_id.is_empty() {
         return json!({ "available": true, "found": false });
     }
-    match ring.find(req_id) {
+    match ring
+        .find(req_id)
+        .filter(|tr| !is_legacy_mcp_noise_trace(tr))
+    {
         Some(tr) => json!({
             "available": true,
             "found": true,
@@ -334,7 +356,13 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
     let mut recent_edges: Vec<(String, String)> = Vec::new();
     let mut seen_edges: BTreeSet<(String, String)> = BTreeSet::new();
 
-    for (idx, tr) in ring.items.iter().rev().enumerate() {
+    for (idx, tr) in ring
+        .items
+        .iter()
+        .rev()
+        .filter(|tr| !is_legacy_mcp_noise_trace(tr))
+        .enumerate()
+    {
         let act_ms = tr.started_at_ms.saturating_add(tr.total_ms);
         if act_ms >= rpm_cutoff && tr.started_at_ms > 0 {
             requests_last_min += 1;
@@ -357,7 +385,6 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
         }
         if tr.started_at_ms == 0 || tr.started_at_ms >= day_start_ms {
             let ak = normalize_bucket_key(tr.agent.as_deref().unwrap_or("direct"));
-            let pk = normalize_bucket_key(tr.provider.as_deref().unwrap_or("unknown"));
             let tok = tr
                 .input_tokens
                 .unwrap_or(0)
@@ -367,15 +394,18 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
             ae.1 = ae.1.saturating_add(tok);
             ae.2 += tr.estimated_cost_usd;
 
-            let pe = prov_acc.entry(pk.clone()).or_insert((0, 0, 0.0, None));
-            pe.0 += 1;
-            pe.1 = pe.1.saturating_add(tok);
-            pe.2 += tr.estimated_cost_usd;
-            if pe.3.is_none() {
-                pe.3 = tr.actual_model.clone().or_else(|| tr.model.clone());
-            }
-            if recent_edges.len() < 16 && seen_edges.insert((ak.clone(), pk.clone())) {
-                recent_edges.push((ak, pk));
+            if tr.kind != "mcp" || tr.provider.is_some() {
+                let pk = normalize_bucket_key(tr.provider.as_deref().unwrap_or("unknown"));
+                let pe = prov_acc.entry(pk.clone()).or_insert((0, 0, 0.0, None));
+                pe.0 += 1;
+                pe.1 = pe.1.saturating_add(tok);
+                pe.2 += tr.estimated_cost_usd;
+                if pe.3.is_none() {
+                    pe.3 = tr.actual_model.clone().or_else(|| tr.model.clone());
+                }
+                if recent_edges.len() < 16 && seen_edges.insert((ak.clone(), pk.clone())) {
+                    recent_edges.push((ak, pk));
+                }
             }
         }
     }

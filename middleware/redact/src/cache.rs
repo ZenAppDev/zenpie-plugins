@@ -5,6 +5,26 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+/// 字段内单类命中的缓存明细。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedItem {
+    pub kind: &'static str,
+    pub original: String,
+    pub replacement: String,
+    pub display_original: String,
+    pub display_replacement: String,
+    pub count: u64,
+}
+
+impl CachedItem {
+    fn size(&self) -> usize {
+        64 + self.original.len()
+            + self.replacement.len()
+            + self.display_original.len()
+            + self.display_replacement.len()
+    }
+}
+
 /// 一个字段的替换结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldResult {
@@ -14,6 +34,8 @@ pub struct FieldResult {
     pub entries: Vec<(String, String)>,
     /// 各类型替换次数。
     pub counts: Vec<(&'static str, u64)>,
+    /// 这个字段命中的明细条目（供替换记录汇总复用）。
+    pub items: Vec<CachedItem>,
 }
 
 impl FieldResult {
@@ -26,6 +48,7 @@ impl FieldResult {
                 .map(|(a, b)| a.len() + b.len() + 48)
                 .sum::<usize>()
             + self.counts.len() * 24
+            + self.items.iter().map(CachedItem::size).sum::<usize>()
     }
 }
 
@@ -124,6 +147,7 @@ mod tests {
             output: Some("x".repeat(n)),
             entries: Vec::new(),
             counts: Vec::new(),
+            items: Vec::new(),
         }
     }
 

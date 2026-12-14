@@ -4,9 +4,9 @@ use super::request_decode::{
 };
 use crate::ir::{
     CanonicalCitation, CanonicalError, CanonicalPart, CanonicalResponse, CanonicalSearchHit,
-    CanonicalUsage, FinishReason, ImageSource, RequestMeta, WarningSink, arguments_to_string,
-    ensure_id_prefix, get_non_empty_str_val, parse_arguments_object, parse_hybrid_usage,
-    parse_hybrid_usage_raw,
+    CanonicalUsage, FinishReason, ImageSource, ProtocolKind, RequestMeta, WarningSink,
+    arguments_to_string, ensure_id_prefix, get_non_empty_str_val, is_foreign_signature_envelope,
+    parse_arguments_object, parse_hybrid_usage, parse_hybrid_usage_raw, wrap_foreign_signature,
 };
 use crate::web_search::match_text_citations;
 use serde_json::{Map, Value, json};
@@ -260,14 +260,35 @@ pub fn encode_response(
     let mut tool_calls = Vec::new();
     let mut all_hits: Vec<CanonicalSearchHit> = Vec::new();
     let mut explicit_citations: Vec<CanonicalCitation> = Vec::new();
+    let has_unsigned_tool_slot = resp.parts.iter().any(|p| {
+        matches!(
+            p,
+            CanonicalPart::ToolCall {
+                thought_signature,
+                ..
+            } if thought_signature.as_deref().is_none_or(str::is_empty)
+        )
+    });
+    let mut pending_wrapped_anth_sig: Option<String> = None;
     for p in &resp.parts {
         match p {
             CanonicalPart::Text(t) => texts.push(t.clone()),
             CanonicalPart::Thinking {
-                text, signature, ..
+                text,
+                signature,
+                signature_protocol,
+                ..
             } => {
-                if signature.is_some() {
-                    warnings.note("dropped:thinking.signature");
+                if let Some(sig) = signature.as_deref().filter(|s| !s.is_empty()) {
+                    let is_anth_sig =
+                        matches!(*signature_protocol, Some(ProtocolKind::Anthropic) | None)
+                            && !is_foreign_signature_envelope(sig);
+                    if is_anth_sig && has_unsigned_tool_slot && pending_wrapped_anth_sig.is_none() {
+                        pending_wrapped_anth_sig =
+                            Some(wrap_foreign_signature(ProtocolKind::Anthropic, sig));
+                    } else {
+                        warnings.note("dropped:thinking.signature");
+                    }
                 }
                 if !text.is_empty() {
                     thinking.push(text.clone());
@@ -293,7 +314,12 @@ pub fn encode_response(
                         "arguments": arguments_to_string(arguments),
                     }
                 });
-                if let Some(sig) = thought_signature.as_deref().filter(|s| !s.is_empty()) {
+                let effective_sig = thought_signature
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| pending_wrapped_anth_sig.take());
+                if let Some(sig) = effective_sig {
                     tc["extra_content"] = json!({"google": {"thought_signature": sig}});
                 }
                 tool_calls.push(tc);

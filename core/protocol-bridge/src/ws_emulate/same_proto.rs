@@ -547,7 +547,11 @@ pub fn remove_standin_tool_from_target(proto: ProtocolKind, req: &mut Value, sta
 
 /// 同协议请求预处理时剥离历史中残留的跨协议 `zp_sig:*` 思维签名信封，防止切回原生上游时触发 400。
 /// 返回 `(是否修改了请求体, 是否因剥离签名导致工具轮缺少合法签名而需抑制重新注入 thinking)`。
-fn strip_foreign_signatures_in_place(proto: ProtocolKind, body: &mut Value) -> (bool, bool) {
+fn strip_foreign_signatures_in_place(
+    proto: ProtocolKind,
+    target_model: &str,
+    body: &mut Value,
+) -> (bool, bool) {
     let mut changed = false;
     let mut suppress_thinking = false;
     match proto {
@@ -668,7 +672,56 @@ fn strip_foreign_signatures_in_place(proto: ProtocolKind, body: &mut Value) -> (
                 }
             }
         }
-        ProtocolKind::OpenAiChat => {}
+        ProtocolKind::OpenAiChat => {
+            let lower_target = target_model.trim().to_ascii_lowercase();
+            let bare_target = lower_target.rsplit('/').next().unwrap_or(&lower_target);
+            let is_gemini_target =
+                bare_target.starts_with("gemini") || lower_target.starts_with("google/");
+            if let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) {
+                for msg in msgs {
+                    let Some(tcs) = msg.get_mut("tool_calls").and_then(Value::as_array_mut) else {
+                        continue;
+                    };
+                    for (idx, tc) in tcs.iter_mut().enumerate() {
+                        let is_foreign = tc
+                            .pointer("/extra_content/google/thought_signature")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_foreign_signature_envelope);
+                        if !is_foreign {
+                            continue;
+                        }
+                        changed = true;
+                        if is_gemini_target && idx == 0 {
+                            tc["extra_content"]["google"]["thought_signature"] =
+                                json!(GEMINI_SKIP_THOUGHT_SIGNATURE);
+                        } else if let Some(tc_obj) = tc.as_object_mut() {
+                            let remove_ec = if let Some(ec) = tc_obj
+                                .get_mut("extra_content")
+                                .and_then(Value::as_object_mut)
+                            {
+                                let remove_g = if let Some(g) =
+                                    ec.get_mut("google").and_then(Value::as_object_mut)
+                                {
+                                    g.remove("thought_signature");
+                                    g.is_empty()
+                                } else {
+                                    false
+                                };
+                                if remove_g {
+                                    ec.remove("google");
+                                }
+                                ec.is_empty()
+                            } else {
+                                false
+                            };
+                            if remove_ec {
+                                tc_obj.remove("extra_content");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     (changed, suppress_thinking)
 }
@@ -706,7 +759,7 @@ pub fn prepare_same_protocol_pure_with_url(
         .map_err(|e| PluginError::invalid_input(format!("invalid JSON request body: {e}")))?;
 
     let (sig_stripped, suppress_thinking) =
-        strip_foreign_signatures_in_place(proto, &mut body_json);
+        strip_foreign_signatures_in_place(proto, target_model, &mut body_json);
     let mut mutated = sig_stripped;
     if ctx
         .get("sanitize_synthetic_search")

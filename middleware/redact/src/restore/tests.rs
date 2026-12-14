@@ -432,4 +432,149 @@ fn holdback_only_keeps_possible_prefixes() {
     assert_eq!(r.hold_from("abc hello", false), 9);
     assert_eq!(r.hold_from(r"abc \", true), 4);
     assert_eq!(r.hold_from(r"abc \nqhr", true), 6);
+    assert_eq!(r.hold_from(r#"{"path":"C:\\Users\\qhr"#, true), 20);
+    assert_eq!(r.hold_from(r#"{"path":"\/Users\/qhr"#, true), 18);
+    assert_eq!(r.hold_from(r#"{"path":"\u002fqhr"#, true), 15);
+    assert_eq!(r.hold_from(r#"{"path":"\u00"#, true), 9);
+    assert_eq!(r.hold_from("url user%2Fqhr", false), 11);
+    assert_eq!(r.hold_from("url user%2", false), 8);
+}
+
+#[test]
+fn windows_and_escaped_paths_split_across_tool_chunks_are_restored() {
+    let r = Restore::new([
+        ("xadfasfasf".to_string(), "admin".to_string()),
+        (PH.to_string(), SECRET.to_string()),
+    ]);
+    // OpenAI Chat 流式：包含顶层额外 `type` 字段、Windows `\\` 跨块拆分、JSON `\/` 转义、`\u002f` 跨块拆分与 URL `%2F` 跨块拆分
+    let mk_chunk = |choice: Value| {
+        json!({
+            "id": "chatcmpl-win",
+            "type": "chat.completion.chunk",
+            "object": "chat.completion.chunk",
+            "choices": [choice]
+        })
+    };
+    let events = vec![
+        mk_chunk(json!({"index": 0, "delta": {"content": "目录 user/xadf"}})),
+        mk_chunk(json!({"index": 0, "delta": {"content": "asfasf 与 User/Xadfas"}})),
+        mk_chunk(json!({"index": 0, "delta": {"content": "fasf 以及 url=user%2"}})),
+        mk_chunk(json!({"index": 0, "delta": {"content": "Fxadfasfasf/ok"}})),
+        mk_chunk(json!({
+            "index": 0,
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_win",
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "arguments": "{\"win\":\"C:\\\\Users\\\\xadf"
+                }
+            }]}
+        })),
+        mk_chunk(json!({
+            "index": 0,
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "function": {
+                    "arguments": "asfasf\\\\cfg.json\",\"unix\":\"user\\/xadf"
+                }
+            }]}
+        })),
+        mk_chunk(json!({
+            "index": 0,
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "function": {
+                    "arguments": "asfasf\\/a\",\"uni\":\"\\u00"
+                }
+            }]}
+        })),
+        mk_chunk(json!({
+            "index": 0,
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "function": {
+                    "arguments": "2fUsers\\u002fxadfasfasf\",\"k\":\"{{ secret_k3j9x0aa }}\"}"
+                }
+            }]}
+        })),
+        mk_chunk(json!({"index": 0, "delta": {}, "finish_reason": "tool_calls"})),
+    ];
+    let mut raw_sse = sse(&events);
+    raw_sse.push_str("data: [DONE]\n\n");
+
+    for step in [1, 5, 31, 4096] {
+        let mut s = Sse::new(&r);
+        let mut out = Vec::new();
+        for c in raw_sse.as_bytes().chunks(step) {
+            s.push(c, &mut out);
+        }
+        s.finish(&mut out);
+        let text_out = String::from_utf8(out).unwrap();
+        let vals = data_lines(&text_out);
+        let content: String = vals
+            .iter()
+            .filter_map(|v| {
+                v["choices"][0]["delta"]["content"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .collect();
+        assert_eq!(
+            content, "目录 user/admin 与 User/admin 以及 url=user%2Fadmin/ok",
+            "step={step}"
+        );
+        let args_str: String = vals
+            .iter()
+            .filter_map(|v| {
+                v["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .collect();
+        let parsed_args: Value = serde_json::from_str(&args_str).expect("valid tool json");
+        assert_eq!(parsed_args["win"], r"C:\Users\admin\cfg.json");
+        assert_eq!(parsed_args["unix"], "user/admin/a");
+        assert_eq!(parsed_args["uni"], "/Users/admin");
+        assert_eq!(parsed_args["k"], SECRET);
+        assert_eq!(s.miss(), 0);
+        assert!(s.restored() >= 7);
+    }
+}
+
+#[test]
+fn gemini_flushes_held_text_before_function_call_part() {
+    let r = Restore::new([("xadfasfasf".to_string(), "admin".to_string())]);
+    let events = vec![
+        json!({"candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "checking user/xadfasfasf"}]}}]}),
+        json!({"candidates": [{"index": 0, "content": {"role": "model", "parts": [{"functionCall": {"name": "ls", "args": {"dir": "user/xadfasfasf"}}}]}}]}),
+        json!({"candidates": [{"index": 0, "finishReason": "STOP"}]}),
+    ];
+    let mut s = Sse::new(&r);
+    let mut out = Vec::new();
+    for c in sse(&events).as_bytes().chunks(7) {
+        s.push(c, &mut out);
+    }
+    s.finish(&mut out);
+    let vals = data_lines(&String::from_utf8(out).unwrap());
+    let mut timeline = Vec::new();
+    for v in &vals {
+        if let Some(parts) = v["candidates"][0]["content"]["parts"].as_array() {
+            for p in parts {
+                if let Some(t) = p["text"].as_str()
+                    && !t.is_empty()
+                {
+                    timeline.push(format!("text:{t}"));
+                }
+                if let Some(fc) = p.get("functionCall") {
+                    timeline.push(format!("call:{}", fc["args"]["dir"].as_str().unwrap()));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        timeline,
+        ["text:checking user/", "text:admin", "call:user/admin"]
+    );
 }

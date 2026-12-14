@@ -512,25 +512,46 @@ fn is_sep(b: u8) -> bool {
     b == b'/' || b == b'\\'
 }
 
-/// 家目录路径（`/Users/<名>`、`/home/<名>`、`C:\Users\<名>`、WSL 的 `/mnt/c/Users/<名>`）里用户名的字节区间。
+/// 家目录路径（`/Users/<名>`、`/home/<名>`、`C:\Users\<名>`、`c:\users\<名>`、Git Bash `/c/Users/<名>`、WSL `/mnt/c/Users/<名>`）里用户名的字节区间。
 pub fn home_user_spans(s: &str) -> Vec<(usize, usize)> {
     let b = s.as_bytes();
     let is_name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-');
     let mut out = Vec::new();
-    for root in ["Users", "home"] {
+    for (root, lower_drive_only) in [("Users", false), ("users", true), ("home", false)] {
         for (i, _) in s.match_indices(root) {
             let Some(p) = i.checked_sub(1).filter(|p| is_sep(b[*p])) else {
                 continue;
             };
-            // 分隔符前面还是路径段（如 src/home/）说明不是根目录；WSL 盘符例外
-            let rooted = p == 0 || !(is_name(b[p - 1]) || b[p - 1] == b'~');
-            let wsl = p >= 6 && &b[p - 6..p - 1] == b"/mnt/" && b[p - 1].is_ascii_alphabetic();
-            if !rooted && !(root == "Users" && wsl) {
+            // 可能存在双反斜杠（如 JSON 转义 `C:\\Users\\` 甚至嵌套 JSON `C:\\\\Users\\\\`），退到这一组分隔符起点
+            let mut sep_start = p;
+            while sep_start > 0 && is_sep(b[sep_start - 1]) && p - (sep_start - 1) < 4 {
+                sep_start -= 1;
+            }
+            // 分隔符前面还是路径段（如 src/home/）说明不是根目录；盘符 `C:\`、WSL `/mnt/c/` 与 Git Bash `/c/` 例外
+            let rooted = sep_start == 0 || !(is_name(b[sep_start - 1]) || b[sep_start - 1] == b'~');
+            let win_drive = sep_start >= 2
+                && b[sep_start - 1] == b':'
+                && b[sep_start - 2].is_ascii_alphabetic()
+                && (sep_start == 2 || !is_name(b[sep_start - 3]));
+            let wsl = sep_start >= 6
+                && b[sep_start - 6..sep_start - 1].eq_ignore_ascii_case(b"/mnt/")
+                && b[sep_start - 1].is_ascii_alphabetic();
+            let msys = sep_start >= 2
+                && is_sep(b[sep_start - 2])
+                && b[sep_start - 1].is_ascii_alphabetic()
+                && (sep_start == 2 || !(is_name(b[sep_start - 3]) || is_sep(b[sep_start - 3])));
+            let has_drive = win_drive || wsl || msys;
+            if lower_drive_only {
+                // 小写 `users` 只在带盘符（如 `c:\users\admin`、`/c/users/admin`、`/mnt/c/users/admin`）时认作家目录，避免误伤 REST `/users/list`
+                if !has_drive {
+                    continue;
+                }
+            } else if !rooted && !((root == "Users") && (wsl || msys)) {
                 continue;
             }
             let after = i + root.len();
             let seps = run(b, after, is_sep);
-            if seps == 0 || seps > 2 {
+            if seps == 0 || seps > 4 {
                 continue;
             }
             let start = after + seps;
@@ -543,6 +564,7 @@ pub fn home_user_spans(s: &str) -> Vec<(usize, usize)> {
                 && name.len() <= 64
                 && !name.starts_with('.')
                 && !NOT_USERS.contains(&name)
+                && !out.contains(&(start, end))
             {
                 out.push((start, end));
             }

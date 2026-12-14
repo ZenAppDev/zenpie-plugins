@@ -1,24 +1,25 @@
 # 隐私信息脱敏（`middleware-redact`）
 
-请求发往上游模型前，把密钥、邮箱、手机号、身份证号、IP、MAC、本机用户名、自定义主机名、自定义敏感词与自定义正则命中的内容替换成占位符或假词，并在收到模型回复（普通 JSON 与 SSE 流式响应）时自动还原，让 AI 工具无感拿到真实值。
+请求发往上游模型前，把密钥、邮箱、手机号、身份证号、IP、MAC、本机用户名、自定义主机名、自定义敏感词与自定义正则命中的内容替换成占位符或假词，并在收到模型回复（普通 JSON 与 SSE 流式响应）时自动还原，同时在插件设置页直观展示最近的替换明细，让用户与 AI 工具随时看清脱敏前后对照。
 
 ## 核心特点
 
-- **覆盖四大对话协议**：Anthropic Messages、OpenAI Chat Completions、OpenAI Responses、Gemini `generateContent` / `streamGenerateContent`（优先读取宿主传入的 `ctx.protocol`，缺省时按请求路径推导）。
-- **零原文落盘**：每次请求只为实际命中的值生成加密映射（AES-256-GCM-SIV，绑定 `request_id`）随 `middleware_meta` 传给响应阶段；插件存储只保存本机 HMAC 密钥与自动学到的用户名（通过乐观 CAS 合并，避免并发覆盖）。
-- **低开销热路径**：已编译的自定义正则按设置内容缓存复用，重复长文本字段按 HMAC 命中内存缓存，SSE 流式还原采用游标线性扫描。
-- **自定义正则保护**：开启自定义正则且存在语法错误或超出大小限制时，直接返回 HTTP 400 拒绝请求（不回显正则原文），防止规则失效导致敏感信息外泄。
+- **覆盖四大对话协议的全路径还原**：完整支持 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses、Google Gemini 的普通 JSON 与 SSE 流式增量还原（含文本回复、工具调用 JSON 参数、跨 SSE 分块截断、`\/` / `\\` / `\uXXXX` / `%XX` 路径转义、模型大小写改写及缺省 `Content-Type` 自动识别）。
+- **单次密封映射 + 跨轮次加密兜底**：每次请求将命中的映射经 AES-256-GCM-SIV（绑定 `request_id`）密封进 `middleware_meta`；同时用本机主密钥将最近 64 条唯一替换记录经 AES-256-GCM-SIV 加密存入本机隔离存储（乐观 CAS 合并，无明文落盘），即使在多轮续聊（如 Responses `previous_response_id`）或 `meta` 缺省时也能把 `user/<假词>` 可靠还原回真实用户名与原文。
+- **可见可清的替换明细与安全摘要**：设置页提供「最近脱敏替换明细」表格（展示 `类别`、`原始内容 → 脱敏替换值`、`次数`、`最近时间`），宿主日志与插件事件仅记录脱敏计数与占位符标识，绝不把原始敏感值写入宿主日志。
+- **低开销热路径与自定义正则保护**：已编译的自定义正则按设置内容缓存复用，重复长文本字段按 HMAC 命中内存缓存；开启自定义正则且存在语法错误或超出大小限制时，直接返回 HTTP 400 拒绝请求（不回显正则原文），防止规则失效导致敏感信息外泄。
 
-## 清单与权限（`plugin.toml`）
+## 清单与权限（[`plugin.toml`](plugin.toml)）
 
-- 插件 ID：`middleware-redact`（版本 `0.0.6`，要求宿主 `>= 0.0.6`）
+- 插件 ID：`middleware-redact`（版本 `0.0.7`，要求宿主 `>= 0.0.6`）
 - 槽位：`middleware`（多例模块 `default`）
-- 最小权限：`storage = true`（无外网访问权限、无外部命令权限）
+- 最小权限：`storage = true`（仅保存本机主密钥、自动学到的本机用户名，以及用主密钥加密的最近替换明细；无外网访问权限、无外部命令权限）
 - 资源限制：`max_memory_mb = 256`
 
 ## 设置项与界面动作
 
-模块 `default` 支持在设置页直接开关全部 10 类识别项，并配置 `hostnames`、`custom_words`、`custom_patterns`（最多 32 条，单条不超过 512 字符）。提供两项界面动作：
+模块 [`default`](src/lib.rs) 支持在设置页直接开关全部 10 类识别项，并配置 `hostnames`、`custom_words`、`custom_patterns`（最多 32 条，单条不超过 512 字符）。提供三项界面动作：
 
 - `test_redact`：在本地试跑脱敏与还原，不向任何模型发送数据。
+- `clear_history`：清空最近脱敏替换明细表与跨轮次还原缓存。
 - `clear_known_users`：清空自动学到的本机用户名记录。

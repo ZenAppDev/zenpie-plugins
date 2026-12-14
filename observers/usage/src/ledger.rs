@@ -10,6 +10,10 @@ use serde_json::{Value, json};
 use zenpie_plugins_kit::{fnv1a_64, str_of, utc_date_from_secs};
 
 use crate::calibrate::{ContextBreakdown, ContextPreviewSection};
+pub use crate::mcp::{
+    MergeDelta, is_legacy_mcp_noise_trace, is_mcp_control_method, is_mcp_noise_target,
+};
+use crate::mcp::{extract_mcp_tool_name, has_mcp_control_hint, is_mcp_event};
 
 /// 账本持久化存储键。
 pub const LEDGER_STORAGE_KEY: &str = "ledger-v1.json";
@@ -163,6 +167,21 @@ impl UsageBucket {
         }
         self.estimated_cost_usd = round_usd(self.estimated_cost_usd + tr.estimated_cost_usd);
     }
+
+    pub(crate) fn apply_delta(&mut self, d: &MergeDelta) {
+        if d.newly_failed {
+            self.failed_requests = self.failed_requests.saturating_add(1);
+        }
+        self.input_tokens = self.input_tokens.saturating_add(d.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(d.output_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(d.reasoning_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(d.cache_read_tokens);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(d.cache_write_tokens);
+        self.latency_ms_sum = self.latency_ms_sum.saturating_add(d.latency_ms);
+        if d.cost_usd > 0.0 {
+            self.estimated_cost_usd = round_usd(self.estimated_cost_usd + d.cost_usd);
+        }
+    }
 }
 
 /// 一次响应中模型触发的工具调用摘要。
@@ -298,12 +317,42 @@ impl UsageTraceRecord {
         payload: &Value,
         cfg: &UsageSettings,
     ) -> Option<Self> {
+        Self::parse_event_inner(event_type, payload, cfg, false)
+    }
+
+    /// 当 `request.completed` 仅携带通用 `target_id = "tools/call"`（无工具名）时，构造仅用于归并已有
+    /// `mcp.tool_called` 记录的补丁（绝不单独新建行）。
+    pub fn mcp_completion_patch(
+        event_type: &str,
+        payload: &Value,
+        cfg: &UsageSettings,
+    ) -> Option<Self> {
+        if event_type != "request.completed" || non_empty(payload.get("request_id")).is_none() {
+            return None;
+        }
+        if !is_mcp_event(event_type, payload) || has_mcp_control_hint(payload) {
+            return None;
+        }
+        Self::parse_event_inner(event_type, payload, cfg, true)
+    }
+
+    fn parse_event_inner(
+        event_type: &str,
+        payload: &Value,
+        cfg: &UsageSettings,
+        allow_nameless_mcp_patch: bool,
+    ) -> Option<Self> {
         if !matches!(
             event_type,
             "request.completed" | "request.failed" | "mcp.tool_called"
         ) {
             return None;
         }
+        let is_mcp = is_mcp_event(event_type, payload);
+        if is_mcp && has_mcp_control_hint(payload) {
+            return None;
+        }
+
         let started_at_ms = payload
             .get("started_at_ms")
             .or_else(|| payload.get("timestamp_ms"))
@@ -311,8 +360,7 @@ impl UsageTraceRecord {
             .unwrap_or(0);
         let req_id =
             non_empty(payload.get("request_id")).unwrap_or_else(|| format!("req_{started_at_ms}"));
-        let surface = str_of(payload, "surface");
-        let kind = if event_type == "mcp.tool_called" || surface == "mcp" {
+        let kind = if is_mcp {
             "mcp".to_string()
         } else {
             "inference".to_string()
@@ -349,21 +397,50 @@ impl UsageTraceRecord {
             } else {
                 200
             });
+        let mut error_summary = non_empty(payload.get("error_summary"))
+            .or_else(|| non_empty(payload.get("error_code")));
+        if is_mcp
+            && payload.get("ok").and_then(Value::as_bool) == Some(false)
+            && status < 400
+            && error_summary.is_none()
+        {
+            error_summary = Some("mcp_tool_error".to_string());
+        }
 
-        let model = non_empty(payload.get("model")).or_else(|| non_empty(payload.get("tool")));
-        let actual_model = non_empty(payload.get("actual_model"));
-        let served_model = non_empty(payload.get("served_model"));
-        let provider =
-            non_empty(payload.get("provider")).or_else(|| non_empty(payload.get("target_id")));
-
-        let tool_calls: Vec<TraceToolCall> = payload
-            .get("tool_calls")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
         let hops: Vec<Value> = payload
             .get("hops")
             .and_then(Value::as_array)
             .cloned()
+            .unwrap_or_default();
+
+        let model = if is_mcp {
+            match extract_mcp_tool_name(payload, &hops) {
+                Some(tool_name) => Some(tool_name),
+                None if allow_nameless_mcp_patch => None,
+                None if status >= 400 || error_summary.is_some() => Some(
+                    non_empty(payload.get("plugin_id"))
+                        .or_else(|| non_empty(payload.get("error_code")))
+                        .unwrap_or_else(|| "mcp_error".to_string()),
+                ),
+                None => return None,
+            }
+        } else {
+            non_empty(payload.get("model")).or_else(|| non_empty(payload.get("tool")))
+        };
+        let actual_model =
+            non_empty(payload.get("actual_model")).filter(|m| !is_mcp || !is_mcp_noise_target(m));
+        let served_model = non_empty(payload.get("served_model"));
+        let provider = if is_mcp {
+            non_empty(payload.get("provider"))
+                .filter(|p| !is_mcp_noise_target(p))
+                .or_else(|| non_empty(payload.get("source")).filter(|s| s.starts_with("peer:")))
+        } else {
+            non_empty(payload.get("provider")).or_else(|| non_empty(payload.get("target_id")))
+        };
+
+        let tool_calls: Vec<TraceToolCall> = payload
+            .get("tool_calls")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
         let via: Vec<String> = payload
             .get("via")
@@ -416,7 +493,8 @@ impl UsageTraceRecord {
             served_model,
             provider,
             protocol: non_empty(payload.get("inbound_protocol"))
-                .or_else(|| non_empty(payload.get("protocol"))),
+                .or_else(|| non_empty(payload.get("protocol")))
+                .or_else(|| is_mcp.then(|| "mcp".to_string())),
             upstream_protocol: non_empty(payload.get("upstream_protocol")),
             translated: payload
                 .get("translated")
@@ -441,8 +519,7 @@ impl UsageTraceRecord {
             cache_write_tokens,
             reasoning_effort: non_empty(payload.get("reasoning_effort")),
             stop_reason: non_empty(payload.get("stop_reason")),
-            error_summary: non_empty(payload.get("error_summary"))
-                .or_else(|| non_empty(payload.get("error_code"))),
+            error_summary,
             web_search_requests: payload
                 .get("web_search_requests")
                 .and_then(Value::as_u64)
@@ -500,6 +577,9 @@ impl UsageLedger {
 
     /// 吸收一条已完成/失败追踪记录，并按 `retention_days` 自动滚动清理旧天。
     pub fn record(&mut self, tr: &UsageTraceRecord, retention_days: usize) {
+        if is_legacy_mcp_noise_trace(tr) {
+            return;
+        }
         let day = day_from_ms(tr.started_at_ms);
         if day > self.last_day {
             self.last_day = day.clone();
@@ -515,7 +595,12 @@ impl UsageLedger {
         );
         upsert_bucket(&mut self.by_model, &model_key).add_trace(tr);
 
-        let provider_key = normalize_bucket_key(tr.provider.as_deref().unwrap_or("unknown"));
+        let provider_key =
+            normalize_bucket_key(tr.provider.as_deref().unwrap_or(if tr.kind == "mcp" {
+                "mcp"
+            } else {
+                "unknown"
+            }));
         upsert_bucket(&mut self.by_provider, &provider_key).add_trace(tr);
 
         let agent_key = normalize_bucket_key(tr.agent.as_deref().unwrap_or("direct"));
@@ -526,7 +611,87 @@ impl UsageLedger {
             let b = upsert_bucket(&mut self.by_tool, &tool_key);
             b.requests = b.requests.saturating_add(u64::from(tc.count.max(1)));
         }
+        if tr.kind == "mcp"
+            && tr.tool_calls.is_empty()
+            && let Some(tool_name) = tr.model.as_deref().filter(|m| !is_mcp_noise_target(m))
+        {
+            let tool_key = normalize_bucket_key(tool_name);
+            upsert_bucket(&mut self.by_tool, &tool_key).add_trace(tr);
+        }
         self.prune_days(retention_days);
+    }
+
+    /// 将同一请求的归并增量应用到账本，不重复累加请求数与 MCP 调用数。
+    pub fn apply_merge_delta(&mut self, tr: &UsageTraceRecord, delta: &MergeDelta) {
+        if delta.is_zero() || is_legacy_mcp_noise_trace(tr) {
+            return;
+        }
+        let day = day_from_ms(tr.started_at_ms);
+        self.total.apply_delta(delta);
+        if let Some(b) = self.daily.get_mut(&day) {
+            b.apply_delta(delta);
+        }
+        let model_key = normalize_bucket_key(
+            tr.actual_model
+                .as_deref()
+                .or(tr.model.as_deref())
+                .unwrap_or("unknown"),
+        );
+        if let Some(b) = self.by_model.get_mut(&model_key) {
+            b.apply_delta(delta);
+        }
+        let provider_key =
+            normalize_bucket_key(tr.provider.as_deref().unwrap_or(if tr.kind == "mcp" {
+                "mcp"
+            } else {
+                "unknown"
+            }));
+        if let Some(b) = self.by_provider.get_mut(&provider_key) {
+            b.apply_delta(delta);
+        }
+        let agent_key = normalize_bucket_key(tr.agent.as_deref().unwrap_or("direct"));
+        if let Some(b) = self.by_agent.get_mut(&agent_key) {
+            b.apply_delta(delta);
+        }
+    }
+
+    /// 统计历史持久化账本中混入的 MCP 握手/无工具名噪声调用条数。
+    pub fn legacy_mcp_noise_count(&self) -> u64 {
+        self.by_model
+            .iter()
+            .filter(|(k, _)| k.as_str() == "unknown" || is_mcp_noise_target(k))
+            .map(|(_, b)| b.mcp_calls)
+            .sum()
+    }
+
+    /// 统计历史持久化账本中混入的 MCP 噪声异常计数（上限不超过对应噪声桶的 `mcp_calls`）。
+    pub fn legacy_mcp_noise_failed_count(&self) -> u64 {
+        self.by_model
+            .iter()
+            .filter(|(k, _)| k.as_str() == "unknown" || is_mcp_noise_target(k))
+            .map(|(_, b)| b.failed_requests.min(b.mcp_calls))
+            .sum()
+    }
+
+    /// 返回剔除历史 MCP 噪声后的累计有效请求总数。
+    pub fn effective_total_requests(&self) -> u64 {
+        self.total
+            .requests
+            .saturating_sub(self.legacy_mcp_noise_count())
+    }
+
+    /// 返回剔除历史 MCP 噪声后的累计有效 MCP 工具调用总数。
+    pub fn effective_total_mcp_calls(&self) -> u64 {
+        self.total
+            .mcp_calls
+            .saturating_sub(self.legacy_mcp_noise_count())
+    }
+
+    /// 返回剔除历史 MCP 噪声后的累计有效异常请求数。
+    pub fn effective_total_failed_requests(&self) -> u64 {
+        self.total
+            .failed_requests
+            .saturating_sub(self.legacy_mcp_noise_failed_count())
     }
 
     fn prune_days(&mut self, retention_days: usize) {
@@ -557,29 +722,98 @@ impl TraceRing {
         serde_json::to_value(self).unwrap_or_else(|_| json!({"items": []}))
     }
 
-    /// 写入或更新（同 `request_id` 去重替换）一条请求记录并按 `max_traces` 截断。
-    pub fn push_or_replace(&mut self, rec: UsageTraceRecord, max_traces: usize) {
+    /// 写入或非破坏性归并更新（同 `request_id` 去重合并）一条请求记录并按 `max_traces` 截断。
+    pub fn push_or_replace(&mut self, rec: UsageTraceRecord, max_traces: usize) -> bool {
+        self.upsert_with_delta(rec, max_traces).0
+    }
+
+    /// 写入或归并一条请求记录，返回 `(是否新建条目, 归并增量)`。
+    pub fn upsert_with_delta(
+        &mut self,
+        rec: UsageTraceRecord,
+        max_traces: usize,
+    ) -> (bool, MergeDelta) {
         let cap = max_traces.clamp(50, MAX_TRACES_CAP);
-        if let Some(existing) = self
-            .items
-            .iter_mut()
-            .rev()
-            .find(|t| t.request_id == rec.request_id && t.instance_id == rec.instance_id)
-        {
-            *existing = rec;
-            return;
+        if let Some(existing) = self.items.iter_mut().rev().find(|t| {
+            t.request_id == rec.request_id
+                && (t.instance_id == rec.instance_id
+                    || t.instance_id.is_empty()
+                    || rec.instance_id.is_empty())
+        }) {
+            let before = existing.clone();
+            existing.merge_from(rec);
+            let delta = MergeDelta::between(&before, existing);
+            return (false, delta);
         }
         self.items.push(rec);
         if self.items.len() > cap {
             let excess = self.items.len() - cap;
             self.items.drain(0..excess);
         }
+        (true, MergeDelta::default())
+    }
+
+    /// 仅当环形表中已存在同 `request_id` 记录时才归并补丁，绝不新建记录。
+    pub fn merge_existing(&mut self, patch: UsageTraceRecord) -> (bool, MergeDelta) {
+        if let Some(existing) = self.items.iter_mut().rev().find(|t| {
+            t.request_id == patch.request_id
+                && (t.instance_id == patch.instance_id
+                    || t.instance_id.is_empty()
+                    || patch.instance_id.is_empty())
+        }) {
+            let before = existing.clone();
+            existing.merge_from(patch);
+            let delta = MergeDelta::between(&before, existing);
+            return (true, delta);
+        }
+        (false, MergeDelta::default())
     }
 
     /// 按 `request_id` 查找最新匹配记录。
     pub fn find(&self, request_id: &str) -> Option<&UsageTraceRecord> {
         self.items.iter().rev().find(|t| t.request_id == request_id)
     }
+
+    /// 统计环形表中剔除历史 MCP 噪声后的有效记录条数。
+    pub fn valid_len(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|tr| !is_legacy_mcp_noise_trace(tr))
+            .count()
+    }
+}
+
+/// 纯函数摄入一条观察者事件到内存 `(ledger, ring)`，自动忽略 MCP 握手噪声并对同 `request_id` 去重归并。
+pub fn ingest_observer_event(
+    event_type: &str,
+    payload: &Value,
+    cfg: &UsageSettings,
+    ledger: &mut UsageLedger,
+    ring: &mut TraceRing,
+) -> bool {
+    if let Some(rec) = UsageTraceRecord::from_observer_event(event_type, payload, cfg) {
+        let (inserted, delta) = ring.upsert_with_delta(rec.clone(), cfg.max_traces);
+        if inserted {
+            ledger.record(&rec, cfg.retention_days);
+        } else if !delta.is_zero()
+            && let Some(merged) = ring.find(&rec.request_id).cloned()
+        {
+            ledger.apply_merge_delta(&merged, &delta);
+        }
+        return true;
+    }
+    if let Some(patch) = UsageTraceRecord::mcp_completion_patch(event_type, payload, cfg) {
+        let req_id = patch.request_id.clone();
+        let (matched, delta) = ring.merge_existing(patch);
+        if matched
+            && !delta.is_zero()
+            && let Some(merged) = ring.find(&req_id).cloned()
+        {
+            ledger.apply_merge_delta(&merged, &delta);
+        }
+        return matched;
+    }
+    false
 }
 
 /// 内存中易失预览的 FIFO 索引（仅存于 `mem.preview_index`）。

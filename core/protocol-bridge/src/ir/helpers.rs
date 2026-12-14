@@ -150,6 +150,15 @@ pub fn decode_safe_anthropic_id(id: &str) -> String {
     decoded
 }
 
+/// OpenAI Chat API 对 `tool_calls[].id` / `tool_call_id` 强制 40 字符上限。
+pub const OPENAI_CHAT_CALL_ID_MAX: usize = 40;
+
+/// 确定性截断超过 40 字符的 OpenAI Chat `tool_call_id`（空串兜底为 `"call_0"`）。
+pub fn bound_chat_call_id(id: &str) -> String {
+    let effective = if id.is_empty() { "call_0" } else { id };
+    bound_call_id_max(effective, OPENAI_CHAT_CALL_ID_MAX)
+}
+
 /// 确定性截断超过 64 字符的 `tool_call_id`（Responses / Anthropic 上限），保证调用与结果映射一致。
 pub fn bound_call_id(id: &str) -> String {
     bound_call_id_max(id, 64)

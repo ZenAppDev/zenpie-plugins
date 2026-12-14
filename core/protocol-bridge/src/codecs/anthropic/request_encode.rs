@@ -1,9 +1,11 @@
+use super::thinking_cache::lookup_tool_turn_thinking;
 use super::{
     ClaudeThinkingOffRule, DEFAULT_ANTHROPIC_MAX_TOKENS, STUB_TOOL_DESCRIPTION,
     claude_refuses_sampling, claude_thinking_off_rule, decode_utf8_base64,
     enforce_anthropic_json_schema, is_adaptive_claude_model, is_adaptive_minimax_model,
-    is_always_thinking_non_claude, is_claude_4_6, is_glm_effort_messages_model,
-    is_kimi_locked_sampling_model, schema_has_map_additional_properties,
+    is_always_thinking_non_claude, is_claude_4_6, is_claude_family_model,
+    is_glm_effort_messages_model, is_kimi_locked_sampling_model,
+    schema_has_map_additional_properties,
 };
 use crate::ir::{
     CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalTool, CanonicalToolChoice,
@@ -12,8 +14,117 @@ use crate::ir::{
 };
 use crate::web_search::is_deepseek_flash_model;
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use zenpie_plugin::PluginError;
+
+fn resolve_assistant_parts_with_cache<'a>(
+    parts: &'a [CanonicalPart],
+    is_claude_model: bool,
+    is_deepseek: bool,
+    prev_adj_assistant_had_thinking: bool,
+) -> Cow<'a, [CanonicalPart]> {
+    if prev_adj_assistant_had_thinking {
+        return Cow::Borrowed(parts);
+    }
+    let call_ids: Vec<&str> = parts
+        .iter()
+        .filter_map(|p| match p {
+            CanonicalPart::ToolCall { id, .. } if !id.is_empty() => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    if call_ids.is_empty() {
+        return Cow::Borrowed(parts);
+    }
+
+    // 显式携带异构协议签名或原生 sealed 块的消息不走缓存覆盖，保持跨协议隔离行为
+    let has_foreign_or_sealed = parts.iter().any(|p| match p {
+        CanonicalPart::Thinking {
+            signature_protocol,
+            sealed,
+            ..
+        } => {
+            sealed.is_some()
+                || signature_protocol.is_some_and(|proto| proto != ProtocolKind::Anthropic)
+        }
+        _ => false,
+    });
+    if has_foreign_or_sealed {
+        return Cow::Borrowed(parts);
+    }
+
+    if !is_claude_model {
+        let already_has_thinking = parts.iter().any(|p| match p {
+            CanonicalPart::Thinking {
+                text,
+                signature,
+                signature_protocol,
+                ..
+            } => {
+                !text.is_empty()
+                    || (*signature_protocol == Some(ProtocolKind::Anthropic)
+                        && signature
+                            .as_deref()
+                            .is_some_and(|s| !s.is_empty() && !is_foreign_signature_envelope(s)))
+            }
+            _ => false,
+        });
+        if already_has_thinking {
+            return Cow::Borrowed(parts);
+        }
+        let Some(mut cached) = lookup_tool_turn_thinking(&call_ids, false, is_deepseek) else {
+            return Cow::Borrowed(parts);
+        };
+        cached.extend(
+            parts
+                .iter()
+                .filter(|p| !matches!(p, CanonicalPart::Thinking { .. }))
+                .cloned(),
+        );
+        return Cow::Owned(cached);
+    }
+
+    let Some(mut cached) = lookup_tool_turn_thinking(&call_ids, true, is_deepseek) else {
+        return Cow::Borrowed(parts);
+    };
+    let existing_signed: Vec<(&str, &str)> = parts
+        .iter()
+        .filter_map(|p| match p {
+            CanonicalPart::Thinking {
+                text,
+                signature: Some(sig),
+                signature_protocol: Some(ProtocolKind::Anthropic),
+                ..
+            } if !sig.is_empty() && !is_foreign_signature_envelope(sig) => {
+                Some((text.as_str(), sig.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    if !existing_signed.is_empty() {
+        let sig_overlaps_with_altered_text = existing_signed.iter().any(|(cur_t, cur_s)| {
+            cached.iter().any(|cp| match cp {
+                CanonicalPart::Thinking {
+                    text: cached_t,
+                    signature: Some(cached_s),
+                    ..
+                } => cached_s == cur_s && cached_t != cur_t,
+                _ => false,
+            })
+        });
+        if !sig_overlaps_with_altered_text {
+            return Cow::Borrowed(parts);
+        }
+    }
+    cached.extend(
+        parts
+            .iter()
+            .filter(|p| !matches!(p, CanonicalPart::Thinking { .. }))
+            .cloned(),
+    );
+    Cow::Owned(cached)
+}
 
 fn encode_image_block(src: &ImageSource) -> Value {
     match src {
@@ -37,17 +148,32 @@ pub fn encode_request(
     warnings: &mut WarningSink,
 ) -> Result<Value, PluginError> {
     let lower_model = req.model.trim().to_ascii_lowercase();
+    let is_claude_model = is_claude_family_model(&lower_model);
     let is_deepseek = lower_model.contains("deepseek");
     let is_minimax = lower_model.contains("minimax");
     let mut out_msgs: Vec<Value> = Vec::new();
+    let mut prev_adj_assistant_had_thinking = false;
     for msg in &req.messages {
         let role_str = match msg.role {
             Role::Assistant => "assistant",
-            Role::User | Role::Tool => "user",
+            Role::User | Role::Tool => {
+                prev_adj_assistant_had_thinking = false;
+                "user"
+            }
+        };
+        let effective_parts = if msg.role == Role::Assistant {
+            resolve_assistant_parts_with_cache(
+                &msg.parts,
+                is_claude_model,
+                is_deepseek,
+                prev_adj_assistant_had_thinking,
+            )
+        } else {
+            Cow::Borrowed(msg.parts.as_slice())
         };
         let mut results = Vec::new();
         let mut rest = Vec::new();
-        for p in &msg.parts {
+        for p in effective_parts.iter() {
             match p {
                 CanonicalPart::Text(t) => {
                     // Anthropic 拒绝空 text content block
@@ -133,19 +259,33 @@ pub fn encode_request(
                         if is_deepseek {
                             warnings.note("dropped:redacted_thinking");
                         } else {
+                            prev_adj_assistant_had_thinking = true;
                             rest.push(s.raw.clone());
                         }
                         continue;
                     }
-                    if *signature_protocol == Some(ProtocolKind::Anthropic)
-                        && let Some(sig) = signature
-                            .as_deref()
-                            .filter(|s| !s.is_empty() && !is_foreign_signature_envelope(s))
-                    {
+                    let valid_anth_sig = (*signature_protocol == Some(ProtocolKind::Anthropic))
+                        .then(|| {
+                            signature
+                                .as_deref()
+                                .filter(|s| !s.is_empty() && !is_foreign_signature_envelope(s))
+                        })
+                        .flatten();
+                    if let Some(sig) = valid_anth_sig {
+                        prev_adj_assistant_had_thinking = true;
                         rest.push(json!({
                             "type": "thinking",
                             "thinking": text,
                             "signature": sig,
+                        }));
+                    } else if !is_claude_model && !text.is_empty() {
+                        // 非官方 Claude 的 Anthropic 兼容端点（DeepSeek / GLM / MiniMax / Kimi / Qwen 等）不校验加密签名，
+                        // 且 DeepSeek `/anthropic` 强制要求多轮 tool_use 回合保留 `content[].thinking`。
+                        prev_adj_assistant_had_thinking = true;
+                        rest.push(json!({
+                            "type": "thinking",
+                            "thinking": text,
+                            "signature": "",
                         }));
                     } else {
                         warnings.note("dropped:thinking.unsigned_block");

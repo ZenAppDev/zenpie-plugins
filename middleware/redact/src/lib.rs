@@ -5,8 +5,8 @@
 //! 纯字母假词，并在系统提示末尾要求模型原样保留它们；响应回来时（非流式 JSON 与 SSE 流式）换回原文。
 //!
 //! - 占位符 = 插件密钥对原文做 HMAC-SHA256 后截断，同一原文在任何请求里都相同；密钥首次运行时生成并存进插件存储。
-//! - 还原只用本次请求实际替换到的映射。映射用插件密钥经 AES-256-GCM-SIV 加密（request_id 作附加认证数据）
-//!   后放进 `middleware_meta`，on-response 落在哪个实例都能解开；本机不持久化映射。
+//! - 当次请求的映射用插件密钥经 AES-256-GCM-SIV 加密（`request_id` 作附加认证数据）后放进 `middleware_meta`；
+//!   同时在本机隔离存储中加密保留最近 64 条替换记录（供设置页展示「最近脱敏替换明细」，并在多轮续聊或 `meta` 缺省时兜底还原）。
 //! - 从家目录路径识别出的用户名缓存在插件存储里（只在本机），用于替换单独出现的用户名。
 //! - 不短于 256 字节的文字字段按「插件密钥对设置指纹 + 字段原文的 HMAC」缓存替换结果，只在实例内存里，
 //!   Agent 每轮重发的旧消息不再重新扫描。
@@ -28,6 +28,7 @@
 mod cache;
 mod crypto;
 mod dry_run;
+mod history;
 mod redact;
 mod restore;
 
@@ -40,10 +41,16 @@ pub use cache::FieldCache;
 pub use crypto::{Key, derive_master};
 use dry_run::DEFAULT_DRY_RUN_SAMPLE;
 pub use dry_run::dry_run_text;
-pub use redact::{
-    Kind, MAX_PATTERN_CHARS, MAX_PATTERNS, PatternError, Protocol, Redacted, Settings, redact_body,
+pub use history::{
+    MAX_HISTORY_ITEMS, ReplacementRecord, backfill_request_time, build_combined_restore_map,
+    build_redact_summary, build_restore_event, decode_history, encode_history, extract_time_label,
+    merge_history, parse_http_date_utc,
 };
-pub use restore::{Restore, Sse, restore_json};
+pub use redact::{
+    Kind, MAX_PATTERN_CHARS, MAX_PATTERNS, PatternError, Protocol, Redacted, ReplacedItem,
+    Settings, redact_body,
+};
+pub use restore::{Restore, Sse, restore_json, restore_json_with_counts};
 
 /// 宿主以插件 id 为键合并 meta。
 pub const PLUGIN_ID: &str = "middleware-redact";
@@ -151,11 +158,21 @@ fn kind_label(key: &str) -> &str {
 
 /// 设置页（纯函数，兼容 1.0 `layout`/`nodes` 与 `zenpie-decl 1.1` `config_schema`/`actions`/`status`）。
 pub fn describe(cfg: &Settings, known_users: usize) -> Value {
-    describe_with_stats(cfg, known_users, RedactStats::default())
+    describe_with_history(cfg, known_users, RedactStats::default(), &[])
 }
 
 /// 带实时脱敏计数的声明式界面描述。
 pub fn describe_with_stats(cfg: &Settings, known_users: usize, stats: RedactStats) -> Value {
+    describe_with_history(cfg, known_users, stats, &[])
+}
+
+/// 带实时脱敏计数与最近脱敏替换明细表的声明式界面描述。
+pub fn describe_with_history(
+    cfg: &Settings,
+    known_users: usize,
+    stats: RedactStats,
+    recent_history: &[ReplacementRecord],
+) -> Value {
     let row = |label: &str, k: Kind, how: &str| {
         json!({"type": "key_value",
                "label": format!("{label}（types.{}）", k.key()),
@@ -201,9 +218,9 @@ pub fn describe_with_stats(cfg: &Settings, known_users: usize, stats: RedactStat
         )
     } else {
         format!(
-            "已开启 {enabled_count} / {} 项脱敏 · {} 条自定义规则 · 已识别 {known_users} 个本机用户名",
+            "已开启 {enabled_count} / {} 项脱敏 · 最近记录 {} 条替换明细 · 已识别 {known_users} 个本机用户名",
             Kind::ALL.len(),
-            cfg.patterns.len()
+            recent_history.len()
         )
     };
 
@@ -221,6 +238,7 @@ pub fn describe_with_stats(cfg: &Settings, known_users: usize, stats: RedactStat
     json!({
         "layout": "form_settings",
         "nodes": [
+            history::history_section_node(recent_history),
             {"type": "section", "title": "识别类型（默认全部开启，切换后下一个请求生效）", "children": [
                 {"type": "form", "children": [
                     row("密钥与令牌", Kind::Secret, "sk-、sk-ant-、ghp_ / github_pat_、AWS、Bearer、JWT 等，换成 {{SECRET_xxxxxxxx}}"),
@@ -245,10 +263,10 @@ pub fn describe_with_stats(cfg: &Settings, known_users: usize, stats: RedactStat
                 {"type": "table", "columns": ["序号", "正则", "状态"], "rows": patterns}
             ]},
             {"type": "section", "title": "工作方式", "children": [
-                {"type": "key_value", "label": "替换与还原", "value": "请求发往模型前先替换敏感信息，收到回复后自动换回原文，AI 工具看到的是真实值"},
-                {"type": "key_value", "label": "映射隔离", "value": "每次请求独立生成加密映射并随上下文传递，不写入磁盘"},
+                {"type": "key_value", "label": "替换与还原", "value": "请求发往模型前先替换敏感信息，收到普通 JSON 或 SSE 流式回复后自动换回原文"},
+                {"type": "key_value", "label": "跨轮次还原", "value": "当次加密映射结合本机加密的最近替换记录兜底，多轮续聊或跨块转义路径也能可靠还原"},
                 {"type": "key_value", "label": "重复字段加速", "value": "重复出现的长文本复用上次替换结果，仅存内存（单实例上限 32 MB，修改设置即清空）"},
-                {"type": "key_value", "label": "还原失败处理", "value": "模型改动了占位符或找不到原文时原样返回，日志仅记录次数"},
+                {"type": "key_value", "label": "还原失败处理", "value": "模型完全改坏了占位符且找不到对应项时原样返回，日志仅记录次数与占位符，不泄露原文"},
                 {"type": "key_value", "label": "已识别的用户名", "value": format!("{known_users} 个（仅保存在本机插件存储中）")},
                 {"type": "key_value", "label": "生效范围", "value": "模型对话请求（出错时默认拦截，防止泄露原文）"}
             ]}
@@ -310,6 +328,13 @@ pub fn describe_with_stats(cfg: &Settings, known_users: usize, stats: RedactStat
                 ]
             },
             {
+                "id": "clear_history",
+                "label": "清空替换记录",
+                "description": "清空本机保存的最近脱敏替换明细表与跨轮次还原缓存。",
+                "style": "danger",
+                "confirm": "确定要清空最近脱敏替换记录吗？清空后历史轮次中的旧占位符将不再跨请求还原。"
+            },
+            {
                 "id": "clear_known_users",
                 "label": "清除已记录的本机用户名",
                 "description": "删除从本机目录路径中自动学到的用户名记录。",
@@ -342,6 +367,12 @@ pub fn describe_with_stats(cfg: &Settings, known_users: usize, stats: RedactStat
                 {
                     "label": "已识别本机用户名",
                     "value": known_users.to_string(),
+                    "tone": "neutral",
+                    "mono": true
+                },
+                {
+                    "label": "最近替换记录",
+                    "value": format!("{} 条", recent_history.len()),
                     "tone": "neutral",
                     "mono": true
                 },
@@ -386,6 +417,7 @@ mod wasm {
 
     const KEY_STORE: &str = "hmac-key";
     const USERS_STORE: &str = "usernames.json";
+    const HISTORY_STORE: &str = "history.bin";
     const CHUNK: usize = 16 * 1024;
     const CAS_MAX_RETRIES: usize = 8;
     /// meta 放不下映射时退回实例内存，最多留最近这么多个请求。
@@ -400,6 +432,9 @@ mod wasm {
         static STATS: Cell<RedactStats> = const { Cell::new(RedactStats::new()) };
         /// 缓存已编译正则的设置对象，设置未变化时跳过重复 `Regex::new`。
         static CACHED_SETTINGS: RefCell<Option<(Value, Rc<Settings>)>> = const { RefCell::new(None) };
+        /// 缓存最近一次从 `storage` 解密的替换历史（仅在原始密文字节一致时直接命中，保证多实例与清空动作一致）。
+        static CACHED_HISTORY: RefCell<Option<(Vec<u8>, Vec<ReplacementRecord>)>> =
+            const { RefCell::new(None) };
     }
 
     fn current_settings() -> Rc<Settings> {
@@ -441,7 +476,9 @@ mod wasm {
 
     fn remember(request_id: &str, map: BTreeMap<String, String>) {
         RECENT.with_borrow_mut(|q| {
-            if q.len() >= RECENT_MAX {
+            if let Some(pos) = q.iter().position(|(id, _)| id == request_id) {
+                q.remove(pos);
+            } else if q.len() >= RECENT_MAX {
                 q.pop_front();
             }
             q.push_back((request_id.to_string(), map));
@@ -449,10 +486,16 @@ mod wasm {
     }
 
     fn recall(request_id: &str) -> Option<BTreeMap<String, String>> {
-        RECENT.with_borrow_mut(|q| {
-            let i = q.iter().position(|(id, _)| id == request_id)?;
-            q.remove(i).map(|(_, m)| m)
+        RECENT.with_borrow(|q| {
+            q.iter()
+                .rev()
+                .find(|(id, _)| id == request_id)
+                .map(|(_, m)| m.clone())
         })
+    }
+
+    fn recent_snapshot() -> Vec<(String, BTreeMap<String, String>)> {
+        RECENT.with_borrow(|q| q.iter().cloned().collect())
     }
 
     fn read_users_cas() -> (u64, Vec<String>) {
@@ -491,6 +534,71 @@ mod wasm {
             }
         }
         Ok(())
+    }
+
+    fn read_history_cas(key: &Key) -> (u64, Vec<ReplacementRecord>) {
+        let Ok(Some(raw)) = host::storage_read(HISTORY_STORE) else {
+            CACHED_HISTORY.with_borrow_mut(|slot| *slot = None);
+            return (0, Vec::new());
+        };
+        CACHED_HISTORY.with_borrow_mut(|slot| {
+            let (ver, body) = cas_unpack(&raw);
+            if let Some((prev_raw, cached)) = slot.as_ref()
+                && prev_raw.as_slice() == raw.as_slice()
+            {
+                return (ver, cached.clone());
+            }
+            let decoded = decode_history(key, body);
+            *slot = Some((raw, decoded.clone()));
+            (ver, decoded)
+        })
+    }
+
+    fn load_history() -> Vec<ReplacementRecord> {
+        let Ok(Some(key)) = load_key() else {
+            return Vec::new();
+        };
+        read_history_cas(&key).1
+    }
+
+    /// 乐观 CAS 合并本次请求的脱敏替换记录（主密钥密封落盘，供界面查看与跨轮次还原兜底）。
+    fn merge_history_cas(
+        key: &Key,
+        incoming: &[ReplacedItem],
+        request_id: &str,
+        time_label: Option<&str>,
+    ) -> Result<(), PluginError> {
+        if incoming.is_empty() {
+            return Ok(());
+        }
+        for attempt in 0..CAS_MAX_RETRIES {
+            let (ver, mut stored) = read_history_cas(key);
+            merge_history(&mut stored, incoming, request_id, time_label);
+            let sealed = encode_history(key, &stored);
+            let packed = cas_pack(ver, &sealed);
+            match host::storage_write(HISTORY_STORE, &packed) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// 收到上游响应的 `Date` 头时，为刚记录且尚无精确时间的条目补填可读时间（尽力而为，不阻断响应）。
+    fn backfill_history_time_cas(key: &Key, request_id: &str, time_label: &str) {
+        for attempt in 0..CAS_MAX_RETRIES {
+            let (ver, mut stored) = read_history_cas(key);
+            if !backfill_request_time(&mut stored, request_id, time_label) {
+                return;
+            }
+            let sealed = encode_history(key, &stored);
+            match host::storage_write(HISTORY_STORE, &cas_pack(ver, &sealed)) {
+                Ok(()) => return,
+                Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
+                Err(_) => return,
+            }
+        }
     }
 
     fn pass() -> Value {
@@ -551,10 +659,16 @@ mod wasm {
             let mut st = STATS.get();
             st.record(&r.counts);
             STATS.set(st);
+
+            let time_label = extract_time_label(ctx, &req["headers"]);
+            let _ = merge_history_cas(&key, &r.items, request_id, time_label.as_deref());
+            let (log_msg, event) = history::build_redact_summary(request_id, &r);
+            host::log(2, &log_msg);
+            host::emit("default", &event);
+
             let (meta, sealed) = request_meta(&key, request_id, &r);
-            if !sealed {
-                remember(request_id, r.map);
-            }
+            remember(request_id, r.map);
+            let _ = sealed;
             let body = host::body_from_bytes(&r.body);
             Ok(json!({
                 "req": {"method": req["method"], "url": req["url"], "body": body},
@@ -564,39 +678,78 @@ mod wasm {
         })())
     }
 
+    fn is_explicitly_binary_content_type(ctype: &str) -> bool {
+        let main = ctype.split(';').next().unwrap_or_default().trim();
+        matches!(
+            main.split('/').next().unwrap_or_default(),
+            "image" | "audio" | "video" | "font"
+        ) || matches!(
+            main,
+            "application/pdf" | "application/zip" | "application/gzip" | "application/wasm"
+        )
+    }
+
+    fn looks_like_sse(trimmed: &[u8]) -> bool {
+        trimmed.starts_with(b"data:")
+            || trimmed.starts_with(b"event:")
+            || trimmed.starts_with(b":")
+            || trimmed.starts_with(b"id:")
+            || trimmed.starts_with(b"retry:")
+    }
+
     pub fn on_response(args: Value) -> Option<Value> {
         let (ctx, resp) = (&args["ctx"], &args["resp"]);
         let passthrough = || result(Ok(resp.clone()));
-        let meta = &ctx["middleware_meta"][PLUGIN_ID];
         let status = resp["status"].as_u64().unwrap_or(0);
-        if meta.is_null() || !(200..300).contains(&status) {
+        if !(200..300).contains(&status) {
             return passthrough();
         }
-        let request_id = str_of(ctx, "request_id");
-        let map = load_key()
-            .ok()
-            .flatten()
-            .and_then(|k| open_meta(&k, request_id, meta))
-            .or_else(|| recall(request_id));
-        let Some(map) = map else {
-            host::log(
-                3,
-                &format!("request_id={request_id} 取不到本次请求的还原映射，响应原样透传"),
-            );
-            return passthrough();
-        };
         let headers = &resp["headers"];
         let ctype = header_value(headers, "content-type")
             .unwrap_or_default()
             .to_ascii_lowercase();
         let encoded = header_value(headers, "content-encoding")
-            .is_some_and(|e| !e.eq_ignore_ascii_case("identity"));
-        let sse = ctype.contains("text/event-stream");
-        if encoded || !(sse || ctype.contains("json")) {
+            .map(|e| e.trim().to_ascii_lowercase())
+            .is_some_and(|e| !e.is_empty() && e != "identity");
+        if encoded || is_explicitly_binary_content_type(&ctype) {
             return passthrough();
         }
 
-        let r = Restore::new(map);
+        let meta = &ctx["middleware_meta"][PLUGIN_ID];
+        let request_id = str_of(ctx, "request_id");
+        let key = load_key().ok().flatten();
+        if !meta.is_null()
+            && let (Some(k), Some(ts)) = (key.as_ref(), extract_time_label(ctx, headers))
+        {
+            backfill_history_time_cas(k, request_id, &ts);
+        }
+
+        let current_map = (!meta.is_null())
+            .then(|| {
+                key.as_ref()
+                    .and_then(|k| open_meta(k, request_id, meta))
+                    .or_else(|| recall(request_id))
+            })
+            .flatten();
+        let history_records = key
+            .as_ref()
+            .map(|k| read_history_cas(k).1)
+            .unwrap_or_default();
+        let recent = recent_snapshot();
+        let combined = build_combined_restore_map(&history_records, &recent, current_map);
+        if combined.is_empty() {
+            if !meta.is_null() {
+                host::log(
+                    3,
+                    &format!("request_id={request_id} 取不到本次请求的还原映射，响应原样透传"),
+                );
+            }
+            return passthrough();
+        }
+
+        let explicit_sse = ctype.contains("text/event-stream");
+        let expect_json = ctype.contains("json");
+        let r = Restore::new(combined);
         let upstream = resp["body"].as_u64().unwrap_or(0) as u32;
         let (reader, writer) = host::body_new_pipe();
         // 先交出响应头，之后边读边写；非流式 JSON 也走这里，读上游不占用中间件的调用时限
@@ -605,14 +758,22 @@ mod wasm {
             "headers": without_headers(headers, &["content-length"]),
             "body": reader,
         }}));
-        let outcome = if sse {
-            pump_sse(&r, upstream, writer)
-        } else {
-            rewrite_json(&r, upstream, writer)
-        };
+        let outcome = pump_response(&r, explicit_sse, expect_json, upstream, writer);
         host::body_drop(upstream);
         match outcome {
-            Ok(miss) => {
+            Ok((restored, miss)) => {
+                if restored > 0 || miss > 0 {
+                    host::emit(
+                        "default",
+                        &history::build_restore_event(request_id, restored, miss),
+                    );
+                }
+                if restored > 0 {
+                    host::log(
+                        2,
+                        &format!("request_id={request_id} 响应已还原 {restored} 处脱敏内容"),
+                    );
+                }
                 if miss > 0 {
                     host::log(
                         3,
@@ -626,10 +787,77 @@ mod wasm {
         None
     }
 
-    fn pump_sse(r: &Restore, upstream: u32, writer: u32) -> Result<u64, PluginError> {
-        let mut sse = Sse::new(r);
+    fn pump_response(
+        r: &Restore,
+        explicit_sse: bool,
+        expect_json: bool,
+        upstream: u32,
+        writer: u32,
+    ) -> Result<(u64, u64), PluginError> {
+        if explicit_sse {
+            return pump_sse(r, None, upstream, writer);
+        }
         let mut buf = vec![0u8; CHUNK];
+        let mut prefix = Vec::new();
+        while let Some(n) = host::body_read_chunk(upstream, &mut buf)? {
+            if n == 0 {
+                continue;
+            }
+            prefix.extend_from_slice(&buf[..n]);
+            let trimmed_start = prefix
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .unwrap_or(prefix.len());
+            if trimmed_start < prefix.len() || prefix.len() >= 64 {
+                break;
+            }
+        }
+        if prefix.is_empty() {
+            return Ok((0, 0));
+        }
+        let trimmed = match prefix.iter().position(|b| !b.is_ascii_whitespace()) {
+            Some(pos) => &prefix[pos..],
+            None => &[],
+        };
+        if looks_like_sse(trimmed) {
+            return pump_sse(r, Some(&prefix), upstream, writer);
+        }
+        if expect_json || trimmed.starts_with(b"{") || trimmed.starts_with(b"[") {
+            while let Some(n) = host::body_read_chunk(upstream, &mut buf)? {
+                prefix.extend_from_slice(&buf[..n]);
+            }
+            let mut restored = 0;
+            let mut miss = 0;
+            let out =
+                restore_json_with_counts(r, &prefix, &mut restored, &mut miss).unwrap_or(prefix);
+            host::body_write_chunk(writer, &out)?;
+            return Ok((restored, miss));
+        }
+        host::body_write_chunk(writer, &prefix)?;
+        while let Some(n) = host::body_read_chunk(upstream, &mut buf)? {
+            if n > 0 {
+                host::body_write_chunk(writer, &buf[..n])?;
+            }
+        }
+        Ok((0, 0))
+    }
+
+    fn pump_sse(
+        r: &Restore,
+        first_chunk: Option<&[u8]>,
+        upstream: u32,
+        writer: u32,
+    ) -> Result<(u64, u64), PluginError> {
+        let mut sse = Sse::new(r);
         let mut out = Vec::new();
+        if let Some(first) = first_chunk {
+            sse.push(first, &mut out);
+            if !out.is_empty() {
+                host::body_write_chunk(writer, &out)?;
+                out.clear();
+            }
+        }
+        let mut buf = vec![0u8; CHUNK];
         while let Some(n) = host::body_read_chunk(upstream, &mut buf)? {
             sse.push(&buf[..n], &mut out);
             if !out.is_empty() {
@@ -641,23 +869,17 @@ mod wasm {
         if !out.is_empty() {
             host::body_write_chunk(writer, &out)?;
         }
-        Ok(sse.miss())
-    }
-
-    fn rewrite_json(r: &Restore, upstream: u32, writer: u32) -> Result<u64, PluginError> {
-        let raw = host::body_read_all(upstream)?;
-        let mut miss = 0;
-        let out = restore_json(r, &raw, &mut miss).unwrap_or(raw);
-        host::body_write_chunk(writer, &out)?;
-        Ok(miss)
+        Ok((sse.restored(), sse.miss()))
     }
 
     pub fn ui_describe(_: Value) -> Option<Value> {
         let cfg = current_settings();
-        result(Ok(describe_with_stats(
+        let history = load_history();
+        result(Ok(describe_with_history(
             &cfg,
             known_users().len(),
             STATS.get(),
+            &history,
         )))
     }
 
@@ -680,6 +902,16 @@ mod wasm {
                     None => crypto::derive_master("dry-run", sample.as_bytes()),
                 };
                 Ok(dry_run_text(sample, &key, &cfg, &known_users()))
+            }
+            "clear_history" | "clear_replacements" => {
+                let _ = host::storage_delete(HISTORY_STORE);
+                CACHED_HISTORY.with_borrow_mut(|slot| *slot = None);
+                RECENT.with_borrow_mut(VecDeque::clear);
+                STATS.set(RedactStats::new());
+                Ok(json!({
+                    "ok": true,
+                    "message": "已清空最近脱敏替换记录。",
+                }))
             }
             "clear_known_users" => {
                 let _ = host::storage_delete(USERS_STORE);
@@ -716,277 +948,4 @@ fn ui_invoke_action(_: Value) -> Option<Value> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const KEY: Key = [5; 32];
-
-    fn redacted(n: usize) -> Redacted {
-        Redacted {
-            body: Vec::new(),
-            map: (0..n)
-                .map(|i| {
-                    (
-                        format!("{{{{IP_{i:08}}}}}"),
-                        format!("10.0.{}.{}", i / 250, i % 250 + 1),
-                    )
-                })
-                .collect(),
-            counts: BTreeMap::from([("ip", n as u64)]),
-        }
-    }
-
-    #[test]
-    fn meta_carries_counts_and_sealed_map_bound_to_request() {
-        let r = redacted(3);
-        let (meta, sealed) = request_meta(&KEY, "req_x", &r);
-        assert!(sealed);
-        assert_eq!(meta["replaced"], json!({"ip": 3}));
-        let text = meta.to_string();
-        assert!(!text.contains("10.0.0.1") && !text.contains("{{IP_"));
-        assert_eq!(open_meta(&KEY, "req_x", &meta), Some(r.map));
-        assert_eq!(open_meta(&KEY, "req_y", &meta), None);
-        assert_eq!(open_meta(&[6; 32], "req_x", &meta), None);
-    }
-
-    #[test]
-    fn oversized_map_stays_out_of_meta() {
-        let (meta, sealed) = request_meta(&KEY, "req_x", &redacted(3000));
-        assert!(!sealed);
-        assert_eq!(meta, json!({"replaced": {"ip": 3000}}));
-    }
-
-    const PROMPT: &str = "deploy with sk-proj-Qx7mVb2LkP9sRt4WnZc8Yd3F to 10.20.30.40, mail \
-        ops.lead@corp-mail.example.net, call +86 138 1234 5678, id 110105199003071239, mac 3c:22:fb:1a:2b:3c";
-
-    #[test]
-    fn end_to_end_request_then_streamed_response() {
-        let raw = json!({
-            "model": "claude-test",
-            "stream": true,
-            "system": "cwd /Users/zorblax/app",
-            "messages": [{"role": "user", "content": PROMPT}]
-        })
-        .to_string();
-        let mut users = Vec::new();
-        let r = redact_body(
-            Protocol::Anthropic,
-            raw.as_bytes(),
-            &KEY,
-            &Settings::parse(&json!({})),
-            &mut users,
-            &mut FieldCache::default(),
-        )
-        .unwrap();
-        let sent = String::from_utf8(r.body.clone()).unwrap();
-        for leaked in [
-            "zorblax",
-            "sk-proj-Qx7mVb2LkP9sRt4WnZc8Yd3F",
-            "10.20.30.40",
-            "ops.lead@corp-mail.example.net",
-            "138 1234 5678",
-            "110105199003071239",
-            "3c:22:fb:1a:2b:3c",
-        ] {
-            assert!(!sent.contains(leaked), "{leaked}");
-        }
-        assert_eq!(users, ["zorblax"]);
-        assert_eq!(
-            r.counts,
-            BTreeMap::from([
-                ("email", 1),
-                ("idcard", 1),
-                ("ip", 1),
-                ("mac", 1),
-                ("phone", 1),
-                ("secret", 1),
-                ("username", 1)
-            ])
-        );
-
-        // 模型把收到的占位符拆成碎片回显
-        let v: Value = serde_json::from_slice(&r.body).unwrap();
-        let echoed = v["messages"][0]["content"].as_str().unwrap().to_string();
-        let (meta, _) = request_meta(&KEY, "req_e2e", &r);
-        let table = Restore::new(open_meta(&KEY, "req_e2e", &meta).unwrap());
-        let mut sse = Sse::new(&table);
-        let mut out = Vec::new();
-        for piece in echoed.as_bytes().chunks(3) {
-            let ev = json!({"type": "content_block_delta", "index": 0,
-                            "delta": {"type": "text_delta", "text": std::str::from_utf8(piece).unwrap()}});
-            sse.push(
-                format!("event: content_block_delta\ndata: {ev}\n\n").as_bytes(),
-                &mut out,
-            );
-        }
-        sse.push(
-            b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
-            &mut out,
-        );
-        sse.finish(&mut out);
-        let text: String = String::from_utf8(out)
-            .unwrap()
-            .lines()
-            .filter_map(|l| l.strip_prefix("data: "))
-            .filter_map(|d| serde_json::from_str::<Value>(d).ok())
-            .filter_map(|v| v["delta"]["text"].as_str().map(str::to_string))
-            .collect();
-        assert_eq!(text, PROMPT);
-        assert_eq!(sse.miss(), 0);
-    }
-
-    #[test]
-    fn invalid_pattern_rejection_names_index_not_source() {
-        let cfg = Settings::parse(&json!({"custom_patterns": ["fine-\\d+", "tok_(abc"]}));
-        let (status, body) = reject_invalid_pattern(&cfg.pattern_error().unwrap());
-        assert_eq!(status, 400);
-        let msg = body["error"]["message"].as_str().unwrap();
-        assert!(msg.contains("第 2 条无效：语法错误"), "{msg}");
-        assert!(!body.to_string().contains("tok_"), "{body}");
-    }
-
-    #[test]
-    fn describe_lists_switches_and_fixed_values() {
-        let cfg = Settings::parse(&json!({"types": {"ip": false}, "custom_words": ["Nebulon"]}));
-        let d = describe(&cfg, 2);
-        let rows = d["nodes"][0]["children"][0]["children"].as_array().unwrap();
-        assert_eq!(rows.len(), Kind::ALL.len());
-        for row in rows {
-            let ip = row["label"].as_str().unwrap().contains("types.ip）");
-            assert_eq!(
-                row["value"].as_str().unwrap().starts_with("关闭"),
-                ip,
-                "{row}"
-            );
-        }
-        assert_eq!(d["nodes"][2]["children"][0]["rows"], json!([["Nebulon"]]));
-        let cfg = Settings::parse(&json!({"custom_patterns": ["ok-\\d+", "("]}));
-        let bad_desc = describe(&cfg, 0);
-        let rows = &bad_desc["nodes"][3]["children"][0]["rows"];
-        assert_eq!(rows[0], json!(["1", "ok-\\d+", "有效"]));
-        assert_eq!(rows[1][2], "无效：语法错误");
-
-        let ui: zenpie_decl::PluginUiDescribe =
-            serde_json::from_value(bad_desc).expect("zenpie-decl 1.1 envelope");
-        zenpie_decl::validate_config_schema(ui.config_schema.as_ref().expect("config_schema"))
-            .expect("valid config_schema");
-        zenpie_decl::validate_actions(&ui.actions).expect("valid actions");
-        let status = ui.status.as_ref().expect("status");
-        zenpie_decl::validate_status_view(status).expect("valid status");
-        assert_eq!(status.tone, zenpie_decl::StatusTone::Error);
-        assert!(!status.notices.is_empty());
-
-        let flat_cfg = Settings::parse(&json!({
-            "type_email": false,
-            "custom_words": ["ProjectNebula"]
-        }));
-        assert!(!flat_cfg.on(Kind::Email));
-        assert!(flat_cfg.on(Kind::Secret));
-        let dry = dry_run_text(
-            "Key sk-test1234567890abcdef123456 for ProjectNebula",
-            &KEY,
-            &flat_cfg,
-            &[],
-        );
-        assert_eq!(dry["ok"], true);
-        assert_eq!(
-            dry["original_text"],
-            "Key sk-test1234567890abcdef123456 for ProjectNebula"
-        );
-        assert_ne!(
-            dry["redacted_text"],
-            "Key sk-test1234567890abcdef123456 for ProjectNebula"
-        );
-        assert_eq!(
-            dry["restored_text"],
-            "Key sk-test1234567890abcdef123456 for ProjectNebula"
-        );
-        let reps = dry["replacements"].as_array().expect("replacements array");
-        assert_eq!(reps.len(), 2);
-        assert!(reps[0]["placeholder"].as_str().is_some());
-        assert!(
-            reps.iter().any(|item| item["kind"] == "密钥"
-                && item["original"] == "sk-test1234567890abcdef123456")
-        );
-        assert!(
-            reps.iter().any(
-                |item| item["kind"] == "自定义词/用户名" && item["original"] == "ProjectNebula"
-            )
-        );
-        let mut st = RedactStats::new();
-        st.record(&BTreeMap::from([("secret", 2), ("ip", 1)]));
-        assert_eq!(st.requests_redacted, 1);
-        assert_eq!(st.values_replaced, 3);
-        assert_eq!(st.kind_summary(), "密钥 2 · IP 1");
-        let desc_with_stats = describe_with_stats(&flat_cfg, 0, st);
-        assert_eq!(
-            desc_with_stats["status"]["items"]
-                .as_array()
-                .and_then(|arr| arr.last())
-                .and_then(|item| item["value"].as_str()),
-            Some("密钥 2 · IP 1")
-        );
-        let msg = dry["message"].as_str().expect("dry_run message");
-        assert!(msg.contains("命中 2 处"), "{msg}");
-        assert!(msg.contains("密钥 1"), "{msg}");
-        assert!(msg.contains("自定义词 1"), "{msg}");
-        assert!(msg.contains("还原校验通过"), "{msg}");
-        assert!(
-            msg.contains("（本地模拟试跑，不计入路由真实流量处理次数）"),
-            "{msg}"
-        );
-    }
-
-    #[test]
-    fn dry_run_message_covers_no_hit_and_long_preview_truncation() {
-        let cfg = Settings::parse(&json!({}));
-        let plain = "普通中文与英文文本，不包含任何敏感信息。";
-        let no_hit = dry_run_text(plain, &KEY, &cfg, &[]);
-        assert_eq!(no_hit["ok"], true);
-        assert_eq!(no_hit["original_text"], plain);
-        assert_eq!(no_hit["redacted_text"], plain);
-        assert_eq!(no_hit["restored_text"], plain);
-        assert_eq!(no_hit["replacements"], json!([]));
-        assert_eq!(no_hit["placeholder_count"], 0);
-        assert_eq!(no_hit["unrestored_count"], 0);
-        let no_hit_decl: zenpie_decl::DeclNode =
-            serde_json::from_value(no_hit["decl"].clone()).expect("decl");
-        zenpie_decl::validate_tree(&no_hit_decl).expect("valid no-hit decl");
-        assert_eq!(
-            no_hit["message"],
-            "未命中任何脱敏规则，文本保持原样（本地模拟试跑，不计入路由真实流量处理次数）"
-        );
-
-        let default_sample = dry_run_text(DEFAULT_DRY_RUN_SAMPLE, &KEY, &cfg, &[]);
-        assert_eq!(default_sample["ok"], true);
-        assert_eq!(default_sample["unrestored_count"], 0);
-        let hit_decl: zenpie_decl::DeclNode =
-            serde_json::from_value(default_sample["decl"].clone()).expect("decl");
-        zenpie_decl::validate_tree(&hit_decl).expect("valid hit decl");
-        assert!(
-            default_sample["placeholder_count"].as_u64().unwrap_or(0) >= 4,
-            "{default_sample}"
-        );
-
-        let long_sample = format!("联系 alice@corp.example 处理 {}", "长文本内容".repeat(40));
-        let hit = dry_run_text(&long_sample, &KEY, &cfg, &[]);
-        assert_eq!(hit["ok"], true);
-        assert_eq!(hit["restored_text"], long_sample);
-        let msg = hit["message"].as_str().expect("hit message");
-        assert!(msg.contains("命中 1 处（邮箱 1）"), "{msg}");
-        assert!(msg.contains("还原校验通过"), "{msg}");
-        assert!(msg.contains("脱敏预览："), "{msg}");
-        assert!(msg.contains('…'), "expected truncated preview: {msg}");
-        assert!(
-            msg.contains("（本地模拟试跑，不计入路由真实流量处理次数）"),
-            "{msg}"
-        );
-
-        let bad_cfg = Settings::parse(&json!({"custom_patterns": ["("]}));
-        let err = dry_run_text("hello", &KEY, &bad_cfg, &[]);
-        assert_eq!(err["ok"], false);
-        assert!(err["error"].as_str().is_some_and(|s| !s.is_empty()));
-        let err_msg = err["message"].as_str().expect("error message");
-        assert!(err_msg.contains("自定义正则有误，无法试跑："), "{err_msg}");
-    }
-}
+mod tests;

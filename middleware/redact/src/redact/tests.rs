@@ -19,6 +19,8 @@ fn redact_str(
         tokens: HashMap::new(),
         map: BTreeMap::new(),
         counts: BTreeMap::new(),
+        items: Vec::new(),
+        item_index: HashMap::new(),
         cache: None,
     };
     let mut s = s.to_string();
@@ -34,6 +36,8 @@ fn kinds(s: &str) -> Vec<(String, Kind)> {
         tokens: HashMap::new(),
         map: BTreeMap::new(),
         counts: BTreeMap::new(),
+        items: Vec::new(),
+        item_index: HashMap::new(),
         cache: None,
     };
     r.hits(s)
@@ -683,4 +687,77 @@ fn protocol_by_path() {
         Some(Protocol::Gemini)
     );
     assert_eq!(Protocol::of("/v1/models"), None);
+}
+
+#[test]
+fn finds_windows_lowercase_git_bash_and_double_escaped_home_paths_and_records_path_context() {
+    let names = |s: &str| -> Vec<String> {
+        home_user_spans(s)
+            .into_iter()
+            .map(|(a, b)| s[a..b].to_string())
+            .collect()
+    };
+    assert_eq!(names(r"c:\users\admin\project"), ["admin"]);
+    assert_eq!(names("cd /c/Users/admin/project"), ["admin"]);
+    assert_eq!(names("cd /c/users/admin/project"), ["admin"]);
+    assert_eq!(names("/mnt/c/users/admin/project"), ["admin"]);
+    assert_eq!(
+        names(r#"{"cmd":"dir C:\\\\Users\\\\admin\\\\x"}"#),
+        ["admin"]
+    );
+    // 普通 REST 路由 `/users/list` 不应误判为本机家目录用户名
+    assert!(names("GET /users/list HTTP/1.1").is_empty());
+
+    // 识别出 `admin` 后，请求中的 `user/admin` 既替换为假词，又在 items 里保留 `user/admin → user/<假词>` 展示上下文
+    let raw = serde_json::to_vec(&json!({
+        "model": "gpt-test",
+        "messages": [
+            {"role": "system", "content": r"cwd c:\users\admin\repo"},
+            {"role": "user", "content": "请检查 user/admin 下的配置以及 admin 的权限"}
+        ]
+    }))
+    .unwrap();
+    let mut known = Vec::new();
+    let r = redact_body(
+        Protocol::OpenAi,
+        &raw,
+        &KEY,
+        &cfg(json!({})),
+        &mut known,
+        &mut FieldCache::default(),
+    )
+    .unwrap();
+    assert_eq!(known, ["admin"]);
+    let fake = crypto::fake_word(&KEY, "admin");
+    let user_item = r
+        .items
+        .iter()
+        .find(|it| it.kind == "username" && it.original == "admin")
+        .expect("username item");
+    assert_eq!(user_item.replacement, fake);
+    assert_eq!(user_item.count, 3);
+    assert!(
+        user_item.display_original.ends_with("admin")
+            && user_item.display_original != "admin"
+            && user_item.display_replacement.ends_with(&fake),
+        "{user_item:?}"
+    );
+
+    // 单独以已知用户名命中 `user/admin` 时，直接提取 `user/admin → user/<fake>`
+    let raw2 = serde_json::to_vec(&json!({
+        "model": "gpt-test",
+        "messages": [{"role": "user", "content": "查看 user/admin 目录"}]
+    }))
+    .unwrap();
+    let r2 = redact_body(
+        Protocol::OpenAi,
+        &raw2,
+        &KEY,
+        &cfg(json!({})),
+        &mut known,
+        &mut FieldCache::default(),
+    )
+    .unwrap();
+    assert_eq!(r2.items[0].display_original, "user/admin");
+    assert_eq!(r2.items[0].display_replacement, format!("user/{fake}"));
 }

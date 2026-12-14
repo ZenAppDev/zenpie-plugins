@@ -748,3 +748,59 @@ fn anthropic_usage_ephemeral_cache_creation_and_stream_zero_clobber() {
     assert_eq!(fin_usage.cached_tokens, Some(500));
     assert_eq!(fin_usage.cache_write_tokens, Some(400));
 }
+
+#[test]
+fn bounded_thinking_cache_respects_entry_and_byte_caps_and_40_char_chat_ids() {
+    use super::thinking_cache::{MAX_CACHE_BYTES, MAX_CACHE_ENTRIES, ThinkingCache};
+    use crate::ir::bound_chat_call_id;
+
+    let mut cache = ThinkingCache::default();
+    let long_anth_id = "toolu_0123456789abcdefghijklmnopqrstuvwxyz_long_id_55";
+    assert!(long_anth_id.len() > 40);
+    let truncated_chat_id = bound_chat_call_id(long_anth_id);
+    assert_eq!(truncated_chat_id.len(), 40);
+
+    cache.insert(
+        &[long_anth_id.to_string()],
+        &[CanonicalPart::Thinking {
+            text: "Exact signed Claude thought.".into(),
+            signature: Some("sig_long_id_1".into()),
+            signature_protocol: Some(ProtocolKind::Anthropic),
+            sealed: None,
+        }],
+    );
+    let hit = cache
+        .lookup(&[truncated_chat_id.as_str()], true, false)
+        .expect("must match 40-char truncated OpenAI Chat tool_call_id");
+    assert_eq!(
+        hit,
+        vec![CanonicalPart::Thinking {
+            text: "Exact signed Claude thought.".into(),
+            signature: Some("sig_long_id_1".into()),
+            signature_protocol: Some(ProtocolKind::Anthropic),
+            sealed: None,
+        }]
+    );
+
+    // Flood beyond 128 entries and 120 KiB -> must stay strictly bounded
+    let big_text = "x".repeat(2048);
+    for idx in 0..200 {
+        cache.insert(
+            &[format!("toolu_cap_{idx}")],
+            &[CanonicalPart::Thinking {
+                text: big_text.clone(),
+                signature: Some(format!("sig_{idx}")),
+                signature_protocol: Some(ProtocolKind::Anthropic),
+                sealed: None,
+            }],
+        );
+        assert!(cache.len() <= MAX_CACHE_ENTRIES);
+        assert!(cache.total_bytes() <= MAX_CACHE_BYTES);
+    }
+    assert!(
+        cache
+            .lookup(&[truncated_chat_id.as_str()], true, false)
+            .is_none()
+    );
+    assert!(cache.lookup(&["toolu_cap_199"], true, false).is_some());
+}

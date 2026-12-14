@@ -1,13 +1,6 @@
-use crate::ir::{CanonicalThinking, bound_call_id_max};
+use crate::ir::CanonicalThinking;
+pub(super) use crate::ir::bound_chat_call_id;
 use serde_json::{Value, json};
-
-/// OpenAI Chat API 对 `tool_calls[].id` / `tool_call_id` 强制 40 字符上限。
-const OPENAI_CHAT_CALL_ID_MAX: usize = 40;
-
-pub(super) fn bound_chat_call_id(id: &str) -> String {
-    let effective = if id.is_empty() { "call_0" } else { id };
-    bound_call_id_max(effective, OPENAI_CHAT_CALL_ID_MAX)
-}
 
 /// 判断目标模型是否使用 `max_completion_tokens`（OpenAI o1/o3/o4/gpt-5+ 等模型在 Chat API 拒绝 `max_tokens`）。
 pub(super) fn uses_max_completion_tokens(model: &str) -> bool {

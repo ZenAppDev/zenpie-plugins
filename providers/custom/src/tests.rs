@@ -442,6 +442,39 @@ fn list_presets_has_empty_builtins_four_protocols_and_valid_decl() {
         ])
     );
 
+    for id in ["new-api", "litellm"] {
+        let tmpl = templates
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap_or_else(|| panic!("missing `{id}`"));
+        assert_eq!(
+            tmpl["protocols"],
+            json!(["openai", "openai_responses", "anthropic", "gemini"]),
+            "template `{id}` must expose gemini alongside openai/responses/anthropic"
+        );
+    }
+
+    // 按模板 ID 与默认 kind 保存实例（未显式写 protocols）时自动继承多协议列表（含 gemini）
+    let from_templates = instances(&json!({
+        "instances": {
+            "new-api": {
+                "kind": "openai",
+                "base_url": "https://relay.example.com/v1"
+            },
+            "litellm": {
+                "kind": "openai_responses",
+                "base_url": "http://192.168.1.50:4000/v1"
+            }
+        }
+    }));
+    assert_eq!(from_templates.len(), 2);
+    for inst in &from_templates {
+        assert_eq!(
+            inst.protocols,
+            vec!["openai", "openai_responses", "anthropic", "gemini"]
+        );
+    }
+
     let decl_node: zenpie_decl::DeclNode =
         serde_json::from_value(payload["decl"].clone()).expect("valid decl node");
     zenpie_decl::validate_tree(&decl_node).expect("valid decl tree");

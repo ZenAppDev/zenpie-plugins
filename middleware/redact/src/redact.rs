@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value, json};
 
-use crate::cache::{FieldCache, FieldResult};
+use crate::cache::{CachedItem, FieldCache, FieldResult};
 use crate::crypto::{self, Key};
 use crate::restore::placeholder_len;
 
@@ -245,6 +245,23 @@ and some other words appear as made-up letter-only words, for example inside fil
 placeholder and made-up word exactly as written, in replies and in tool calls alike: keep the case, \
 do not add spaces, do not split, shorten or translate them, and do not guess the real values.";
 
+/// 单次请求中命中的一条脱敏替换明细。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplacedItem {
+    /// 识别类型键（如 `"username"`、`"secret"`）。
+    pub kind: &'static str,
+    /// 被替换的原始敏感片段（用于还原映射，如 `"admin"`）。
+    pub original: String,
+    /// 替换后的占位符或假词（如 `"xadfas"` 或 `"{{SECRET_...}}"`）。
+    pub replacement: String,
+    /// 带即时路径上下文的可读展示原文（如 `"user/admin"`、`"C:\\Users\\admin"`；无路径上下文时同 `original`）。
+    pub display_original: String,
+    /// 带即时路径上下文的可读展示替换值（如 `"user/xadfas"`、`"C:\\Users\\xadfas"`；无路径上下文时同 `replacement`）。
+    pub display_replacement: String,
+    /// 本次请求中该替换对的命中次数。
+    pub count: u64,
+}
+
 /// 一次请求的替换结果。
 #[derive(Debug)]
 pub struct Redacted {
@@ -253,6 +270,8 @@ pub struct Redacted {
     pub map: BTreeMap<String, String>,
     /// 各类型替换次数。
     pub counts: BTreeMap<&'static str, u64>,
+    /// 按替换对聚合的本次脱敏明细（按首次命中顺序排列）。
+    pub items: Vec<ReplacedItem>,
 }
 
 /// 本机最多记住几个识别出的用户名。
@@ -311,13 +330,15 @@ pub fn redact_body(
         tokens: HashMap::new(),
         map: BTreeMap::new(),
         counts: BTreeMap::new(),
+        items: Vec::new(),
+        item_index: HashMap::new(),
         cache: Some((fp, cache)),
     };
     walk(&mut v, None, &mut |_, s| r.redact(s));
     if r.map.is_empty() {
         return None;
     }
-    let (map, counts) = (r.map, r.counts);
+    let (map, counts, items) = (r.map, r.counts, r.items);
 
     if let (Some(m), Some(obj)) = (model, v.as_object_mut()) {
         obj.insert("model".into(), m);
@@ -327,6 +348,7 @@ pub fn redact_body(
         body: serde_json::to_vec(&v).ok()?,
         map,
         counts,
+        items,
     })
 }
 
@@ -424,6 +446,47 @@ struct Hit {
     kind: Kind,
 }
 
+/// 提取紧挨着被替换片段左侧的单级目录前缀（如 `user/`、`/Users/`、`C:\Users\`），便于在界面展示 `user/admin → user/xadfas`。
+fn extract_path_prefix(s: &str, start: usize, kind: Kind) -> Option<String> {
+    if start == 0 || !matches!(kind, Kind::Username | Kind::Custom | Kind::CustomPattern) {
+        return None;
+    }
+    let b = s.as_bytes();
+    let last_sep = b[start - 1];
+    if !matches!(last_sep, b'/' | b'\\') {
+        return None;
+    }
+    let sep_char = if last_sep == b'\\' { '\\' } else { '/' };
+    let mut seg_end = start;
+    while seg_end > 0 && matches!(b[seg_end - 1], b'/' | b'\\') && start - (seg_end - 1) <= 4 {
+        seg_end -= 1;
+    }
+    let is_seg = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.');
+    let mut seg_start = seg_end;
+    while seg_start > 0 && is_seg(b[seg_start - 1]) {
+        seg_start -= 1;
+    }
+    if seg_start == seg_end || seg_end - seg_start > 24 {
+        return None;
+    }
+    let seg = &s[seg_start..seg_end];
+    if seg_start > 0 && matches!(b[seg_start - 1], b'/' | b'\\') {
+        let mut pre = seg_start;
+        while pre > 0 && matches!(b[pre - 1], b'/' | b'\\') && seg_start - (pre - 1) <= 4 {
+            pre -= 1;
+        }
+        if pre >= 2
+            && b[pre - 1] == b':'
+            && b[pre - 2].is_ascii_alphabetic()
+            && (pre == 2 || !is_seg(b[pre - 3]))
+        {
+            return Some(format!("{}:{sep_char}{seg}{sep_char}", b[pre - 2] as char));
+        }
+        return Some(format!("{sep_char}{seg}{sep_char}"));
+    }
+    Some(format!("{seg}{sep_char}"))
+}
+
 struct Redactor<'a> {
     key: &'a Key,
     cfg: &'a Settings,
@@ -431,11 +494,43 @@ struct Redactor<'a> {
     tokens: HashMap<(Kind, String), String>,
     map: BTreeMap<String, String>,
     counts: BTreeMap<&'static str, u64>,
+    items: Vec<ReplacedItem>,
+    item_index: HashMap<String, usize>,
     /// 设置指纹与本实例的字段缓存；`None` 时不缓存。
     cache: Option<([u8; 32], &'a mut FieldCache)>,
 }
 
 impl Redactor<'_> {
+    fn record_item(
+        &mut self,
+        kind: &'static str,
+        original: &str,
+        replacement: &str,
+        disp_orig: &str,
+        disp_rep: &str,
+        count: u64,
+    ) {
+        if let Some(&idx) = self.item_index.get(replacement) {
+            let entry = &mut self.items[idx];
+            entry.count = entry.count.saturating_add(count);
+            if entry.display_original == entry.original && disp_orig != original {
+                entry.display_original = disp_orig.to_string();
+                entry.display_replacement = disp_rep.to_string();
+            }
+        } else {
+            let idx = self.items.len();
+            self.item_index.insert(replacement.to_string(), idx);
+            self.items.push(ReplacedItem {
+                kind,
+                original: original.to_string(),
+                replacement: replacement.to_string(),
+                display_original: disp_orig.to_string(),
+                display_replacement: disp_rep.to_string(),
+                count,
+            });
+        }
+    }
+
     fn redact(&mut self, s: &mut String) {
         let digest = match &self.cache {
             Some((fp, _)) if s.len() >= CACHE_MIN_FIELD => {
@@ -444,13 +539,23 @@ impl Redactor<'_> {
             _ => None,
         };
         if let (Some(d), Some((_, cache))) = (&digest, &mut self.cache)
-            && let Some(hit) = cache.get(d)
+            && let Some(hit) = cache.get(d).cloned()
         {
             for (t, o) in &hit.entries {
                 self.map.entry(t.clone()).or_insert_with(|| o.clone());
             }
             for (k, n) in &hit.counts {
                 *self.counts.entry(k).or_default() += n;
+            }
+            for item in &hit.items {
+                self.record_item(
+                    item.kind,
+                    &item.original,
+                    &item.replacement,
+                    &item.display_original,
+                    &item.display_replacement,
+                    item.count,
+                );
             }
             if let Some(out) = &hit.output {
                 s.clone_from(out);
@@ -461,6 +566,8 @@ impl Redactor<'_> {
         let hits = self.hits(s);
         let mut entries = Vec::new();
         let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+        let mut field_items: Vec<CachedItem> = Vec::new();
+        let mut field_idx: HashMap<String, usize> = HashMap::new();
         let output = (!hits.is_empty()).then(|| {
             let mut out = String::with_capacity(s.len());
             let mut last = 0;
@@ -469,6 +576,29 @@ impl Redactor<'_> {
                 let original = &s[h.start..h.end];
                 let t = self.token(h.kind, original);
                 out.push_str(&t);
+                let (disp_orig, disp_rep) = match extract_path_prefix(s, h.start, h.kind) {
+                    Some(pre) => (format!("{pre}{original}"), format!("{pre}{t}")),
+                    None => (original.to_string(), t.clone()),
+                };
+                self.record_item(h.kind.key(), original, &t, &disp_orig, &disp_rep, 1);
+                if let Some(&idx) = field_idx.get(&t) {
+                    let ci = &mut field_items[idx];
+                    ci.count += 1;
+                    if ci.display_original == ci.original && disp_orig != original {
+                        ci.display_original = disp_orig;
+                        ci.display_replacement = disp_rep;
+                    }
+                } else {
+                    field_idx.insert(t.clone(), field_items.len());
+                    field_items.push(CachedItem {
+                        kind: h.kind.key(),
+                        original: original.to_string(),
+                        replacement: t.clone(),
+                        display_original: disp_orig,
+                        display_replacement: disp_rep,
+                        count: 1,
+                    });
+                }
                 entries.push((t, original.to_string()));
                 *counts.entry(h.kind.key()).or_default() += 1;
                 last = h.end;
@@ -491,6 +621,7 @@ impl Redactor<'_> {
                     output,
                     entries,
                     counts: counts.into_iter().collect(),
+                    items: field_items,
                 },
             );
         }

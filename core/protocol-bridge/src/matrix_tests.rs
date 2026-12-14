@@ -2,6 +2,7 @@
 //! Claude Code 严格模式 `cache_control` 兼容与 30 工具复杂 Schema 回归测试套件。
 
 mod fixtures;
+mod thinking_roundtrip;
 
 use serde_json::json;
 
