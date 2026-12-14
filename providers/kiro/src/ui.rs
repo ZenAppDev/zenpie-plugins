@@ -12,19 +12,19 @@ pub fn describe(raw_settings: &Value) -> Value {
     json!({
         "layout": "form_settings",
         "nodes": [
-            {"type": "key_value", "label": "认证方式", "value": "AWS Builder ID / IAM Identity Center 设备码、Kiro 社交令牌 JSON 或 ksk_ API Key"},
+            {"type": "key_value", "label": "认证方式", "value": "本机 Kiro CLI / IDE 导入、AWS 设备码、Google / GitHub 浏览器登录或 ksk_ API Key"},
             {"type": "key_value", "label": "凭据保存", "value": format!("加密保存在本机密钥库（provider-kiro/{PROVIDER_ID}）")},
             {"type": "key_value", "label": "上游协议", "value": "AWS EventStream -> 标准 Anthropic Messages（/v1/messages）"}
         ],
         "config_schema": {
             "title": "Kiro (AWS) 设置",
-            "description": "使用 AWS Builder ID / IAM Identity Center 登录，或填入 ksk_ API Key / 本机 kiro-auth-token.json，自动发现可用模型并查询积分额度。",
+            "description": "可一键从本机 Kiro CLI / Kiro IDE 导入已登录账号，或通过 AWS Builder ID / IAM Identity Center 设备码、Google / GitHub 浏览器登录、ksk_ API Key 接入。",
             "module": "default",
             "fields": [
                 {
                     "key": "kiro_credential",
                     "label": "Kiro 登录凭据 / API Key",
-                    "description": "完成设备码登录后自动写入；也可直接粘贴 ksk_ API Key 或 ~/.aws/sso/cache/kiro-auth-token.json 内容。",
+                    "description": "完成本机导入、设备码或浏览器登录后自动写入；也可直接粘贴 ksk_ API Key、kiro-auth-token.json（可同贴 <clientIdHash>.json）或其他 Kiro 导出 JSON。",
                     "group": "账号登录",
                     "kind": { "type": "secret", "pool": PROVIDER_ID }
                 },

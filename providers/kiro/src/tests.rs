@@ -8,10 +8,11 @@ use crate::translate::{
 };
 use crate::{
     AuthKind, BUILDER_ID_PROFILE_ARN, DEFAULT_START_URL, DevicePollOutcome, EventStreamDecoder,
-    OidcClient, Settings, catalog_models, describe, encode_event_frame,
-    extract_region_from_profile_arn, interpret_device_poll, interpret_device_start,
-    interpret_idc_token, interpret_oidc_register, interpret_social_refresh, list_providers,
-    parse_credential, parse_usage_response, seed_models,
+    KIRO_PKCE_PORT, OidcClient, Settings, build_kiro_portal_pkce, build_local_import_descriptor,
+    catalog_models, describe, encode_event_frame, extract_region_from_profile_arn,
+    interpret_device_poll, interpret_device_start, interpret_idc_token, interpret_oidc_register,
+    interpret_social_refresh, interpret_social_token_exchange, list_providers, parse_credential,
+    parse_import_input, parse_kiro_portal_callback, parse_usage_response, seed_models,
 };
 
 #[test]
@@ -383,4 +384,232 @@ fn parses_models_quota_and_validates_decl_ui() {
     zenpie_decl::validate_actions(&ui.actions).expect("valid actions");
     zenpie_decl::validate_status_view(ui.status.as_ref().expect("status"))
         .expect("valid status_view");
+}
+
+#[test]
+fn parses_local_import_from_kiro_cli_ide_and_multi_json_formats() {
+    let desc = build_local_import_descriptor("kiro_imp_1");
+    assert_eq!(desc["auth_id"], "kiro_imp_1");
+    let sources = desc["local_import"]["sources"].as_array().expect("sources");
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0]["id"], "kiro_cli");
+    assert_eq!(sources[0]["kind"], "sqlite_kv");
+    assert_eq!(sources[1]["id"], "kiro_ide");
+    assert_eq!(sources[1]["kind"], "json_file");
+
+    // 1. Kiro CLI SQLite OIDC + device-registration merge
+    let cli_payload = json!({
+        "local_import": {
+            "source_id": "kiro_cli",
+            "kind": "sqlite_kv",
+            "kv": {
+                "kirocli:odic:token": json!({
+                    "access_token": "sample_cli_access",
+                    "refresh_token": "sample_cli_refresh",
+                    "region": "us-east-1",
+                    "start_url": DEFAULT_START_URL,
+                    "scopes": ["codewhisperer:completions"]
+                }).to_string(),
+                "kirocli:odic:device-registration": json!({
+                    "client_id": "cli_cid",
+                    "client_secret": "cli_csec"
+                }).to_string()
+            }
+        }
+    })
+    .to_string();
+    let cli_cred = parse_import_input(&cli_payload).expect("cli idc");
+    assert_eq!(cli_cred.auth_kind, AuthKind::SsoOidc);
+    assert_eq!(cli_cred.client_id.as_deref(), Some("cli_cid"));
+    assert_eq!(cli_cred.client_secret.as_deref(), Some("cli_csec"));
+    assert_eq!(cli_cred.login_provider.as_deref(), Some("BuilderId"));
+    assert_eq!(cli_cred.profile_arn.as_deref(), Some(BUILDER_ID_PROFILE_ARN));
+    assert!(cli_cred.can_refresh());
+
+    // 1b. Kiro CLI OIDC without start_url/scopes still merges device-registration and infers IdC
+    let cli_minimal = json!({
+        "local_import": {
+            "source_id": "kiro_cli",
+            "kind": "sqlite_kv",
+            "kv": {
+                "kirocli:odic:token": json!({
+                    "access_token": "minimal_at",
+                    "refresh_token": "minimal_rt",
+                    "region": "us-east-1"
+                }).to_string(),
+                "kirocli:odic:device-registration": json!({
+                    "client_id": "minimal_cid",
+                    "client_secret": "minimal_csec"
+                }).to_string()
+            }
+        }
+    })
+    .to_string();
+    let minimal_cred = parse_import_input(&cli_minimal).expect("minimal cli idc");
+    assert_eq!(minimal_cred.auth_kind, AuthKind::SsoOidc);
+    assert_eq!(minimal_cred.client_id.as_deref(), Some("minimal_cid"));
+    assert_eq!(minimal_cred.client_secret.as_deref(), Some("minimal_csec"));
+    assert_eq!(minimal_cred.login_provider.as_deref(), Some("BuilderId"));
+    assert!(minimal_cred.can_refresh());
+
+    // 2. Kiro CLI External IdP is rejected with a clear message instead of misclassified as Social
+    let cli_ext = json!({
+        "local_import": {
+            "source_id": "kiro_cli",
+            "kind": "sqlite_kv",
+            "kv": {
+                "kirocli:external-idp:token": json!({
+                    "access_token": "ext_at",
+                    "refresh_token": "ext_rt",
+                    "issuer_url": "https://idp.corp.example"
+                }).to_string()
+            }
+        }
+    })
+    .to_string();
+    let ext_err = parse_import_input(&cli_ext).expect_err("external idp must fail");
+    assert!(ext_err.message.contains("External IdP"));
+
+    // 3. Kiro IDE IdC with companion <clientIdHash>.json merges clientId/clientSecret
+    let ide_payload = json!({
+        "local_import": {
+            "source_id": "kiro_ide",
+            "kind": "json_file",
+            "content": json!({
+                "accessToken": "ide_at",
+                "refreshToken": "ide_rt",
+                "authMethod": "IdC",
+                "provider": "Enterprise",
+                "clientIdHash": "abc123",
+                "region": "eu-central-1"
+            }).to_string(),
+            "companion": json!({
+                "clientId": "ide_cid",
+                "clientSecret": "ide_csec"
+            }).to_string()
+        }
+    })
+    .to_string();
+    let ide_cred = parse_import_input(&ide_payload).expect("ide idc");
+    assert_eq!(ide_cred.auth_kind, AuthKind::SsoOidc);
+    assert_eq!(ide_cred.client_id.as_deref(), Some("ide_cid"));
+    assert_eq!(ide_cred.region.as_deref(), Some("eu-central-1"));
+    assert_eq!(ide_cred.login_provider.as_deref(), Some("Enterprise"));
+
+    // 4. Kiro IDE IdC without companion fails explicitly instead of silently breaking refresh
+    let ide_missing_client = json!({
+        "local_import": {
+            "source_id": "kiro_ide",
+            "kind": "json_file",
+            "content": json!({
+                "accessToken": "ide_at",
+                "refreshToken": "ide_rt",
+                "authMethod": "IdC",
+                "clientIdHash": "abc123"
+            }).to_string(),
+            "companion": null
+        }
+    })
+    .to_string();
+    let missing_err = parse_import_input(&ide_missing_client).expect_err("missing clientId");
+    assert!(missing_err.message.contains("clientId"));
+
+    // 5. Manual paste: two concatenated JSON blobs + Kiro Account Manager nested credentials
+    let pasted_pair = format!(
+        "{}\n{}",
+        json!({ "refreshToken": "pair_rt", "authMethod": "IdC", "provider": "BuilderId" }),
+        json!({ "clientId": "pair_cid", "clientSecret": "pair_csec" })
+    );
+    let paired = parse_import_input(&pasted_pair).expect("paired json");
+    assert_eq!(paired.auth_kind, AuthKind::SsoOidc);
+    assert_eq!(paired.client_id.as_deref(), Some("pair_cid"));
+    assert!(paired.access_token.is_empty());
+
+    let kam_export = json!({
+        "version": "1.8",
+        "accounts": [{
+            "email": "kam@example.com",
+            "provider": "Google",
+            "credentials": { "refreshToken": "kam_rt", "authMethod": "social", "region": "us-east-1" }
+        }]
+    })
+    .to_string();
+    let kam = parse_import_input(&kam_export).expect("kam export");
+    assert_eq!(kam.auth_kind, AuthKind::Social);
+    assert_eq!(kam.email.as_deref(), Some("kam@example.com"));
+    assert_eq!(kam.account_label().as_deref(), Some("kam@example.com (Google)"));
+
+    // 6. Multi-provider auth store skips unrelated providers and rejects invalid AWS regions
+    let store = json!({
+        "openai": { "type": "oauth", "access": "OPENAI_TOK", "refresh": "OPENAI_RT" },
+        "kiro": { "type": "oauth", "access": "KIRO_TOK", "refresh": "KIRO_RT", "method": "social", "loginProvider": "Github" }
+    })
+    .to_string();
+    let from_store = parse_import_input(&store).expect("store");
+    assert_eq!(from_store.access_token, "KIRO_TOK");
+    assert_eq!(from_store.login_provider.as_deref(), Some("Github"));
+
+    let bad_region = json!({
+        "refreshToken": "r1",
+        "clientId": "c1",
+        "clientSecret": "s1",
+        "provider": "Enterprise",
+        "region": "moon"
+    })
+    .to_string();
+    assert!(parse_import_input(&bad_region).is_err());
+}
+
+#[test]
+fn builds_and_parses_kiro_portal_pkce_flow() {
+    let pkce = build_kiro_portal_pkce(&[11u8; 32], &[22u8; 16]);
+    assert_eq!(pkce.redirect_origin, format!("http://localhost:{KIRO_PKCE_PORT}"));
+    assert!(pkce.authorize_url.starts_with("https://app.kiro.dev/signin?"));
+    assert!(pkce.authorize_url.contains("code_challenge_method=S256"));
+    assert!(pkce.authorize_url.contains("redirect_from=KiroIDE"));
+
+    let cb_url = format!(
+        "http://localhost:{KIRO_PKCE_PORT}/oauth/callback?code=code_g1&state={}&login_option=google",
+        pkce.state
+    );
+    let cb = parse_kiro_portal_callback(&cb_url, &pkce.state, &pkce.redirect_origin)
+        .expect("google callback");
+    assert_eq!(cb.code, "code_g1");
+    assert_eq!(cb.login_provider, "Google");
+    assert_eq!(
+        cb.redirect_uri,
+        format!("http://localhost:{KIRO_PKCE_PORT}/oauth/callback?login_option=google")
+    );
+
+    let bad_state = format!(
+        "http://localhost:{KIRO_PKCE_PORT}/oauth/callback?code=c&state=wrong&login_option=google"
+    );
+    assert_eq!(
+        parse_kiro_portal_callback(&bad_state, &pkce.state, &pkce.redirect_origin)
+            .expect_err("state mismatch")
+            .code,
+        "state-mismatch"
+    );
+
+    let builder_cb = format!(
+        "http://localhost:{KIRO_PKCE_PORT}/oauth/callback?state={}&login_option=builderid&issuer_url=https://view.awsapps.com/start",
+        pkce.state
+    );
+    let builder_err =
+        parse_kiro_portal_callback(&builder_cb, &pkce.state, &pkce.redirect_origin)
+            .expect_err("builderid redirect");
+    assert!(builder_err.message.contains("AWS 设备码"));
+
+    let mut cred = interpret_social_token_exchange(
+        200,
+        &json!({
+            "accessToken": "soc_at",
+            "refreshToken": "soc_rt",
+            "profileArn": "arn:aws:codewhisperer:us-east-1:111111111111:profile/TEST"
+        }),
+        "Google",
+    )
+    .expect("social exchange");
+    cred.email = Some("dev@gmail.com".into());
+    assert_eq!(cred.to_json()["account_label"], "dev@gmail.com (Google)");
 }

@@ -17,7 +17,7 @@ use zenpie_plugins_kit::{header, percent_encode, retry_after_ms, str_of};
 use super::*;
 use crate::oauth::{
     build_device_authorization_body, build_device_token_poll_body, build_oidc_refresh_body,
-    build_oidc_register_body,
+    build_oidc_register_body, kiro_ide_user_agent,
 };
 use crate::translate::aggregate_eventstream_to_anthropic_json;
 
@@ -84,6 +84,12 @@ fn load_effective_credential(pool: &str, key_id: &str, base: &KiroCredential) ->
             if fresh.region.is_none() {
                 fresh.region = base.region.clone();
             }
+            if fresh.email.is_none() {
+                fresh.email = base.email.clone();
+            }
+            if fresh.login_provider.is_none() {
+                fresh.login_provider = base.login_provider.clone();
+            }
             fresh
         }
         Err(_) => base.clone(),
@@ -107,9 +113,17 @@ fn refresh_credential(
                     "当前 Kiro 社交令牌缺少 refreshToken，无法自动刷新，请重新导入",
                 )
             })?;
+            let refresh_region = if matches!(
+                current.login_provider.as_deref(),
+                Some("Google" | "Github")
+            ) {
+                DEFAULT_REGION
+            } else {
+                region.as_str()
+            };
             let (status, _, body) = http_json(
                 "POST",
-                &cfg.social_refresh_url(&region),
+                &cfg.social_refresh_url(refresh_region),
                 vec![header("user-agent", "Kiro-Desktop/0.2.13 (darwin; arm64)")],
                 Some(&json!({ "refreshToken": rt })),
                 CONTROL_TIMEOUT_MS,
@@ -206,45 +220,182 @@ fn maybe_discover_profile_arn(cfg: &Settings, cred: &mut KiroCredential) {
     }
 }
 
+/// 向 Kiro Management 查询当前凭据对应的账号邮箱（`Ok(email)`），返回 `Err(status)` 表示上游拒绝。
+fn probe_account_email(cfg: &Settings, cred: &KiroCredential) -> Result<Option<String>, u16> {
+    let region = cfg.effective_region(Some(cred)).to_string();
+    let mgmt = cfg.resolved_management_base(&region);
+    let res = match cred.auth_kind {
+        AuthKind::ApiKey => {
+            let hdrs = kiro_headers(
+                &cred.access_token,
+                cred.auth_kind,
+                "application/x-amz-json-1.0",
+                Some("AmazonCodeWhispererService.GetUsageLimits"),
+            );
+            http(
+                "POST",
+                &mgmt,
+                hdrs,
+                Some(br#"{"origin":"KIRO_CLI","resourceType":"CREDIT"}"#),
+                CONTROL_TIMEOUT_MS,
+            )
+        }
+        AuthKind::SsoOidc | AuthKind::Social => {
+            let mut url = format!(
+                "{mgmt}/getUsageLimits?origin=KIRO_CLI&resourceType=CREDIT&isEmailRequired=true"
+            );
+            if let Some(arn) = cfg.effective_profile_arn(cred) {
+                url.push_str("&profileArn=");
+                url.push_str(&percent_encode(&arn));
+            }
+            let hdrs = kiro_headers(&cred.access_token, cred.auth_kind, "application/json", None);
+            http("GET", &url, hdrs, None, CONTROL_TIMEOUT_MS)
+        }
+    };
+    match res {
+        Ok((200..=299, _, raw)) => {
+            let email = serde_json::from_slice::<Value>(&raw).ok().and_then(|v| {
+                v.pointer("/userInfo/email")
+                    .or_else(|| v.get("email"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+            Ok(email)
+        }
+        Ok((status, _, _)) => Err(status),
+        Err(_) => Ok(None),
+    }
+}
+
+fn best_effort_enrich_email(cfg: &Settings, cred: &mut KiroCredential) {
+    if let Ok(Some(email)) = probe_account_email(cfg, cred) {
+        cred.email = Some(email);
+    }
+}
+
+/// 导入凭据的在线校验与按需续期：
+/// - 无 `access_token` 时先刷令牌；
+/// - 有 `access_token` 时优先探活并反查真实邮箱，遇到 401/403 再触发刷新并复核。
+fn verify_and_enrich_imported(
+    cfg: &Settings,
+    mut cred: KiroCredential,
+) -> Result<KiroCredential, PluginError> {
+    if cred.auth_kind == AuthKind::ApiKey {
+        maybe_discover_profile_arn(cfg, &mut cred);
+        return Ok(cred);
+    }
+
+    let mut refreshed = false;
+    if cred.access_token.is_empty() {
+        cred = refresh_credential(cfg, &cred)?;
+        refreshed = true;
+    }
+    maybe_discover_profile_arn(cfg, &mut cred);
+
+    match probe_account_email(cfg, &cred) {
+        Ok(Some(email)) => cred.email = Some(email),
+        Ok(None) => {}
+        Err(401 | 403) => {
+            if !refreshed && cred.can_refresh() {
+                cred = refresh_credential(cfg, &cred)?;
+                maybe_discover_profile_arn(cfg, &mut cred);
+                if let Ok(Some(email)) = probe_account_email(cfg, &cred) {
+                    cred.email = Some(email);
+                }
+            } else {
+                return Err(PluginError::new(
+                    "needs-reauth",
+                    "导入的 Kiro 凭据已过期或被拒绝，且无法刷新；请先在 Kiro CLI / IDE 重新登录后再导入",
+                ));
+            }
+        }
+        Err(_) => {}
+    }
+
+    Ok(cred)
+}
+
 pub fn authorize(args: Value) -> Option<Value> {
     result((|| {
         validate_provider_id(str_of(&args, "provider-id"))?;
-        let method = str_of(&args, "method").trim();
-        if !method.is_empty() && !method.eq_ignore_ascii_case("device_code") {
-            return Err(PluginError::invalid_input(format!(
-                "provider-kiro 的 authorize 仅支持 `device_code`（API Key 请直接写入密钥），收到 `{method}`"
-            )));
-        }
-        let cfg = Settings::from_value(&settings("default"));
-        let oidc = cfg.oidc_base(&cfg.region);
-        let (reg_status, _, reg_body) = http_json(
-            "POST",
-            &format!("{oidc}/client/register"),
-            Vec::new(),
-            Some(&build_oidc_register_body()),
-            CONTROL_TIMEOUT_MS,
-        )?;
-        let client = interpret_oidc_register(reg_status, &reg_body)?;
+        let method = str_of(&args, "method").trim().to_ascii_lowercase();
+        match method.as_str() {
+            "local_import" => {
+                let auth_id = next_hex_id("kiro_imp", "local");
+                save_json(
+                    &flow_storage_key(&auth_id),
+                    &json!({ "flow": "local_import" }),
+                )
+                .map_err(|e| {
+                    PluginError::internal(format!("暂存 Kiro 本机导入会话失败：{}", e.message))
+                })?;
+                Ok(build_local_import_descriptor(&auth_id))
+            }
+            "oauth" | "pkce" | "browser" => {
+                let verifier_seed = kit_next_entropy(ENTROPY_SEED, "kiro-pkce-verifier", "portal");
+                let state_full = kit_next_entropy(ENTROPY_SEED, "kiro-pkce-state", "portal");
+                let pkce = build_kiro_portal_pkce(&verifier_seed, &state_full[..16]);
+                save_json(
+                    &flow_storage_key(&pkce.state),
+                    &json!({
+                        "flow": "pkce",
+                        "code_verifier": pkce.code_verifier,
+                        "redirect_origin": pkce.redirect_origin,
+                    }),
+                )
+                .map_err(|e| {
+                    PluginError::internal(format!("暂存 Kiro 浏览器登录会话失败：{}", e.message))
+                })?;
+                Ok(json!({
+                    "auth_id": pkce.state,
+                    "verification_uri": pkce.authorize_url,
+                    "redirect_uri": pkce.redirect_origin,
+                    "callback_paths": ["/oauth/callback", "/signin/callback"],
+                    "interval": 15,
+                    "instructions": "请在浏览器打开 Kiro 登录页使用 Google 或 GitHub 登录；桌面端会自动接收本地回调。AWS Builder ID / IAM Identity Center 请使用「AWS 设备码」。",
+                }))
+            }
+            "" | "device_code" => {
+                let cfg = Settings::from_value(&settings("default"));
+                let oidc = cfg.oidc_base(&cfg.region);
+                let (reg_status, _, reg_body) = http_json(
+                    "POST",
+                    &format!("{oidc}/client/register"),
+                    Vec::new(),
+                    Some(&build_oidc_register_body()),
+                    CONTROL_TIMEOUT_MS,
+                )?;
+                let client = interpret_oidc_register(reg_status, &reg_body)?;
 
-        let (dev_status, _, dev_body) = http_json(
-            "POST",
-            &format!("{oidc}/device_authorization"),
-            Vec::new(),
-            Some(&build_device_authorization_body(&client, &cfg.start_url)),
-            CONTROL_TIMEOUT_MS,
-        )?;
-        let started = interpret_device_start(dev_status, &dev_body)?;
-        save_json(
-            &flow_storage_key(&started.device_code),
-            &json!({
-                "client_id": client.client_id,
-                "client_secret": client.client_secret,
-                "region": cfg.region,
-                "start_url": cfg.start_url,
-            }),
-        )
-        .map_err(|e| PluginError::internal(format!("暂存 Kiro 设备码会话失败：{}", e.message)))?;
-        Ok(started.public_payload)
+                let (dev_status, _, dev_body) = http_json(
+                    "POST",
+                    &format!("{oidc}/device_authorization"),
+                    Vec::new(),
+                    Some(&build_device_authorization_body(&client, &cfg.start_url)),
+                    CONTROL_TIMEOUT_MS,
+                )?;
+                let started = interpret_device_start(dev_status, &dev_body)?;
+                save_json(
+                    &flow_storage_key(&started.device_code),
+                    &json!({
+                        "flow": "device_code",
+                        "client_id": client.client_id,
+                        "client_secret": client.client_secret,
+                        "region": cfg.region,
+                        "start_url": cfg.start_url,
+                    }),
+                )
+                .map_err(|e| {
+                    PluginError::internal(format!("暂存 Kiro 设备码会话失败：{}", e.message))
+                })?;
+                Ok(started.public_payload)
+            }
+            other => Err(PluginError::invalid_input(format!(
+                "provider-kiro 的 authorize 支持 `local_import`、`device_code`、`oauth`（API Key 请直接写入密钥），收到 `{other}`"
+            ))),
+        }
     })())
 }
 
@@ -254,57 +405,99 @@ pub fn finish(args: Value) -> Option<Value> {
         let auth_id = str_of(&args, "auth-id").trim().to_string();
         if auth_id.is_empty() {
             return Err(PluginError::invalid_input(
-                "缺少 auth-id（Kiro 设备码会话 ID）",
+                "缺少 auth-id（Kiro 登录会话 ID）",
             ));
         }
         let cfg = Settings::from_value(&settings("default"));
         let key = flow_storage_key(&auth_id);
         let saved = load_json(&key);
-        let client = OidcClient {
-            client_id: str_of(&saved, "client_id").trim().to_string(),
-            client_secret: str_of(&saved, "client_secret").trim().to_string(),
-        };
-        if client.client_id.is_empty() || client.client_secret.is_empty() {
-            return Err(PluginError::new(
-                "state-mismatch",
-                "找不到对应的 Kiro 设备码会话，请重新发起登录",
-            ));
-        }
-        let region = {
-            let r = str_of(&saved, "region").trim();
-            if r.is_empty() {
-                cfg.region.clone()
-            } else {
-                r.to_string()
-            }
-        };
-        let start_url = {
-            let u = str_of(&saved, "start_url").trim();
-            if u.is_empty() {
-                cfg.start_url.clone()
-            } else {
-                u.to_string()
-            }
-        };
-        let url = format!("{}/token", cfg.oidc_base(&region));
-        let (status, _, body) = http_json(
-            "POST",
-            &url,
-            Vec::new(),
-            Some(&build_device_token_poll_body(&client, &auth_id)),
-            CONTROL_TIMEOUT_MS,
-        )?;
-        match interpret_device_poll(status, &body, &client, &region, &start_url) {
-            DevicePollOutcome::Pending => Err(PluginError::new("refused", "authorization_pending")),
-            DevicePollOutcome::Expired(msg) => {
-                let _ = host::storage_delete(&key);
-                Err(PluginError::new("needs-reauth", msg))
-            }
-            DevicePollOutcome::Transient(msg) => Err(PluginError::internal(msg)),
-            DevicePollOutcome::Authorized(mut cred) => {
-                maybe_discover_profile_arn(&cfg, &mut cred);
+        let flow = str_of(&saved, "flow").trim().to_string();
+
+        match flow.as_str() {
+            "local_import" => {
+                let input = str_of(&args, "input");
+                let parsed = parse_import_input(input)?;
+                let cred = verify_and_enrich_imported(&cfg, parsed)?;
                 let _ = host::storage_delete(&key);
                 Ok(cred.to_json())
+            }
+            "pkce" => {
+                let code_verifier = str_of(&saved, "code_verifier").trim().to_string();
+                let redirect_origin = str_of(&saved, "redirect_origin").trim().to_string();
+                if code_verifier.is_empty() || redirect_origin.is_empty() {
+                    return Err(PluginError::new(
+                        "state-mismatch",
+                        "找不到对应的 Kiro 浏览器登录会话，请重新发起登录",
+                    ));
+                }
+                let input = str_of(&args, "input");
+                let cb = parse_kiro_portal_callback(input, &auth_id, &redirect_origin)?;
+                let body =
+                    build_social_token_exchange_body(&cb.code, &code_verifier, &cb.redirect_uri);
+                let (status, _, resp) = http_json(
+                    "POST",
+                    &cfg.social_token_url(),
+                    vec![header("user-agent", &kiro_ide_user_agent(ENTROPY_SEED))],
+                    Some(&body),
+                    CONTROL_TIMEOUT_MS,
+                )?;
+                let mut cred = interpret_social_token_exchange(status, &resp, &cb.login_provider)?;
+                maybe_discover_profile_arn(&cfg, &mut cred);
+                best_effort_enrich_email(&cfg, &mut cred);
+                let _ = host::storage_delete(&key);
+                Ok(cred.to_json())
+            }
+            _ => {
+                let client = OidcClient {
+                    client_id: str_of(&saved, "client_id").trim().to_string(),
+                    client_secret: str_of(&saved, "client_secret").trim().to_string(),
+                };
+                if client.client_id.is_empty() || client.client_secret.is_empty() {
+                    return Err(PluginError::new(
+                        "state-mismatch",
+                        "找不到对应的 Kiro 登录会话，请重新发起登录",
+                    ));
+                }
+                let region = {
+                    let r = str_of(&saved, "region").trim();
+                    if r.is_empty() {
+                        cfg.region.clone()
+                    } else {
+                        r.to_string()
+                    }
+                };
+                let start_url = {
+                    let u = str_of(&saved, "start_url").trim();
+                    if u.is_empty() {
+                        cfg.start_url.clone()
+                    } else {
+                        u.to_string()
+                    }
+                };
+                let url = format!("{}/token", cfg.oidc_base(&region));
+                let (status, _, body) = http_json(
+                    "POST",
+                    &url,
+                    Vec::new(),
+                    Some(&build_device_token_poll_body(&client, &auth_id)),
+                    CONTROL_TIMEOUT_MS,
+                )?;
+                match interpret_device_poll(status, &body, &client, &region, &start_url) {
+                    DevicePollOutcome::Pending => {
+                        Err(PluginError::new("refused", "authorization_pending"))
+                    }
+                    DevicePollOutcome::Expired(msg) => {
+                        let _ = host::storage_delete(&key);
+                        Err(PluginError::new("needs-reauth", msg))
+                    }
+                    DevicePollOutcome::Transient(msg) => Err(PluginError::internal(msg)),
+                    DevicePollOutcome::Authorized(mut cred) => {
+                        maybe_discover_profile_arn(&cfg, &mut cred);
+                        best_effort_enrich_email(&cfg, &mut cred);
+                        let _ = host::storage_delete(&key);
+                        Ok(cred.to_json())
+                    }
+                }
             }
         }
     })())

@@ -156,3 +156,148 @@ async fn stage4_kiro_device_oauth_models_quota_and_eventstream_call() {
         "truncated stream must not emit message_stop"
     );
 }
+
+#[tokio::test]
+async fn stage4_kiro_local_import_and_browser_pkce_flows() {
+    let fx = Fixture::new(&[]);
+
+    // 1. local_import: Kiro CLI SQLite OIDC token with expired accessToken refreshes & resolves email
+    let imp_auth = fx
+        .provider(
+            "authorize",
+            json!({"provider-id": "kiro", "method": "local_import"}),
+        )
+        .await
+        .expect("authorize local_import");
+    let imp_id = imp_auth["auth_id"].as_str().expect("auth_id").to_string();
+    assert_eq!(imp_auth["local_import"]["sources"][0]["id"], "kiro_cli");
+    assert_eq!(imp_auth["local_import"]["sources"][1]["id"], "kiro_ide");
+
+    // First probe with old access token returns 401 -> refreshes via AWS OIDC -> second probe returns email
+    fx.http.push(Reply::json(401, &json!({ "message": "expired" })));
+    fx.http.push(Reply::json(
+        200,
+        &json!({ "accessToken": "at_refreshed_cli", "refreshToken": "rt_refreshed_cli" }),
+    ));
+    fx.http.push(Reply::json(
+        200,
+        &json!({ "userInfo": { "email": "alice@example.com" } }),
+    ));
+
+    let cli_input = json!({
+        "local_import": {
+            "source_id": "kiro_cli",
+            "kind": "sqlite_kv",
+            "kv": {
+                "kirocli:odic:token": json!({
+                    "access_token": "at_expired_cli",
+                    "refresh_token": "rt_old_cli",
+                    "region": "us-east-1",
+                    "start_url": "https://view.awsapps.com/start"
+                }).to_string(),
+                "kirocli:odic:device-registration": json!({
+                    "client_id": "cid_cli",
+                    "client_secret": "csec_cli"
+                }).to_string()
+            }
+        }
+    })
+    .to_string();
+
+    let cli_cred = fx
+        .provider(
+            "finish",
+            json!({"provider-id": "kiro", "auth-id": imp_id, "input": cli_input}),
+        )
+        .await
+        .expect("finish local_import cli");
+    assert_eq!(cli_cred["auth_type"], "sso_oidc");
+    assert_eq!(cli_cred["access_token"], "at_refreshed_cli");
+    assert_eq!(cli_cred["refresh_token"], "rt_refreshed_cli");
+    assert_eq!(cli_cred["email"], "alice@example.com");
+    assert_eq!(cli_cred["account_label"], "alice@example.com (Builder ID)");
+
+    // 2. local_import: Kiro IDE live Social token keeps accessToken without burning refreshToken
+    let imp_auth2 = fx
+        .provider(
+            "authorize",
+            json!({"provider-id": "kiro", "method": "local_import"}),
+        )
+        .await
+        .expect("authorize local_import 2");
+    let imp_id2 = imp_auth2["auth_id"].as_str().expect("auth_id 2").to_string();
+    fx.http.push(Reply::json(
+        200,
+        &json!({ "userInfo": { "email": "ide@gmail.com" } }),
+    ));
+    let ide_input = json!({
+        "local_import": {
+            "source_id": "kiro_ide",
+            "kind": "json_file",
+            "content": json!({
+                "accessToken": "ide_live_at",
+                "refreshToken": "ide_live_rt",
+                "authMethod": "social",
+                "provider": "Google",
+                "profileArn": "arn:aws:codewhisperer:us-east-1:111111111111:profile/IDE"
+            }).to_string(),
+            "companion": null
+        }
+    })
+    .to_string();
+    let ide_cred = fx
+        .provider(
+            "finish",
+            json!({"provider-id": "kiro", "auth-id": imp_id2, "input": ide_input}),
+        )
+        .await
+        .expect("finish local_import ide");
+    assert_eq!(ide_cred["auth_type"], "social");
+    assert_eq!(ide_cred["access_token"], "ide_live_at");
+    assert_eq!(ide_cred["refresh_token"], "ide_live_rt");
+    assert_eq!(ide_cred["account_label"], "ide@gmail.com (Google)");
+
+    // 3. Kiro Portal browser PKCE OAuth flow (Google)
+    let pkce_auth = fx
+        .provider("authorize", json!({"provider-id": "kiro", "method": "oauth"}))
+        .await
+        .expect("authorize oauth");
+    let state = pkce_auth["auth_id"].as_str().expect("state").to_string();
+    assert_eq!(pkce_auth["redirect_uri"], "http://localhost:49153");
+    assert_eq!(
+        pkce_auth["callback_paths"],
+        json!(["/oauth/callback", "/signin/callback"])
+    );
+    assert!(
+        pkce_auth["verification_uri"]
+            .as_str()
+            .expect("uri")
+            .starts_with("https://app.kiro.dev/signin?")
+    );
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "accessToken": "pkce_at",
+            "refreshToken": "pkce_rt",
+            "profileArn": "arn:aws:codewhisperer:us-east-1:111111111111:profile/PKCE"
+        }),
+    ));
+    fx.http.push(Reply::json(
+        200,
+        &json!({ "userInfo": { "email": "bob@gmail.com" } }),
+    ));
+    let cb = format!(
+        "http://localhost:49153/oauth/callback?code=code_g&state={state}&login_option=google"
+    );
+    let pkce_cred = fx
+        .provider(
+            "finish",
+            json!({"provider-id": "kiro", "auth-id": state, "input": cb}),
+        )
+        .await
+        .expect("finish pkce");
+    assert_eq!(pkce_cred["auth_type"], "social");
+    assert_eq!(pkce_cred["access_token"], "pkce_at");
+    assert_eq!(pkce_cred["account_label"], "bob@gmail.com (Google)");
+}
