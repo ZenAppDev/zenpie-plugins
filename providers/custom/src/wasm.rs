@@ -30,7 +30,7 @@ fn acquire_optional_valid_key(
     if auth_mode == AuthMode::None {
         return Ok(None);
     }
-    let Some((key_id, secret)) = optional_key(pool) else {
+    let Some((key_id, secret)) = optional_key(pool)? else {
         return Ok(None);
     };
     match check_non_blank_key(&secret, label) {

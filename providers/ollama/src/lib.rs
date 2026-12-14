@@ -325,7 +325,7 @@ mod wasm {
         result((|| {
             let (base, allowlist) = configured_base_and_allowlist()?;
             let pool = pool_of(&args);
-            let cred = optional_key(&pool);
+            let cred = optional_key(&pool)?;
             let key_ref = cred.as_ref().map(|(_, k)| k.as_str());
 
             let tags_url = format!("{base}/api/tags");
@@ -420,7 +420,13 @@ mod wasm {
                 )));
             };
             let pool = pool_of(&args);
-            let cred = optional_key(&pool);
+            let cred = match optional_key(&pool) {
+                Ok(cred) => cred,
+                Err(e) => {
+                    drop_req_body(req);
+                    return Err(e);
+                }
+            };
             let key_id = cred.as_ref().map(|(id, _)| id.as_str());
             let key_ref = cred.as_ref().map(|(_, k)| k.as_str());
             forward_inference_call(

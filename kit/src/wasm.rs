@@ -200,15 +200,11 @@ pub fn report_send_failure(pool: &str, key_id: &str, e: &PluginError) {
     }
 }
 
-/// 尝试从指定 KeyPool 领一把凭据；未配置或凭据为空白时返回 `None`（供免密局域网服务使用）。
-pub fn optional_key(pool: &str) -> Option<(String, String)> {
-    let (key_id, secret) = acquire_key(pool).ok()?;
-    let trimmed = secret.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some((key_id, trimmed.to_string()))
-    }
+/// 尝试从指定 KeyPool 领一把凭据；仅在池尚未配置（`invalid-input` / `not-found` / `unconfigured`）
+/// 或凭据为空白时返回 `Ok(None)`（供免密局域网服务使用）；`quota-exhausted`、`needs-reauth`
+/// 等池状态错误必须原样向上传递，供路由器执行故障转移。
+pub fn optional_key(pool: &str) -> Result<Option<(String, String)>, PluginError> {
+    crate::provider::classify_optional_key_result(acquire_key(pool))
 }
 
 fn send_gemini_media_json(

@@ -243,6 +243,10 @@ pub struct UsageTraceRecord {
     pub tool_calls: Vec<TraceToolCall>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hops: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<String>,
+    #[serde(default)]
+    pub cross_zone_fallback: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Value>,
     #[serde(default)]
@@ -361,6 +365,22 @@ impl UsageTraceRecord {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let via: Vec<String> = payload
+            .get("via")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cross_zone_fallback = payload
+            .get("cross_zone_fallback")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let translation_warnings: Vec<String> = payload
             .get("translation_warnings")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -434,6 +454,8 @@ impl UsageTraceRecord {
                 .map(|v| v.min(u64::from(u32::MAX)) as u32),
             tool_calls,
             hops,
+            via,
+            cross_zone_fallback,
             decision: payload.get("decision").filter(|v| !v.is_null()).cloned(),
             estimated_cost_usd,
             context_breakdown: None,

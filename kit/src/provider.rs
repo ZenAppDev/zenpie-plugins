@@ -790,3 +790,58 @@ macro_rules! __export_provider_abi_core {
         }
     };
 }
+
+/// 分类可选 KeyPool 领取结果：仅未配置池（`invalid-input` / `not-found` / `unconfigured`）
+/// 或空白凭据回退为 `Ok(None)`；`quota-exhausted`、`needs-reauth` 等错误原样透传。
+pub fn classify_optional_key_result(
+    res: Result<(String, String), PluginError>,
+) -> Result<Option<(String, String)>, PluginError> {
+    match res {
+        Ok((key_id, secret)) => {
+            let trimmed = secret.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some((key_id, trimmed.to_string())))
+            }
+        }
+        Err(e)
+            if matches!(
+                e.code.as_str(),
+                "invalid-input" | "not-found" | "unconfigured"
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod optional_key_tests {
+    use super::*;
+
+    #[test]
+    fn optional_key_treats_unconfigured_as_none_and_propagates_quota_exhausted() {
+        assert_eq!(
+            classify_optional_key_result(Ok(("1".into(), "  sk-test  ".into()))).unwrap(),
+            Some(("1".into(), "sk-test".into()))
+        );
+        assert_eq!(
+            classify_optional_key_result(Ok(("1".into(), "   ".into()))).unwrap(),
+            None
+        );
+        for unconfigured in ["invalid-input", "not-found", "unconfigured"] {
+            assert_eq!(
+                classify_optional_key_result(Err(PluginError::new(unconfigured, "no pool")))
+                    .unwrap(),
+                None
+            );
+        }
+        for fatal in ["quota-exhausted", "needs-reauth", "capability-denied"] {
+            let err = classify_optional_key_result(Err(PluginError::new(fatal, "pool failed")))
+                .expect_err("must propagate non-unconfigured keypool errors");
+            assert_eq!(err.code, fatal);
+        }
+    }
+}

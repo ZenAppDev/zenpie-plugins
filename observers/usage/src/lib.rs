@@ -622,4 +622,55 @@ mod tests {
         assert!(!reply_dump.contains("legacy_secret_9999"));
         assert!(reply_dump.contains("[REDACTED]"));
     }
+
+    #[test]
+    fn federation_via_and_cross_zone_fallback_preserve_in_list_and_detail() {
+        let cfg = UsageSettings::default();
+        let mut ring = TraceRing::default();
+        let previews = PreviewIndex::default();
+
+        let fed_payload = json!({
+            "request_id": "req_fed_1",
+            "started_at_ms": 1_776_000_000_000u64,
+            "model": "gpt-5.4",
+            "provider": "peer:edge-1",
+            "status": 200,
+            "via": ["node-a", "node-b"],
+            "cross_zone_fallback": true
+        });
+        let fed_rec =
+            UsageTraceRecord::from_observer_event("request.completed", &fed_payload, &cfg)
+                .expect("fed record");
+        assert_eq!(fed_rec.via, vec!["node-a", "node-b"]);
+        assert!(fed_rec.cross_zone_fallback);
+        ring.push_or_replace(fed_rec, cfg.max_traces);
+
+        let local_payload = json!({
+            "request_id": "req_local_1",
+            "started_at_ms": 1_776_000_001_000u64,
+            "model": "gpt-5.4",
+            "provider": "openai",
+            "status": 200
+        });
+        let local_rec =
+            UsageTraceRecord::from_observer_event("request.completed", &local_payload, &cfg)
+                .expect("local record");
+        assert!(local_rec.via.is_empty());
+        assert!(!local_rec.cross_zone_fallback);
+        ring.push_or_replace(local_rec, cfg.max_traces);
+
+        let list = query_list_traces(&ring, &previews, &json!({ "limit": 10 }));
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items[0]["request_id"], "req_local_1");
+        assert_eq!(items[0]["cross_zone_fallback"], false);
+        assert!(items[0].get("via").is_none());
+        assert_eq!(items[1]["request_id"], "req_fed_1");
+        assert_eq!(items[1]["via"], json!(["node-a", "node-b"]));
+        assert_eq!(items[1]["cross_zone_fallback"], true);
+
+        let detail = query_trace_detail(&ring, &previews, &json!({ "request_id": "req_fed_1" }));
+        assert_eq!(detail["found"], true);
+        assert_eq!(detail["trace"]["via"], json!(["node-a", "node-b"]));
+        assert_eq!(detail["trace"]["cross_zone_fallback"], true);
+    }
 }
