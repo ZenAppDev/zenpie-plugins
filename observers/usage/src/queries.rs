@@ -11,6 +11,7 @@ use crate::ledger::{
     is_legacy_mcp_noise_trace, is_mcp_noise_target, non_empty, normalize_bucket_key, round_usd,
     upsert_bucket,
 };
+use crate::mcp::clean_mcp_tool_name;
 
 /// 构造 `usage-recorder-info` 能力探测响应（供宿主动态发现 `capability == "usage-recorder"`）。
 pub fn build_recorder_info(cfg: &UsageSettings, ledger: &UsageLedger, ring: &TraceRing) -> Value {
@@ -119,7 +120,7 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
             has_token_data = true;
             output_tokens = output_tokens.saturating_add(out);
             if tr.kind != "mcp" {
-                let gen_ms = effective_gen_ms(tr.ttft_ms, tr.total_ms);
+                let gen_ms = effective_gen_ms(tr.ttft_ms, tr.total_ms, out);
                 if out > 0 && gen_ms > 0 {
                     tps_tokens = tps_tokens.saturating_add(out);
                     tps_gen_ms = tps_gen_ms.saturating_add(gen_ms);
@@ -377,7 +378,7 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
             && tr.kind != "mcp"
             && let Some(out) = tr.output_tokens.filter(|&v| v > 0)
         {
-            let gen_ms = effective_gen_ms(tr.ttft_ms, tr.total_ms);
+            let gen_ms = effective_gen_ms(tr.ttft_ms, tr.total_ms, out);
             if gen_ms > 0 {
                 tps_tokens = tps_tokens.saturating_add(out);
                 tps_gen_ms = tps_gen_ms.saturating_add(gen_ms);
@@ -394,18 +395,33 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
             ae.1 = ae.1.saturating_add(tok);
             ae.2 += tr.estimated_cost_usd;
 
-            if tr.kind != "mcp" || tr.provider.is_some() {
-                let pk = normalize_bucket_key(tr.provider.as_deref().unwrap_or("unknown"));
-                let pe = prov_acc.entry(pk.clone()).or_insert((0, 0, 0.0, None));
-                pe.0 += 1;
-                pe.1 = pe.1.saturating_add(tok);
-                pe.2 += tr.estimated_cost_usd;
-                if pe.3.is_none() {
-                    pe.3 = tr.actual_model.clone().or_else(|| tr.model.clone());
-                }
-                if recent_edges.len() < 16 && seen_edges.insert((ak.clone(), pk.clone())) {
-                    recent_edges.push((ak, pk));
-                }
+            let pk = if tr.kind == "mcp" {
+                normalize_bucket_key(
+                    tr.provider
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty() && !is_mcp_noise_target(p))
+                        .unwrap_or("mcp"),
+                )
+            } else {
+                normalize_bucket_key(tr.provider.as_deref().unwrap_or("unknown"))
+            };
+            let pe = prov_acc.entry(pk.clone()).or_insert((0, 0, 0.0, None));
+            pe.0 += 1;
+            pe.1 = pe.1.saturating_add(tok);
+            pe.2 += tr.estimated_cost_usd;
+            if pe.3.is_none() {
+                pe.3 = if tr.kind == "mcp" {
+                    tr.model
+                        .as_deref()
+                        .and_then(clean_mcp_tool_name)
+                        .or_else(|| tr.actual_model.as_deref().and_then(clean_mcp_tool_name))
+                } else {
+                    tr.actual_model.clone().or_else(|| tr.model.clone())
+                };
+            }
+            if recent_edges.len() < 16 && seen_edges.insert((ak.clone(), pk.clone())) {
+                recent_edges.push((ak, pk));
             }
         }
     }
@@ -466,9 +482,30 @@ fn compute_ttft_stats(ttfts: &mut [u64]) -> (Option<u64>, Option<u64>) {
     (Some(avg), Some(p50))
 }
 
-fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64) -> u64 {
+/// 从总耗时中扣除 TTFT 前所需的最小流式生成窗口（毫秒）；更小差值多为网络读包噪声或整包缓冲响应。
+const MIN_DECODE_MS: u64 = 100;
+/// 当 TTFT 占总耗时 75% 及以上时，用于识别隐藏思考或缓冲流突发的异常吞吐阈值（tok/s）。
+const SUSPICIOUS_COLLAPSED_TPS: f64 = 2_000.0;
+
+/// 计算用于吞吐率（`tok/s`）的有效生成耗时（毫秒），避免非流式、整包缓冲或隐藏思考导致速率飙升。
+pub(crate) fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64, output_tokens: u64) -> u64 {
+    if total_ms == 0 || output_tokens <= 1 {
+        return total_ms;
+    }
     match ttft_ms {
-        Some(ttft) if total_ms > ttft => total_ms - ttft,
+        Some(ttft) if total_ms > ttft => {
+            let decode_ms = total_ms - ttft;
+            if decode_ms < MIN_DECODE_MS {
+                return total_ms;
+            }
+            let decode_tps = output_tokens as f64 / (decode_ms as f64 / 1000.0);
+            if decode_tps > SUSPICIOUS_COLLAPSED_TPS
+                && ttft.saturating_mul(4) >= total_ms.saturating_mul(3)
+            {
+                return total_ms;
+            }
+            decode_ms
+        }
         _ => total_ms,
     }
 }

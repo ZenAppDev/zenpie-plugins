@@ -5,16 +5,19 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 use zenpie_decl::{Assignment, LoadMode, Targets};
 
+use crate::oauth::{
+    allocate_named_pool, clear_oauth_runtime_fields, parse_oauth_opt_text, parse_oauth_port,
+};
 use crate::progressive::assignment_to_json;
 use crate::{
-    AuthHeader, EnvVar, cat2, cat3, import::valid_server_id, opt_str_val, set_field,
-    sort_strings_dedup, strs_to_json,
+    AuthHeader, EnvVar, cat2, cat3, del_fields, import::valid_server_id, opt_bool, opt_str_trimmed,
+    opt_str_val, set_field, sort_strings_dedup, strs_to_json,
 };
 
 use super::{
     PoolPlanSpec, SecretInputMeta, SecretOp, apply_server_auth_fields, apply_server_env_fields,
     clean_label, collect_env_refs, collect_string_set, ensure_mcp_settings_arrays,
-    find_duplicate_server, generate_server_id, normalize_stdio, opt_trimmed_str,
+    find_duplicate_server, generate_server_id, normalize_mcp_url, normalize_stdio, opt_trimmed_str,
     parse_and_normalize_url, parse_secret_meta_inputs, parse_settings_object,
     parse_string_array_opt, plan_pool_refs, referenced_pools_in_settings, resolved_header_refs,
 };
@@ -72,6 +75,163 @@ fn upsert_ok_resp(
     )
 }
 
+struct OAuthApplyCtx<'a> {
+    server_id: &'a str,
+    url_changed: bool,
+    used_pools: &'a mut BTreeSet<String>,
+    other_referenced: &'a BTreeSet<String>,
+    secret_ops: &'a mut Vec<SecretOp>,
+    orphan_pools: &'a mut Vec<String>,
+}
+
+#[inline(never)]
+fn push_orphan_pool(pool: Option<&str>, other: &BTreeSet<String>, orphans: &mut Vec<String>) {
+    if let Some(p) = pool
+        && !other.contains(p)
+        && !orphans.iter().any(|x| x == p)
+    {
+        orphans.push(p.to_string());
+    }
+}
+
+#[inline(never)]
+fn apply_oauth_upsert(
+    ctx: OAuthApplyCtx<'_>,
+    oauth_raw: Option<&Value>,
+    record: &mut Value,
+) -> Result<(), String> {
+    let old_oauth = record.get("oauth").filter(|v| v.is_object()).cloned();
+    let Some(val) = oauth_raw.filter(|v| !v.is_null()) else {
+        if ctx.url_changed
+            && let Some(mut next) = old_oauth
+        {
+            push_orphan_pool(
+                opt_str_trimmed(&next, "pool"),
+                ctx.other_referenced,
+                ctx.orphan_pools,
+            );
+            clear_oauth_runtime_fields(&mut next);
+            set_field(record, "oauth", next);
+        }
+        return Ok(());
+    };
+    if !val.is_object() {
+        return Err("oauth 必须是 JSON 对象".into());
+    }
+    if !opt_bool(val, "enabled") {
+        del_fields(record, &["oauth"]);
+        if let Some(ref old) = old_oauth {
+            push_orphan_pool(
+                opt_str_trimmed(old, "pool"),
+                ctx.other_referenced,
+                ctx.orphan_pools,
+            );
+            push_orphan_pool(
+                opt_str_trimmed(old, "client_secret_pool"),
+                ctx.other_referenced,
+                ctx.orphan_pools,
+            );
+        }
+        return Ok(());
+    }
+
+    let had_old_oauth = old_oauth.is_some();
+    let old_cid = old_oauth
+        .as_ref()
+        .and_then(|o| opt_str_trimmed(o, "client_id"))
+        .map(str::to_string);
+    let old_cs = old_oauth
+        .as_ref()
+        .and_then(|o| opt_str_trimmed(o, "client_secret_pool"))
+        .map(str::to_string);
+    let mut next = old_oauth.unwrap_or_else(|| {
+        jobj!(
+            "enabled": true,
+            "has_refresh_token": false,
+            "retry_unavailable": false,
+            "dead": false,
+        )
+    });
+    set_field(&mut next, "enabled", Value::Bool(true));
+    for bkey in ["has_refresh_token", "retry_unavailable", "dead"] {
+        let v = opt_bool(&next, bkey);
+        set_field(&mut next, bkey, Value::Bool(v));
+    }
+    if let Some(v) = val.get("client_id") {
+        match parse_oauth_opt_text(v, 256, "OAuth Client ID")? {
+            Some(c) => set_field(&mut next, "client_id", Value::String(c)),
+            None => del_fields(&mut next, &["client_id"]),
+        }
+    }
+    if let Some(v) = val.get("callback_port") {
+        match parse_oauth_port(Some(v))? {
+            Some(p) => set_field(&mut next, "callback_port", Value::from(p)),
+            None => del_fields(&mut next, &["callback_port"]),
+        }
+    }
+    if let Some(v) = val.get("scopes").or_else(|| val.get("custom_scopes")) {
+        del_fields(&mut next, &["scopes"]);
+        match parse_oauth_opt_text(v, 1024, "OAuth Scopes")? {
+            Some(sc) => set_field(&mut next, "custom_scopes", Value::String(sc)),
+            None => del_fields(&mut next, &["custom_scopes"]),
+        }
+    }
+    let has_cid = opt_str_trimmed(&next, "client_id").is_some();
+    let client_id_changed = had_old_oauth
+        && val.get("client_id").is_some()
+        && old_cid.as_deref() != opt_str_trimmed(&next, "client_id");
+    let has_secret = opt_bool(val, "has_client_secret");
+    let clear_secret = opt_bool(val, "clear_client_secret");
+    if has_secret && !has_cid {
+        return Err("填写 OAuth Client Secret 时必须同时填写 Client ID".into());
+    }
+    let secret_cleared = had_old_oauth && old_cs.is_some() && (clear_secret || !has_cid);
+    let secret_added = had_old_oauth && old_cs.is_none() && has_secret && !clear_secret;
+    if clear_secret || !has_cid {
+        del_fields(&mut next, &["client_secret_pool"]);
+        push_orphan_pool(old_cs.as_deref(), ctx.other_referenced, ctx.orphan_pools);
+    } else if has_secret {
+        let (pool, existed) = match old_cs {
+            Some(p) => (p, true),
+            None => {
+                let base = cat3("mcp-", ctx.server_id, "-oauth-client");
+                let allocated = allocate_named_pool(&base, ctx.used_pools);
+                ctx.used_pools.insert(allocated.clone());
+                (allocated, false)
+            }
+        };
+        set_field(&mut next, "client_secret_pool", Value::String(pool.clone()));
+        ctx.secret_ops.push(SecretOp {
+            kind: "oauth_client_secret",
+            index: 0,
+            name: "oauth_client_secret".to_string(),
+            pool,
+            existed_on_server: existed,
+            has_value: true,
+        });
+    } else if let Some(p) = old_cs {
+        set_field(&mut next, "client_secret_pool", Value::String(p.clone()));
+        ctx.secret_ops.push(SecretOp {
+            kind: "oauth_client_secret",
+            index: 0,
+            name: "oauth_client_secret".to_string(),
+            pool: p,
+            existed_on_server: true,
+            has_value: false,
+        });
+    }
+    if ctx.url_changed || client_id_changed || secret_cleared || secret_added {
+        push_orphan_pool(
+            opt_str_trimmed(&next, "pool"),
+            ctx.other_referenced,
+            ctx.orphan_pools,
+        );
+        clear_oauth_runtime_fields(&mut next);
+    }
+    set_field(record, "oauth", next);
+    Ok(())
+}
+
 struct CommonUpsertInputs<'a> {
     settings: Value,
     allow_local: bool,
@@ -80,11 +240,18 @@ struct CommonUpsertInputs<'a> {
     args_opt: Option<Vec<String>>,
     auth_opt: Option<Vec<SecretInputMeta>>,
     env_opt: Option<Vec<SecretInputMeta>>,
+    oauth_raw: Option<&'a Value>,
 }
 
 fn parse_common_inputs(call: &Value) -> Result<CommonUpsertInputs<'_>, String> {
     let mut settings = parse_settings_object(call)?;
     ensure_mcp_settings_arrays(&mut settings)?;
+    let oauth_raw = call.get("oauth").filter(|v| !v.is_null());
+    if let Some(v) = oauth_raw
+        && !v.is_object()
+    {
+        return Err("oauth 必须是 JSON 对象".into());
+    }
     Ok(CommonUpsertInputs {
         settings,
         allow_local: allow_local_flag(call),
@@ -93,6 +260,7 @@ fn parse_common_inputs(call: &Value) -> Result<CommonUpsertInputs<'_>, String> {
         args_opt: parse_string_array_opt(call.get("args"), "args")?,
         auth_opt: parse_secret_meta_inputs(call.get("auth_headers"), false)?,
         env_opt: parse_secret_meta_inputs(call.get("env"), true)?,
+        oauth_raw,
     })
 }
 
@@ -178,6 +346,7 @@ fn plan_and_apply_secret_group(
     Ok(())
 }
 
+#[inline(never)]
 fn prepare_add(call: &Value) -> Result<Value, String> {
     let CommonUpsertInputs {
         mut settings,
@@ -187,6 +356,7 @@ fn prepare_add(call: &Value) -> Result<Value, String> {
         args_opt,
         auth_opt,
         env_opt,
+        oauth_raw,
     } = parse_common_inputs(call)?;
 
     let label = clean_label(
@@ -208,6 +378,9 @@ fn prepare_add(call: &Value) -> Result<Value, String> {
         .transpose()?;
     if stdio.is_some() && (!raw_url.trim().is_empty() || !auth_headers.is_empty()) {
         return Err("stdio MCP 的 command 与 url/auth_headers 互斥".into());
+    }
+    if stdio.is_some() && oauth_raw.is_some_and(|o| opt_bool(o, "enabled")) {
+        return Err("stdio MCP 不支持 OAuth 登录".into());
     }
     if stdio.is_none() && (!args.is_empty() || !env_inputs.is_empty()) {
         return Err("HTTP MCP 不能设置 args 或 env".into());
@@ -286,6 +459,20 @@ fn prepare_add(call: &Value) -> Result<Value, String> {
     if let Some((ref url, _)) = url_host {
         set_field(&mut record, "url", Value::String(url.clone()));
     }
+    if url_host.is_some() {
+        apply_oauth_upsert(
+            OAuthApplyCtx {
+                server_id: &id,
+                url_changed: false,
+                used_pools: &mut used_pools,
+                other_referenced: &empty_pools,
+                secret_ops: &mut secret_ops,
+                orphan_pools: &mut orphan_pools,
+            },
+            oauth_raw,
+            &mut record,
+        )?;
+    }
     plan_and_apply_secret_group(
         SecretGroupCtx {
             is_env: false,
@@ -361,6 +548,7 @@ fn prepare_add(call: &Value) -> Result<Value, String> {
     ))
 }
 
+#[inline(never)]
 fn prepare_update(call: &Value) -> Result<Value, String> {
     let id = opt_trimmed_str(call, "id").ok_or_else(|| "缺少待更新的 MCP 服务 ID".to_string())?;
     let CommonUpsertInputs {
@@ -371,6 +559,7 @@ fn prepare_update(call: &Value) -> Result<Value, String> {
         args_opt,
         auth_opt,
         env_opt,
+        oauth_raw,
     } = parse_common_inputs(call)?;
 
     if raw_command.is_some() && raw_url.is_some() {
@@ -414,6 +603,9 @@ fn prepare_update(call: &Value) -> Result<Value, String> {
         return Err(
             "stdio MCP 不能设置 url 或 auth_headers；如需更换传输类型请删除后重新添加".into(),
         );
+    }
+    if is_stdio && oauth_raw.is_some_and(|o| opt_bool(o, "enabled")) {
+        return Err("stdio MCP 不支持 OAuth 登录".into());
     }
     if !is_stdio && (raw_command.is_some() || args_opt.is_some() || env_opt.is_some()) {
         return Err("HTTP MCP 不能设置 command/args/env；如需更换传输类型请删除后重新添加".into());
@@ -541,13 +733,37 @@ fn prepare_update(call: &Value) -> Result<Value, String> {
         }
     }
 
-    if let Some((ref url, _)) = new_url_host
+    let url_changed = if let Some((ref url, _)) = new_url_host
         && let Some(srv) = settings
             .get_mut("servers")
             .and_then(Value::as_array_mut)
             .and_then(|a| a.get_mut(server_idx))
     {
+        let old_url = srv.get("url").and_then(Value::as_str).unwrap_or_default();
+        let changed = normalize_mcp_url(url) != normalize_mcp_url(old_url);
         set_field(srv, "url", Value::String(url.clone()));
+        changed
+    } else {
+        false
+    };
+    if !is_stdio
+        && let Some(srv) = settings
+            .get_mut("servers")
+            .and_then(Value::as_array_mut)
+            .and_then(|a| a.get_mut(server_idx))
+    {
+        apply_oauth_upsert(
+            OAuthApplyCtx {
+                server_id: id,
+                url_changed,
+                used_pools: &mut used_pools,
+                other_referenced: &other_referenced,
+                secret_ops: &mut secret_ops,
+                orphan_pools: &mut orphan_pools,
+            },
+            oauth_raw,
+            srv,
+        )?;
     }
     if let Some(source) = call.get("source").filter(|v| v.is_object())
         && let Some(srv) = settings

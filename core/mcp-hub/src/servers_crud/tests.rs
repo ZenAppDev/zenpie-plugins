@@ -222,3 +222,255 @@ fn prepare_upsert_stdio_rejects_traversal_and_tracks_env_pools() {
     assert_eq!(missing["ok"], false);
     assert_eq!(missing["not_found"], true);
 }
+
+#[test]
+fn prepare_upsert_and_delete_manage_oauth_pools_and_url_change() {
+    // Stdio rejects oauth
+    assert!(
+        prepare_upsert_action(&json!({
+            "mode": "add",
+            "label": "Bad OAuth Stdio",
+            "command": "npx",
+            "oauth": {"enabled": true},
+        }))
+        .is_err()
+    );
+
+    // Client secret without client_id rejected
+    assert!(
+        prepare_upsert_action(&json!({
+            "mode": "add",
+            "label": "Missing CID",
+            "url": "https://mcp.example.com/mcp",
+            "oauth": {"enabled": true, "has_client_secret": true},
+        }))
+        .is_err()
+    );
+
+    // Add HTTP server with static OAuth App
+    let added = prepare_upsert_action(&json!({
+        "mode": "add",
+        "id": "gh",
+        "label": "GitHub",
+        "url": "https://api.githubcopilot.com/mcp",
+        "oauth": {
+            "enabled": true,
+            "client_id": "cid-1",
+            "has_client_secret": true,
+            "callback_port": 48100,
+            "scopes": "repo read:org"
+        }
+    }))
+    .expect("add oauth server");
+    assert_eq!(added["ok"], true);
+    assert_eq!(added["secret_ops"][0]["kind"], "oauth_client_secret");
+    assert_eq!(added["secret_ops"][0]["pool"], "mcp-gh-oauth-client");
+    assert_eq!(added["secret_ops"][0]["has_value"], true);
+    assert_eq!(
+        added["settings"]["servers"][0]["oauth"]["client_secret_pool"],
+        "mcp-gh-oauth-client"
+    );
+
+    // List normalized exposes oauth metadata
+    let listed = list_normalized_action(&json!({
+        "settings": added["settings"]
+    }));
+    assert_eq!(listed["servers"][0]["oauth"]["enabled"], true);
+    assert_eq!(listed["servers"][0]["oauth"]["client_id"], "cid-1");
+    assert_eq!(listed["servers"][0]["oauth"]["callback_port"], 48100);
+
+    // Simulate signed-in state then change URL -> clears session and orphans token pool, keeps static app
+    let mut signed = added["settings"].clone();
+    signed["servers"][0]["oauth"]["pool"] = json!("mcp-gh-oauth");
+    signed["servers"][0]["oauth"]["issuer"] = json!("https://github.com");
+    signed["servers"][0]["oauth"]["has_refresh_token"] = json!(true);
+
+    let url_upd = prepare_upsert_action(&json!({
+        "mode": "update",
+        "settings": signed,
+        "id": "gh",
+        "url": "https://mcp.github.enterprise.test/mcp",
+        "oauth": {"enabled": true}
+    }))
+    .expect("url change");
+    assert_eq!(url_upd["orphan_pools"], json!(["mcp-gh-oauth"]));
+    assert_eq!(url_upd["secret_ops"][0]["kind"], "oauth_client_secret");
+    assert_eq!(url_upd["secret_ops"][0]["existed_on_server"], true);
+    assert_eq!(url_upd["secret_ops"][0]["has_value"], false);
+    assert!(
+        url_upd["settings"]["servers"][0]["oauth"]
+            .get("pool")
+            .is_none()
+    );
+    assert_eq!(
+        url_upd["settings"]["servers"][0]["oauth"]["client_secret_pool"],
+        "mcp-gh-oauth-client"
+    );
+
+    // Disabling OAuth removes oauth object and orphans both pools
+    let disabled = prepare_upsert_action(&json!({
+        "mode": "update",
+        "settings": signed,
+        "id": "gh",
+        "oauth": {"enabled": false}
+    }))
+    .expect("disable oauth");
+    assert!(disabled["settings"]["servers"][0].get("oauth").is_none());
+    let orphans: Vec<&str> = disabled["orphan_pools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(orphans.contains(&"mcp-gh-oauth"));
+    assert!(orphans.contains(&"mcp-gh-oauth-client"));
+
+    // Deleting signed-in OAuth server orphans both pools
+    let del = prepare_delete_action(&json!({
+        "id": "gh",
+        "settings": signed
+    }))
+    .expect("delete oauth server");
+    let del_orphans: Vec<&str> = del["orphan_pools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(del_orphans.contains(&"mcp-gh-oauth"));
+    assert!(del_orphans.contains(&"mcp-gh-oauth-client"));
+}
+
+#[test]
+fn prepare_upsert_resets_oauth_session_on_client_id_change_or_secret_clear() {
+    let signed_confidential = json!({
+        "servers": [{
+            "id": "gh",
+            "label": "GitHub",
+            "url": "https://api.githubcopilot.com/mcp",
+            "oauth": {
+                "enabled": true,
+                "pool": "mcp-gh-oauth",
+                "client_id": "cid-1",
+                "client_secret_pool": "mcp-gh-oauth-client",
+                "issuer": "https://github.com",
+                "auth_method": "client_secret_post",
+                "has_refresh_token": true,
+                "retry_unavailable": false,
+                "dead": false
+            }
+        }],
+        "assignments": []
+    });
+
+    // Unrelated update with same client_id preserves active session
+    let kept = prepare_upsert_action(&json!({
+        "mode": "update",
+        "settings": signed_confidential,
+        "id": "gh",
+        "oauth": {
+            "enabled": true,
+            "client_id": "cid-1",
+            "callback_port": 48200
+        }
+    }))
+    .expect("keep session when client_id unchanged");
+    assert_eq!(kept["orphan_pools"], json!([]));
+    assert_eq!(
+        kept["settings"]["servers"][0]["oauth"]["pool"],
+        "mcp-gh-oauth"
+    );
+    assert_eq!(
+        kept["settings"]["servers"][0]["oauth"]["auth_method"],
+        "client_secret_post"
+    );
+    assert_eq!(
+        kept["settings"]["servers"][0]["oauth"]["has_refresh_token"],
+        true
+    );
+
+    // Changing client_id orphans token pool and clears stale runtime fields (incl. auth_method)
+    let cid_changed = prepare_upsert_action(&json!({
+        "mode": "update",
+        "settings": signed_confidential,
+        "id": "gh",
+        "oauth": {
+            "enabled": true,
+            "client_id": "cid-2"
+        }
+    }))
+    .expect("change client_id");
+    assert_eq!(cid_changed["orphan_pools"], json!(["mcp-gh-oauth"]));
+    let oauth_cid = &cid_changed["settings"]["servers"][0]["oauth"];
+    assert_eq!(oauth_cid["client_id"], "cid-2");
+    assert_eq!(oauth_cid["client_secret_pool"], "mcp-gh-oauth-client");
+    assert!(oauth_cid.get("pool").is_none());
+    assert!(oauth_cid.get("issuer").is_none());
+    assert!(oauth_cid.get("auth_method").is_none());
+    assert_eq!(oauth_cid["has_refresh_token"], false);
+
+    // Clearing client_secret orphans both pools and clears stale auth_method
+    let secret_cleared = prepare_upsert_action(&json!({
+        "mode": "update",
+        "settings": signed_confidential,
+        "id": "gh",
+        "oauth": {
+            "enabled": true,
+            "client_id": "cid-1",
+            "clear_client_secret": true
+        }
+    }))
+    .expect("clear client_secret");
+    let cleared_orphans: Vec<&str> = secret_cleared["orphan_pools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(cleared_orphans.contains(&"mcp-gh-oauth"));
+    assert!(cleared_orphans.contains(&"mcp-gh-oauth-client"));
+    let oauth_clr = &secret_cleared["settings"]["servers"][0]["oauth"];
+    assert_eq!(oauth_clr["client_id"], "cid-1");
+    assert!(oauth_clr.get("pool").is_none());
+    assert!(oauth_clr.get("client_secret_pool").is_none());
+    assert!(oauth_clr.get("issuer").is_none());
+    assert!(oauth_clr.get("auth_method").is_none());
+    assert_eq!(oauth_clr["has_refresh_token"], false);
+
+    // Adding client_secret onto a signed-in public static client also resets runtime session
+    let signed_public = json!({
+        "servers": [{
+            "id": "gh",
+            "label": "GitHub",
+            "url": "https://api.githubcopilot.com/mcp",
+            "oauth": {
+                "enabled": true,
+                "pool": "mcp-gh-oauth",
+                "client_id": "cid-1",
+                "issuer": "https://github.com",
+                "auth_method": "none",
+                "has_refresh_token": true,
+                "retry_unavailable": false,
+                "dead": false
+            }
+        }],
+        "assignments": []
+    });
+    let secret_added = prepare_upsert_action(&json!({
+        "mode": "update",
+        "settings": signed_public,
+        "id": "gh",
+        "oauth": {
+            "enabled": true,
+            "client_id": "cid-1",
+            "has_client_secret": true
+        }
+    }))
+    .expect("add client_secret to public client");
+    assert_eq!(secret_added["orphan_pools"], json!(["mcp-gh-oauth"]));
+    let oauth_add = &secret_added["settings"]["servers"][0]["oauth"];
+    assert_eq!(oauth_add["client_secret_pool"], "mcp-gh-oauth-client");
+    assert!(oauth_add.get("pool").is_none());
+    assert!(oauth_add.get("auth_method").is_none());
+    assert_eq!(oauth_add["has_refresh_token"], false);
+}

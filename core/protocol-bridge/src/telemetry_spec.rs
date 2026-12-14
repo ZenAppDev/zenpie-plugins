@@ -587,7 +587,7 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
         "any_bool_true": ["/thought"]
       }
     ],
-    "model_paths": ["/modelVersion"],
+    "model_paths": ["/modelVersion", "/model_version", "/response/modelVersion", "/response/model_version"],
     "finish_reason_rules": [
       { "each_at": ["/candidates"], "paths": ["/finishReason"] }
     ],

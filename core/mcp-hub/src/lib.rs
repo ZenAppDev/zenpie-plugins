@@ -17,6 +17,12 @@
 //!       "auth_headers": [{"name": "context7_api_key", "pool": "mcp-context7-0", "bearer": false}]
 //!     },
 //!     {
+//!       "id": "notion",
+//!       "label": "Notion",
+//!       "url": "https://mcp.notion.com/mcp",
+//!       "oauth": {"enabled": true, "pool": "mcp-notion-oauth", "has_refresh_token": true, "retry_unavailable": false, "dead": false}
+//!     },
+//!     {
 //!       "id": "local-stdio",
 //!       "label": "Local Stdio MCP",
 //!       "command": "npx",
@@ -57,6 +63,9 @@ mod json_util;
 pub(crate) use json_util::*;
 
 pub mod import;
+pub mod oauth;
+#[cfg(target_arch = "wasm32")]
+mod oauth_wasm;
 pub mod progressive;
 pub mod registry;
 pub mod servers_crud;
@@ -65,7 +74,7 @@ pub mod ui;
 pub use ui::describe;
 
 /// 插件自身版本（与 `plugin.toml` 的 `version` 保持同步）。
-pub const PLUGIN_VERSION: &str = "0.0.6";
+pub const PLUGIN_VERSION: &str = "0.0.7";
 
 /// MCP 协议版本（HTTP 与 stdio 统一复用）。
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -101,6 +110,8 @@ pub enum ServerTransport {
         auth_pool: Option<String>,
         /// 多请求头鉴权声明（支持自定义请求头名及可选 `Bearer ` 前缀）。
         auth_headers: Vec<AuthHeader>,
+        /// 可选 OAuth 2.1 运行时精简配置（启用时自动注入动态 Bearer 令牌）。
+        oauth: Option<oauth::OAuthRuntimeConfig>,
     },
     /// 本机 stdio 子进程（由宿主派生并管理握手、超时与清理）。
     Stdio {
@@ -131,6 +142,14 @@ impl Server {
     pub fn url(&self) -> Option<&str> {
         match &self.transport {
             ServerTransport::Http { url, .. } => Some(url.as_str()),
+            ServerTransport::Stdio { .. } => None,
+        }
+    }
+
+    /// 返回启用中的 OAuth 2.1 运行时精简配置；未启用或 stdio 服务返回 `None`。
+    pub fn oauth_config(&self) -> Option<&oauth::OAuthRuntimeConfig> {
+        match &self.transport {
+            ServerTransport::Http { oauth, .. } => oauth.as_ref(),
             ServerTransport::Stdio { .. } => None,
         }
     }
@@ -426,6 +445,7 @@ pub fn servers(settings: &Value) -> Vec<Server> {
                     .filter(|p| !p.is_empty())
                     .map(str::to_string),
                 auth_headers: parse_auth_headers(s),
+                oauth: oauth::parse_oauth_runtime(s),
             },
             (None, Some(command)) => {
                 let Some(args) = parse_stdio_args(s) else {
@@ -934,6 +954,9 @@ pub fn invoke_pure_action(
         }
         "mcp-server-prepare-delete" => {
             Some(servers_crud::prepare_delete_action(input).map_err(PluginError::invalid_input))
+        }
+        "mcp-oauth-prepare-logout" => {
+            Some(oauth::prepare_logout_action(input).map_err(PluginError::invalid_input))
         }
         _ => None,
     }

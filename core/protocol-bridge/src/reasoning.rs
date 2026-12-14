@@ -266,42 +266,134 @@ pub fn extract_inbound_reasoning_effort(protocol: ProtocolKind, req: &Value) -> 
             Some(format!("budget:{budget}"))
         }
     };
+    let extract_thinking_obj = |thinking: &Value| -> Option<String> {
+        let obj = thinking.as_object()?;
+        match obj.get("type").and_then(Value::as_str).map(str::trim) {
+            Some(ty) if ty.eq_ignore_ascii_case("disabled") => Some("off".to_string()),
+            Some(ty) if ty.eq_ignore_ascii_case("adaptive") => {
+                clean(obj.get("effort")).or_else(|| Some("auto".to_string()))
+            }
+            Some(ty) if ty.eq_ignore_ascii_case("enabled") => clean(obj.get("effort"))
+                .or_else(|| {
+                    obj.get("budget_tokens")
+                        .and_then(Value::as_i64)
+                        .and_then(format_budget)
+                })
+                .or_else(|| Some("auto".to_string())),
+            None => clean(obj.get("effort")).or_else(|| {
+                obj.get("budget_tokens")
+                    .and_then(Value::as_i64)
+                    .and_then(format_budget)
+            }),
+            _ => None,
+        }
+    };
+    let extract_thinking_config = |tc: &Value| -> Option<String> {
+        let obj = tc.as_object()?;
+        let include = obj
+            .get("includeThoughts")
+            .or_else(|| obj.get("include_thoughts"))
+            .and_then(Value::as_bool);
+        if include == Some(false) {
+            return Some("off".to_string());
+        }
+        if let Some(lvl) = clean(
+            obj.get("thinkingLevel")
+                .or_else(|| obj.get("thinking_level")),
+        ) {
+            return Some(lvl);
+        }
+        if let Some(budget) = obj
+            .get("thinkingBudget")
+            .or_else(|| obj.get("thinking_budget"))
+            .and_then(Value::as_i64)
+            .and_then(format_budget)
+        {
+            return Some(budget);
+        }
+        (include == Some(true)).then(|| "auto".to_string())
+    };
     match protocol {
-        ProtocolKind::OpenAiChat => clean(req.get("reasoning_effort"))
-            .or_else(|| clean(req.pointer("/reasoning/effort")))
-            .or_else(|| clean(req.pointer("/output_config/effort"))),
+        ProtocolKind::OpenAiChat => {
+            if let Some(effort) = clean(req.get("reasoning_effort"))
+                .or_else(|| clean(req.pointer("/reasoning/effort")))
+                .or_else(|| clean(req.pointer("/output_config/effort")))
+                .or_else(|| clean(req.pointer("/extra_body/reasoning_effort")))
+                .or_else(|| clean(req.pointer("/extra_body/reasoning/effort")))
+                .or_else(|| clean(req.pointer("/extra_body/output_config/effort")))
+            {
+                return Some(effort);
+            }
+            if let Some(effort) = req
+                .get("thinking")
+                .and_then(extract_thinking_obj)
+                .or_else(|| {
+                    req.pointer("/extra_body/thinking")
+                        .and_then(extract_thinking_obj)
+                })
+            {
+                return Some(effort);
+            }
+            let enable_thinking = req
+                .get("enable_thinking")
+                .and_then(Value::as_bool)
+                .or_else(|| {
+                    req.pointer("/extra_body/enable_thinking")
+                        .and_then(Value::as_bool)
+                })
+                .or_else(|| {
+                    req.pointer("/chat_template_kwargs/enable_thinking")
+                        .and_then(Value::as_bool)
+                })
+                .or_else(|| {
+                    req.pointer("/extra_body/chat_template_kwargs/enable_thinking")
+                        .and_then(Value::as_bool)
+                });
+            let thinking_budget = req
+                .get("thinking_budget")
+                .and_then(Value::as_i64)
+                .or_else(|| {
+                    req.pointer("/extra_body/thinking_budget")
+                        .and_then(Value::as_i64)
+                })
+                .or_else(|| {
+                    req.pointer("/chat_template_kwargs/thinking_budget")
+                        .and_then(Value::as_i64)
+                })
+                .or_else(|| {
+                    req.pointer("/extra_body/chat_template_kwargs/thinking_budget")
+                        .and_then(Value::as_i64)
+                });
+            if let Some(enabled) = enable_thinking {
+                return if enabled {
+                    thinking_budget
+                        .filter(|&b| b > 0)
+                        .and_then(format_budget)
+                        .or_else(|| Some("auto".to_string()))
+                } else {
+                    Some("off".to_string())
+                };
+            }
+            if let Some(budget) = thinking_budget.and_then(format_budget) {
+                return Some(budget);
+            }
+            req.pointer("/extra_body/google/thinking_config")
+                .or_else(|| req.pointer("/extra_body/google/thinkingConfig"))
+                .or_else(|| req.pointer("/google/thinking_config"))
+                .or_else(|| req.pointer("/google/thinkingConfig"))
+                .and_then(extract_thinking_config)
+        }
         ProtocolKind::OpenAiResponses => {
             clean(req.pointer("/reasoning/effort")).or_else(|| clean(req.get("reasoning_effort")))
         }
-        ProtocolKind::Anthropic => {
-            if let Some(e) = clean(req.pointer("/output_config/effort")) {
-                return Some(e);
-            }
-            let thinking = req.get("thinking")?;
-            match thinking.get("type").and_then(Value::as_str) {
-                Some("disabled") => Some("off".to_string()),
-                Some("adaptive") => Some("auto".to_string()),
-                Some("enabled") => thinking
-                    .get("budget_tokens")
-                    .and_then(Value::as_i64)
-                    .and_then(format_budget)
-                    .or_else(|| Some("auto".to_string())),
-                _ => None,
-            }
-        }
-        ProtocolKind::Gemini => {
-            let tc = req
-                .pointer("/generationConfig/thinkingConfig")
-                .or_else(|| req.pointer("/generationConfig/thinking_config"))
-                .or_else(|| req.pointer("/generation_config/thinking_config"))?;
-            if let Some(lvl) = clean(tc.get("thinkingLevel").or_else(|| tc.get("thinking_level"))) {
-                return Some(lvl);
-            }
-            tc.get("thinkingBudget")
-                .or_else(|| tc.get("thinking_budget"))
-                .and_then(Value::as_i64)
-                .and_then(format_budget)
-        }
+        ProtocolKind::Anthropic => clean(req.pointer("/output_config/effort"))
+            .or_else(|| req.get("thinking").and_then(extract_thinking_obj)),
+        ProtocolKind::Gemini => req
+            .pointer("/generationConfig/thinkingConfig")
+            .or_else(|| req.pointer("/generationConfig/thinking_config"))
+            .or_else(|| req.pointer("/generation_config/thinking_config"))
+            .or_else(|| req.pointer("/generation_config/thinkingConfig"))
+            .and_then(extract_thinking_config),
     }
 }
 

@@ -1,6 +1,8 @@
 //! `tools-model-catalog` 纯函数单元测试：流式零 DOM 解析、TTL/ETag 刷新、厂商映射、
 //! 全家桶离线推理档位矩阵与能力分类标签校验。
 
+mod family_heuristics;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -272,8 +274,10 @@ fn refresh_supports_ttl_force_debounce_304_and_preserves_cache_on_error() {
         &settings,
     )
     .expect("304 refresh");
-    assert_eq!(r4["refreshed"], true);
+    assert_eq!(r4["refreshed"], false);
+    assert_eq!(r4["skipped"], false);
     assert_eq!(r4["not_modified"], true);
+    assert_eq!(r4["fetched_at"], 1400);
     assert_eq!(r4["etag"], "\"v2\"");
     assert_eq!(
         io.seen_etags.borrow().last().and_then(|o| o.as_deref()),

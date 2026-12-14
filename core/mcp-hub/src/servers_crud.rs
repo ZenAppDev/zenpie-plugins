@@ -228,7 +228,7 @@ fn collect_generic_pool_refs(val: &Value, pools: &mut BTreeSet<String>) {
     match val {
         Value::Object(map) => {
             for (k, v) in map {
-                if (k == "pool" || k == "auth_pool")
+                if (k == "pool" || k == "auth_pool" || k == "client_secret_pool")
                     && let Some(p) = v.as_str().map(str::trim).filter(|s| !s.is_empty())
                 {
                     pools.insert(p.to_string());
@@ -246,7 +246,7 @@ fn collect_generic_pool_refs(val: &Value, pools: &mut BTreeSet<String>) {
     }
 }
 
-fn referenced_pools_in_settings(
+pub(crate) fn referenced_pools_in_settings(
     settings: &Value,
     skip_server_id: Option<&str>,
 ) -> BTreeSet<String> {
@@ -266,6 +266,9 @@ fn referenced_pools_in_settings(
         }
         for e in collect_env_refs(srv, true) {
             pools.insert(e.pool);
+        }
+        for p in crate::oauth::oauth_pools_in_record(srv) {
+            pools.insert(p);
         }
     }
     if let Some(map) = settings.as_object() {
@@ -718,6 +721,7 @@ pub fn list_normalized_action(call: &Value) -> Value {
             .into_iter()
             .map(|h| jobj!("name": h.name, "pool": h.pool, "bearer": h.bearer))
             .collect();
+        let oauth = crate::oauth::normalized_oauth_json(record).unwrap_or(Value::Null);
         let mut item = jobj!(
             "id": id,
             "canonical_slug": canonical_mcp_slug(id),
@@ -728,6 +732,7 @@ pub fn list_normalized_action(call: &Value) -> Value {
             "env": env,
             "auth_pool": opt_str_val(auth_pool),
             "auth_headers": auth_headers,
+            "oauth": oauth,
             "source": record.get("source").cloned().unwrap_or(Value::Null),
         );
         if let Some(pid) = plugin_id {
@@ -773,6 +778,7 @@ pub fn prepare_delete_action(call: &Value) -> Result<Value, String> {
                 .into_iter()
                 .map(|e| e.pool),
         )
+        .chain(crate::oauth::oauth_pools_in_record(server_rec))
         .collect();
     let other_referenced = referenced_pools_in_settings(&settings, Some(id));
 

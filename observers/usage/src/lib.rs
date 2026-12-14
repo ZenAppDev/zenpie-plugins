@@ -931,4 +931,146 @@ mod tests {
         assert!(!dump.contains("tools/list"));
         assert!(dump.contains("累计 2 次请求"));
     }
+
+    #[test]
+    fn effective_gen_ms_and_queries_guard_collapsed_ttft_and_hidden_reasoning() {
+        use crate::queries::effective_gen_ms;
+
+        // 1) 非流式、单 Token 与零耗时回退 total_ms
+        assert_eq!(effective_gen_ms(None, 4_810, 107), 4_810);
+        assert_eq!(effective_gen_ms(Some(400), 520, 1), 520);
+        assert_eq!(effective_gen_ms(Some(10), 0, 100), 0);
+
+        // 2) 整包缓冲 / 历史非流式遗留记录（total - ttft < 100ms）回退 total_ms，避免 11889 tok/s 虚高
+        assert_eq!(effective_gen_ms(Some(4_801), 4_810, 107), 4_810);
+        assert_eq!(effective_gen_ms(Some(720), 730, 64), 730);
+
+        // 3) 隐藏服务端思考（TTFT >= 75% 总耗时且瞬时解码速率 > 2000 tok/s）回退 total_ms
+        assert_eq!(effective_gen_ms(Some(4_660), 4_810, 600), 4_810);
+
+        // 4) 高速真实流式与长预填后正常流式均保留真实 decode_ms
+        assert_eq!(effective_gen_ms(Some(150), 1_150, 1_800), 1_000);
+        assert_eq!(effective_gen_ms(Some(14_500), 15_000, 25), 500);
+
+        // 5) 汇总与实时流转图查询同步生效
+        let now_ms = 1_765_500_000_000u64;
+        let ring = TraceRing::from_json(&json!({
+            "items": [
+                {
+                    "request_id": "req_collapsed",
+                    "started_at_ms": now_ms - 6_000,
+                    "kind": "inference",
+                    "agent": "claude",
+                    "model": "claude-sonnet-4",
+                    "provider": "anthropic",
+                    "status": 200,
+                    "total_ms": 4_810,
+                    "ttft_ms": 4_801,
+                    "output_tokens": 107
+                },
+                {
+                    "request_id": "req_hidden_reason",
+                    "started_at_ms": now_ms - 12_000,
+                    "kind": "inference",
+                    "agent": "codex",
+                    "model": "gpt-5",
+                    "provider": "openai",
+                    "status": 200,
+                    "total_ms": 4_810,
+                    "ttft_ms": 4_660,
+                    "output_tokens": 600
+                }
+            ]
+        }));
+        let ledger = UsageLedger::default();
+        let expected_tps = 707.0 / (9_620.0 / 1000.0);
+
+        let summary = query_summary(
+            &ledger,
+            &ring,
+            &json!({ "range": "today", "now_ms": now_ms, "day_start_ms": now_ms - 3_600_000 }),
+        );
+        let summary_tps = summary["output_tps"].as_f64().expect("summary output_tps");
+        assert!(
+            (summary_tps - expected_tps).abs() < 1e-4,
+            "unexpected summary output_tps={summary_tps}"
+        );
+
+        let flow = query_flow_metrics(
+            &ring,
+            &json!({ "now_ms": now_ms, "window_ms": 90_000, "day_start_ms": now_ms - 3_600_000 }),
+        );
+        let flow_tps = flow["tok_per_sec"].as_f64().expect("flow tok_per_sec");
+        assert!(
+            (flow_tps - (expected_tps * 10.0).round() / 10.0).abs() < 1e-4,
+            "unexpected flow tok_per_sec={flow_tps}"
+        );
+    }
+
+    #[test]
+    fn mcp_tool_calls_populate_flow_metrics_without_noise_or_tps_pollution() {
+        let cfg = UsageSettings::default();
+        let mut ledger = UsageLedger::default();
+        let mut ring = TraceRing::default();
+        let now_ms = 1_765_550_000_000u64;
+
+        // 1) zenpie_find_tools（含带插件前缀形式）作为发现噪声被事件入口直接丢弃
+        for (req_id, tool_name) in [
+            ("noise_find_bare", "zenpie_find_tools"),
+            ("noise_find_prefixed", "tool:tools-meta::zenpie_find_tools"),
+        ] {
+            let ev = json!({
+                "request_id": req_id,
+                "started_at_ms": now_ms - 10_000,
+                "surface": "mcp",
+                "agent_id": "claude",
+                "tool": tool_name,
+                "status": 200,
+                "latency_ms": 8
+            });
+            assert!(!ingest_observer_event(
+                "mcp.tool_called",
+                &ev,
+                &cfg,
+                &mut ledger,
+                &mut ring
+            ));
+        }
+        assert!(ring.items.is_empty());
+
+        // 2) 实时流转图查询：真实 MCP 工具入驻 by_provider["mcp"] / 真实上游 provider 及 recent_edges，噪声与 tok/s 互不污染
+        let ring = TraceRing::from_json(&json!({
+            "items": [
+                { "request_id": "n_init", "started_at_ms": now_ms - 9_000, "kind": "mcp", "agent": "ghost", "provider": "initialize", "status": 200, "total_ms": 2 },
+                { "request_id": "n_blank", "started_at_ms": now_ms - 8_000, "kind": "mcp", "agent": "ghost", "model": "—", "status": 200, "total_ms": 2 },
+                { "request_id": "n_find", "started_at_ms": now_ms - 7_000, "kind": "mcp", "agent": "ghost", "model": "zenpie_find_tools", "status": 200, "total_ms": 3 },
+                { "request_id": "n_find_p", "started_at_ms": now_ms - 6_500, "kind": "mcp", "agent": "ghost", "model": "tool:tools-meta::zenpie_find_tools", "status": 200, "total_ms": 3 },
+                { "request_id": "mcp_local", "started_at_ms": now_ms - 5_000, "kind": "mcp", "agent": "claude", "model": "tool:tools-fetch::fetch_url", "status": 200, "total_ms": 120, "output_tokens": 9999 },
+                { "request_id": "mcp_backed", "started_at_ms": now_ms - 4_000, "kind": "mcp", "agent": "codex", "provider": "openai", "model": "tool:tools-web-search::web_search", "actual_model": "gpt-4o-search", "status": 200, "total_ms": 260 },
+                { "request_id": "inf_ref", "started_at_ms": now_ms - 2_000, "kind": "inference", "agent": "claude", "provider": "anthropic", "model": "claude-sonnet-4", "status": 200, "total_ms": 1_200, "ttft_ms": 200, "output_tokens": 100 }
+            ]
+        }));
+
+        let flow = query_flow_metrics(
+            &ring,
+            &json!({ "now_ms": now_ms, "window_ms": 90_000, "day_start_ms": now_ms - 3_600_000 }),
+        );
+        assert_eq!(flow["requests_last_min"], 3);
+        assert!(flow["by_agent"].get("ghost").is_none());
+        assert_eq!(flow["by_provider"]["mcp"]["today_requests"], 1);
+        assert_eq!(flow["by_provider"]["mcp"]["latest_model"], "fetch_url");
+        assert_eq!(flow["by_provider"]["openai"]["today_requests"], 1);
+        assert_eq!(flow["by_provider"]["openai"]["latest_model"], "web_search");
+        assert_eq!(flow["by_provider"]["anthropic"]["today_requests"], 1);
+        assert_eq!(
+            flow["recent_edges"],
+            json!([
+                ["claude", "anthropic"],
+                ["codex", "openai"],
+                ["claude", "mcp"]
+            ])
+        );
+        // MCP 即使带 output_tokens 也不计入 tok_per_sec，速率仅由 inf_ref (100 tok / 1.0s = 100.0) 决定
+        assert_eq!(flow["tok_per_sec"], json!(100.0));
+    }
 }

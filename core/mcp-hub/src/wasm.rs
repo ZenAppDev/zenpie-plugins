@@ -13,10 +13,11 @@ use zenpie_plugins_kit::{
 
 use crate::{
     EnvVar, PEER_PREFIX, Server, ServerTransport, TOOL_PREFIX, build_stdio_request, cat2, cat3,
-    describe, entry, initialize_request, initialized_notification, invoke_pure_action, parse_peers,
+    cat4, describe, entry, err_code, err_input, err_internal, initialize_request,
+    initialized_notification, invoke_pure_action, oauth, oauth_wasm, parse_peers,
     parse_plugin_tools, parse_rpc_body, parse_stdio_rpc_responses, peer_entries,
     plugin_tool_entries, registry, rpc_error_message, servers, should_report_keypool_error,
-    split_id, test_server_result, tool_input_schema, visible_servers,
+    split_id, test_server_result, to_json_bytes, tool_input_schema, visible_servers,
 };
 
 /// 一次 JSON-RPC 往返（HTTP 与 stdio 均由本插件完成 initialize 握手与响应解析）。
@@ -110,13 +111,120 @@ fn clear_cached_session(key: &str) {
     let _ = host::storage_delete(key);
 }
 
+pub(crate) fn clear_server_session(server_id: &str, url: &str) {
+    clear_cached_session(&session_cache_key(server_id, url));
+}
+
+struct OAuthLease {
+    pool: String,
+    key_id: String,
+    access_hash16: String,
+    has_refresh_token: bool,
+}
+
+#[inline(never)]
+fn attach_oauth_lease(
+    server: &Server,
+    base: &mut Vec<Value>,
+) -> Result<Option<OAuthLease>, PluginError> {
+    let Some(oauth_cfg) = server.oauth_config() else {
+        return Ok(None);
+    };
+    if oauth_cfg.dead {
+        return Err(err_code(
+            "needs-reauth",
+            &cat3(
+                "MCP 服务 `",
+                &server.id,
+                "` 的 OAuth 授权已失效，请重新登录",
+            ),
+        ));
+    }
+    let Some(pool) = oauth_cfg.pool.as_deref() else {
+        return Err(err_code(
+            "needs-reauth",
+            &cat3("MCP 服务 `", &server.id, "` 尚未完成 OAuth 授权登录"),
+        ));
+    };
+    let (key_id, raw_cred) = host::keypool_acquire(pool)?;
+    let (access_token, cred_has_rt) = match oauth::parse_runtime_access_token(&raw_cred) {
+        Ok(pair) => pair,
+        Err(e) => {
+            host::keypool_report(pool, &key_id, "unauthorized", None);
+            return Err(e);
+        }
+    };
+    let access_hash16 = oauth::token_hash16(&access_token);
+    base.push(header("authorization", &cat2("Bearer ", &access_token)));
+    Ok(Some(OAuthLease {
+        pool: pool.to_string(),
+        key_id,
+        access_hash16,
+        has_refresh_token: oauth_cfg.has_refresh_token || cred_has_rt,
+    }))
+}
+
+#[inline(never)]
+fn report_http_leases(
+    oauth_lease: Option<&OAuthLease>,
+    leases: &[(String, String)],
+    status: u16,
+    resp_headers: &Value,
+) {
+    let (outcome, retry_after) = key_outcome(status, retry_after_ms(resp_headers));
+    if let Some(ol) = oauth_lease {
+        host::keypool_report(&ol.pool, &ol.key_id, outcome, retry_after);
+    }
+    for (pool, key_id) in leases {
+        host::keypool_report(pool, key_id, outcome, retry_after);
+    }
+}
+
+#[inline(never)]
+fn fail_rpc_http_status(
+    server_id: &str,
+    stage: &str,
+    status: u16,
+    resp_headers: &Value,
+    sess_key: &str,
+    oauth_lease: Option<&OAuthLease>,
+    leases: &[(String, String)],
+) -> PluginError {
+    if status == 401
+        && let Some(ol) = oauth_lease
+    {
+        clear_cached_session(sess_key);
+        if ol.has_refresh_token {
+            return err_code(
+                "auth-expired",
+                &cat4("mcp_oauth_401:", server_id, ":", &ol.access_hash16),
+            );
+        }
+        host::keypool_report(&ol.pool, &ol.key_id, "unauthorized", None);
+        return err_code(
+            "needs-reauth",
+            &cat3(
+                "MCP 服务 `",
+                server_id,
+                "` 令牌已过期且无 refresh_token，请重新登录",
+            ),
+        );
+    }
+    report_http_leases(oauth_lease, leases, status, resp_headers);
+    http_status_error(server_id, stage, status)
+}
+
 fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<Value, PluginError> {
     let mut base = vec![
         header("content-type", "application/json"),
         header("accept", "application/json, text/event-stream"),
     ];
+    let oauth_lease = attach_oauth_lease(server, &mut base)?;
     let mut leases: Vec<(String, String)> = Vec::new();
     for auth in server.resolved_auth_headers() {
+        if oauth_lease.is_some() && auth.name == "authorization" {
+            continue;
+        }
         let (key_id, secret) = host::keypool_acquire(&auth.pool)?;
         let value = if auth.bearer {
             cat2("Bearer ", &secret)
@@ -126,22 +234,11 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
         base.push(header(&auth.name, &value));
         leases.push((auth.pool, key_id));
     }
-    let report_leases = |status: u16, resp_headers: &Value| {
-        let (outcome, retry_after) = key_outcome(status, retry_after_ms(resp_headers));
-        for (pool, key_id) in &leases {
-            host::keypool_report(pool, key_id, outcome, retry_after);
-        }
-    };
-    let send = |headers: Vec<Value>, body: Value| -> Result<(u16, Value, Vec<u8>), PluginError> {
-        http(
-            "POST",
-            url,
-            headers,
-            Some(&serde_json::to_vec(&body).unwrap_or_default()),
-            30_000,
-        )
-    };
     let sess_key = session_cache_key(&server.id, url);
+    let send = |headers: Vec<Value>, body: Value| -> Result<(u16, Value, Vec<u8>), PluginError> {
+        let bytes = to_json_bytes(&body);
+        http("POST", url, headers, Some(&bytes), 30_000)
+    };
     let rpc_body = jobj!("jsonrpc": "2.0", "id": 1, "method": method, "params": params);
 
     // 优先复用易失内存中已握手的 mcp-session-id（单次 RTT）；会话失效（400/404/410）时自动清缓存并重握手
@@ -155,7 +252,7 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
                 {
                     save_cached_session(&sess_key, &new_sid);
                 }
-                report_leases(status, &resp_h);
+                report_http_leases(oauth_lease.as_ref(), &leases, status, &resp_h);
                 let v = parse_rpc_body(&raw)
                     .ok_or_else(|| PluginError::internal("上游响应不是 JSON-RPC"))?;
                 if let Some(msg) = rpc_error_message(&v) {
@@ -167,12 +264,19 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
                 clear_cached_session(&sess_key);
             }
             Ok((status, resp_h, _)) => {
-                report_leases(status, &resp_h);
-                return Err(http_status_error(&server.id, method, status));
+                return Err(fail_rpc_http_status(
+                    &server.id,
+                    method,
+                    status,
+                    &resp_h,
+                    &sess_key,
+                    oauth_lease.as_ref(),
+                    &leases,
+                ));
             }
             Err(e) => {
                 if should_report_keypool_error(&e.code) {
-                    report_leases(503, &Value::Null);
+                    report_http_leases(oauth_lease.as_ref(), &leases, 503, &Value::Null);
                 }
                 return Err(e);
             }
@@ -184,19 +288,26 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
         Ok(resp) => resp,
         Err(e) => {
             if should_report_keypool_error(&e.code) {
-                report_leases(503, &Value::Null);
+                report_http_leases(oauth_lease.as_ref(), &leases, 503, &Value::Null);
             }
             return Err(e);
         }
     };
     if status >= 400 {
-        report_leases(status, &h);
-        return Err(http_status_error(&server.id, "initialize", status));
+        return Err(fail_rpc_http_status(
+            &server.id,
+            "initialize",
+            status,
+            &h,
+            &sess_key,
+            oauth_lease.as_ref(),
+            &leases,
+        ));
     }
     if let Some(init_body) = parse_rpc_body(&init_raw)
         && let Some(msg) = rpc_error_message(&init_body)
     {
-        report_leases(502, &h);
+        report_http_leases(oauth_lease.as_ref(), &leases, 502, &h);
         return Err(PluginError::internal(cat3(
             &server.id,
             " initialize: ",
@@ -213,18 +324,26 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
         Ok(resp) => resp,
         Err(e) => {
             if should_report_keypool_error(&e.code) {
-                report_leases(503, &Value::Null);
+                report_http_leases(oauth_lease.as_ref(), &leases, 503, &Value::Null);
             }
             return Err(e);
         }
     };
-    report_leases(status, &resp_h);
     if status >= 400 {
-        return Err(http_status_error(&server.id, method, status));
+        return Err(fail_rpc_http_status(
+            &server.id,
+            method,
+            status,
+            &resp_h,
+            &sess_key,
+            oauth_lease.as_ref(),
+            &leases,
+        ));
     }
-    let v = parse_rpc_body(&raw).ok_or_else(|| PluginError::internal("上游响应不是 JSON-RPC"))?;
+    report_http_leases(oauth_lease.as_ref(), &leases, status, &resp_h);
+    let v = parse_rpc_body(&raw).ok_or_else(|| err_internal("上游响应不是 JSON-RPC"))?;
     if let Some(msg) = rpc_error_message(&v) {
-        return Err(PluginError::internal(cat3(&server.id, ": ", &msg)));
+        return Err(err_internal(&cat3(&server.id, ": ", &msg)));
     }
     Ok(v.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -365,6 +484,15 @@ pub fn invoke_action(args: Value) -> Option<Value> {
         .or_else(|| call.get("inputs"))
         .filter(|v| v.is_object())
         .unwrap_or(call);
+    match action {
+        "mcp-oauth-authorize" => return result(oauth_wasm::handle_oauth_authorize(input)),
+        "mcp-oauth-exchange" => return result(oauth_wasm::handle_oauth_exchange(input)),
+        "mcp-oauth-refresh" => return result(oauth_wasm::handle_oauth_refresh(input)),
+        "mcp-oauth-prepare-logout" => {
+            return result(oauth_wasm::handle_oauth_prepare_logout(input));
+        }
+        _ => {}
+    }
     if let Some(res) = invoke_pure_action(action, input) {
         return result(res);
     }
@@ -376,11 +504,7 @@ pub fn invoke_action(args: Value) -> Option<Value> {
             let server_id = str_of(call, "server_id");
             let s = settings("default");
             let Some(server) = servers(&s).into_iter().find(|sv| sv.id == server_id) else {
-                return result(Err(PluginError::invalid_input(cat3(
-                    "未知 MCP 服务 `",
-                    server_id,
-                    "`",
-                ))));
+                return result(Err(err_input(&cat3("未知 MCP 服务 `", server_id, "`"))));
             };
             result(
                 rpc(&server, "tools/list", Value::Object(Map::new()))

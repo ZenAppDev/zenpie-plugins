@@ -10,7 +10,7 @@ pub use zenpie_plugins_kit::catalog::{
     EFFORT_ORDER, effort_rank, is_canonical_effort, is_dated_snapshot, normalize_effort_list,
 };
 
-use crate::keys::{infer_maker_from_bare, versionless_kin_and_version};
+use crate::keys::{infer_maker_from_bare, strip_trailing_model_tags, versionless_kin_and_version};
 
 /// 将静态字符串切片转为 `Vec<String>`。
 pub fn efforts_vec(levels: &[&str]) -> Vec<String> {
@@ -26,9 +26,339 @@ pub enum OfflineReasoningProfile {
     NonReasoning,
 }
 
-/// 离线对齐各主流模型厂商的推理能力与档位矩阵（委托 `kit::catalog` 单一真相源）。
+/// 判断裸模型 ID 是否属于非对话实用工具或纯媒体生成模型（向量、重排、语音、OCR、审核、纯生图/生视频）。
+///
+/// 短词（如 `ocr`、`tts`、`stt`、`asr`、`audio`、`guard`、`video`、`music`）严格按分隔符词边界匹配，
+/// 避免误伤含子串的普通对话模型；同时保留支持多模态对话的 `gemini-3-*-image` 系列。
+pub fn is_non_chat_utility_id(bare: &str) -> bool {
+    if bare.is_empty() {
+        return true;
+    }
+    if bare.contains("dall-e")
+        || bare.contains("gpt-image")
+        || bare.contains("image-gen")
+        || bare.contains("video-gen")
+        || bare.contains("audio-preview")
+        || bare.starts_with("imagen")
+        || bare.starts_with("sora-")
+        || bare == "sora"
+        || bare.starts_with("veo-")
+        || bare == "veo"
+    {
+        return true;
+    }
+    for tok in bare.split(['-', '_', '.', ':', '@']) {
+        if matches!(
+            tok,
+            "embed"
+                | "embedding"
+                | "embeddings"
+                | "rerank"
+                | "reranker"
+                | "reranking"
+                | "whisper"
+                | "tts"
+                | "stt"
+                | "asr"
+                | "audio"
+                | "speech"
+                | "transcribe"
+                | "transcription"
+                | "realtime"
+                | "moderation"
+                | "guard"
+                | "shield"
+                | "ocr"
+                | "imagen"
+                | "flux"
+                | "midjourney"
+                | "ideogram"
+                | "kling"
+                | "vidu"
+                | "wanx"
+                | "cogview"
+                | "cogvideo"
+                | "seedance"
+                | "seedream"
+                | "jimeng"
+                | "recraft"
+                | "video"
+                | "videos"
+                | "music"
+                | "lyria"
+                | "chirp"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 判断裸模型 ID 是否为微调模型（`ft:...` 或 `:ft-...`）。
+pub fn is_finetuned_id(bare: &str) -> bool {
+    bare.starts_with("ft:") || bare.contains(":ft-")
+}
+
+/// 解析两段式版本号（忽略末尾 `v` 等单字母模态后缀，且屏蔽 4 位以上日期段误解析为次版本）。
+fn parse_version_major_minor(rest: &str) -> Option<(u32, u32)> {
+    let mut parts = rest.split(['.', '-', '_', '@', ':']);
+    let maj_raw = parts.next()?;
+    let maj_digits = maj_raw.trim_end_matches(|c: char| !c.is_ascii_digit());
+    if maj_digits.is_empty() || maj_digits.len() > 3 {
+        return None;
+    }
+    let maj = maj_digits.parse::<u32>().ok()?;
+    let min = parts
+        .next()
+        .and_then(|s| {
+            let trimmed = s.strip_suffix('v').unwrap_or(s);
+            if !trimmed.is_empty()
+                && trimmed.len() <= 2
+                && trimmed.bytes().all(|b| b.is_ascii_digit())
+            {
+                trimmed.parse::<u32>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    Some((maj, min))
+}
+
+fn has_token(bare: &str, needle: &str) -> bool {
+    bare.split(['-', '_', ':', '@']).any(|t| t == needle)
+}
+
+/// 离线对齐各主流模型厂商的推理能力与档位矩阵。
+///
+/// 在复用 `kit::catalog` 单一真相源的基础上：
+/// 1. 优先拦截非对话工具/纯媒体/显式非推理/历史非推理老代模型，杜绝假阳性；
+/// 2. 对 DeepSeek、Claude/Fable/Mythos、OpenAI、Gemini、GLM、Qwen、Kimi、MiniMax、
+///    Doubao Seed、Grok、StepFun、Muse 等主流家族采用前向兼容版本号规则，避免小版本迭代漏匹配。
 pub fn offline_reasoning_profile(model_id: &str) -> Option<OfflineReasoningProfile> {
-    match zenpie_plugins_kit::catalog::offline_reasoning_profile(model_id)? {
+    let bare = bare_model_id(model_id);
+    if bare.is_empty() {
+        return None;
+    }
+
+    // 1. 严守非对话工具、显式非推理与旧代非推理模型护栏（零假阳性）
+    if is_non_chat_utility_id(&bare)
+        || bare.contains("non-reasoning")
+        || bare.ends_with("-chat")
+        || bare.ends_with("-chat-latest")
+        || has_token(&bare, "instruct")
+        || has_token(&bare, "base")
+        || bare.starts_with("chatgpt-4o")
+        || bare.starts_with("gpt-3")
+        || bare.starts_with("gpt-4")
+        || bare.starts_with("claude-2")
+        || bare.starts_with("claude-instant")
+        || bare.starts_with("deepseek-v2")
+        || bare.starts_with("deepseek-coder")
+        || bare.starts_with("deepseek-llm")
+        || bare.starts_with("deepseek-math")
+        || bare.starts_with("deepseek-vl")
+        || bare.starts_with("qwen1")
+        || bare.starts_with("qwen-1")
+        || bare.starts_with("qwen2")
+        || bare.starts_with("qwen-2")
+        || bare.starts_with("grok-1")
+        || bare.starts_with("grok-2")
+        || bare.starts_with("moonshot-v1")
+        || bare.starts_with("abab")
+    {
+        return Some(OfflineReasoningProfile::NonReasoning);
+    }
+
+    let cleaned = strip_trailing_model_tags(&bare);
+
+    // 2. DeepSeek（前向兼容 v3.1+、v4.x/v5+ 与 r1/r2+，不再将新版本硬判为 NonReasoning）
+    if cleaned.starts_with("deepseek-") {
+        if let Some(rest) = cleaned.strip_prefix("deepseek-v")
+            && let Some((maj, min)) = parse_version_major_minor(rest)
+        {
+            if maj >= 4 {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "none", "low", "high", "max",
+                ])));
+            }
+            if maj == 3 && min >= 1 {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "none", "high",
+                ])));
+            }
+            return Some(OfflineReasoningProfile::NonReasoning);
+        }
+        if cleaned.starts_with("deepseek-flash") {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "low", "high", "max",
+            ])));
+        }
+        if cleaned.starts_with("deepseek-r1") || cleaned.starts_with("deepseek-reasoner") {
+            return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
+        }
+        if let Some(rest) = cleaned.strip_prefix("deepseek-r")
+            && let Some((maj, _)) = parse_version_major_minor(rest)
+            && maj >= 2
+        {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "low", "high", "max",
+            ])));
+        }
+        return None;
+    }
+
+    // 3. Anthropic Fable / Mythos（泛化至 5+ 代）
+    if let Some(rest) = cleaned
+        .strip_prefix("fable-")
+        .or_else(|| cleaned.strip_prefix("mythos-"))
+        && let Some((maj, _)) = parse_version_major_minor(rest)
+        && maj >= 5
+    {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "low", "medium", "high", "xhigh", "max",
+        ])));
+    }
+
+    // 4. OpenAI Codex（codex-mini* 属于推理系列）
+    if cleaned.starts_with("codex-mini") {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "low", "medium", "high",
+        ])));
+    }
+
+    // 5. Google Gemini（补齐 5+ 代与 2.5+ 非图像变体，避免落入 kit 的 NonReasoning 兜底）
+    if let Some(rest) = cleaned.strip_prefix("gemini-")
+        && let Some((maj, min)) = parse_version_major_minor(rest)
+    {
+        if maj >= 5 {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high", "xhigh",
+            ])));
+        }
+        if maj == 2
+            && min >= 5
+            && !cleaned.starts_with("gemini-2.5-pro")
+            && !cleaned.starts_with("gemini-2.5-flash")
+            && !cleaned.contains("-image")
+        {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "low", "medium", "high", "max",
+            ])));
+        }
+    }
+
+    // 6. Z.ai GLM（支持 `glm-4.5v` / `glm-4.6v` 等带视觉后缀的小版本号）
+    if let Some(rest) = cleaned.strip_prefix("glm-")
+        && let Some((maj, min)) = parse_version_major_minor(rest)
+    {
+        if maj > 5 || (maj == 5 && min >= 3) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "high", "max",
+            ])));
+        }
+        if maj == 5 && min == 2 {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "high", "max",
+            ])));
+        }
+        if (maj == 5 && min <= 1) || (maj == 4 && min >= 5) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "high",
+            ])));
+        }
+        return Some(OfflineReasoningProfile::NonReasoning);
+    }
+
+    // 7. Alibaba Qwen（泛化 4+ 代，兼顾 qwen3 / qwq / qvq）
+    if let Some(rest) = cleaned
+        .strip_prefix("qwen-")
+        .or_else(|| cleaned.strip_prefix("qwen"))
+        && let Some((maj, _)) = parse_version_major_minor(rest)
+        && maj >= 4
+    {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "none", "low", "high", "xhigh",
+        ])));
+    }
+
+    // 8. xAI Grok（剥离日期后缀避免误解析 minor，并覆盖 grok-4.x 新小版本）
+    if let Some(rest) = cleaned.strip_prefix("grok-") {
+        if rest.starts_with("4.20") || rest.starts_with("4-20") {
+            return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
+        }
+        if let Some((maj, min)) = parse_version_major_minor(rest) {
+            if maj >= 5 || (maj == 4 && min >= 5) {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "low", "medium", "high", "xhigh",
+                ])));
+            }
+            if maj == 4 && min == 3 {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "none", "low", "medium", "high", "xhigh",
+                ])));
+            }
+            if maj == 4 && min >= 1 {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "low", "medium", "high",
+                ])));
+            }
+            if maj == 3 && cleaned.contains("mini") {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "low", "high",
+                ])));
+            }
+        }
+        return None;
+    }
+
+    // 9. ByteDance Doubao Seed（泛化 1.6+ 与 2+ 代）
+    if let Some(rest) = cleaned.strip_prefix("doubao-seed-") {
+        if rest.starts_with("code") {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "minimal", "low", "medium", "high",
+            ])));
+        }
+        if let Some((maj, min)) = parse_version_major_minor(rest)
+            && (maj >= 2 || (maj == 1 && min >= 6))
+        {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "minimal", "low", "medium", "high",
+            ])));
+        }
+    }
+
+    // 10. StepFun（泛化 3.6+ 与 4+ 代）
+    if let Some(rest) = cleaned.strip_prefix("step-")
+        && let Some((maj, min)) = parse_version_major_minor(rest)
+    {
+        if maj >= 4 || (maj == 3 && min >= 6) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high",
+            ])));
+        }
+        if maj == 3 && min == 5 {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "high",
+            ])));
+        }
+    }
+
+    // 11. Meta Muse Spark（泛化 1.3+ 与 2+ 代）
+    if let Some(rest) = cleaned.strip_prefix("muse-spark-")
+        && let Some((maj, min)) = parse_version_major_minor(rest)
+        && (maj >= 2 || (maj == 1 && min >= 3))
+    {
+        return Some(OfflineReasoningProfile::Reasoning(
+            if cleaned.contains("-contributor") {
+                efforts_vec(&["minimal", "low", "medium", "high", "xhigh"])
+            } else {
+                efforts_vec(&["minimal", "low", "medium", "high", "xhigh", "max"])
+            },
+        ));
+    }
+
+    match zenpie_plugins_kit::catalog::offline_reasoning_profile(&bare)? {
         KitOfflineReasoningProfile::Reasoning(levels) => {
             Some(OfflineReasoningProfile::Reasoning(efforts_vec(levels)))
         }
@@ -166,6 +496,10 @@ pub fn is_non_chat_model(
     if is_media_only_model(protocols, supported_apis, output_modalities)
         || is_pure_passthrough_protocols(protocols)
     {
+        return true;
+    }
+    let bare = bare_model_id(model_id);
+    if is_non_chat_utility_id(&bare) {
         return true;
     }
     let lower = model_id.trim().to_ascii_lowercase();

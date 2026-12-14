@@ -3,8 +3,29 @@
 use serde_json::{Map, Value};
 
 #[inline(never)]
+pub(crate) fn stable_sort_dyn(len: usize, swap_if_gt: &mut dyn FnMut(usize, usize) -> bool) {
+    for i in 1..len {
+        let mut j = i;
+        while j > 0 && swap_if_gt(j - 1, j) {
+            j -= 1;
+        }
+    }
+}
+
+pub(crate) fn stable_sort_by<T>(items: &mut [T], mut is_gt: impl FnMut(&T, &T) -> bool) {
+    stable_sort_dyn(items.len(), &mut |a, b| {
+        if is_gt(&items[a], &items[b]) {
+            items.swap(a, b);
+            true
+        } else {
+            false
+        }
+    });
+}
+
+#[inline(never)]
 pub(crate) fn sort_strings_dedup(items: &mut Vec<String>) {
-    items.sort();
+    stable_sort_by(items, |a, b| a > b);
     items.dedup();
 }
 
@@ -31,6 +52,73 @@ pub(crate) fn opt_str_val(val: Option<&str>) -> Value {
 #[inline(never)]
 pub(crate) fn parse_static_json(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or(Value::Null)
+}
+
+#[inline(never)]
+pub(crate) fn parse_json_bytes(raw: &[u8]) -> Option<Value> {
+    serde_json::from_slice(raw).ok()
+}
+
+#[inline(never)]
+pub(crate) fn to_json_bytes(val: &Value) -> Vec<u8> {
+    serde_json::to_vec(val).unwrap_or_default()
+}
+
+#[inline(never)]
+pub(crate) fn opt_str_trimmed<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+#[inline(never)]
+pub(crate) fn opt_u64_pos(v: &Value, key: &str) -> Option<u64> {
+    v.get(key).and_then(Value::as_u64).filter(|&n| n > 0)
+}
+
+#[inline(never)]
+pub(crate) fn opt_bool(v: &Value, key: &str) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+#[inline(never)]
+pub(crate) fn put_opt_str(obj: &mut Value, key: &str, val: Option<&str>) {
+    if let Some(s) = val.map(str::trim).filter(|s| !s.is_empty()) {
+        set_field(obj, key, Value::String(s.to_owned()));
+    }
+}
+
+#[inline(never)]
+pub(crate) fn put_opt_u64(obj: &mut Value, key: &str, val: Option<u64>) {
+    if let Some(n) = val {
+        set_field(obj, key, Value::from(n));
+    }
+}
+
+#[inline(never)]
+pub(crate) fn del_fields(obj: &mut Value, keys: &[&str]) {
+    if let Some(map) = obj.as_object_mut() {
+        for k in keys {
+            map.remove(*k);
+        }
+    }
+}
+
+#[inline(never)]
+pub(crate) fn err_code(code: &str, msg: &str) -> zenpie_plugin::PluginError {
+    zenpie_plugin::PluginError::new(code, msg)
+}
+
+#[inline(never)]
+pub(crate) fn err_input(msg: &str) -> zenpie_plugin::PluginError {
+    zenpie_plugin::PluginError::invalid_input(msg)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(crate) fn err_internal(msg: &str) -> zenpie_plugin::PluginError {
+    zenpie_plugin::PluginError::internal(msg)
 }
 
 #[inline(never)]

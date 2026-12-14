@@ -1,5 +1,7 @@
 //! `models.dev` 厂商与聚合器目录键映射、版本分隔符互换与无版本同族回退键推导。
 
+use std::cmp::Ordering;
+
 /// 多厂商聚合器目录（在跨目录全局兜底时排在直连厂商目录之后）。
 pub const AGGREGATOR_CATALOGS: &[&str] = &[
     "openrouter",
@@ -309,34 +311,39 @@ fn swap_version_sep(s: &str, from: u8, to: u8) -> Option<String> {
     }
 }
 
-fn strip_trailing_model_tags(bare: &str) -> String {
-    let mut s = bare.to_string();
-    if let Some((head, _)) = s.split_once('@')
-        && !head.is_empty()
-    {
-        s = head.to_string();
-    }
-    for suffix in [":free", ":exacto", ":nitro", ":floor", ":thinking", "-v1:0"] {
+fn strip_single_trailing_tag(s: &str) -> Option<&str> {
+    for suffix in [
+        ":free",
+        ":exacto",
+        ":nitro",
+        ":floor",
+        ":thinking",
+        ":extended",
+        "-v1:0",
+    ] {
         if let Some(head) = s.strip_suffix(suffix)
             && !head.is_empty()
         {
-            s = head.to_string();
+            return Some(head);
         }
     }
     for suffix in ["-latest", "-preview", "-exp"] {
         if let Some(head) = s.strip_suffix(suffix)
             && !head.is_empty()
         {
-            s = head.to_string();
+            return Some(head);
         }
     }
     let bytes = s.as_bytes();
+    // `-YYYYMMDD`
     if bytes.len() > 9
         && bytes[bytes.len() - 9] == b'-'
         && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit)
     {
-        s.truncate(bytes.len() - 9);
-    } else if bytes.len() > 11
+        return Some(&s[..bytes.len() - 9]);
+    }
+    // `-YYYY-MM-DD`
+    if bytes.len() > 11
         && bytes[bytes.len() - 11] == b'-'
         && bytes[bytes.len() - 10..bytes.len() - 6]
             .iter()
@@ -348,7 +355,65 @@ fn strip_trailing_model_tags(bare: &str) -> String {
         && bytes[bytes.len() - 3] == b'-'
         && bytes[bytes.len() - 2..].iter().all(u8::is_ascii_digit)
     {
-        s.truncate(bytes.len() - 11);
+        return Some(&s[..bytes.len() - 11]);
+    }
+    // `-YYMMDD` (23..=29)
+    if bytes.len() > 7
+        && bytes[bytes.len() - 7] == b'-'
+        && bytes[bytes.len() - 6..].iter().all(u8::is_ascii_digit)
+        && let (Ok(yy), Ok(mm), Ok(dd)) = (
+            s[bytes.len() - 6..bytes.len() - 4].parse::<u8>(),
+            s[bytes.len() - 4..bytes.len() - 2].parse::<u8>(),
+            s[bytes.len() - 2..].parse::<u8>(),
+        )
+        && (23..=29).contains(&yy)
+        && (1..=12).contains(&mm)
+        && (1..=31).contains(&dd)
+    {
+        return Some(&s[..bytes.len() - 7]);
+    }
+    // `-MM-DD`
+    if bytes.len() > 6
+        && bytes[bytes.len() - 6] == b'-'
+        && bytes[bytes.len() - 5..bytes.len() - 3]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[bytes.len() - 3] == b'-'
+        && bytes[bytes.len() - 2..].iter().all(u8::is_ascii_digit)
+        && let (Ok(mm), Ok(dd)) = (
+            s[bytes.len() - 5..bytes.len() - 3].parse::<u8>(),
+            s[bytes.len() - 2..].parse::<u8>(),
+        )
+        && (1..=12).contains(&mm)
+        && (1..=31).contains(&dd)
+    {
+        return Some(&s[..bytes.len() - 6]);
+    }
+    // `-MMDD`
+    if bytes.len() > 5
+        && bytes[bytes.len() - 5] == b'-'
+        && bytes[bytes.len() - 4..].iter().all(u8::is_ascii_digit)
+        && let (Ok(mm), Ok(dd)) = (
+            s[bytes.len() - 4..bytes.len() - 2].parse::<u8>(),
+            s[bytes.len() - 2..].parse::<u8>(),
+        )
+        && (1..=12).contains(&mm)
+        && (1..=31).contains(&dd)
+    {
+        return Some(&s[..bytes.len() - 5]);
+    }
+    None
+}
+
+pub(crate) fn strip_trailing_model_tags(bare: &str) -> String {
+    let mut s = bare.to_string();
+    if let Some((head, _)) = s.split_once('@')
+        && !head.is_empty()
+    {
+        s = head.to_string();
+    }
+    while let Some(head) = strip_single_trailing_tag(&s) {
+        s = head.to_string();
     }
     s
 }
@@ -381,18 +446,63 @@ pub fn bare_lookup_candidates(bare: &str) -> Vec<String> {
     cands
 }
 
-/// 提取无版本同族键与数字版本元组（用于前向兼容同族继承）。
+/// 语义化比较数字版本元组（末尾缺省分量视为 `0`，确保 `[4]` 与 `[4, 0]` 相等）。
+pub fn cmp_version_tuple(a: &[u32], b: &[u32]) -> Ordering {
+    let len = a.len().max(b.len());
+    for i in 0..len {
+        let av = a.get(i).copied().unwrap_or(0);
+        let bv = b.get(i).copied().unwrap_or(0);
+        match av.cmp(&bv) {
+            Ordering::Equal => continue,
+            non_eq => return non_eq,
+        }
+    }
+    Ordering::Equal
+}
+
+fn split_prefixed_version_token(tok: &str, is_first: bool) -> Option<(&str, u32)> {
+    // 单字母版本标记前缀：`v4`、`r1`、`m2`、`k2` 及首段 `o3`/`o4`
+    let bytes = tok.as_bytes();
+    if bytes.len() >= 2 && bytes.len() <= 4 && bytes[1..].iter().all(u8::is_ascii_digit) {
+        let marker = bytes[0];
+        if matches!(marker, b'v' | b'r' | b'm' | b'k') || (is_first && marker == b'o') {
+            let num = tok[1..].parse::<u32>().ok()?;
+            return Some((&tok[..1], num));
+        }
+    }
+    // 紧贴版本号的知名家族前缀：`qwen3`、`llama4`、`gemma3`、`phi4`、`yi2`、`abab6`
+    for prefix in ["qwen", "llama", "gemma", "phi", "yi", "abab"] {
+        if let Some(rest) = tok.strip_prefix(prefix)
+            && !rest.is_empty()
+            && rest.len() <= 2
+            && rest.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(num) = rest.parse::<u32>()
+        {
+            return Some((prefix, num));
+        }
+    }
+    None
+}
+
+/// 提取无版本同族键与数字版本元组（兼容 `v4`/`v4.1`、`m2.5`、`k3`、`qwen3.5`、`o4` 等字母前缀版本）。
 pub fn versionless_kin_and_version(bare: &str) -> Option<(String, Vec<u32>)> {
     let cleaned = strip_trailing_model_tags(bare);
     let mut kin_parts: Vec<&str> = Vec::new();
     let mut version: Vec<u32> = Vec::new();
-    for tok in cleaned.split(['-', '_', '.']).filter(|t| !t.is_empty()) {
+    for (idx, tok) in cleaned
+        .split(['-', '_', '.'])
+        .filter(|t| !t.is_empty())
+        .enumerate()
+    {
         if tok.bytes().all(|b| b.is_ascii_digit()) {
             if tok.len() <= 3
                 && let Ok(n) = tok.parse::<u32>()
             {
                 version.push(n);
             }
+        } else if let Some((prefix, num)) = split_prefixed_version_token(tok, idx == 0) {
+            kin_parts.push(prefix);
+            version.push(num);
         } else {
             kin_parts.push(tok);
         }
@@ -400,7 +510,99 @@ pub fn versionless_kin_and_version(bare: &str) -> Option<(String, Vec<u32>)> {
     if kin_parts.is_empty() || version.is_empty() {
         return None;
     }
+    if version.len() == 1 {
+        version.push(0);
+    }
     Some((kin_parts.join("-"), version))
+}
+
+/// 从精确同族键中剥离尾部档位/变体后缀，得到可用于次级同家族回退的基础家族键。
+///
+/// 例如 `"deepseek-v-flash"` → `Some("deepseek-v")`，`"gpt-mini"` → `Some("gpt")`，
+/// `"gemini-flash-lite"` → `Some("gemini")`。保留 Anthropic `opus`/`sonnet`/`haiku` 梯队边界。
+pub fn base_family_from_kin(exact_kin: &str) -> Option<String> {
+    let mut parts: Vec<&str> = exact_kin.split('-').filter(|t| !t.is_empty()).collect();
+    let orig_len = parts.len();
+    while parts.len() > 1 {
+        let last = *parts.last()?;
+        let is_variant_suffix = matches!(
+            last,
+            "flash"
+                | "lite"
+                | "mini"
+                | "nano"
+                | "pro"
+                | "max"
+                | "turbo"
+                | "air"
+                | "plus"
+                | "ultra"
+                | "fast"
+                | "light"
+                | "small"
+                | "medium"
+                | "large"
+                | "high"
+                | "low"
+                | "preview"
+                | "exp"
+                | "beta"
+                | "alpha"
+                | "terminus"
+                | "speciale"
+                | "distill"
+                | "open"
+                | "spark"
+                | "codex"
+        );
+        if is_variant_suffix {
+            parts.pop();
+        } else {
+            break;
+        }
+    }
+    (parts.len() < orig_len && !parts.is_empty()).then(|| parts.join("-"))
+}
+
+/// 从模型 ID 中提取显式 `<vendor>/` 命名空间前缀（若存在）。
+pub fn explicit_vendor_of(model_id: &str) -> Option<String> {
+    let lower = model_id.trim().to_ascii_lowercase();
+    let mut raw_clean = lower.as_str();
+    if raw_clean.starts_with('[')
+        && let Some(end) = raw_clean.find(']')
+    {
+        let tail = raw_clean[end + 1..].trim();
+        if !tail.is_empty() {
+            raw_clean = tail;
+        }
+    }
+    let segments: Vec<&str> = raw_clean.split('/').filter(|s| !s.is_empty()).collect();
+    (segments.len() >= 2).then(|| segments[segments.len() - 2].to_string())
+}
+
+/// 判断目录条目的 `<vendor>/` 命名空间是否与目标查找键属于同一厂商/maker。
+pub fn vendor_matches_target(entry_head: Option<&str>, keys: &ResolvedLookupKeys) -> bool {
+    let Some(eh) = entry_head else {
+        return false;
+    };
+    let entry_maker = normalize_maker_catalog(eh);
+    if let Some(ev) = keys.explicit_vendor.as_deref() {
+        if eh == ev {
+            return true;
+        }
+        return entry_maker.is_some() && entry_maker == normalize_maker_catalog(ev);
+    }
+    if keys.vendor_keys.is_empty() {
+        return true;
+    }
+    if keys.vendor_keys.iter().any(|vk| vk == eh) {
+        return true;
+    }
+    entry_maker.is_some_and(|em| {
+        keys.vendor_keys
+            .iter()
+            .any(|vk| normalize_maker_catalog(vk) == Some(em))
+    })
 }
 
 /// 解析好的目录查找键集合。

@@ -235,4 +235,65 @@ fn prepare_mcp_server_validates_http_and_stdio_without_plaintext_secrets() {
         }))
         .is_err()
     );
+
+    // HTTP OAuth mode with optional static OAuth App fields
+    let oauth_ok = prepare_mcp_server(&json!({
+        "mode": "add",
+        "values": {
+            "transport": "http",
+            "url": "https://mcp.notion.com/mcp",
+            "auth_mode": "oauth",
+            "oauth_client_id": "my-cid",
+            "oauth_callback_port": "48222",
+            "oauth_scopes": "read write"
+        },
+        "secrets": [
+            {"kind": "oauth_client_secret", "name": "oauth_client_secret", "has_value": true, "keep_existing": false}
+        ]
+    }))
+    .expect("valid http oauth prepare");
+    assert_eq!(oauth_ok["auth_mode"], "oauth");
+    assert_eq!(oauth_ok["oauth"]["enabled"], true);
+    assert_eq!(oauth_ok["oauth"]["client_id"], "my-cid");
+    assert_eq!(oauth_ok["oauth"]["callback_port"], 48222);
+    assert_eq!(oauth_ok["oauth"]["has_client_secret"], true);
+    assert_eq!(oauth_ok["oauth"]["clear_client_secret"], false);
+
+    // Edit drawer clearing saved Client Secret emits clear_client_secret=true and keep_client_secret=false
+    let oauth_clear = prepare_mcp_server(&json!({
+        "mode": "edit",
+        "values": {
+            "transport": "http",
+            "label": "Notion",
+            "url": "https://mcp.notion.com/mcp",
+            "auth_mode": "oauth",
+            "oauth_client_id": "my-cid",
+            "clear_oauth_client_secret": true
+        },
+        "secrets": [
+            {"kind": "oauth_client_secret", "name": "oauth_client_secret", "has_value": false, "keep_existing": true}
+        ]
+    }))
+    .expect("valid http oauth edit clearing secret");
+    assert_eq!(oauth_clear["oauth"]["clear_client_secret"], true);
+    assert_eq!(oauth_clear["oauth"]["keep_client_secret"], false);
+    assert_eq!(oauth_clear["oauth"]["has_client_secret"], false);
+
+    // OAuth secret rejected when auth_mode != oauth or client_id missing
+    assert!(
+        prepare_mcp_server(&json!({
+            "mode": "add",
+            "values": {"transport": "http", "url": "https://mcp.notion.com/mcp", "auth_mode": "headers"},
+            "secrets": [{"kind": "oauth_client_secret", "has_value": true}]
+        }))
+        .is_err()
+    );
+    assert!(
+        prepare_mcp_server(&json!({
+            "mode": "add",
+            "values": {"transport": "http", "url": "https://mcp.notion.com/mcp", "auth_mode": "oauth"},
+            "secrets": [{"kind": "oauth_client_secret", "has_value": true}]
+        }))
+        .is_err()
+    );
 }
