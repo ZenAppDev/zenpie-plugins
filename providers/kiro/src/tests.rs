@@ -44,7 +44,8 @@ fn parses_all_three_credential_paths() {
         "access_token": "tok_idc",
         "refresh_token": "rt_idc",
         "client_id": "cid_1",
-        "client_secret": "csec_1"
+        "client_secret": "csec_1",
+        "start_url": DEFAULT_START_URL
     })
     .to_string();
     let oidc = parse_credential(&oidc_json).expect("oidc");
@@ -423,7 +424,10 @@ fn parses_local_import_from_kiro_cli_ide_and_multi_json_formats() {
     assert_eq!(cli_cred.client_id.as_deref(), Some("cli_cid"));
     assert_eq!(cli_cred.client_secret.as_deref(), Some("cli_csec"));
     assert_eq!(cli_cred.login_provider.as_deref(), Some("BuilderId"));
-    assert_eq!(cli_cred.profile_arn.as_deref(), Some(BUILDER_ID_PROFILE_ARN));
+    assert_eq!(
+        cli_cred.profile_arn.as_deref(),
+        Some(BUILDER_ID_PROFILE_ARN)
+    );
     assert!(cli_cred.can_refresh());
 
     // 1b. Kiro CLI OIDC without start_url/scopes still merges device-registration and infers IdC
@@ -452,7 +456,7 @@ fn parses_local_import_from_kiro_cli_ide_and_multi_json_formats() {
     assert_eq!(minimal_cred.login_provider.as_deref(), Some("BuilderId"));
     assert!(minimal_cred.can_refresh());
 
-    // 2. Kiro CLI External IdP is rejected with a clear message instead of misclassified as Social
+    // 2. Kiro CLI External IdP preserves its independent refresh endpoint and scopes
     let cli_ext = json!({
         "local_import": {
             "source_id": "kiro_cli",
@@ -461,14 +465,31 @@ fn parses_local_import_from_kiro_cli_ide_and_multi_json_formats() {
                 "kirocli:external-idp:token": json!({
                     "access_token": "ext_at",
                     "refresh_token": "ext_rt",
-                    "issuer_url": "https://idp.corp.example"
+                    "client_id": "corp-client",
+                    "issuer_url": "https://idp.corp.example",
+                    "scopes": ["openid", "codewhisperer:conversations"]
                 }).to_string()
             }
         }
     })
     .to_string();
-    let ext_err = parse_import_input(&cli_ext).expect_err("external idp must fail");
-    assert!(ext_err.message.contains("External IdP"));
+    let ext = parse_import_input(&cli_ext).expect("external idp");
+    assert_eq!(ext.auth_kind, AuthKind::ExternalIdp);
+    assert_eq!(
+        ext.token_endpoint.as_deref(),
+        Some("https://idp.corp.example/v1/token")
+    );
+    assert_eq!(
+        ext.scopes.as_deref(),
+        Some("openid codewhisperer:conversations")
+    );
+    assert!(ext.can_refresh());
+    assert_eq!(
+        AuthKind::ExternalIdp.token_type_header(),
+        Some("EXTERNAL_IDP")
+    );
+    assert_eq!(AuthKind::SsoOidc.token_type_header(), None);
+    assert_eq!(AuthKind::Social.token_type_header(), None);
 
     // 3. Kiro IDE IdC with companion <clientIdHash>.json merges clientId/clientSecret
     let ide_payload = json!({
@@ -537,7 +558,10 @@ fn parses_local_import_from_kiro_cli_ide_and_multi_json_formats() {
     let kam = parse_import_input(&kam_export).expect("kam export");
     assert_eq!(kam.auth_kind, AuthKind::Social);
     assert_eq!(kam.email.as_deref(), Some("kam@example.com"));
-    assert_eq!(kam.account_label().as_deref(), Some("kam@example.com (Google)"));
+    assert_eq!(
+        kam.account_label().as_deref(),
+        Some("kam@example.com (Google)")
+    );
 
     // 6. Multi-provider auth store skips unrelated providers and rejects invalid AWS regions
     let store = json!({
@@ -558,13 +582,55 @@ fn parses_local_import_from_kiro_cli_ide_and_multi_json_formats() {
     })
     .to_string();
     assert!(parse_import_input(&bad_region).is_err());
+
+    let enterprise = parse_import_input(
+        &json!({
+            "accessToken": "west_at",
+            "refreshToken": "west_rt",
+            "clientId": "west_cid",
+            "clientSecret": "west_sec",
+            "provider": "Enterprise",
+            "startUrl": "https://corp.awsapps.com/start",
+            "region": "us-west-2",
+            "profileArn": "arn:aws:codewhisperer:us-east-1:123456789012:profile/WEST"
+        })
+        .to_string(),
+    )
+    .expect("enterprise west");
+    assert_eq!(enterprise.auth_region.as_deref(), Some("us-west-2"));
+    assert_eq!(enterprise.region.as_deref(), Some("us-east-1"));
+    assert_eq!(
+        Settings::from_value(&json!({})).oidc_base(enterprise.auth_region.as_deref().unwrap()),
+        "https://oidc.us-west-2.amazonaws.com"
+    );
+    assert!(enterprise.profile_arn.as_deref().unwrap().ends_with("WEST"));
+
+    let multiple = json!({
+        "accounts": [
+            { "accessToken": "a1", "refreshToken": "r1", "provider": "Google" },
+            { "accessToken": "a2", "refreshToken": "r2", "provider": "Github" }
+        ]
+    })
+    .to_string();
+    assert!(
+        parse_import_input(&multiple)
+            .expect_err("multiple accounts")
+            .message
+            .contains("每次只能导入一个")
+    );
 }
 
 #[test]
 fn builds_and_parses_kiro_portal_pkce_flow() {
     let pkce = build_kiro_portal_pkce(&[11u8; 32], &[22u8; 16]);
-    assert_eq!(pkce.redirect_origin, format!("http://localhost:{KIRO_PKCE_PORT}"));
-    assert!(pkce.authorize_url.starts_with("https://app.kiro.dev/signin?"));
+    assert_eq!(
+        pkce.redirect_origin,
+        format!("http://localhost:{KIRO_PKCE_PORT}")
+    );
+    assert!(
+        pkce.authorize_url
+            .starts_with("https://app.kiro.dev/signin?")
+    );
     assert!(pkce.authorize_url.contains("code_challenge_method=S256"));
     assert!(pkce.authorize_url.contains("redirect_from=KiroIDE"));
 
@@ -591,13 +657,21 @@ fn builds_and_parses_kiro_portal_pkce_flow() {
         "state-mismatch"
     );
 
+    let missing_state =
+        format!("http://localhost:{KIRO_PKCE_PORT}/oauth/callback?code=EVIL&login_option=google");
+    assert_eq!(
+        parse_kiro_portal_callback(&missing_state, &pkce.state, &pkce.redirect_origin)
+            .expect_err("missing state")
+            .code,
+        "state-mismatch"
+    );
+
     let builder_cb = format!(
         "http://localhost:{KIRO_PKCE_PORT}/oauth/callback?state={}&login_option=builderid&issuer_url=https://view.awsapps.com/start",
         pkce.state
     );
-    let builder_err =
-        parse_kiro_portal_callback(&builder_cb, &pkce.state, &pkce.redirect_origin)
-            .expect_err("builderid redirect");
+    let builder_err = parse_kiro_portal_callback(&builder_cb, &pkce.state, &pkce.redirect_origin)
+        .expect_err("builderid redirect");
     assert!(builder_err.message.contains("AWS 设备码"));
 
     let mut cred = interpret_social_token_exchange(

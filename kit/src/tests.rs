@@ -260,6 +260,14 @@ fn provider_shared_helpers_work_across_formats() {
         parse_utc_datetime_to_rfc3339("2026-04-01T20:34:56+08:00"),
         Some("2026-04-01T12:34:56Z".into())
     );
+    assert_eq!(
+        parse_utc_datetime_to_unix_secs("2026-01-01T00:00:00Z"),
+        Some(1_767_225_600)
+    );
+    assert_eq!(
+        parse_utc_datetime_to_unix_secs("2026-01-01T08:00:00+08:00"),
+        Some(1_767_225_600)
+    );
     assert_eq!(parse_utc_datetime_to_rfc3339("2026-02-30"), None);
     assert_eq!(parse_utc_datetime_to_rfc3339("not-a-date"), None);
 

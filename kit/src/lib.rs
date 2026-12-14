@@ -486,6 +486,22 @@ pub fn parse_unix_timestamp_secs(v: Option<&Value>) -> Option<i64> {
     }
 }
 
+/// 将常见 UTC / ISO-8601 日期时间字符串解析为 Unix 秒。
+pub fn parse_utc_datetime_to_unix_secs(raw: &str) -> Option<i64> {
+    let normalized = parse_utc_datetime_to_rfc3339(raw)?;
+    let date = &normalized[..10];
+    let time = &normalized[11..19];
+    let mut dp = date.split('-');
+    let y = dp.next()?.parse::<i64>().ok()?;
+    let m = dp.next()?.parse::<i64>().ok()?;
+    let d = dp.next()?.parse::<i64>().ok()?;
+    let mut tp = time.split(':');
+    let hh = tp.next()?.parse::<i64>().ok()?;
+    let mm = tp.next()?.parse::<i64>().ok()?;
+    let ss = tp.next()?.parse::<i64>().ok()?;
+    Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss)
+}
+
 /// 解析常见 UTC / ISO-8601 日期时间字符串并规范化为 RFC 3339 UTC（`YYYY-MM-DDTHH:MM:SSZ`）。
 pub fn parse_utc_datetime_to_rfc3339(raw: &str) -> Option<String> {
     let s = raw.trim();

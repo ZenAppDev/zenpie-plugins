@@ -31,9 +31,10 @@ pub use oauth::{
     AuthKind, DevicePollOutcome, DeviceStart, KIRO_PKCE_PORT, KiroCredential, KiroPkceSession,
     KiroPortalCallback, OidcClient, build_kiro_portal_pkce, build_local_import_descriptor,
     build_social_token_exchange_body, default_profile_arn, extract_region_from_profile_arn,
-    interpret_device_poll, interpret_device_start, interpret_idc_token, interpret_oidc_register,
-    interpret_social_refresh, interpret_social_token_exchange, normalize_kiro_region,
-    parse_credential, parse_credential_json, parse_import_input, parse_kiro_portal_callback,
+    interpret_device_poll, interpret_device_start, interpret_external_idp_refresh,
+    interpret_idc_token, interpret_oidc_register, interpret_social_refresh,
+    interpret_social_token_exchange, normalize_kiro_region, parse_credential,
+    parse_credential_json, parse_import_input, parse_kiro_portal_callback,
 };
 pub use quota::parse_usage_response;
 pub use translate::{
@@ -88,7 +89,7 @@ impl Settings {
                 .map(|s| s.trim_end_matches('/').to_string())
         };
         let region = opt_str("region")
-            .map(|r| normalize_kiro_region(&r).to_string())
+            .filter(|r| crate::oauth::is_valid_aws_region(r))
             .unwrap_or_else(|| DEFAULT_REGION.to_string());
         let start_url = opt_str("start_url").unwrap_or_else(|| DEFAULT_START_URL.to_string());
         Self {
@@ -122,18 +123,15 @@ impl Settings {
 
     /// 推导生效 `profileArn`（API Key 场景可为空；Builder ID 回退固定 Profile ARN）。
     pub fn effective_profile_arn(&self, cred: &KiroCredential) -> Option<String> {
-        cred.profile_arn
-            .clone()
-            .or_else(|| self.profile_arn.clone())
-            .or_else(|| default_profile_arn(cred.auth_kind, &self.start_url))
+        cred.profile_arn.clone().or_else(|| {
+            let start_url = cred.start_url.as_deref().unwrap_or("");
+            default_profile_arn(cred.auth_kind, start_url)
+        })
     }
 
     /// OIDC 服务根地址。
     pub fn oidc_base(&self, region: &str) -> String {
-        format!(
-            "https://oidc.{}.amazonaws.com",
-            normalize_kiro_region(region)
-        )
+        format!("https://oidc.{}.amazonaws.com", region.trim())
     }
 
     /// Kiro Desktop 社交 OAuth 刷新接口地址。

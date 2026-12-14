@@ -61,7 +61,6 @@ pub fn kiro_headers(
 ) -> Vec<Value> {
     let mut hdrs = vec![
         header("authorization", &format!("Bearer {access_token}")),
-        header("tokentype", auth_kind.token_type_header()),
         header("accept", accept),
         header("x-amzn-kiro-agent-mode", "vibe"),
         header("x-amzn-kiro-client-attribution", "kiro-ide"),
@@ -70,6 +69,9 @@ pub fn kiro_headers(
             "aws-sdk-js/1.0.0 ua/2.1 os/macos lang/js md/nodejs#22.0.0 api/codewhispererstreaming#1.0.0 KiroIDE-1.4.121-zenpie",
         ),
     ];
+    if let Some(token_type) = auth_kind.token_type_header() {
+        hdrs.push(header("tokentype", token_type));
+    }
     if let Some(target) = amz_target {
         hdrs.push(header("content-type", "application/x-amz-json-1.0"));
         hdrs.push(header("x-amz-target", target));

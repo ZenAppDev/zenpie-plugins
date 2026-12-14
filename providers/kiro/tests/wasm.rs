@@ -174,7 +174,8 @@ async fn stage4_kiro_local_import_and_browser_pkce_flows() {
     assert_eq!(imp_auth["local_import"]["sources"][1]["id"], "kiro_ide");
 
     // First probe with old access token returns 401 -> refreshes via AWS OIDC -> second probe returns email
-    fx.http.push(Reply::json(401, &json!({ "message": "expired" })));
+    fx.http
+        .push(Reply::json(401, &json!({ "message": "expired" })));
     fx.http.push(Reply::json(
         200,
         &json!({ "accessToken": "at_refreshed_cli", "refreshToken": "rt_refreshed_cli" }),
@@ -225,7 +226,10 @@ async fn stage4_kiro_local_import_and_browser_pkce_flows() {
         )
         .await
         .expect("authorize local_import 2");
-    let imp_id2 = imp_auth2["auth_id"].as_str().expect("auth_id 2").to_string();
+    let imp_id2 = imp_auth2["auth_id"]
+        .as_str()
+        .expect("auth_id 2")
+        .to_string();
     fx.http.push(Reply::json(
         200,
         &json!({ "userInfo": { "email": "ide@gmail.com" } }),
@@ -248,7 +252,7 @@ async fn stage4_kiro_local_import_and_browser_pkce_flows() {
     let ide_cred = fx
         .provider(
             "finish",
-            json!({"provider-id": "kiro", "auth-id": imp_id2, "input": ide_input}),
+            json!({"provider-id": "kiro", "auth-id": imp_id2, "input": ide_input.clone()}),
         )
         .await
         .expect("finish local_import ide");
@@ -257,22 +261,52 @@ async fn stage4_kiro_local_import_and_browser_pkce_flows() {
     assert_eq!(ide_cred["refresh_token"], "ide_live_rt");
     assert_eq!(ide_cred["account_label"], "ide@gmail.com (Google)");
 
+    // 2b. A live access token receiving 403 must not rotate its refresh token.
+    let forbidden_auth = fx
+        .provider(
+            "authorize",
+            json!({"provider-id": "kiro", "method": "local_import"}),
+        )
+        .await
+        .expect("authorize 403 import");
+    let forbidden_id = forbidden_auth["auth_id"]
+        .as_str()
+        .expect("403 id")
+        .to_string();
+    fx.http
+        .push(Reply::json(403, &json!({"message":"Invalid token"})));
+    let forbidden = fx
+        .provider(
+            "finish",
+            json!({
+                "provider-id": "kiro",
+                "auth-id": forbidden_id,
+                "input": ide_input,
+            }),
+        )
+        .await
+        .expect("403 does not force refresh");
+    assert_eq!(forbidden["access_token"], "ide_live_at");
+    assert_eq!(forbidden["refresh_token"], "ide_live_rt");
+
     // 3. Kiro Portal browser PKCE OAuth flow (Google)
     let pkce_auth = fx
-        .provider("authorize", json!({"provider-id": "kiro", "method": "oauth"}))
+        .provider(
+            "authorize",
+            json!({"provider-id": "kiro", "method": "oauth"}),
+        )
         .await
         .expect("authorize oauth");
-    let state = pkce_auth["auth_id"].as_str().expect("state").to_string();
+    assert_eq!(pkce_auth["auth_id"], "host-pkce");
+    let state = "host_generated_state".to_string();
+    assert_eq!(
+        pkce_auth["host_pkce"]["authorization_url"],
+        "https://app.kiro.dev/signin?redirect_from=KiroIDE"
+    );
     assert_eq!(pkce_auth["redirect_uri"], "http://localhost:49153");
     assert_eq!(
         pkce_auth["callback_paths"],
         json!(["/oauth/callback", "/signin/callback"])
-    );
-    assert!(
-        pkce_auth["verification_uri"]
-            .as_str()
-            .expect("uri")
-            .starts_with("https://app.kiro.dev/signin?")
     );
 
     fx.http.push(Reply::json(
@@ -290,14 +324,78 @@ async fn stage4_kiro_local_import_and_browser_pkce_flows() {
     let cb = format!(
         "http://localhost:49153/oauth/callback?code=code_g&state={state}&login_option=google"
     );
+    let host_input = json!({
+        "callback_url": cb,
+        "code_verifier": "host_generated_verifier_43_chars_minimum________",
+        "redirect_origin": "http://localhost:49153",
+    })
+    .to_string();
     let pkce_cred = fx
         .provider(
             "finish",
-            json!({"provider-id": "kiro", "auth-id": state, "input": cb}),
+            json!({"provider-id": "kiro", "auth-id": state, "input": host_input}),
         )
         .await
         .expect("finish pkce");
     assert_eq!(pkce_cred["auth_type"], "social");
     assert_eq!(pkce_cred["access_token"], "pkce_at");
     assert_eq!(pkce_cred["account_label"], "bob@gmail.com (Google)");
+
+    // 4. External IdP import refreshes through its own form endpoint, not AWS OIDC.
+    let ext_auth = fx
+        .provider(
+            "authorize",
+            json!({"provider-id": "kiro", "method": "local_import"}),
+        )
+        .await
+        .expect("authorize external");
+    let ext_id = ext_auth["auth_id"]
+        .as_str()
+        .expect("external id")
+        .to_string();
+    fx.grant_hosts(&["idp.corp.example"]);
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "access_token": "ext_refreshed_at",
+            "refresh_token": "ext_refreshed_rt"
+        }),
+    ));
+    fx.http
+        .push(Reply::json(403, &json!({"message":"email not available"})));
+    let ext_input = json!({
+        "local_import": {
+            "source_id": "kiro_cli",
+            "kind": "sqlite_kv",
+            "kv": {
+                "kirocli:external-idp:token": json!({
+                    "access_token": "ext_expired_at",
+                    "refresh_token": "ext_old_rt",
+                    "client_id": "corp-client",
+                    "token_endpoint": "https://idp.corp.example/oauth/token",
+                    "scopes": ["openid"],
+                    "expires_at": 1
+                }).to_string()
+            }
+        }
+    })
+    .to_string();
+    let ext_cred = fx
+        .provider(
+            "finish",
+            json!({
+                "provider-id": "kiro",
+                "auth-id": ext_id,
+                "input": ext_input,
+                "now-unix-secs": 100,
+            }),
+        )
+        .await
+        .expect("external import");
+    assert_eq!(ext_cred["auth_type"], "external_idp");
+    assert_eq!(ext_cred["access_token"], "ext_refreshed_at");
+    assert_eq!(
+        ext_cred["token_endpoint"],
+        "https://idp.corp.example/oauth/token"
+    );
 }

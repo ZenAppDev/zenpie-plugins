@@ -8,7 +8,10 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::provider::non_empty_str;
 use zenpie_plugins_kit::provider::oauth::percent_decode_form;
-use zenpie_plugins_kit::{b64url_encode, percent_encode, sha256_digest, sha256_hex, sha256_hex_prefix};
+use zenpie_plugins_kit::{
+    b64url_encode, parse_utc_datetime_to_unix_secs, percent_encode, sha256_digest, sha256_hex,
+    sha256_hex_prefix,
+};
 
 use crate::{BUILDER_ID_PROFILE_ARN, DEFAULT_REGION, DEFAULT_START_URL};
 
@@ -24,6 +27,8 @@ pub enum AuthKind {
     SsoOidc,
     /// Kiro Desktop 社交登录（Google / GitHub）OAuth 令牌。
     Social,
+    /// 企业自建身份提供商颁发的 OAuth 令牌。
+    ExternalIdp,
     /// Kiro `ksk_...` API Key。
     ApiKey,
 }
@@ -34,16 +39,17 @@ impl AuthKind {
         match self {
             Self::SsoOidc => "sso_oidc",
             Self::Social => "social",
+            Self::ExternalIdp => "external_idp",
             Self::ApiKey => "api_key",
         }
     }
 
     /// Kiro 服务端 `tokentype` 请求头取值。
-    pub const fn token_type_header(self) -> &'static str {
+    pub const fn token_type_header(self) -> Option<&'static str> {
         match self {
-            Self::SsoOidc => "SSO_OIDC",
-            Self::Social => "EXTERNAL_IDP",
-            Self::ApiKey => "API_KEY",
+            Self::SsoOidc | Self::Social => None,
+            Self::ExternalIdp => Some("EXTERNAL_IDP"),
+            Self::ApiKey => Some("API_KEY"),
         }
     }
 }
@@ -61,8 +67,16 @@ pub struct KiroCredential {
     pub client_id: Option<String>,
     /// OIDC 动态注册得到的 `clientSecret`（仅 Builder ID / IdC）。
     pub client_secret: Option<String>,
-    /// AWS 区域（`us-east-1` / `eu-central-1`）。
+    /// Kiro API 区域（`us-east-1` / `eu-central-1`）。
     pub region: Option<String>,
+    /// AWS OIDC 登录区域，保留完整区域，不与 Kiro API 区域混用。
+    pub auth_region: Option<String>,
+    /// External IdP 的令牌端点。
+    pub token_endpoint: Option<String>,
+    /// External IdP 刷新时请求的 scope（空格分隔）。
+    pub scopes: Option<String>,
+    /// 访问令牌的 Unix 秒过期时间。
+    pub expires_at: Option<i64>,
     /// CodeWhisperer / Kiro Profile ARN。
     pub profile_arn: Option<String>,
     /// 可选账号邮箱（用于配额/UI 展示）。
@@ -88,6 +102,11 @@ impl KiroCredential {
         match self.auth_kind {
             AuthKind::ApiKey => false,
             AuthKind::Social => self.refresh_token.is_some(),
+            AuthKind::ExternalIdp => {
+                self.refresh_token.is_some()
+                    && self.client_id.is_some()
+                    && self.token_endpoint.is_some()
+            }
             AuthKind::SsoOidc => {
                 self.refresh_token.is_some()
                     && self.client_id.is_some()
@@ -129,6 +148,18 @@ impl KiroCredential {
         }
         if let Some(r) = &self.region {
             obj.insert("region".into(), json!(r));
+        }
+        if let Some(r) = &self.auth_region {
+            obj.insert("auth_region".into(), json!(r));
+        }
+        if let Some(endpoint) = &self.token_endpoint {
+            obj.insert("token_endpoint".into(), json!(endpoint));
+        }
+        if let Some(scopes) = &self.scopes {
+            obj.insert("scopes".into(), json!(scopes));
+        }
+        if let Some(expires_at) = self.expires_at {
+            obj.insert("expires_at".into(), json!(expires_at));
         }
         if let Some(arn) = &self.profile_arn {
             obj.insert("profile_arn".into(), json!(arn));
@@ -177,7 +208,7 @@ pub enum DevicePollOutcome {
     /// 服务端临时异常，允许继续轮询。
     Transient(String),
     /// 授权完成，返回新凭据。
-    Authorized(KiroCredential),
+    Authorized(Box<KiroCredential>),
 }
 
 /// Kiro Portal 浏览器 PKCE 登录会话参数。
@@ -233,6 +264,7 @@ fn display_login_provider(provider: &str) -> Option<&'static str> {
             Some("IAM Identity Center")
         }
         "internal" => Some("Internal"),
+        "externalidp" => Some("External IdP"),
         _ => None,
     }
 }
@@ -335,6 +367,49 @@ fn pick_str<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| non_empty_str(obj, k))
 }
 
+fn parse_expires_at(v: &Value) -> Option<i64> {
+    let value = v.get("expires_at").or_else(|| v.get("expiresAt"))?;
+    let raw = match value {
+        Value::Number(number) => number.as_i64()?,
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if let Ok(seconds) = trimmed.parse::<i64>() {
+                seconds
+            } else {
+                return parse_utc_datetime_to_unix_secs(trimmed);
+            }
+        }
+        _ => return None,
+    };
+    Some(if raw > 10_000_000_000 {
+        raw / 1000
+    } else {
+        raw
+    })
+}
+
+fn validate_external_idp_endpoint(raw: &str) -> Result<String, PluginError> {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return Err(PluginError::invalid_input(
+            "External IdP token_endpoint 必须是不带用户信息的 HTTPS URL",
+        ));
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || trimmed.chars().any(char::is_whitespace)
+        || !authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+    {
+        return Err(PluginError::invalid_input(
+            "External IdP token_endpoint 必须是不带用户信息的 HTTPS URL",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 fn extract_email(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let candidate = trimmed
@@ -389,7 +464,8 @@ pub fn build_local_import_descriptor(auth_id: &str) -> Value {
                     ],
                     "companion_from_field": {
                         "field": "clientIdHash",
-                        "suffix": ".json"
+                        "suffix": ".json",
+                        "manifest_path": "~/.aws/sso/cache/{clientIdHash}.json"
                     }
                 }
             ]
@@ -428,6 +504,10 @@ pub fn parse_credential(raw: &str) -> Result<KiroCredential, PluginError> {
             client_id: None,
             client_secret: None,
             region: None,
+            auth_region: None,
+            token_endpoint: None,
+            scopes: None,
+            expires_at: None,
             profile_arn: None,
             email: None,
             start_url: None,
@@ -441,6 +521,10 @@ pub fn parse_credential(raw: &str) -> Result<KiroCredential, PluginError> {
         client_id: None,
         client_secret: None,
         region: None,
+        auth_region: None,
+        token_endpoint: None,
+        scopes: None,
+        expires_at: None,
         profile_arn: None,
         email: None,
         start_url: None,
@@ -480,45 +564,63 @@ fn parse_credential_object(
 
     let raw_provider = pick_str(
         v,
-        &["login_provider", "loginProvider", "provider", "idp", "loginMethod", "login_option"],
+        &[
+            "login_provider",
+            "loginProvider",
+            "provider",
+            "idp",
+            "loginMethod",
+            "login_option",
+        ],
     );
-    let raw_method = pick_str(v, &["auth_type", "authMethod", "auth_method", "auth", "method"]);
+    let raw_method = pick_str(
+        v,
+        &["auth_type", "authMethod", "auth_method", "auth", "method"],
+    );
     let method_sq = raw_method.map(squash_ascii_letters);
     let provider_sq = raw_provider.map(squash_ascii_letters);
 
-    if method_sq.as_deref() == Some("externalidp")
+    let is_external_idp = method_sq.as_deref() == Some("externalidp")
         || provider_sq.as_deref() == Some("externalidp")
-    {
-        return Err(PluginError::invalid_input(
-            "暂不支持直接导入企业自定义身份提供商（External IdP）凭据，请改用 AWS Builder ID / IAM Identity Center 或 Kiro API Key",
-        ));
-    }
+        || pick_str(v, &["token_endpoint", "tokenEndpoint"]).is_some();
     if method_sq.as_deref() == Some("machinetoken") {
         return Err(PluginError::invalid_input(
             "暂不支持导入 Kiro Machine Token 凭据，请改用账号登录或 Kiro API Key",
         ));
     }
 
-    let login_provider = match raw_provider {
-        Some(p) => match normalize_login_provider(p) {
-            Some(norm) => Some(norm.to_string()),
-            None if allow_refresh_only => {
-                return Err(PluginError::invalid_input(format!(
-                    "不支持的 Kiro 登录方式 `{p}`（支持 Google / Github / BuilderId / Enterprise）"
-                )));
-            }
+    let login_provider = if is_external_idp {
+        Some("ExternalIdP".to_string())
+    } else {
+        match raw_provider {
+            Some(p) => match normalize_login_provider(p) {
+                Some(norm) => Some(norm.to_string()),
+                None if allow_refresh_only => {
+                    return Err(PluginError::invalid_input(format!(
+                        "不支持的 Kiro 登录方式 `{p}`（支持 Google / Github / BuilderId / Enterprise）"
+                    )));
+                }
+                None => None,
+            },
             None => None,
-        },
-        None => None,
+        }
     };
 
     let access_token = pick_str(
         v,
-        &["access_token", "accessToken", "access", "api_key", "apiKey", "key"],
+        &[
+            "access_token",
+            "accessToken",
+            "access",
+            "api_key",
+            "apiKey",
+            "key",
+        ],
     )
     .unwrap_or_default()
     .to_string();
-    let refresh_token = pick_str(v, &["refresh_token", "refreshToken", "refresh"]).map(str::to_string);
+    let refresh_token =
+        pick_str(v, &["refresh_token", "refreshToken", "refresh"]).map(str::to_string);
     if access_token.is_empty() && (!allow_refresh_only || refresh_token.is_none()) {
         return Err(PluginError::invalid_input(
             "Kiro 凭据缺少 `access_token`（或 `accessToken` / `refreshToken`）",
@@ -531,8 +633,8 @@ fn parse_credential_object(
     let client_secret = pick_str(v, &["client_secret", "clientSecret"])
         .map(str::to_string)
         .or_else(|| fallback_reg.map(|r| r.client_secret.clone()));
-    let start_url = pick_str(v, &["start_url", "startUrl", "issuer_url", "issuerUrl"])
-        .map(str::to_string);
+    let start_url =
+        pick_str(v, &["start_url", "startUrl", "issuer_url", "issuerUrl"]).map(str::to_string);
     let has_scopes = v
         .get("scopes")
         .and_then(Value::as_array)
@@ -540,6 +642,7 @@ fn parse_credential_object(
     let has_client_hash = pick_str(v, &["clientIdHash", "client_id_hash"]).is_some();
 
     let auth_kind = match method_sq.as_deref() {
+        _ if is_external_idp => AuthKind::ExternalIdp,
         Some("apikey" | "api") => AuthKind::ApiKey,
         Some("ssooidc" | "idc" | "builderid" | "awsidc" | "enterprise") => AuthKind::SsoOidc,
         Some("social" | "desktop") => AuthKind::Social,
@@ -571,6 +674,20 @@ fn parse_credential_object(
         ));
     }
 
+    if allow_refresh_only
+        && auth_kind == AuthKind::ExternalIdp
+        && (pick_str(
+            v,
+            &["token_endpoint", "tokenEndpoint", "issuer_url", "issuerUrl"],
+        )
+        .is_none()
+            || client_id.is_none())
+    {
+        return Err(PluginError::invalid_input(
+            "External IdP 凭据缺少 token_endpoint（或 issuer_url）/ client_id",
+        ));
+    }
+
     let raw_region = pick_str(v, &["idcRegion", "idc_region", "authRegion", "region"]);
     if let Some(r) = raw_region
         && allow_refresh_only
@@ -581,6 +698,38 @@ fn parse_credential_object(
         )));
     }
     let region = raw_region.map(|r| normalize_kiro_region(r).to_string());
+    let auth_region = if auth_kind == AuthKind::SsoOidc {
+        raw_region.map(str::to_string)
+    } else {
+        pick_str(v, &["auth_region"]).map(str::to_string)
+    };
+    let token_endpoint = if auth_kind == AuthKind::ExternalIdp {
+        let endpoint = pick_str(v, &["token_endpoint", "tokenEndpoint"])
+            .map(str::to_string)
+            .or_else(|| {
+                pick_str(v, &["issuer_url", "issuerUrl"])
+                    .map(|issuer| format!("{}/v1/token", issuer.trim_end_matches('/')))
+            });
+        endpoint
+            .map(|endpoint| validate_external_idp_endpoint(&endpoint))
+            .transpose()?
+    } else {
+        None
+    };
+    let scopes = if auth_kind == AuthKind::ExternalIdp {
+        v.get("scopes")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .or_else(|| pick_str(v, &["scope", "scopes"]).map(str::to_string))
+    } else {
+        None
+    };
 
     let profile_arn = pick_str(v, &["profile_arn", "profileArn"])
         .and_then(sanitize_profile_arn)
@@ -625,6 +774,10 @@ fn parse_credential_object(
         client_id,
         client_secret,
         region,
+        auth_region,
+        token_endpoint,
+        scopes,
+        expires_at: parse_expires_at(v),
         profile_arn,
         email,
         start_url,
@@ -696,7 +849,10 @@ fn collect_json_candidates(
     }
 }
 
-fn parse_import_json_text(raw: &str, allow_refresh_only: bool) -> Result<KiroCredential, PluginError> {
+fn parse_import_json_text(
+    raw: &str,
+    allow_refresh_only: bool,
+) -> Result<KiroCredential, PluginError> {
     let stream = serde_json::Deserializer::from_str(raw).into_iter::<Value>();
     let mut roots = Vec::new();
     for item in stream {
@@ -712,16 +868,18 @@ fn parse_import_json_text(raw: &str, allow_refresh_only: bool) -> Result<KiroCre
     for root in &roots {
         collect_json_candidates(root, 0, &mut entries, &mut regs);
     }
+    if entries.len() > 1 {
+        return Err(PluginError::invalid_input(format!(
+            "检测到 {} 个 Kiro 账号；每次只能导入一个，请拆分后分别导入",
+            entries.len()
+        )));
+    }
     let Some(first) = entries.first() else {
         return Err(PluginError::invalid_input(
             "未在 JSON 中找到有效的 Kiro 凭据（缺少 accessToken / refreshToken）",
         ));
     };
-    let reg = if regs.len() == 1 {
-        regs.first()
-    } else {
-        None
-    };
+    let reg = if regs.len() == 1 { regs.first() } else { None };
     parse_credential_object(first, reg, allow_refresh_only)
 }
 
@@ -736,7 +894,7 @@ fn parse_kiro_cli_kv(kv: &Map<String, Value>) -> Result<KiroCredential, PluginEr
     };
 
     if let Some(social) = parse_kv_json("kirocli:social:token")
-        && pick_str(&social, &["access_token", "refresh_token"]).is_some()
+        && pick_str(&social, &["access_token", "accessToken"]).is_some()
     {
         let mut cred = parse_credential_object(&social, None, true)?;
         cred.auth_kind = AuthKind::Social;
@@ -758,6 +916,11 @@ fn parse_kiro_cli_kv(kv: &Map<String, Value>) -> Result<KiroCredential, PluginEr
         }
         let mut cred = parse_credential_object(&odic, None, true)?;
         cred.auth_kind = AuthKind::SsoOidc;
+        if !cred.can_refresh() {
+            return Err(PluginError::invalid_input(
+                "Kiro CLI OIDC 凭据缺少 kirocli:odic:device-registration 中的 client_id/client_secret",
+            ));
+        }
         let is_builder = cred.start_url.as_deref().is_none_or(|u| {
             u.trim().is_empty()
                 || u.trim()
@@ -778,11 +941,26 @@ fn parse_kiro_cli_kv(kv: &Map<String, Value>) -> Result<KiroCredential, PluginEr
     }
 
     if let Some(ext) = parse_kv_json("kirocli:external-idp:token")
-        && pick_str(&ext, &["access_token", "refresh_token"]).is_some()
+        && pick_str(
+            &ext,
+            &[
+                "access_token",
+                "refresh_token",
+                "accessToken",
+                "refreshToken",
+            ],
+        )
+        .is_some()
     {
-        return Err(PluginError::invalid_input(
-            "检测到 Kiro CLI 使用企业自定义身份提供商（External IdP）登录，暂不支持直接导入刷新；请改用 AWS Builder ID / IAM Identity Center 或 Kiro API Key",
-        ));
+        let mut obj = ext.as_object().cloned().unwrap_or_default();
+        obj.insert("auth_type".into(), json!("external_idp"));
+        let cred = parse_credential_object(&Value::Object(obj), None, true)?;
+        if !cred.can_refresh() {
+            return Err(PluginError::invalid_input(
+                "Kiro CLI External IdP 凭据缺少刷新所需的 client_id / token_endpoint / refresh_token",
+            ));
+        }
+        return Ok(cred);
     }
 
     Err(PluginError::invalid_input(
@@ -804,10 +982,9 @@ pub fn parse_import_input(raw: &str) -> Result<KiroCredential, PluginError> {
     {
         match local.get("kind").and_then(Value::as_str) {
             Some("sqlite_kv") => {
-                let kv = local
-                    .get("kv")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| PluginError::invalid_input("本机 SQLite 导入载荷缺少 kv 字段"))?;
+                let kv = local.get("kv").and_then(Value::as_object).ok_or_else(|| {
+                    PluginError::invalid_input("本机 SQLite 导入载荷缺少 kv 字段")
+                })?;
                 return parse_kiro_cli_kv(kv);
             }
             Some("json_file") => {
@@ -874,7 +1051,9 @@ pub fn parse_kiro_portal_callback(
     }
 
     let (before_query, query_raw) = trimmed.split_once('?').ok_or_else(|| {
-        PluginError::invalid_input("请粘贴 Kiro 登录完成后的完整回调地址（包含 code 与 state 参数）")
+        PluginError::invalid_input(
+            "请粘贴 Kiro 登录完成后的完整回调地址（包含 code 与 state 参数）",
+        )
     })?;
     let query = query_raw.split('#').next().unwrap_or(query_raw);
 
@@ -931,13 +1110,10 @@ pub fn parse_kiro_portal_callback(
         return Err(PluginError::new("needs-reauth", msg));
     }
 
-    if let Some(actual) = state.as_deref()
-        && !expected_state.is_empty()
-        && actual != expected_state
-    {
+    if !expected_state.is_empty() && state.as_deref() != Some(expected_state) {
         return Err(PluginError::new(
             "state-mismatch",
-            "回调链接中的 state 与本次登录会话不匹配，请重新发起登录",
+            "回调链接缺失 state，或与本次登录会话不匹配，请重新发起登录",
         ));
     }
 
@@ -1013,6 +1189,10 @@ pub fn interpret_social_token_exchange(
         client_id: None,
         client_secret: None,
         region,
+        auth_region: None,
+        token_endpoint: None,
+        scopes: None,
+        expires_at: None,
         profile_arn,
         email: None,
         start_url: None,
@@ -1141,18 +1321,29 @@ pub fn interpret_device_poll(
             .trim()
             .trim_end_matches('/')
             .eq_ignore_ascii_case(DEFAULT_START_URL);
-        return DevicePollOutcome::Authorized(KiroCredential {
+        return DevicePollOutcome::Authorized(Box::new(KiroCredential {
             auth_kind: AuthKind::SsoOidc,
             access_token: access.to_string(),
             refresh_token: refresh,
             client_id: Some(client.client_id.clone()),
             client_secret: Some(client.client_secret.clone()),
             region: Some(normalize_kiro_region(region).to_string()),
+            auth_region: Some(region.to_string()),
+            token_endpoint: None,
+            scopes: None,
+            expires_at: None,
             profile_arn: default_profile_arn(AuthKind::SsoOidc, start_url),
             email: None,
             start_url: Some(start_url.to_string()),
-            login_provider: Some(if is_builder { "BuilderId" } else { "Enterprise" }.to_string()),
-        });
+            login_provider: Some(
+                if is_builder {
+                    "BuilderId"
+                } else {
+                    "Enterprise"
+                }
+                .to_string(),
+            ),
+        }));
     }
     let err_code = pick_str(body, &["error", "errorCode", "__type"])
         .unwrap_or("")
@@ -1201,6 +1392,10 @@ pub fn interpret_idc_token(
         client_id: previous.client_id.clone(),
         client_secret: previous.client_secret.clone(),
         region: previous.region.clone(),
+        auth_region: previous.auth_region.clone(),
+        token_endpoint: previous.token_endpoint.clone(),
+        scopes: previous.scopes.clone(),
+        expires_at: None,
         profile_arn: previous.profile_arn.clone(),
         email: previous.email.clone(),
         start_url: previous.start_url.clone(),
@@ -1241,9 +1436,49 @@ pub fn interpret_social_refresh(
         client_id: None,
         client_secret: None,
         region,
+        auth_region: None,
+        token_endpoint: None,
+        scopes: None,
+        expires_at: None,
         profile_arn,
         email: previous.email.clone(),
         start_url: None,
+        login_provider: previous.login_provider.clone(),
+    })
+}
+
+/// 解析企业 External IdP 的表单刷新响应，保留原端点、client_id 与 scopes。
+pub fn interpret_external_idp_refresh(
+    status: u16,
+    body: &Value,
+    previous: &KiroCredential,
+) -> Result<KiroCredential, PluginError> {
+    if status >= 400 {
+        let msg = extract_error_message(body, status, "刷新企业 External IdP 令牌失败");
+        if status == 400 || status == 401 || status == 403 {
+            return Err(PluginError::new("needs-reauth", msg));
+        }
+        return Err(PluginError::internal(msg));
+    }
+    let access = pick_str(body, &["access_token", "accessToken"])
+        .ok_or_else(|| PluginError::internal("External IdP 刷新响应缺少 access_token"))?;
+    let refresh = pick_str(body, &["refresh_token", "refreshToken"])
+        .map(str::to_string)
+        .or_else(|| previous.refresh_token.clone());
+    Ok(KiroCredential {
+        auth_kind: AuthKind::ExternalIdp,
+        access_token: access.to_string(),
+        refresh_token: refresh,
+        client_id: previous.client_id.clone(),
+        client_secret: previous.client_secret.clone(),
+        region: previous.region.clone(),
+        auth_region: previous.auth_region.clone(),
+        token_endpoint: previous.token_endpoint.clone(),
+        scopes: previous.scopes.clone(),
+        expires_at: None,
+        profile_arn: previous.profile_arn.clone(),
+        email: previous.email.clone(),
+        start_url: previous.start_url.clone(),
         login_provider: previous.login_provider.clone(),
     })
 }
