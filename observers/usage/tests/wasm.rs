@@ -1,6 +1,7 @@
 //! `observer-usage` 的真实 `wasmi` 端到端测试。
 
 use serde_json::json;
+use zenpie_plugins_kit::net::cas_pack;
 
 zenpie_plugins_test_support::define_fixture!();
 
@@ -111,4 +112,140 @@ async fn records_calibrated_usage_traces_volatile_preview_and_clears_cleanly() {
     assert_eq!(cleared["ok"], true);
     assert!(fx.storage.read_json("ledger-v1.json").is_none());
     assert!(fx.storage.read_json("traces-v1.json").is_none());
+}
+
+#[tokio::test]
+async fn ignores_mcp_handshake_merges_real_tool_calls_and_filters_legacy_storage() {
+    let fx = Fixture::with_settings(&[], json!({ "max_traces": 50 }));
+    let now_ms = 1_765_500_000_000u64;
+
+    // Pre-seed 3 legacy persisted `MCPs · —` noise rows from older plugin/gateway versions
+    let legacy_traces = serde_json::to_vec(&json!({
+        "items": [
+            { "request_id": "legacy_init", "instance_id": "inst_local", "started_at_ms": now_ms - 20_000, "kind": "mcp", "agent": "pi", "provider": "initialize", "status": 200, "total_ms": 2 },
+            { "request_id": "legacy_notif", "instance_id": "inst_local", "started_at_ms": now_ms - 19_000, "kind": "mcp", "agent": "pi", "model": "—", "provider": "notifications/initialized", "status": 202, "total_ms": 1 },
+            { "request_id": "legacy_list", "instance_id": "inst_local", "started_at_ms": now_ms - 18_000, "kind": "mcp", "agent": "pi", "model": "tools/list", "status": 200, "total_ms": 4 }
+        ]
+    }))
+    .unwrap();
+    let legacy_ledger = serde_json::to_vec(&json!({
+        "total": { "requests": 3, "mcp_calls": 3 },
+        "by_model": {
+            "unknown": { "requests": 1, "mcp_calls": 1 },
+            "—": { "requests": 1, "mcp_calls": 1 },
+            "tools/list": { "requests": 1, "mcp_calls": 1 }
+        }
+    }))
+    .unwrap();
+    fx.storage
+        .write_raw("traces-v1.json", &cas_pack(1, &legacy_traces));
+    fx.storage
+        .write_raw("ledger-v1.json", &cas_pack(1, &legacy_ledger));
+
+    // Emit live MCP handshake / discovery events: all must be ignored
+    for (req_id, method, status) in [
+        ("live_init", "initialize", 200u64),
+        ("live_notif", "notifications/initialized", 202),
+        ("live_ping", "ping", 200),
+        ("live_tools_list", "tools/list", 200),
+        ("live_res_list", "resources/list", 200),
+        ("live_prompts_list", "prompts/list", 200),
+    ] {
+        fx.observer(
+            "on-event",
+            json!({
+                "event-type": "request.completed",
+                "payload": {
+                    "request_id": req_id,
+                    "instance_id": "inst_local",
+                    "started_at_ms": now_ms - 5_000,
+                    "surface": "mcp",
+                    "agent_id": "pi",
+                    "target_type": "mcp",
+                    "target_id": method,
+                    "status": status,
+                    "latency_ms": 3
+                }
+            }),
+        )
+        .await
+        .expect("handshake event");
+    }
+
+    // Emit a real MCP `tools/call`: `mcp.tool_called` followed by `request.completed` for the same request_id
+    fx.observer(
+        "on-event",
+        json!({
+            "event-type": "mcp.tool_called",
+            "payload": {
+                "request_id": "live_tool_1",
+                "instance_id": "inst_local",
+                "started_at_ms": now_ms - 2_000,
+                "surface": "mcp",
+                "agent_id": "pi",
+                "tool_id": "tool:tools-web-search::web_search",
+                "tool": "web_search",
+                "status": 200,
+                "latency_ms": 140,
+                "ok": true
+            }
+        }),
+    )
+    .await
+    .expect("mcp.tool_called");
+
+    fx.observer(
+        "on-event",
+        json!({
+            "event-type": "request.completed",
+            "payload": {
+                "request_id": "live_tool_1",
+                "instance_id": "inst_local",
+                "started_at_ms": now_ms - 2_000,
+                "surface": "mcp",
+                "agent_id": "pi",
+                "target_type": "mcp",
+                "target_id": "tools/call",
+                "status": 200,
+                "latency_ms": 165
+            }
+        }),
+    )
+    .await
+    .expect("request.completed for tools/call");
+
+    let list = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({ "call": { "action": "usage-list-traces", "limit": 20 } }),
+        )
+        .await
+        .expect("usage-list-traces");
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["items"][0]["request_id"], "live_tool_1");
+    assert_eq!(list["items"][0]["kind"], "mcp");
+    assert_eq!(list["items"][0]["model"], "web_search");
+    assert_eq!(list["items"][0]["total_ms"], 165);
+
+    let summary = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "call": {
+                    "action": "usage-summary",
+                    "range": "today",
+                    "now_ms": now_ms,
+                    "day_start_ms": now_ms - 3_600_000
+                }
+            }),
+        )
+        .await
+        .expect("usage-summary");
+    assert_eq!(summary["requests"], 1);
+    assert_eq!(summary["today_requests"], 1);
+    assert_eq!(summary["mcp_requests"], 1);
+    assert_eq!(summary["lifetime_requests"], 1);
+    assert_eq!(summary["by_tool"]["web_search"]["requests"], 1);
 }

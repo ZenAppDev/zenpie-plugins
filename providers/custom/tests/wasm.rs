@@ -500,3 +500,66 @@ async fn stage4_keypool_exhausted_and_invalid_propagate_errors_instead_of_keyles
         "must NOT send an unauthenticated request when all keys are invalid"
     );
 }
+
+#[tokio::test]
+async fn stage4_litellm_and_new_api_templates_expose_and_route_gemini_native() {
+    let fx = Fixture::with_settings(
+        &[("litellm", "sk-litellm-1")],
+        json!({
+            "instances": {
+                "litellm": {
+                    "label": "LiteLLM Proxy",
+                    "kind": "openai_responses",
+                    "base_url": "http://192.168.1.50:4000/v1"
+                }
+            }
+        }),
+    );
+    fx.grant_hosts(&["192.168.1.50"]);
+
+    let listed = fx
+        .provider("list-providers", json!({}))
+        .await
+        .expect("list-providers");
+    assert_eq!(listed[0]["id"], "litellm");
+    assert_eq!(
+        listed[0]["protocols"],
+        json!(["openai", "openai_responses", "anthropic", "gemini"])
+    );
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({"data": [{"id": "gemini-2.5-pro"}]}),
+    ));
+    let catalog = fx
+        .provider("models", json!({"provider-id": "litellm", "cred": {}}))
+        .await
+        .expect("models");
+    assert_eq!(
+        catalog[0]["protocols"],
+        json!(["openai", "openai_responses", "anthropic", "gemini"])
+    );
+
+    fx.http
+        .push(Reply::json(200, &json!({"candidates": [{"index": 0}]})));
+    let gm = fx
+        .inference(
+            "litellm",
+            json!({}),
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+            &[("authorization", "Bearer zpk_gateway_must_strip")],
+            br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+        )
+        .await
+        .expect("litellm gemini generateContent");
+    assert_eq!(gm.status, 200);
+
+    let sent = fx.http.sent();
+    assert_eq!(sent[0].url, "http://192.168.1.50:4000/v1/models");
+    assert_eq!(
+        sent[1].url,
+        "http://192.168.1.50:4000/v1beta/models/gemini-2.5-pro:generateContent"
+    );
+    assert_eq!(sent[1].header("x-goog-api-key"), Some("sk-litellm-1"));
+    assert_eq!(sent[1].header("authorization"), None);
+}

@@ -166,7 +166,7 @@ pub const TEMPLATES: &[CustomTemplate] = &[
         id: "litellm",
         label: "LiteLLM Proxy",
         kind: "openai_responses",
-        protocols: &["openai", "openai_responses", "anthropic"],
+        protocols: &["openai", "openai_responses", "anthropic", "gemini"],
         base_url: "http://192.168.1.50:4000/v1",
         builtin: false,
     },
@@ -219,9 +219,15 @@ fn parse_explicit_protocols(v: &Value) -> Vec<String> {
     out
 }
 
-fn derive_protocols(kind: &str, base_url: &str, explicit: Vec<String>) -> Vec<String> {
+fn derive_protocols(id: &str, kind: &str, base_url: &str, explicit: Vec<String>) -> Vec<String> {
     if !explicit.is_empty() {
         return explicit;
+    }
+    if let Some(tmpl) = TEMPLATES
+        .iter()
+        .find(|t| t.id.eq_ignore_ascii_case(id) && t.kind == kind)
+    {
+        return tmpl.protocols.iter().map(|s| (*s).to_string()).collect();
     }
     match kind {
         "openai_responses" => vec!["openai_responses".to_string()],
@@ -247,7 +253,7 @@ fn parse_instance_entry(id: String, v: &Value, default_label: &str) -> Option<Cu
         .map(str::to_string)
         .or_else(|| explicit_protocols.first().cloned())
         .unwrap_or_else(|| "openai".to_string());
-    let protocols = derive_protocols(&kind, &base_url, explicit_protocols);
+    let protocols = derive_protocols(&id, &kind, &base_url, explicit_protocols);
     let label = non_empty_str(v, "label")
         .unwrap_or(default_label)
         .to_string();

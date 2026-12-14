@@ -7,7 +7,8 @@ use super::response::{
 use crate::codecs::{SseFrame, format_sse};
 use crate::ir::{
     CanonicalStreamEvent, CanonicalUsage, FinishReason, JsonWholeTracker, LineCiter,
-    PromptUsageTracker, RequestMeta, ensure_id_prefix, get_non_empty_str_val,
+    PromptUsageTracker, ProtocolKind, RequestMeta, ensure_id_prefix, get_non_empty_str_val,
+    is_foreign_signature_envelope, wrap_foreign_signature,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -488,6 +489,9 @@ pub struct StreamEncoder {
     had_tool: bool,
     finished: bool,
     tool_sent_args: BTreeMap<usize, bool>,
+    pending_anth_sig: String,
+    attached_anth_sig: bool,
+    first_unsigned_tool_index: Option<usize>,
     citer: LineCiter,
     annotations: Vec<Value>,
     usage: CanonicalUsage,
@@ -502,6 +506,9 @@ impl StreamEncoder {
             had_tool: false,
             finished: false,
             tool_sent_args: BTreeMap::new(),
+            pending_anth_sig: String::new(),
+            attached_anth_sig: false,
+            first_unsigned_tool_index: None,
             citer: LineCiter::default(),
             annotations: Vec::new(),
             usage: CanonicalUsage::default(),
@@ -607,7 +614,17 @@ impl StreamEncoder {
                     out.push(self.chunk_json(json!({"reasoning_content": t}), None));
                 }
             }
-            CanonicalStreamEvent::ThinkingSignatureDelta { .. } => {}
+            CanonicalStreamEvent::ThinkingSignatureDelta {
+                protocol,
+                signature,
+            } => {
+                if protocol == ProtocolKind::Anthropic
+                    && !signature.is_empty()
+                    && !is_foreign_signature_envelope(&signature)
+                {
+                    self.pending_anth_sig.push_str(&signature);
+                }
+            }
             CanonicalStreamEvent::ToolCallStart {
                 index,
                 id,
@@ -623,7 +640,23 @@ impl StreamEncoder {
                     "type": "function",
                     "function": {"name": name, "arguments": ""},
                 });
-                if let Some(sig) = thought_signature.filter(|s| !s.is_empty()) {
+                let effective_sig = match thought_signature.filter(|s| !s.is_empty()) {
+                    Some(sig) => Some(sig),
+                    None if !self.pending_anth_sig.is_empty() && !self.attached_anth_sig => {
+                        self.attached_anth_sig = true;
+                        Some(wrap_foreign_signature(
+                            ProtocolKind::Anthropic,
+                            &std::mem::take(&mut self.pending_anth_sig),
+                        ))
+                    }
+                    None => {
+                        if self.first_unsigned_tool_index.is_none() {
+                            self.first_unsigned_tool_index = Some(index);
+                        }
+                        None
+                    }
+                };
+                if let Some(sig) = effective_sig {
                     tc["extra_content"] = json!({"google": {"thought_signature": sig}});
                 }
                 out.push(self.chunk_json(json!({"tool_calls": [tc]}), None));
@@ -671,6 +704,25 @@ impl StreamEncoder {
                 self.finished = true;
                 self.ensure_role(&mut out);
                 self.flush_argless_tools(&mut out);
+                if !self.pending_anth_sig.is_empty()
+                    && !self.attached_anth_sig
+                    && let Some(tool_idx) = self.first_unsigned_tool_index
+                {
+                    self.attached_anth_sig = true;
+                    let wrapped = wrap_foreign_signature(
+                        ProtocolKind::Anthropic,
+                        &std::mem::take(&mut self.pending_anth_sig),
+                    );
+                    out.push(self.chunk_json(
+                        json!({
+                            "tool_calls": [{
+                                "index": tool_idx,
+                                "extra_content": {"google": {"thought_signature": wrapped}},
+                            }]
+                        }),
+                        None,
+                    ));
+                }
                 let final_reason = if self.had_tool && reason == FinishReason::Stop {
                     FinishReason::ToolCalls
                 } else {
@@ -730,6 +782,9 @@ impl StreamEncoder {
             "sent_role": self.sent_role,
             "had_tool": self.had_tool,
             "finished": self.finished,
+            "pending_anth_sig": self.pending_anth_sig,
+            "attached_anth_sig": self.attached_anth_sig,
+            "first_unsigned_tool_index": self.first_unsigned_tool_index,
             "citer": self.citer.to_json(),
             "annotations": self.annotations,
             "usage": self.usage.to_json(),
@@ -746,6 +801,19 @@ impl StreamEncoder {
             had_tool: obj.get("had_tool")?.as_bool()?,
             finished: obj.get("finished")?.as_bool()?,
             tool_sent_args: BTreeMap::new(),
+            pending_anth_sig: obj
+                .get("pending_anth_sig")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            attached_anth_sig: obj
+                .get("attached_anth_sig")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            first_unsigned_tool_index: obj
+                .get("first_unsigned_tool_index")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize),
             citer: obj
                 .get("citer")
                 .map(LineCiter::from_json)

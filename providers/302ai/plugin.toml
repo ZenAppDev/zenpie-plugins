@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-302ai"
 name = "302.AI"
-version = "0.0.1"
+version = "0.0.2"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.6"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "接入 302.AI 多模型聚合平台（api.302.ai），支持 OpenAI Chat、Anthropic Messages、Embeddings 与 Rerank。"
+description = "接入 302.AI 多模型聚合平台（api.302.ai），支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 原生协议、Embeddings 与 Rerank。"
 
 [[modules]]
 slot = "provider"

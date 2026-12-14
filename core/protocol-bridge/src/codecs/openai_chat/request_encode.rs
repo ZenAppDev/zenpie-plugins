@@ -12,7 +12,8 @@ use super::schema::{sanitize_deepseek_schema, sanitize_kimi_schema};
 use crate::ir::{
     CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalToolChoice, FileSource,
     GEMINI_SKIP_THOUGHT_SIGNATURE, INTERRUPTED_TOOL_NOTE, ImageSource, Role, WarningSink,
-    arguments_to_string, ensure_object_root_schema, merge_consecutive_turns,
+    arguments_to_string, ensure_object_root_schema, is_foreign_signature_envelope,
+    merge_consecutive_turns,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -168,8 +169,9 @@ pub fn encode_request(
                                 }
                             });
                             if allow_google_extra {
-                                if let Some(sig) =
-                                    thought_signature.as_deref().filter(|s| !s.is_empty())
+                                if let Some(sig) = thought_signature
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty() && !is_foreign_signature_envelope(s))
                                 {
                                     tc["extra_content"] =
                                         json!({"google": {"thought_signature": sig}});

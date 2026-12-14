@@ -17,5 +17,10 @@ zenpie-decl.workspace = true
 zenpie-plugin.workspace = true
 zenpie-plugins-kit.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+zenpie-host.workspace = true
+zenpie-plugins-test-support.workspace = true
+
 [lints]
 workspace = true

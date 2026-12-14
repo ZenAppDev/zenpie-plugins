@@ -15,23 +15,29 @@ pub struct Restore {
     map: HashMap<String, String>,
     /// 假词（不以 `{{` 开头的条目），用于判断尾巴是不是假词前缀。
     words: Vec<String>,
+    /// 假词小写 → 原文，供模型改了首字母或大小写时兜底还原（如 `Xadfas` ↔ `xadfas`）。
+    words_lower: HashMap<String, String>,
 }
 
 fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// `{{KIND_tail}}` 形状的长度（宽松：KIND 为字母，tail 为字母数字），用于还原与统计改坏的占位符。
+/// `{{KIND_tail}}` 形状的长度（宽松：KIND 为字母，tail 为字母数字，允许花括号内侧带空格），用于还原与统计改坏的占位符。
 pub(crate) fn placeholder_len(b: &[u8]) -> Option<usize> {
     let rest = b.strip_prefix(b"{{")?;
+    let ws1 = rest.iter().take_while(|c| **c == b' ').count();
+    let rest = rest.get(ws1..)?;
     let kind = rest.iter().take_while(|c| c.is_ascii_alphabetic()).count();
     let rest = rest.get(kind..)?.strip_prefix(b"_")?;
     let tail = rest
         .iter()
         .take_while(|c| c.is_ascii_alphanumeric())
         .count();
-    let n = 2 + kind + 1 + tail + 2;
-    (kind > 0 && tail > 0 && n <= 64 && rest.get(tail..)?.starts_with(b"}}")).then_some(n)
+    let rest = rest.get(tail..)?;
+    let ws2 = rest.iter().take_while(|c| **c == b' ').count();
+    let n = 2 + ws1 + kind + 1 + tail + ws2 + 2;
+    (kind > 0 && tail > 0 && n <= 64 && rest.get(ws2..)?.starts_with(b"}}")).then_some(n)
 }
 
 /// `t` 能否再接上若干字符成为完整占位符。
@@ -52,6 +58,10 @@ fn placeholder_prefix(t: &[u8]) -> bool {
         return false;
     }
     i += 1;
+    let _ = step(&mut i, |c| *c == b' ');
+    if i == t.len() {
+        return true;
+    }
     let kind = step(&mut i, u8::is_ascii_alphabetic);
     if i == t.len() {
         return true;
@@ -64,22 +74,61 @@ fn placeholder_prefix(t: &[u8]) -> bool {
     if i == t.len() {
         return true;
     }
-    tail > 0 && t[i] == b'}' && i + 1 == t.len()
+    if tail == 0 {
+        return false;
+    }
+    let _ = step(&mut i, |c| *c == b' ');
+    if i == t.len() {
+        return true;
+    }
+    t[i] == b'}' && i + 1 == t.len()
 }
 
 impl Restore {
     pub fn new(entries: impl IntoIterator<Item = (String, String)>) -> Self {
         let map: HashMap<String, String> = entries.into_iter().collect();
-        let words = map
-            .keys()
-            .filter(|k| !k.starts_with("{{"))
-            .cloned()
-            .collect();
-        Restore { map, words }
+        let mut words = Vec::new();
+        let mut words_lower = HashMap::new();
+        for (k, v) in &map {
+            if !k.starts_with("{{") {
+                words.push(k.clone());
+                words_lower
+                    .entry(k.to_ascii_lowercase())
+                    .or_insert_with(|| v.clone());
+            }
+        }
+        Restore {
+            map,
+            words,
+            words_lower,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    fn lookup_placeholder(&self, raw: &str) -> Option<&str> {
+        if let Some(orig) = self.map.get(raw) {
+            return Some(orig.as_str());
+        }
+        let inner = raw.strip_prefix("{{")?.strip_suffix("}}")?.trim();
+        let (kind, tail) = inner.split_once('_')?;
+        let canonical = format!(
+            "{{{{{}_{}}}}}",
+            kind.to_ascii_uppercase(),
+            tail.to_ascii_lowercase()
+        );
+        self.map.get(&canonical).map(String::as_str)
+    }
+
+    fn lookup_word(&self, raw: &str) -> Option<&str> {
+        if let Some(orig) = self.map.get(raw) {
+            return Some(orig.as_str());
+        }
+        self.words_lower
+            .get(&raw.to_ascii_lowercase())
+            .map(String::as_str)
     }
 
     fn push_original(out: &mut String, orig: &str, json: bool) {
@@ -100,6 +149,7 @@ impl Restore {
         json: bool,
         mut boundary: bool,
         out: &mut String,
+        restored: &mut u64,
         miss: &mut u64,
     ) -> bool {
         let b = s.as_bytes();
@@ -108,11 +158,12 @@ impl Restore {
             let c = b[i];
             if c == b'{' {
                 if let Some(n) = placeholder_len(&b[i..]) {
-                    match self.map.get(&s[i..i + n]) {
+                    match self.lookup_placeholder(&s[i..i + n]) {
                         Some(orig) => {
                             out.push_str(&s[last..i]);
                             Self::push_original(out, orig, json);
                             last = i + n;
+                            *restored += 1;
                         }
                         None => *miss += 1,
                     }
@@ -122,7 +173,22 @@ impl Restore {
                 }
                 boundary = true;
             } else if json && c == b'\\' {
-                i = (i + if b.get(i + 1) == Some(&b'u') { 6 } else { 2 }).min(b.len());
+                let step = if b.get(i + 1) == Some(&b'u')
+                    && b.get(i + 2..i + 6)
+                        .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+                {
+                    6
+                } else {
+                    2
+                };
+                i = (i + step).min(b.len());
+                boundary = true;
+            } else if c == b'%'
+                && b.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit)
+            {
+                // URL 百分号转义（如 `%2F`、`%5C`）视作路径分隔符，避免 `%2Fxadfas` 的十六进制尾字母粘连假词
+                i += 3;
                 boundary = true;
             } else if is_word(c) {
                 if boundary && c.is_ascii_alphabetic() && !self.words.is_empty() {
@@ -131,11 +197,12 @@ impl Restore {
                         .take_while(|x| x.is_ascii_alphabetic())
                         .count();
                     if !b.get(end).is_some_and(|x| is_word(*x))
-                        && let Some(orig) = self.map.get(&s[i..end])
+                        && let Some(orig) = self.lookup_word(&s[i..end])
                     {
                         out.push_str(&s[last..i]);
                         Self::push_original(out, orig, json);
                         last = end;
+                        *restored += 1;
                     }
                     i = end;
                 } else {
@@ -153,37 +220,107 @@ impl Restore {
 
     /// 一次性还原整段文本。
     pub fn text(&self, s: &str, json: bool, miss: &mut u64) -> String {
+        let mut restored = 0;
+        self.text_with_counts(s, json, &mut restored, miss)
+    }
+
+    /// 一次性还原整段文本，同时累计还原成功数与未命中占位符数。
+    pub fn text_with_counts(
+        &self,
+        s: &str,
+        json: bool,
+        restored: &mut u64,
+        miss: &mut u64,
+    ) -> String {
         let mut out = String::with_capacity(s.len());
-        self.scan(s, json, true, &mut out, miss);
+        self.scan(s, json, true, &mut out, restored, miss);
         out
     }
 
-    /// 从哪里开始扣住：可能是占位符前缀、假词前缀或 JSON 里没配对的反斜杠。
+    /// 从哪里开始扣住：可能是占位符前缀、假词前缀，或 JSON / URL 里未闭合的转义序列。
+    #[cfg(test)]
     fn hold_from(&self, s: &str, json: bool) -> usize {
+        self.hold_from_with_boundary(s, json, true)
+    }
+
+    /// 与 [`Self::scan`] 采用一致的前向词法状态机定位流式扣留起点：
+    /// 正确区分 `\\xadf`（字面反斜杠后跟假词前缀，必须从 `x` 扣留）与 `\nxadf`（换行转义后跟假词前缀），
+    /// 并扣留跨块拆开的 `\u00` / `%2` 等半截转义。
+    fn hold_from_with_boundary(&self, s: &str, json: bool, mut boundary: bool) -> usize {
         let b = s.as_bytes();
-        let mut k = b.len();
-        if let Some(p) = (b.len().saturating_sub(63)..b.len())
-            .find(|&p| b[p] == b'{' && placeholder_prefix(&b[p..]))
-        {
-            k = p;
-        }
-        if !self.words.is_empty() {
-            let mut r = b.len()
-                - b.iter()
-                    .rev()
-                    .take_while(|c| c.is_ascii_alphabetic())
-                    .count();
-            if json && r > 0 && b[r - 1] == b'\\' {
-                r += 1; // `\n` 之类转义里的字母不算词的一部分
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            if c == b'{' {
+                if b.len() - i < 64 && placeholder_prefix(&b[i..]) {
+                    return i;
+                }
+                if let Some(n) = placeholder_len(&b[i..]) {
+                    i += n;
+                } else {
+                    i += 1;
+                }
+                boundary = true;
+            } else if json && c == b'\\' {
+                if i + 1 == b.len() {
+                    return i;
+                }
+                if b[i + 1] == b'u' {
+                    let hex = b[i + 2..]
+                        .iter()
+                        .take(4)
+                        .take_while(|x| x.is_ascii_hexdigit())
+                        .count();
+                    if i + 2 + hex == b.len() && hex < 4 {
+                        return i;
+                    }
+                    if hex == 4 {
+                        i += 6;
+                        boundary = true;
+                        continue;
+                    }
+                }
+                i = (i + 2).min(b.len());
+                boundary = true;
+            } else if c == b'%' {
+                if i + 3 <= b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit()
+                {
+                    i += 3;
+                    boundary = true;
+                } else if !self.words.is_empty()
+                    && (i + 1 == b.len() || (i + 2 == b.len() && b[i + 1].is_ascii_hexdigit()))
+                {
+                    return i;
+                } else {
+                    i += 1;
+                    boundary = true;
+                }
+            } else if is_word(c) {
+                if boundary && c.is_ascii_alphabetic() && !self.words.is_empty() {
+                    let end = i + b[i..]
+                        .iter()
+                        .take_while(|x| x.is_ascii_alphabetic())
+                        .count();
+                    if end == b.len() {
+                        let tail = &b[i..];
+                        if self.words.iter().any(|w| {
+                            w.len() >= tail.len()
+                                && w.as_bytes()[..tail.len()].eq_ignore_ascii_case(tail)
+                        }) {
+                            return i;
+                        }
+                    }
+                    i = end;
+                } else {
+                    i += 1;
+                }
+                boundary = false;
+            } else {
+                i += 1;
+                boundary = true;
             }
-            if r < b.len() && self.words.iter().any(|w| w.as_bytes().starts_with(&b[r..])) {
-                k = k.min(r);
-            }
         }
-        if json && b.iter().rev().take_while(|c| **c == b'\\').count() % 2 == 1 {
-            k = k.min(b.len() - 1);
-        }
-        k
+        b.len()
     }
 }
 
@@ -194,6 +331,7 @@ type Key = (u64, u8, u64);
 
 const TEXT: u8 = 0;
 const ARGS: u8 = 1;
+const LEGACY_FUNCTION_CALL_SUB: u64 = u64::MAX;
 /// OpenAI 增量里会还原的文本字段（字段号从 2 起）。
 const OPENAI_FIELDS: [(u8, &str); 4] = [
     (TEXT, "content"),
@@ -203,11 +341,12 @@ const OPENAI_FIELDS: [(u8, &str); 4] = [
 ];
 
 /// Responses 里会还原的增量事件：(事件类型, 字段号, 是否 JSON 文本)。字段号与 OpenAI 的不冲突。
-const RESPONSES_DELTAS: [(&str, u8, bool); 4] = [
+const RESPONSES_DELTAS: [(&str, u8, bool); 5] = [
     ("response.output_text.delta", TEXT, false),
     ("response.function_call_arguments.delta", ARGS, true),
     ("response.refusal.delta", 4, false),
     ("response.custom_tool_call_input.delta", 5, false),
+    ("response.mcp_call_arguments.delta", 6, true),
 ];
 
 struct Pending {
@@ -237,6 +376,8 @@ pub struct Stream<'a> {
     seq_shift: u64,
     /// 最近一个发出的 Responses 事件的 `sequence_number`。
     last_seq: Option<u64>,
+    /// 成功还原的占位符与假词总次数。
+    pub restored: u64,
     /// 占位符形状但本次请求里找不到原文的个数。
     pub miss: u64,
 }
@@ -257,6 +398,7 @@ impl<'a> Stream<'a> {
             deltas: BTreeMap::new(),
             seq_shift: 0,
             last_seq: None,
+            restored: 0,
             miss: 0,
         }
     }
@@ -271,9 +413,20 @@ impl<'a> Stream<'a> {
         });
         let mut s = std::mem::take(&mut p.text);
         s.push_str(text);
-        let k = if last { s.len() } else { r.hold_from(&s, json) };
+        let k = if last {
+            s.len()
+        } else {
+            r.hold_from_with_boundary(&s, json, p.boundary)
+        };
         let mut out = String::with_capacity(k);
-        p.boundary = r.scan(&s[..k], json, p.boundary, &mut out, &mut self.miss);
+        p.boundary = r.scan(
+            &s[..k],
+            json,
+            p.boundary,
+            &mut out,
+            &mut self.restored,
+            &mut self.miss,
+        );
         p.text = s[k..].to_string();
         if last {
             self.pending.remove(&key);
@@ -291,8 +444,14 @@ impl<'a> Stream<'a> {
                 continue;
             }
             let mut s = String::with_capacity(p.text.len());
-            self.r
-                .scan(&p.text, p.json, p.boundary, &mut s, &mut self.miss);
+            self.r.scan(
+                &p.text,
+                p.json,
+                p.boundary,
+                &mut s,
+                &mut self.restored,
+                &mut self.miss,
+            );
             out.push((k, s));
         }
         out
@@ -316,7 +475,9 @@ impl<'a> Stream<'a> {
                     ))
                 }
                 Shape::OpenAi => {
-                    let delta = if field == ARGS {
+                    let delta = if field == ARGS && sub == LEGACY_FUNCTION_CALL_SUB {
+                        json!({"function_call": {"arguments": text}})
+                    } else if field == ARGS {
                         json!({"tool_calls": [{"index": sub, "function": {"arguments": text}}]})
                     } else {
                         let name = OPENAI_FIELDS.iter().find(|(f, _)| *f == field)?.1;
@@ -350,15 +511,13 @@ impl<'a> Stream<'a> {
             before: Vec::new(),
             changed: false,
         };
-        if let Some(t) = v.get("type").and_then(Value::as_str).map(str::to_string) {
-            if t.starts_with("response.") || (t == "error" && self.shape == Some(Shape::Responses))
-            {
-                self.shape = Some(Shape::Responses);
-                self.responses(&t, v, &mut emit);
-            } else {
-                self.shape = Some(Shape::Anthropic);
-                self.anthropic(&t, v, &mut emit);
-            }
+        let ev_type = v.get("type").and_then(Value::as_str).map(str::to_string);
+        if let Some(t) = ev_type.as_deref()
+            && (t.starts_with("response.")
+                || (t == "error" && self.shape == Some(Shape::Responses)))
+        {
+            self.shape = Some(Shape::Responses);
+            self.responses(t, v, &mut emit);
         } else if v.get("choices").is_some_and(Value::is_array) {
             self.shape = Some(Shape::OpenAi);
             self.template = json!({});
@@ -377,6 +536,9 @@ impl<'a> Stream<'a> {
                 }
             }
             self.gemini(v, &mut emit);
+        } else if let Some(t) = ev_type.as_deref() {
+            self.shape = Some(Shape::Anthropic);
+            self.anthropic(t, v, &mut emit);
         }
         emit
     }
@@ -403,15 +565,18 @@ impl<'a> Stream<'a> {
     }
 
     fn whole(&mut self, v: &mut Value, emit: &mut Emit) {
+        let mut restored = 0;
         let mut miss = 0;
         let r = self.r;
         walk(v, None, &mut |key, s| {
-            let out = r.text(s, key == Some("arguments"), &mut miss);
+            let is_json = matches!(key, Some("arguments" | "partial_json"));
+            let out = r.text_with_counts(s, is_json, &mut restored, &mut miss);
             if out != *s {
                 *s = out;
                 emit.changed = true;
             }
         });
+        self.restored += restored;
         self.miss += miss;
     }
 
@@ -453,6 +618,14 @@ impl<'a> Stream<'a> {
                 for (field, name) in OPENAI_FIELDS {
                     if let Some(slot) = d.get_mut(name) {
                         self.set(slot, (ci, field, 0), false, last, emit);
+                    }
+                }
+                if let Some(fc) = d.get_mut("function_call") {
+                    if let Some(name) = fc.get_mut("name") {
+                        self.whole(name, emit);
+                    }
+                    if let Some(args) = fc.get_mut("arguments") {
+                        self.set(args, (ci, ARGS, LEGACY_FUNCTION_CALL_SUB), true, last, emit);
                     }
                 }
                 for (tp, tc) in d
@@ -534,16 +707,34 @@ impl<'a> Stream<'a> {
                 .pointer_mut("/content/parts")
                 .and_then(Value::as_array_mut)
             {
-                for (pi, p) in parts.iter_mut().enumerate() {
-                    if p.get("thought").and_then(Value::as_bool) == Some(true) {
+                for pi in 0..parts.len() {
+                    if parts[pi].get("thought").and_then(Value::as_bool) == Some(true) {
                         continue;
                     }
-                    if let Some(slot) = p.get_mut("text") {
+                    if let Some(slot) = parts[pi].get_mut("text") {
                         self.set(slot, key, false, false, emit);
                         last_text = Some(pi);
                     }
-                    if let Some(fc) = p.get_mut("functionCall") {
-                        self.whole(fc, emit);
+                    if parts[pi].get("functionCall").is_some() {
+                        // 工具调用前若有扣留的前序文本，先刷出文本再处理 functionCall，保证段顺序不颠倒
+                        if let Some((_, rest)) = self.drain(|k| *k == key).pop() {
+                            if let Some(prev_pi) = last_text {
+                                let slot = &mut parts[prev_pi]["text"];
+                                *slot =
+                                    format!("{}{rest}", slot.as_str().unwrap_or_default()).into();
+                                emit.changed = true;
+                            } else {
+                                let mut synth = self.template.clone();
+                                synth["candidates"] = json!([{
+                                    "index": ci,
+                                    "content": {"role": "model", "parts": [{"text": rest}]}
+                                }]);
+                                emit.before.push((None, synth));
+                            }
+                        }
+                        if let Some(fc) = parts[pi].get_mut("functionCall") {
+                            self.whole(fc, emit);
+                        }
                     }
                 }
             }
@@ -577,6 +768,17 @@ impl<'a> Stream<'a> {
 
 /// 还原非流式 JSON 响应体；Gemini 不带 `alt=sse` 的流式响应是 chunk 数组，按流处理。
 pub fn restore_json(r: &Restore, body: &[u8], miss: &mut u64) -> Option<Vec<u8>> {
+    let mut restored = 0;
+    restore_json_with_counts(r, body, &mut restored, miss)
+}
+
+/// 还原非流式 JSON 响应体，同时输出成功还原次数与未命中占位符次数。
+pub fn restore_json_with_counts(
+    r: &Restore,
+    body: &[u8],
+    restored: &mut u64,
+    miss: &mut u64,
+) -> Option<Vec<u8>> {
     let mut v: Value = serde_json::from_slice(body).ok()?;
     let mut st = Stream::new(r);
     if let Value::Array(items) = &mut v {
@@ -598,6 +800,7 @@ pub fn restore_json(r: &Restore, body: &[u8], miss: &mut u64) -> Option<Vec<u8>>
             },
         );
     }
+    *restored += st.restored;
     *miss += st.miss;
     serde_json::to_vec(&v).ok()
 }
@@ -641,6 +844,10 @@ impl<'a> Sse<'a> {
             buf: Vec::new(),
             stream: Stream::new(r),
         }
+    }
+
+    pub fn restored(&self) -> u64 {
+        self.stream.restored
     }
 
     pub fn miss(&self) -> u64 {

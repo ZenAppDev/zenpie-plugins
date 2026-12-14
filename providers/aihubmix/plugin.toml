@@ -1,7 +1,7 @@
 schema_version = 1
 id = "provider-aihubmix"
 name = "AIHubMix"
-version = "0.0.1"
+version = "0.0.2"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.6"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "接入 AIHubMix 多模型聚合网关（aihubmix.com），支持 OpenAI Chat Completions、Anthropic Messages 与 Embeddings。"
+description = "接入 AIHubMix 多模型聚合网关（aihubmix.com），支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 原生协议与 Embeddings。"
 
 [[modules]]
 slot = "provider"

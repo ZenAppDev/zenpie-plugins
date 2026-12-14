@@ -9,6 +9,7 @@ use zenpie_decl::{
 use crate::ledger::{
     DEFAULT_MAX_PREVIEWS, DEFAULT_MAX_TRACES, DEFAULT_RETENTION_DAYS, MAX_PREVIEWS_CAP,
     MAX_RETENTION_DAYS, MAX_TRACES_CAP, TraceRing, UsageLedger, UsageSettings, format_usd,
+    is_mcp_noise_target,
 };
 
 /// 构造 `zenpie-decl 1.1` 配置表单 Schema。
@@ -119,21 +120,25 @@ pub fn build_status_view(
     ring: &TraceRing,
     cfg: &UsageSettings,
 ) -> StatusView {
+    let total_reqs = ledger.effective_total_requests();
+    let failed_reqs = ledger.effective_total_failed_requests();
+    let mcp_calls = ledger.effective_total_mcp_calls();
+    let stored_traces = ring.valid_len();
     let total_tokens = ledger
         .total
         .input_tokens
         .saturating_add(ledger.total.output_tokens);
-    let tone = if ledger.total.requests == 0 {
+    let tone = if total_reqs == 0 {
         StatusTone::Neutral
     } else {
         StatusTone::Ok
     };
-    let summary = if ledger.total.requests == 0 {
+    let summary = if total_reqs == 0 {
         "暂未记录到任何请求".to_string()
     } else {
         format!(
             "累计 {} 次请求 · {} Token · 估算 {}",
-            ledger.total.requests,
+            total_reqs,
             total_tokens,
             format_usd(ledger.total.estimated_cost_usd)
         )
@@ -150,16 +155,13 @@ pub fn build_status_view(
         items: vec![
             StatusItem {
                 label: "累计请求（含异常）".into(),
-                value: format!(
-                    "{}（异常 {} · MCP {}）",
-                    ledger.total.requests, ledger.total.failed_requests, ledger.total.mcp_calls
-                ),
+                value: format!("{total_reqs}（异常 {failed_reqs} · MCP {mcp_calls}）"),
                 tone: StatusTone::Neutral,
                 mono: true,
             },
             StatusItem {
                 label: "已缓存请求明细".into(),
-                value: format!("{} / {} 条", ring.items.len(), cfg.max_traces),
+                value: format!("{stored_traces} / {} 条", cfg.max_traces),
                 tone: StatusTone::Neutral,
                 mono: true,
             },
@@ -192,14 +194,21 @@ pub fn build_ui_describe(
     let mut model_rows: Vec<Vec<String>> = ledger
         .by_model
         .iter()
-        .map(|(m, b)| {
-            vec![
-                m.clone(),
-                b.requests.to_string(),
-                b.input_tokens.to_string(),
-                b.output_tokens.to_string(),
-                format_usd(b.estimated_cost_usd),
-            ]
+        .filter_map(|(m, b)| {
+            let eff_requests = if m == "unknown" || is_mcp_noise_target(m) {
+                b.requests.saturating_sub(b.mcp_calls)
+            } else {
+                b.requests
+            };
+            (eff_requests > 0).then(|| {
+                vec![
+                    m.clone(),
+                    eff_requests.to_string(),
+                    b.input_tokens.to_string(),
+                    b.output_tokens.to_string(),
+                    format_usd(b.estimated_cost_usd),
+                ]
+            })
         })
         .collect();
     model_rows.truncate(20);

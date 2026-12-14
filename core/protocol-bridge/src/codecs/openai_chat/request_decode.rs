@@ -1,8 +1,9 @@
 use crate::ir::{
     CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalThinking,
     CanonicalTool, CanonicalToolChoice, CanonicalUserLocation, CanonicalWebSearch, FileSource,
-    ImageSource, Role, WarningSink, WebSearchQuirks, get_non_empty_str_val, get_u64_any,
-    parse_arguments_object, parse_data_url,
+    ImageSource, ProtocolKind, Role, WarningSink, WebSearchQuirks, get_non_empty_str_val,
+    get_u64_any, is_foreign_signature_envelope, parse_arguments_object, parse_data_url,
+    unwrap_foreign_signature,
 };
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -115,6 +116,7 @@ pub fn decode_request(
                         });
                     }
                     decode_content_parts(msg.get("content"), &mut parts);
+                    let mut unwrapped_anth_sig: Option<String> = None;
                     if let Some(tcs) = msg.get("tool_calls").and_then(Value::as_array) {
                         for tc in tcs {
                             let id = tc
@@ -137,13 +139,57 @@ pub fn decode_request(
                             let arguments = parse_arguments_object(
                                 func.get("arguments").unwrap_or(&Value::Null),
                             );
-                            let thought_signature = extract_google_thought_signature(tc);
+                            let raw_sig = extract_google_thought_signature(tc);
+                            let thought_signature = match raw_sig.as_deref() {
+                                Some(s) if is_foreign_signature_envelope(s) => {
+                                    match unwrap_foreign_signature(s) {
+                                        Some((ProtocolKind::Anthropic, anth_sig)) => {
+                                            if unwrapped_anth_sig.is_none() {
+                                                unwrapped_anth_sig = Some(anth_sig);
+                                            }
+                                            None
+                                        }
+                                        Some((ProtocolKind::Gemini, gem_sig)) => Some(gem_sig),
+                                        _ => None,
+                                    }
+                                }
+                                other => other.map(str::to_string),
+                            };
                             parts.push(CanonicalPart::ToolCall {
                                 id,
                                 name,
                                 arguments,
                                 thought_signature,
                             });
+                        }
+                    }
+                    if let Some(raw_sig) = unwrapped_anth_sig {
+                        if let Some(CanonicalPart::Thinking {
+                            signature,
+                            signature_protocol,
+                            ..
+                        }) = parts.iter_mut().find(|p| {
+                            matches!(
+                                p,
+                                CanonicalPart::Thinking {
+                                    signature: None,
+                                    sealed: None,
+                                    ..
+                                }
+                            )
+                        }) {
+                            *signature = Some(raw_sig);
+                            *signature_protocol = Some(ProtocolKind::Anthropic);
+                        } else {
+                            parts.insert(
+                                0,
+                                CanonicalPart::Thinking {
+                                    text: String::new(),
+                                    signature: Some(raw_sig),
+                                    signature_protocol: Some(ProtocolKind::Anthropic),
+                                    sealed: None,
+                                },
+                            );
                         }
                     }
                     if !parts.is_empty() {

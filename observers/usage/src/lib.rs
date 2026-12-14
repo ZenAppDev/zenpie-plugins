@@ -8,6 +8,7 @@
 
 pub mod calibrate;
 pub mod ledger;
+pub mod mcp;
 pub mod queries;
 pub mod scrub;
 pub mod ui;
@@ -21,9 +22,11 @@ pub use calibrate::{
 };
 pub use ledger::{
     DEFAULT_MAX_PREVIEWS, DEFAULT_MAX_TRACES, DEFAULT_RETENTION_DAYS, LEDGER_STORAGE_KEY,
-    MAX_BUCKETS, MAX_PREVIEWS_CAP, MAX_RETENTION_DAYS, MAX_TRACES_CAP, PREVIEW_INDEX_KEY,
-    PREVIEW_KEY_PREFIX, PreviewIndex, TRACES_STORAGE_KEY, TraceRing, TraceToolCall, UsageBucket,
-    UsageLedger, UsageSettings, UsageTraceRecord, extract_preview_sections, preview_storage_key,
+    MAX_BUCKETS, MAX_PREVIEWS_CAP, MAX_RETENTION_DAYS, MAX_TRACES_CAP, MergeDelta,
+    PREVIEW_INDEX_KEY, PREVIEW_KEY_PREFIX, PreviewIndex, TRACES_STORAGE_KEY, TraceRing,
+    TraceToolCall, UsageBucket, UsageLedger, UsageSettings, UsageTraceRecord,
+    extract_preview_sections, ingest_observer_event, is_legacy_mcp_noise_trace,
+    is_mcp_control_method, is_mcp_noise_target, preview_storage_key,
 };
 pub use queries::{
     build_recorder_info, query_flow_metrics, query_list_traces, query_summary, query_trace_detail,
@@ -196,22 +199,56 @@ mod wasm {
             let payload = args.get("payload").unwrap_or(&Value::Null);
             let cfg = current_settings();
             let Some(rec) = UsageTraceRecord::from_observer_event(event_type, payload, &cfg) else {
+                if let Some(patch) =
+                    UsageTraceRecord::mcp_completion_patch(event_type, payload, &cfg)
+                    && load_ring().find(&patch.request_id).is_some()
+                {
+                    let req_id = patch.request_id.clone();
+                    let (matched, delta) = update_cas(
+                        TRACES_STORAGE_KEY,
+                        TraceRing::from_json,
+                        TraceRing::to_json,
+                        |ring| ring.merge_existing(patch.clone()),
+                    )?;
+                    if matched && !delta.is_zero() {
+                        let merged = load_ring().find(&req_id).cloned().unwrap_or(patch);
+                        update_cas(
+                            LEDGER_STORAGE_KEY,
+                            UsageLedger::from_json,
+                            UsageLedger::to_json,
+                            |ledger| ledger.apply_merge_delta(&merged, &delta),
+                        )?;
+                    }
+                }
                 return Ok(Value::Null);
             };
             let req_id = rec.request_id.clone();
 
-            update_cas(
-                LEDGER_STORAGE_KEY,
-                UsageLedger::from_json,
-                UsageLedger::to_json,
-                |ledger| ledger.record(&rec, cfg.retention_days),
-            )?;
-            update_cas(
+            let (inserted, delta) = update_cas(
                 TRACES_STORAGE_KEY,
                 TraceRing::from_json,
                 TraceRing::to_json,
-                |ring| ring.push_or_replace(rec.clone(), cfg.max_traces),
+                |ring| ring.upsert_with_delta(rec.clone(), cfg.max_traces),
             )?;
+            if inserted {
+                update_cas(
+                    LEDGER_STORAGE_KEY,
+                    UsageLedger::from_json,
+                    UsageLedger::to_json,
+                    |ledger| ledger.record(&rec, cfg.retention_days),
+                )?;
+            } else if !delta.is_zero() {
+                let merged = load_ring()
+                    .find(&req_id)
+                    .cloned()
+                    .unwrap_or_else(|| rec.clone());
+                update_cas(
+                    LEDGER_STORAGE_KEY,
+                    UsageLedger::from_json,
+                    UsageLedger::to_json,
+                    |ledger| ledger.apply_merge_delta(&merged, &delta),
+                )?;
+            }
 
             if !cfg.capture_prompt_preview {
                 clear_all_previews();
@@ -672,5 +709,226 @@ mod tests {
         assert_eq!(detail["found"], true);
         assert_eq!(detail["trace"]["via"], json!(["node-a", "node-b"]));
         assert_eq!(detail["trace"]["cross_zone_fallback"], true);
+    }
+
+    #[test]
+    fn mcp_handshake_events_ignored_and_tool_call_pair_deduplicates_with_real_name() {
+        let cfg = UsageSettings::default();
+        let mut ledger = UsageLedger::default();
+        let mut ring = TraceRing::default();
+        let previews = PreviewIndex::default();
+        let now_ms = 1_765_400_000_000u64;
+
+        // 1. MCP protocol handshake & discovery noise must all be skipped
+        for (req_id, method, status) in [
+            ("mcp_init", "initialize", 200u64),
+            ("mcp_notif", "notifications/initialized", 202),
+            ("mcp_ping", "ping", 200),
+            ("mcp_list", "tools/list", 200),
+            ("mcp_res", "resources/list", 200),
+            ("mcp_prompts", "prompts/list", 200),
+            ("mcp_empty_call", "tools/call", 200),
+        ] {
+            let ev = json!({
+                "request_id": req_id,
+                "instance_id": "inst_local",
+                "started_at_ms": now_ms - 8_000,
+                "surface": "mcp",
+                "agent_id": "pi",
+                "target_type": "mcp",
+                "target_id": method,
+                "status": status,
+                "latency_ms": 4
+            });
+            assert!(
+                !ingest_observer_event("request.completed", &ev, &cfg, &mut ledger, &mut ring),
+                "MCP control/nameless event should be ignored: {method}"
+            );
+        }
+        assert!(ring.items.is_empty());
+        assert_eq!(ledger.total.requests, 0);
+        assert_eq!(ledger.total.mcp_calls, 0);
+
+        // 2. Real MCP tool call emits `mcp.tool_called` + `request.completed` for the same request_id
+        let tool_called = json!({
+            "request_id": "req_mcp_call_1",
+            "instance_id": "inst_local",
+            "started_at_ms": now_ms - 3_000,
+            "surface": "mcp",
+            "agent_id": "pi",
+            "tool_id": "tool:tools-web-search::web_search",
+            "tool": "web_search",
+            "provider": "openai",
+            "actual_model": "gpt-4o-search",
+            "protocol": "openai_responses",
+            "status": 200,
+            "latency_ms": 210,
+            "ok": true,
+            "hops": [
+                { "target": "tools", "plugin": "tools-web-search", "model": "tool:tools-web-search::web_search", "latency_ms": 210, "outcome": "ok" }
+            ]
+        });
+        let completed = json!({
+            "request_id": "req_mcp_call_1",
+            "instance_id": "inst_local",
+            "started_at_ms": now_ms - 3_000,
+            "surface": "mcp",
+            "agent_id": "pi",
+            "target_type": "mcp",
+            "target_id": "tools/call",
+            "status": 200,
+            "latency_ms": 235,
+            "via": ["peer-a"]
+        });
+        assert!(ingest_observer_event(
+            "mcp.tool_called",
+            &tool_called,
+            &cfg,
+            &mut ledger,
+            &mut ring,
+        ));
+        assert!(ingest_observer_event(
+            "request.completed",
+            &completed,
+            &cfg,
+            &mut ledger,
+            &mut ring,
+        ));
+
+        assert_eq!(ring.items.len(), 1);
+        let tr = &ring.items[0];
+        assert_eq!(tr.kind, "mcp");
+        assert_eq!(tr.model.as_deref(), Some("web_search"));
+        assert_eq!(tr.actual_model.as_deref(), Some("gpt-4o-search"));
+        assert_eq!(tr.provider.as_deref(), Some("openai"));
+        assert_eq!(tr.protocol.as_deref(), Some("openai_responses"));
+        assert_eq!(tr.total_ms, 235);
+        assert_eq!(tr.via, vec!["peer-a"]);
+        assert_eq!(ledger.total.requests, 1);
+        assert_eq!(ledger.total.mcp_calls, 1);
+
+        // 3. Fallback tool name resolution from `tool_id` and non-generic `target_id`
+        let from_tool_id = UsageTraceRecord::from_observer_event(
+            "mcp.tool_called",
+            &json!({
+                "request_id": "req_mcp_2",
+                "surface": "mcp",
+                "tool_id": "tool:tools-media::generate_image",
+                "status": 200
+            }),
+            &cfg,
+        )
+        .expect("resolved from tool_id");
+        assert_eq!(from_tool_id.model.as_deref(), Some("generate_image"));
+
+        let from_target_id = UsageTraceRecord::from_observer_event(
+            "request.completed",
+            &json!({
+                "request_id": "req_mcp_3",
+                "surface": "mcp",
+                "target_type": "mcp",
+                "target_id": "github_list_prs",
+                "status": 200
+            }),
+            &cfg,
+        )
+        .expect("resolved from non-generic target_id");
+        assert_eq!(from_target_id.model.as_deref(), Some("github_list_prs"));
+
+        let list = query_list_traces(&ring, &previews, &json!({ "limit": 10 }));
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["items"][0]["model"], "web_search");
+
+        let summary = query_summary(
+            &ledger,
+            &ring,
+            &json!({ "range": "today", "now_ms": now_ms, "day_start_ms": now_ms - 3_600_000 }),
+        );
+        assert_eq!(summary["requests"], 1);
+        assert_eq!(summary["today_requests"], 1);
+        assert_eq!(summary["mcp_requests"], 1);
+        assert_eq!(summary["by_tool"]["web_search"]["requests"], 1);
+    }
+
+    #[test]
+    fn persisted_legacy_mcp_noise_rows_are_filtered_out_across_all_queries() {
+        let cfg = UsageSettings::default();
+        let previews = PreviewIndex::default();
+        let now_ms = 1_765_450_000_000u64;
+
+        let ring = TraceRing::from_json(&json!({
+            "items": [
+                { "request_id": "old_1", "started_at_ms": now_ms - 9_000, "kind": "mcp", "agent": "pi", "provider": "initialize", "status": 200, "total_ms": 2 },
+                { "request_id": "old_2", "started_at_ms": now_ms - 8_000, "kind": "mcp", "agent": "pi", "model": "—", "provider": "notifications/initialized", "status": 202, "total_ms": 1 },
+                { "request_id": "old_3", "started_at_ms": now_ms - 7_000, "kind": "mcp", "agent": "pi", "model": "tools/list", "status": 200, "total_ms": 3 },
+                { "request_id": "old_4", "started_at_ms": now_ms - 6_000, "kind": "mcp", "agent": "pi", "model": "ping", "status": 200, "total_ms": 1 },
+                { "request_id": "old_5", "started_at_ms": now_ms - 5_000, "kind": "mcp", "agent": "pi", "model": "notifications/cancelled", "status": 202, "total_ms": 1 },
+                { "request_id": "real_mcp", "started_at_ms": now_ms - 3_000, "kind": "mcp", "agent": "pi", "model": "fetch", "status": 200, "total_ms": 110 },
+                { "request_id": "real_inf", "started_at_ms": now_ms - 1_000, "kind": "inference", "agent": "pi", "model": "claude-sonnet-4", "provider": "anthropic", "status": 200, "total_ms": 900, "input_tokens": 500, "output_tokens": 120 }
+            ]
+        }));
+        let ledger = UsageLedger::from_json(&json!({
+            "total": { "requests": 7, "mcp_calls": 6, "input_tokens": 500, "output_tokens": 120 },
+            "by_model": {
+                "unknown": { "requests": 1, "mcp_calls": 1 },
+                "—": { "requests": 1, "mcp_calls": 1 },
+                "tools/list": { "requests": 1, "mcp_calls": 1 },
+                "ping": { "requests": 1, "mcp_calls": 1 },
+                "notifications/cancelled": { "requests": 1, "mcp_calls": 1 },
+                "fetch": { "requests": 1, "mcp_calls": 1 },
+                "claude-sonnet-4": { "requests": 1, "mcp_calls": 0, "input_tokens": 500, "output_tokens": 120 }
+            }
+        }));
+
+        let list = query_list_traces(&ring, &previews, &json!({ "limit": 20 }));
+        assert_eq!(list["total"], 2);
+        let ids: Vec<&str> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["request_id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["real_inf", "real_mcp"]);
+
+        assert_eq!(
+            query_trace_detail(&ring, &previews, &json!({ "request_id": "old_1" }))["found"],
+            false
+        );
+        assert_eq!(
+            query_trace_detail(&ring, &previews, &json!({ "request_id": "real_mcp" }))["found"],
+            true
+        );
+
+        let summary = query_summary(
+            &ledger,
+            &ring,
+            &json!({ "range": "today", "now_ms": now_ms, "day_start_ms": now_ms - 3_600_000 }),
+        );
+        assert_eq!(summary["requests"], 2);
+        assert_eq!(summary["today_requests"], 2);
+        assert_eq!(summary["inference_requests"], 1);
+        assert_eq!(summary["mcp_requests"], 1);
+        assert_eq!(summary["lifetime_requests"], 2);
+        assert!(summary["by_model"].get("unknown").is_none());
+        assert!(summary["by_model"].get("tools/list").is_none());
+        assert_eq!(summary["by_agent"]["pi"]["requests"], 2);
+
+        let flow = query_flow_metrics(
+            &ring,
+            &json!({ "now_ms": now_ms, "day_start_ms": now_ms - 3_600_000 }),
+        );
+        assert_eq!(flow["requests_last_min"], 2);
+        assert_eq!(flow["by_agent"]["pi"]["today_requests"], 2);
+        assert!(flow["by_provider"].get("initialize").is_none());
+        assert!(flow["by_provider"].get("unknown").is_none());
+
+        let info = build_recorder_info(&cfg, &ledger, &ring);
+        assert_eq!(info["total_requests"], 2);
+        assert_eq!(info["stored_traces"], 2);
+
+        let desc = build_ui_describe(&ledger, &ring, &cfg);
+        let dump = serde_json::to_string(&desc).unwrap();
+        assert!(!dump.contains("tools/list"));
+        assert!(dump.contains("累计 2 次请求"));
     }
 }

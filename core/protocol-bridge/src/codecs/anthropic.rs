@@ -7,6 +7,7 @@ mod stream_decode;
 mod stream_encode;
 #[cfg(test)]
 mod tests;
+mod thinking_cache;
 
 pub use request_decode::decode_request;
 pub use request_encode::encode_request;
@@ -110,6 +111,15 @@ fn enforce_anthropic_json_schema(schema: &Value) -> Value {
         Value::Array(arr) => Value::Array(arr.iter().map(enforce_anthropic_json_schema).collect()),
         other => other.clone(),
     }
+}
+
+/// 识别官方 Claude 模型家族（仅官方 Claude 强校验 `thinking.signature` 加密签名）。
+pub(crate) fn is_claude_family_model(lower_model: &str) -> bool {
+    if parse_claude_family_and_version(lower_model).is_some() {
+        return true;
+    }
+    let bare = lower_model.rsplit('/').next().unwrap_or(lower_model);
+    bare.starts_with("claude-") || bare == "claude"
 }
 
 /// 识别要求 adaptive thinking 的 Claude 4.6+ 模型（兼容 `claude-opus-4-6` 与 `claude-4.6-opus` 两种命名）。
