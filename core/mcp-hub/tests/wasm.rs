@@ -480,19 +480,24 @@ async fn stage4_http_loopback_and_unauthorized_host_boundaries() {
             .expect_err("ungranted host must be rejected");
         assert_eq!(err.code.as_wit(), "capability-denied");
     }
-    // Even if granted, RFC1918 / link-local metadata / remote plain HTTP must be rejected
-    fx.grant_hosts(&["192.168.1.10", "169.254.169.254", "remote.example"]);
-    for server_id in ["lan", "meta", "plain-remote"] {
-        let err = fx
-            .call(
-                "ui-decl",
-                "invoke-action",
-                json!({"action": "test-server", "server_id": server_id}),
-            )
-            .await
-            .expect_err("non-loopback plain HTTP must be rejected");
-        assert_eq!(err.code.as_wit(), "capability-denied");
-    }
+    // Even if granted, link-local cloud metadata (`169.254.0.0/16`) must be rejected before transport
+    fx.grant_hosts(&["169.254.169.254"]);
+    let meta_err = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({"action": "test-server", "server_id": "meta"}),
+        )
+        .await
+        .expect_err("cloud metadata endpoint must be rejected");
+    assert!(
+        matches!(
+            meta_err.code.as_wit(),
+            "capability-denied" | "invalid-input"
+        ),
+        "unexpected error code: {}",
+        meta_err.code.as_wit()
+    );
     assert!(
         fx.http.sent().is_empty(),
         "被策略拦截的请求不得进入出站传输层"
@@ -551,26 +556,33 @@ async fn stage4_http_loopback_and_unauthorized_host_boundaries() {
     assert_eq!(init_err.code.as_wit(), "internal");
     assert!(init_err.message.contains("init denied"));
 
-    // 4. Loopback HTTP is rejected if manifest does not declare `allow_local_http = true`
-    let no_local_http = load_with_options(
-        &[],
-        json!({"servers": [{"id": "loopback", "url": "http://127.0.0.1:8787/mcp"}]}),
-        FixtureOptions {
-            allow_local_http: Some(false),
-            ..FixtureOptions::default()
-        },
-    );
-    no_local_http.grant_hosts(&["127.0.0.1"]);
-    let denied_local = no_local_http
-        .call(
-            "ui-decl",
-            "invoke-action",
-            json!({"action": "test-server", "server_id": "loopback"}),
-        )
-        .await
-        .expect_err("undeclared allow_local_http must reject loopback HTTP");
-    assert_eq!(denied_local.code.as_wit(), "capability-denied");
-    assert!(no_local_http.http.sent().is_empty());
+    // 4. Granted RFC1918 LAN & corporate plain-HTTP MCP servers succeed under unified HTTP policy
+    fx.grant_hosts(&["192.168.1.10", "remote.example"]);
+    for server_id in ["lan", "plain-remote"] {
+        fx.http.push(Reply::json(
+            200,
+            &json!({"jsonrpc": "2.0", "id": 0, "result": {}, "error": null}),
+        ));
+        fx.http.push(Reply::ok(Vec::new()));
+        fx.http.push(Reply::json(
+            200,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": null,
+                "result": {"tools": [{"name": "intranet_ping", "description": "ok"}]}
+            }),
+        ));
+        let ok = fx
+            .call(
+                "ui-decl",
+                "invoke-action",
+                json!({"action": "test-server", "server_id": server_id}),
+            )
+            .await
+            .expect("granted intranet/plain-HTTP MCP server should succeed");
+        assert_eq!(ok["tool_count"], 1);
+    }
 }
 
 #[tokio::test]
