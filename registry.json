@@ -2,55 +2,55 @@
   "plugins": [
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v0.0.6",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v0.0.7",
       "decl_version": "1.0",
       "description": "连接远程与本机（回环 HTTP / stdio）MCP 工具服务、聚合 Slot::Tools 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v0.0.6/mcp-hub-0.0.6.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v0.0.7/mcp-hub-0.0.7.zenpie-plugin",
       "id": "mcp-hub",
       "kind": "wasm",
       "license": "MIT",
-      "min_host_version": "0.0.6",
+      "min_host_version": "0.0.8",
       "name": "MCP 工具中心",
       "path": "core/mcp-hub",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "72cb75b508f256fe14ced6600bcc1e2a01977caf9a331756551e5787c91c9f3f",
+      "published_at": "2026-12-14T16:02:18Z",
+      "sha256": "e3f6e6f6a173fd21119a9c3d7e81cfef20876520b9419f054887dab9e8f66458",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "mcp"
         }
       ],
-      "tag": "mcp-hub-v0.0.6",
+      "tag": "mcp-hub-v0.0.7",
       "targets": [
         "*"
       ],
-      "version": "0.0.6"
+      "version": "0.0.7"
     },
     {
       "abi_version": "1.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.7",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.8",
       "decl_version": "1.0",
       "description": "在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.7/protocol-bridge-0.0.7.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.8/protocol-bridge-0.0.8.zenpie-plugin",
       "id": "protocol-bridge",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "接口格式转换",
       "path": "core/protocol-bridge",
-      "published_at": "2026-12-14T09:03:29Z",
-      "sha256": "e64120b4556955a1db7985a7b7f15214485368ba56c5aa311f9daf679a842dc2",
+      "published_at": "2026-12-14T16:02:18Z",
+      "sha256": "500dcf6899b4ea1439c8e6ef03800295d7ba81292ca002e67c241322e74ab051",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "protocol"
         }
       ],
-      "tag": "protocol-bridge-v0.0.7",
+      "tag": "protocol-bridge-v0.0.8",
       "targets": [
         "*"
       ],
-      "version": "0.0.7"
+      "version": "0.0.8"
     },
     {
       "abi_version": "1.0",
@@ -1591,29 +1591,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.0.3",
       "decl_version": "1.0",
       "description": "在本地记录请求历史、Token 与费用汇总、缓存命中率及上下文构成拆解（系统提示词、工具定义、文件与对话占比），并与实时流转图和托盘小窗口联动。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.0.2/observer-usage-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.0.3/observer-usage-0.0.3.zenpie-plugin",
       "id": "observer-usage",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "用量记录与上下文分析",
       "path": "observers/usage",
-      "published_at": "2026-12-14T09:03:29Z",
-      "sha256": "5d0b02a4a17d939c4fb3ec2d6db47d542f4f4892144edac3870c800ef42320f4",
+      "published_at": "2026-12-14T16:02:18Z",
+      "sha256": "f067d5fd8caafa8d415cd9b05931fbadc2f7c5330d5c97f7dd027eb3f4ee22ea",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "observer"
         }
       ],
-      "tag": "observer-usage-v0.0.2",
+      "tag": "observer-usage-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
@@ -1669,29 +1669,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-model-catalog-v0.0.3",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-model-catalog-v0.0.4",
       "decl_version": "1.0",
-      "description": "流式同步 models.dev 模型目录，为各供应商模型补齐厂商映射、上下文/输出上限、模态、定价、发布日期、推理档位矩阵与最新代推荐标记。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-model-catalog-v0.0.3/tools-model-catalog-0.0.3.zenpie-plugin",
+      "description": "流式同步 models.dev 模型目录，为各供应商模型补齐厂商映射、上下文/输出上限、模态、定价、发布日期、同家族启发式推理档位矩阵与最新代推荐标记。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-model-catalog-v0.0.4/tools-model-catalog-0.0.4.zenpie-plugin",
       "id": "tools-model-catalog",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "模型目录与能力元数据",
       "path": "tools/model-catalog",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "78d718f76bfd7e97800972ab56e107edef92d4e377306d4a87af2039c54baee7",
+      "published_at": "2026-12-14T16:02:18Z",
+      "sha256": "45f33207274f165a20a1967ec6db1ab2bd63cc5478b488c4844f656fb3c06542",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-model-catalog-v0.0.3",
+      "tag": "tools-model-catalog-v0.0.4",
       "targets": [
         "*"
       ],
-      "version": "0.0.3"
+      "version": "0.0.4"
     },
     {
       "abi_version": "1.0",
@@ -1721,7 +1721,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 15,
+  "revision": 16,
   "schema_version": 1,
-  "updated_at": "2026-12-14T11:53:20Z"
+  "updated_at": "2026-12-14T16:02:18Z"
 }
