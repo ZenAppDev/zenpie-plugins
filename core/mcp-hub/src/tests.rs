@@ -716,7 +716,18 @@ fn describe_produces_valid_zenpie_decl_1_1_status_and_actions() {
     let add_keys: Vec<&str> = add.inputs.iter().map(|f| f.key.as_str()).collect();
     assert_eq!(
         add_keys,
-        ["transport", "label", "id", "url", "command", "args"]
+        [
+            "transport",
+            "label",
+            "id",
+            "url",
+            "auth_mode",
+            "oauth_client_id",
+            "oauth_callback_port",
+            "oauth_scopes",
+            "command",
+            "args"
+        ]
     );
 }
 

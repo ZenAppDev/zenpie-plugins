@@ -354,8 +354,16 @@ fn extract_args_field(values: &Value) -> Result<Vec<String>, String> {
     }
 }
 
-fn validate_declared_secrets(secrets: &[Value], is_env: bool) -> Result<(), String> {
-    let limit = if is_env { MAX_ENV_VARS } else { MAX_HEADERS };
+fn validate_declared_secrets(
+    secrets: &[Value],
+    is_env: bool,
+    allow_oauth_secret: bool,
+) -> Result<bool, String> {
+    let limit = if is_env {
+        MAX_ENV_VARS
+    } else {
+        MAX_HEADERS + usize::from(allow_oauth_secret)
+    };
     if secrets.len() > limit {
         return Err(if is_env {
             "单个 stdio MCP 服务最多配置 64 个环境变量".into()
@@ -364,17 +372,28 @@ fn validate_declared_secrets(secrets: &[Value], is_env: bool) -> Result<(), Stri
         });
     }
     let mut seen = BTreeSet::new();
+    let mut saw_oauth_secret = false;
     for item in secrets {
         let kind = item
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or(if is_env { "env" } else { "header" })
             .trim();
+        if !is_env && kind == "oauth_client_secret" {
+            if !allow_oauth_secret {
+                return Err("仅在 OAuth 登录模式下允许配置 OAuth Client Secret".into());
+            }
+            if saw_oauth_secret {
+                return Err("OAuth Client Secret 只能配置一项".into());
+            }
+            saw_oauth_secret = true;
+            continue;
+        }
         if kind != (if is_env { "env" } else { "header" }) {
             return Err(if is_env {
-                "stdio MCP 仅支持环境变量（env），不支持 HTTP 请求头".into()
+                "stdio MCP 仅支持环境变量（env），不支持 HTTP 请求头或 OAuth 密钥".into()
             } else {
-                "HTTP MCP 仅支持请求头（header）密钥，不支持环境变量".into()
+                "HTTP MCP 仅支持请求头（header）或 OAuth Client Secret，不支持环境变量".into()
             });
         }
         let raw_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
@@ -422,7 +441,74 @@ fn validate_declared_secrets(secrets: &[Value], is_env: bool) -> Result<(), Stri
             });
         }
     }
-    Ok(())
+    Ok(saw_oauth_secret)
+}
+
+#[inline(never)]
+fn prepare_http_oauth(values: &Value, secrets: &[Value]) -> Result<(String, Value), String> {
+    let secret_item = secrets
+        .iter()
+        .find(|s| crate::opt_str_trimmed(s, "kind") == Some("oauth_client_secret"));
+    let cid = values
+        .get("oauth_client_id")
+        .map(|v| crate::oauth::parse_oauth_opt_text(v, 256, "OAuth Client ID"))
+        .transpose()?
+        .flatten();
+    let scopes = values
+        .get("oauth_scopes")
+        .map(|v| crate::oauth::parse_oauth_opt_text(v, 1024, "OAuth Scopes"))
+        .transpose()?
+        .flatten();
+    let clear_client_secret = crate::opt_bool(values, "clear_oauth_client_secret")
+        || crate::opt_bool(values, "clear_client_secret");
+    let has_oauth_fields = secret_item.is_some()
+        || cid.is_some()
+        || scopes.is_some()
+        || clear_client_secret
+        || values
+            .get("oauth_callback_port")
+            .is_some_and(|v| !v.is_null() && v.as_str().map(str::trim) != Some(""));
+
+    let auth_mode = match crate::opt_str_trimmed(values, "auth_mode") {
+        Some(m) if m.eq_ignore_ascii_case("none") => "none",
+        Some(m) if m.eq_ignore_ascii_case("headers") => "headers",
+        Some(m) if m.eq_ignore_ascii_case("oauth") => "oauth",
+        Some(other) => return Err(cat3("不支持的认证方式 `", other, "`")),
+        None if has_oauth_fields => "oauth",
+        None if !secrets.is_empty() => "headers",
+        None => "none",
+    };
+
+    let saw_oauth_secret = validate_declared_secrets(secrets, false, auth_mode == "oauth")?;
+    if auth_mode != "oauth" {
+        return Ok((auth_mode.to_string(), Value::Null));
+    }
+
+    let callback_port = crate::oauth::parse_oauth_port(values.get("oauth_callback_port"))?;
+    let has_client_secret =
+        !clear_client_secret && secret_item.is_some_and(|s| crate::opt_bool(s, "has_value"));
+    let keep_client_secret = !clear_client_secret
+        && saw_oauth_secret
+        && secret_item.is_some_and(|s| crate::opt_bool(s, "keep_existing"))
+        && !has_client_secret;
+    if (has_client_secret || keep_client_secret) && cid.is_none() {
+        return Err("填写 OAuth Client Secret 时必须同时填写 Client ID".into());
+    }
+
+    let mut oauth_obj = jobj!(
+        "enabled": true,
+        "has_client_secret": has_client_secret,
+        "keep_client_secret": keep_client_secret,
+        "clear_client_secret": clear_client_secret,
+    );
+    crate::put_opt_str(&mut oauth_obj, "client_id", cid.as_deref());
+    crate::put_opt_u64(
+        &mut oauth_obj,
+        "callback_port",
+        callback_port.map(u64::from),
+    );
+    crate::put_opt_str(&mut oauth_obj, "scopes", scopes.as_deref());
+    Ok((auth_mode.to_string(), oauth_obj))
 }
 
 /// `ui-decl#invoke-action("prepare_mcp_server")` 的纯函数实现：
@@ -482,7 +568,7 @@ pub fn prepare_mcp_server(input: &Value) -> Result<Value, String> {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let url = validate_mcp_endpoint_url(raw_url)?;
-        validate_declared_secrets(secrets, false)?;
+        let (auth_mode, oauth) = prepare_http_oauth(values, secrets)?;
         let label = if raw_label.is_empty() {
             derive_label_from_url(&url)
         } else {
@@ -495,6 +581,8 @@ pub fn prepare_mcp_server(input: &Value) -> Result<Value, String> {
             "url": url,
             "command": "",
             "args": Vec::<Value>::new(),
+            "auth_mode": auth_mode,
+            "oauth": oauth,
         ));
     }
 
@@ -505,7 +593,7 @@ pub fn prepare_mcp_server(input: &Value) -> Result<Value, String> {
     let command = validate_stdio_command(raw_cmd)?;
     let args = extract_args_field(values)?;
     validate_stdio_args(&command, &args, "stdio MCP ")?;
-    validate_declared_secrets(secrets, true)?;
+    let _ = validate_declared_secrets(secrets, true, false)?;
 
     let label = if raw_label.is_empty() {
         derive_label_from_command(&command)

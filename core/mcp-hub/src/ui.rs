@@ -67,7 +67,31 @@ fn status_view(http_count: usize, stdio_count: usize) -> Value {
     )
 }
 
-const MCP_ACTIONS_JSON: &str = r#"[{"id":"paste_mcp_import","label":"粘贴导入","description":"支持 mcpServers JSON、HTTP / HTTPS 地址（含内网与本机）、curl 或 claude mcp add 命令，明文密钥自动脱敏提取。","style":"primary","inputs":[{"key":"raw","label":"粘贴 MCP 配置、地址或命令","kind":{"type":"multiline_text"},"required":true,"placeholder":"{\"mcpServers\": {\"context7\": {\"url\": \"https://mcp.context7.com/mcp\"}}} 或 http://mcp.corp.internal:8080/mcp","description":"支持多服务 JSON（HTTP / 本机 stdio）、https:// 或 http:// 地址（含内网与 localhost）、curl 与 claude mcp add 命令。"}]},{"id":"add_mcp_server","label":"手动添加 MCP","description":"按传输方式配置 HTTP / HTTPS（含公司内网与本机服务）或本机 stdio MCP 服务。","style":"default","inputs":[{"key":"transport","label":"传输方式","kind":{"type":"select","options":[{"value":"http","label":"HTTP / HTTPS"},{"value":"stdio","label":"本机 stdio 命令"}]},"default":"http","required":true},{"key":"label","label":"显示名称","kind":{"type":"text"},"placeholder":"例如 Context7 或内网代码检索服务"},{"key":"id","label":"服务 ID","kind":{"type":"text"},"advanced":true,"placeholder":"留空时自动生成（仅字母、数字与 - _ .）"},{"key":"url","label":"服务地址","kind":{"type":"text"},"required":true,"placeholder":"https://... 或 http://...","visible_when":{"field":"transport","equals":"http"}},{"key":"command","label":"启动命令","kind":{"type":"text"},"required":true,"placeholder":"例如 npx / uvx / python","visible_when":{"field":"transport","equals":"stdio"}},{"key":"args","label":"启动参数","kind":{"type":"string_list"},"description":"每行一个参数，不经过 shell 解析","visible_when":{"field":"transport","equals":"stdio"}}]},{"id":"edit_mcp_server","label":"编辑 MCP 服务","description":"更新已有 MCP 服务的显示名称、端点地址或启动命令与参数。","style":"default","inputs":[{"key":"label","label":"显示名称","kind":{"type":"text"},"placeholder":"例如 Context7 或内网代码检索服务"},{"key":"url","label":"服务地址","kind":{"type":"text"},"required":true,"placeholder":"https://... 或 http://...","visible_when":{"field":"transport","equals":"http"}},{"key":"command","label":"启动命令","kind":{"type":"text"},"required":true,"placeholder":"例如 npx / uvx / python","visible_when":{"field":"transport","equals":"stdio"}},{"key":"args","label":"启动参数","kind":{"type":"string_list"},"description":"每行一个参数，不经过 shell 解析","visible_when":{"field":"transport","equals":"stdio"}}]}]"#;
+const MCP_ACTIONS_JSON: &str = r#"[{"id":"paste_mcp_import","label":"粘贴导入","description":"支持 mcpServers JSON、HTTP / HTTPS 地址（含内网与本机）、curl 或 claude mcp add 命令，明文密钥自动脱敏提取。","style":"primary","inputs":[{"key":"raw","label":"粘贴 MCP 配置、地址或命令","kind":{"type":"multiline_text"},"required":true,"placeholder":"{\"mcpServers\": {\"context7\": {\"url\": \"https://mcp.context7.com/mcp\"}}} 或 http://mcp.corp.internal:8080/mcp","description":"支持多服务 JSON（HTTP / 本机 stdio）、https:// 或 http:// 地址（含内网与 localhost）、curl 与 claude mcp add 命令。"}]},{"id":"add_mcp_server","label":"手动添加 MCP","description":"配置 HTTP / HTTPS（支持 OAuth 2.1 与加密请求头）或本机 stdio MCP 服务。","style":"default","inputs":[{"key":"transport","label":"传输方式","kind":{"type":"select","options":[{"value":"http","label":"HTTP / HTTPS"},{"value":"stdio","label":"本机 stdio 命令"}]},"default":"http","required":true},{"key":"label","label":"显示名称","kind":{"type":"text"},"placeholder":"例如 Context7 或内网代码检索服务"},{"key":"id","label":"服务 ID","kind":{"type":"text"},"advanced":true,"placeholder":"留空时自动生成（仅字母、数字与 - _ .）"},{"key":"url","label":"服务地址","kind":{"type":"text"},"required":true,"placeholder":"https://... 或 http://...","visible_when":{"field":"transport","equals":"http"}},{"key":"command","label":"启动命令","kind":{"type":"text"},"required":true,"placeholder":"例如 npx / uvx / python","visible_when":{"field":"transport","equals":"stdio"}},{"key":"args","label":"启动参数","kind":{"type":"string_list"},"description":"每行一个参数，不经过 shell 解析","visible_when":{"field":"transport","equals":"stdio"}}]},{"id":"edit_mcp_server","label":"编辑 MCP 服务","description":"更新 MCP 服务的名称、端点、OAuth 或启动参数。","style":"default","inputs":[{"key":"label","label":"显示名称","kind":{"type":"text"},"placeholder":"例如 Context7 或内网代码检索服务"},{"key":"url","label":"服务地址","kind":{"type":"text"},"required":true,"placeholder":"https://... 或 http://...","visible_when":{"field":"transport","equals":"http"}},{"key":"command","label":"启动命令","kind":{"type":"text"},"required":true,"placeholder":"例如 npx / uvx / python","visible_when":{"field":"transport","equals":"stdio"}},{"key":"args","label":"启动参数","kind":{"type":"string_list"},"description":"每行一个参数，不经过 shell 解析","visible_when":{"field":"transport","equals":"stdio"}}]}]"#;
+
+const OAUTH_ACTION_FIELDS_JSON: &str = r#"[{"key":"auth_mode","label":"认证方式","kind":{"type":"select","options":[{"value":"none","label":"免鉴权"},{"value":"headers","label":"请求头 / API Key"},{"value":"oauth","label":"OAuth 2.1 浏览器登录"}]},"default":"none","visible_when":{"field":"transport","equals":"http"}},{"key":"oauth_client_id","label":"OAuth Client ID（选填）","kind":{"type":"text"},"advanced":true,"placeholder":"支持 DCR 可留空；自建 OAuth App 时填写","visible_when":{"field":"auth_mode","equals":"oauth"}},{"key":"oauth_callback_port","label":"OAuth 固定回调端口（选填）","kind":{"type":"text"},"advanced":true,"placeholder":"留空自动分配（1~65535）","visible_when":{"field":"auth_mode","equals":"oauth"}},{"key":"oauth_scopes","label":"OAuth Scopes（选填）","kind":{"type":"text"},"advanced":true,"placeholder":"留空自动协商，空格分隔","visible_when":{"field":"auth_mode","equals":"oauth"}}]"#;
+
+#[inline(never)]
+fn build_mcp_actions() -> Value {
+    let mut actions = parse_static_json(MCP_ACTIONS_JSON);
+    let extra = parse_static_json(OAUTH_ACTION_FIELDS_JSON);
+    let extra_slice = extra.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if let Some(arr) = actions.as_array_mut() {
+        for idx in [1usize, 2usize] {
+            if let Some(inputs) = arr
+                .get_mut(idx)
+                .and_then(|a| a.get_mut("inputs"))
+                .and_then(Value::as_array_mut)
+                && let Some(pos) = inputs
+                    .iter()
+                    .position(|f| f.get("key").and_then(Value::as_str) == Some("url"))
+            {
+                inputs.splice(pos + 1..pos + 1, extra_slice.iter().cloned());
+            }
+        }
+    }
+    actions
+}
 
 /// 设置页（`PluginUiDescribe`：MasterDetail 只读视图 + `1.1` 状态摘要与表单动作）。
 pub fn describe(settings: &Value) -> Value {
@@ -111,6 +135,6 @@ pub fn describe(settings: &Value) -> Value {
     page["nodes"][2]["children"][0]["rows"] =
         Value::Array(assignment_rows_with_prefix(settings, PEER_PREFIX));
     page["status"] = status_view(http_count, stdio_count);
-    page["actions"] = parse_static_json(MCP_ACTIONS_JSON);
+    page["actions"] = build_mcp_actions();
     page
 }

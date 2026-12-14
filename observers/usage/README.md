@@ -7,11 +7,12 @@
 - **隐私优先，原文绝不落盘**：持久化存储（`ledger-v1.json`、`traces-v1.json`）仅保留工具名、文件路径、分类标签与 Token 计数，不保存任何提示词或消息正文；可选的已脱敏预览内容仅存放在宿主易失内存（`mem.preview.*`），关闭预览开关或退出进程后自动清空。
 - **供应商实测校准**：上游返回真实输入 Token 后自动按比例校准各分区与单项占比；若上游实测超出估算 2 倍且差值达到 1,024 Token，则保持原估算并将差额归入「上游追加（`upstream`）」。
 - **并发安全落盘**：账本与请求环形记录通过乐观 CAS 读写更新，避免高并发流式请求互相覆盖。
-- **纯净 MCP 工具记录**：自动忽略 MCP 协议握手与目录发现控制消息（`initialize`、`ping`、`tools/list`、`notifications/*` 等），并对同一次 `tools/call` 的 `mcp.tool_called` 与 `request.completed` 事件去重归并，始终记录真实工具名称。
+- **纯净 MCP 工具记录**：自动忽略 MCP 协议握手、目录发现与内部工具查找控制消息（`initialize`、`ping`、`tools/list`、`notifications/*`、`zenpie_find_tools` 等），对同一次 `tools/call` 的 `mcp.tool_called` 与 `request.completed` 事件去重归并并记录清洗后的真实工具名；在实时流转图指标中同步归入 `by_provider["mcp"]`（或真实上游模型供应商）与 `recent_edges`，同时不干扰推理 `tok/s`。
+- **稳健输出速率计算**：计算汇总与实时流转图 `tok/s` 时，对非流式、整包缓冲或隐藏服务端思考导致的极短解码窗口自动回退端到端总耗时，避免输出速率虚高。
 
 ## 清单与权限（`plugin.toml`）
 
-- 插件 ID：`observer-usage`（版本 `0.0.2`，要求宿主 `>= 0.0.6`）
+- 插件 ID：`observer-usage`（版本 `0.0.3`，要求宿主 `>= 0.0.6`）
 - 槽位：`observer`（多例模块 `default`）
 - 最小权限：仅 `storage = true`（零外网请求权限、零本机文件读取权限）
 - 超时限制：`call_timeout_ms = 10000`

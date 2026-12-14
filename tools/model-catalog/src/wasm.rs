@@ -256,8 +256,19 @@ pub fn invoke_action(args: Value) -> Option<Value> {
         "model-catalog-info" => result(Ok(backend_info_json())),
         "model-catalog-refresh" => {
             let res = refresh_catalog(&io, call, &mod_settings);
-            if res.is_ok() {
-                CACHED_CATALOG.with_borrow_mut(|slot| *slot = None);
+            if let Ok(ref val) = res {
+                if val.get("refreshed").and_then(Value::as_bool) == Some(true) {
+                    CACHED_CATALOG.with_borrow_mut(|slot| *slot = None);
+                } else if val.get("not_modified").and_then(Value::as_bool) == Some(true) {
+                    let fetched_at = val.get("fetched_at").and_then(Value::as_u64).unwrap_or(0);
+                    let etag = val.get("etag").and_then(Value::as_str).map(str::to_string);
+                    CACHED_CATALOG.with_borrow_mut(|slot| {
+                        if let Some((cached_at, cached_etag, _)) = slot.as_mut() {
+                            *cached_at = fetched_at;
+                            *cached_etag = etag;
+                        }
+                    });
+                }
             }
             result(res)
         }

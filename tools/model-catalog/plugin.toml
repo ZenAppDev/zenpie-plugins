@@ -1,7 +1,7 @@
 schema_version = 1
 id = "tools-model-catalog"
 name = "模型目录与能力元数据"
-version = "0.0.3"
+version = "0.0.4"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.6"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "流式同步 models.dev 模型目录，为各供应商模型补齐厂商映射、上下文/输出上限、模态、定价、发布日期、推理档位矩阵与最新代推荐标记。"
+description = "流式同步 models.dev 模型目录，为各供应商模型补齐厂商映射、上下文/输出上限、模态、定价、发布日期、同家族启发式推理档位矩阵与最新代推荐标记。"
 
 [[modules]]
 slot = "tools"

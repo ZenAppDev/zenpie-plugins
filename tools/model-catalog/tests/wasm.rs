@@ -172,6 +172,7 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
         )
         .await
         .expect("304");
+    assert_eq!(not_mod["refreshed"], false);
     assert_eq!(not_mod["not_modified"], true);
     assert_eq!(not_mod["etag"], "\"cat-v2\"");
     let sent = fx.http.sent();
@@ -193,7 +194,8 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
                             "provider_id": "zenmux",
                             "models": [
                                 {"id": "openai/gpt-5.4"},
-                                {"id": "google/gemini-4-neon"}
+                                {"id": "google/gemini-4-neon"},
+                                {"id": "deepseek/deepseek-v4.1-flash"}
                             ]
                         },
                         {
@@ -213,6 +215,7 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
         .await
         .expect("enrich");
     assert_eq!(enriched["catalog_populated"], true);
+    assert_eq!(enriched["has_catalog_misses"], true);
     let gpt = &enriched["results"][0]["models"][0];
     assert_eq!(gpt["limit"], json!({"context": 200_000, "output": 100_000}));
     assert_eq!(gpt["pricing"], json!({"input": 5.0, "output": 15.0}));
@@ -222,6 +225,12 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
     assert_eq!(
         gpt["reasoning_efforts"],
         json!(["none", "low", "medium", "high", "xhigh"])
+    );
+    let ds_v41 = &enriched["results"][0]["models"][2];
+    assert_eq!(ds_v41["supports_reasoning"], true);
+    assert_eq!(
+        ds_v41["reasoning_efforts"],
+        json!(["none", "low", "high", "max"])
     );
     let custom_gpt = &enriched["results"][1]["models"][0];
     assert_eq!(custom_gpt["capabilities"]["reasoning"], json!(true));

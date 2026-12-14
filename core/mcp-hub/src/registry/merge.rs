@@ -43,35 +43,45 @@ fn source_priority(source: Option<&str>) -> u8 {
 /// Rank listings by exact slug/title match, substring match, Streamable HTTP support, and source priority.
 pub fn rank_listings(items: &mut [Listing], query: &str) {
     if query.is_empty() {
-        items.sort_by_key(|item| {
-            (
-                !item.streamable_http,
-                source_priority(item.source.as_deref()),
-            )
+        crate::stable_sort_by(items, |a, b| {
+            (!a.streamable_http, source_priority(a.source.as_deref()))
+                > (!b.streamable_http, source_priority(b.source.as_deref()))
         });
         return;
     }
-    items.sort_by_cached_key(|item| {
-        let slug = canonical_mcp_slug(&item.name);
-        let title_low = item.title.to_ascii_lowercase();
-        let tail_low = item
-            .name
-            .rsplit('/')
-            .next()
-            .unwrap_or(&item.name)
-            .to_ascii_lowercase();
-        let tier = if slug == query || title_low == query {
-            0u8
-        } else if title_low.contains(query) || tail_low.contains(query) {
-            1u8
+    let mut keys: Vec<(u8, bool, u8)> = items
+        .iter()
+        .map(|item| {
+            let slug = canonical_mcp_slug(&item.name);
+            let title_low = item.title.to_ascii_lowercase();
+            let tail_low = item
+                .name
+                .rsplit('/')
+                .next()
+                .unwrap_or(&item.name)
+                .to_ascii_lowercase();
+            let tier = if slug == query || title_low == query {
+                0u8
+            } else if title_low.contains(query) || tail_low.contains(query) {
+                1u8
+            } else {
+                2u8
+            };
+            (
+                tier,
+                !item.streamable_http,
+                source_priority(item.source.as_deref()),
+            )
+        })
+        .collect();
+    crate::stable_sort_dyn(items.len(), &mut |a, b| {
+        if keys[a] > keys[b] {
+            keys.swap(a, b);
+            items.swap(a, b);
+            true
         } else {
-            2u8
-        };
-        (
-            tier,
-            !item.streamable_http,
-            source_priority(item.source.as_deref()),
-        )
+            false
+        }
     });
 }
 

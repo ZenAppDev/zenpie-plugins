@@ -258,7 +258,7 @@ impl Preview {
             Value::Array(endpoints.iter().map(Endpoint::to_json).collect()),
             Value::Array(unavailable.iter().cloned().map(Value::String).collect()),
         ]);
-        let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
+        let bytes = crate::to_json_bytes(&canonical);
         let sha256 = sha256_hex(&bytes);
         Self {
             listing,

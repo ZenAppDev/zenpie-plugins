@@ -551,11 +551,12 @@ fn capabilities_endpoints_and_dispatch_ops_cover_reasoning_and_refusal() {
             .as_array()
             .is_some_and(|a| !a.is_empty())
     );
-    assert!(
-        caps["reasoning_markers"]
-            .as_array()
-            .is_some_and(|a| !a.is_empty())
-    );
+    let reasoning_markers = caps["reasoning_markers"]
+        .as_array()
+        .expect("reasoning_markers array");
+    assert!(reasoning_markers.iter().any(|v| v == "reasoning"));
+    assert!(reasoning_markers.iter().any(|v| v == "thinking"));
+    assert!(reasoning_markers.iter().any(|v| v == "reasoning_effort"));
     for ep in endpoints {
         let id = ep["id"].as_str().unwrap();
         let expected_style = if id == "gemini" {
@@ -698,6 +699,15 @@ fn capabilities_exposes_telemetry_specs_catalog_and_ui_actions() {
         "add_cache_if_lt_cache_sum"
     );
     assert_eq!(tspecs["rerank"]["usage"]["total_tokens_fallback"], true);
+    assert_eq!(
+        tspecs["gemini"]["model_paths"],
+        json!([
+            "/modelVersion",
+            "/model_version",
+            "/response/modelVersion",
+            "/response/model_version"
+        ])
+    );
 
     let catalog = caps["protocol_catalog"]
         .as_array()

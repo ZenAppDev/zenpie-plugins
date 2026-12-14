@@ -77,10 +77,12 @@ pub fn is_mcp_control_method(raw: &str) -> bool {
     ) || s.starts_with("notifications/")
 }
 
-/// 判断给定目标名是否为空、占位符、通用 RPC 方法名或控制消息（不可作为真实 MCP 工具名）。
+/// 判断给定目标名是否为空、占位符、内部工具发现名、通用 RPC 方法名或控制消息（不可作为真实 MCP 工具名）。
 pub fn is_mcp_noise_target(raw: &str) -> bool {
     let s = raw.trim();
-    s.is_empty() || matches!(s, "—" | "–" | "-" | "tools/call") || is_mcp_control_method(s)
+    s.is_empty()
+        || matches!(s, "—" | "–" | "-" | "tools/call" | "zenpie_find_tools")
+        || is_mcp_control_method(s)
 }
 
 /// 判断持久化记录是否属于历史遗留的 MCP 握手/发现/无工具名噪声记录。
@@ -103,7 +105,7 @@ pub fn is_legacy_mcp_noise_trace(tr: &UsageTraceRecord) -> bool {
                 .filter(|s| !s.is_empty())
         })
         .unwrap_or("");
-    is_mcp_noise_target(target)
+    clean_mcp_tool_name(target).is_none()
 }
 
 pub(crate) fn clean_mcp_tool_name(raw: &str) -> Option<String> {

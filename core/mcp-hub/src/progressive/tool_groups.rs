@@ -7,7 +7,7 @@ use zenpie_plugins_kit::str_of;
 use crate::{TOOL_PREFIX, cat2, cat4, sort_strings_dedup, u_str};
 
 fn sort_keyed_vecs<T>(items: &mut [(String, T)]) {
-    items.sort_by(|a, b| a.0.cmp(&b.0));
+    crate::stable_sort_by(items, |a, b| a.0 > b.0);
 }
 
 fn vec_has(items: &[String], target: &str) -> bool {

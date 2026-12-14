@@ -78,6 +78,8 @@ const WEB_SEARCH_MARKERS: &[&str] = &[
 ];
 
 const REASONING_MARKERS: &[&str] = &[
+    "reasoning",
+    "thinking",
     "reasoning_effort",
     "reasoning_content",
     "thinkingConfig",

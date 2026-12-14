@@ -292,7 +292,7 @@ fn build_catalog_details(entries: &[CatalogItem], max_chars: usize) -> String {
             groups.push((key, vec![entry]));
         }
     }
-    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    crate::stable_sort_by(&mut groups, |a, b| a.0 > b.0);
     let mut lines: Vec<String> = Vec::new();
     for (group, items) in groups {
         let mut fragments = Vec::new();
@@ -671,7 +671,9 @@ pub fn progressive_find_action(call: &Value) -> Value {
             score_find_tools_query(q, &e.name, &desc_with_kw).map(|score| (score, e))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    crate::stable_sort_by(&mut scored, |a, b| {
+        b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)).is_gt()
+    });
 
     let mut hits = Vec::new();
     let mut overflow = Vec::new();

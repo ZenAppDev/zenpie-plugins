@@ -156,7 +156,7 @@ pub struct CompactModelEntry {
 }
 
 impl CompactModelEntry {
-    pub(super) fn is_useful(&self) -> bool {
+    pub(crate) fn is_useful(&self) -> bool {
         self.reasoning.is_some()
             || self.limit.is_some()
             || self.modalities.is_some()

@@ -1,5 +1,6 @@
 //! `tools-model-catalog` 目录缓存刷新、状态查询与批量能力富化引擎。
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
@@ -7,13 +8,22 @@ use zenpie_plugin::PluginError;
 
 use crate::keys::{
     AGGREGATOR_CATALOGS, MAJOR_AGGREGATOR_CATALOGS, ResolvedLookupKeys, bare_model_id,
-    normalize_provider_catalog_key, versionless_kin_and_version,
+    base_family_from_kin, cmp_version_tuple, explicit_vendor_of, normalize_provider_catalog_key,
+    vendor_matches_target, versionless_kin_and_version,
 };
-use crate::matrix::{OfflineReasoningProfile, offline_reasoning_profile};
+use crate::matrix::{OfflineReasoningProfile, is_non_chat_utility_id, offline_reasoning_profile};
 use crate::parser::{CompactModelEntry, ModelsDevMatch, ModelsDevReasoning, ParsedCatalog};
 
-type KinBucket = Vec<(Vec<u32>, String)>;
-type ProviderKinMap = HashMap<String, KinBucket>;
+#[derive(Debug, Clone)]
+struct SiblingRef {
+    ver: Vec<u32>,
+    is_base_canonical: bool,
+    vendor_head: Option<String>,
+    model_key: String,
+}
+
+type SiblingBucket = Vec<SiblingRef>;
+type ProviderSiblingMap = HashMap<String, SiblingBucket>;
 
 /// 预构建 O(1) 辅助索引的目录视图（消除 `enrich_catalog` 中的 O(M * C) 全表扫描）。
 #[derive(Debug, Clone, Default)]
@@ -23,8 +33,10 @@ pub struct IndexedCatalog {
     by_exact_key: HashMap<String, Vec<(String, bool)>>,
     /// 主流聚合器 `<vendor>/<tail>` 按 `tail` 倒排索引：`tail -> [(agg_prov, vendor, full_key)]`
     agg_by_tail: HashMap<String, Vec<(String, String, String)>>,
-    /// 同族版本倒排索引：`prov_key -> kin -> [(ver, model_key)]`
-    kin_by_provider: HashMap<String, ProviderKinMap>,
+    /// 精确同族版本倒排索引：`prov_key -> exact_kin -> [SiblingRef]`
+    kin_by_provider: HashMap<String, ProviderSiblingMap>,
+    /// 基础家族版本倒排索引：`prov_key -> base_family -> [SiblingRef]`
+    base_by_provider: HashMap<String, ProviderSiblingMap>,
 }
 
 impl IndexedCatalog {
@@ -32,12 +44,14 @@ impl IndexedCatalog {
     pub fn new(catalog: ParsedCatalog) -> Self {
         let mut by_exact_key: HashMap<String, Vec<(String, bool)>> = HashMap::new();
         let mut agg_by_tail: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
-        let mut kin_by_provider: HashMap<String, ProviderKinMap> = HashMap::new();
+        let mut kin_by_provider: HashMap<String, ProviderSiblingMap> = HashMap::new();
+        let mut base_by_provider: HashMap<String, ProviderSiblingMap> = HashMap::new();
 
         for (prov_key, models) in &catalog.providers {
             let is_maker = !AGGREGATOR_CATALOGS.contains(&prov_key.as_str());
             let is_major_agg = MAJOR_AGGREGATOR_CATALOGS.contains(&prov_key.as_str());
-            let mut kin_map: ProviderKinMap = HashMap::new();
+            let mut kin_map: ProviderSiblingMap = HashMap::new();
+            let mut base_map: ProviderSiblingMap = HashMap::new();
 
             for (model_key, entry) in models {
                 by_exact_key
@@ -53,22 +67,37 @@ impl IndexedCatalog {
                     ));
                 }
 
-                if entry
-                    .reasoning
+                let k_bare = bare_model_id(model_key);
+                let is_media_only = entry
+                    .modalities
                     .as_ref()
-                    .is_some_and(ModelsDevReasoning::is_inheritable_kin)
-                {
-                    let k_bare = bare_model_id(model_key);
-                    if let Some((kin, ver)) = versionless_kin_and_version(&k_bare) {
-                        kin_map
-                            .entry(kin)
-                            .or_default()
-                            .push((ver, model_key.clone()));
-                    }
+                    .is_some_and(|m| !m.output.is_empty() && !m.output.iter().any(|o| o == "text"));
+                if is_media_only || is_non_chat_utility_id(&k_bare) {
+                    continue;
+                }
+                if let Some((exact_kin, ver)) = versionless_kin_and_version(&k_bare) {
+                    let base_fam = base_family_from_kin(&exact_kin);
+                    let is_base_canonical = base_fam.is_none();
+                    let vendor_head = explicit_vendor_of(model_key);
+                    let sref = SiblingRef {
+                        ver,
+                        is_base_canonical,
+                        vendor_head,
+                        model_key: model_key.clone(),
+                    };
+                    kin_map
+                        .entry(exact_kin.clone())
+                        .or_default()
+                        .push(sref.clone());
+                    let base_key = base_fam.unwrap_or(exact_kin);
+                    base_map.entry(base_key).or_default().push(sref);
                 }
             }
             if !kin_map.is_empty() {
                 kin_by_provider.insert(prov_key.clone(), kin_map);
+            }
+            if !base_map.is_empty() {
+                base_by_provider.insert(prov_key.clone(), base_map);
             }
         }
 
@@ -77,6 +106,7 @@ impl IndexedCatalog {
             by_exact_key,
             agg_by_tail,
             kin_by_provider,
+            base_by_provider,
         }
     }
 
@@ -87,8 +117,8 @@ impl IndexedCatalog {
 
 /// 默认目录 URL。
 pub const MODELS_DEV_URL: &str = "https://models.dev/api.json";
-/// 默认 Fresh TTL（6 小时）。
-pub const DEFAULT_TTL_SECS: u64 = 6 * 60 * 60;
+/// 默认 Fresh TTL（1 小时；配合 ETag `If-None-Match` 条件请求，未变更时仅返回极轻量的 `304 Not Modified`）。
+pub const DEFAULT_TTL_SECS: u64 = 60 * 60;
 /// 已填充目录后强制刷新的最小间隔（5 分钟）。
 pub const FORCE_MIN_INTERVAL_SECS: u64 = 5 * 60;
 /// 远端抓取默认超时（毫秒）。
@@ -309,16 +339,25 @@ pub fn catalog_status(io: &dyn CatalogIo, call: &Value, settings: &Value) -> Val
 
 fn should_refresh(meta: &CatalogMeta, now: u64, ttl: u64, force: bool, ignore_min: bool) -> bool {
     if !meta.populated() || meta.fetched_at == 0 {
+        if !ignore_min && now > 0 && meta.last_attempt_at > 0 {
+            return now.saturating_sub(meta.last_attempt_at) >= FORCE_MIN_INTERVAL_SECS;
+        }
         return true;
     }
     if now == 0 {
         return force;
     }
-    let age = now.saturating_sub(meta.fetched_at);
+    let last_check = meta.fetched_at.max(meta.last_attempt_at);
     if force {
-        ignore_min || age >= FORCE_MIN_INTERVAL_SECS
+        ignore_min || now.saturating_sub(last_check) >= FORCE_MIN_INTERVAL_SECS
     } else {
-        age >= ttl
+        if now.saturating_sub(meta.fetched_at) < ttl {
+            return false;
+        }
+        // 上游刚失败且仍在最小冷却窗口内时暂缓自动重试，避免高频轮询撞击上游
+        ignore_min
+            || meta.last_attempt_at <= meta.fetched_at
+            || now.saturating_sub(meta.last_attempt_at) >= FORCE_MIN_INTERVAL_SECS
     }
 }
 
@@ -328,15 +367,21 @@ pub fn refresh_catalog(
     call: &Value,
     settings: &Value,
 ) -> Result<Value, PluginError> {
-    let force = call.get("force").and_then(Value::as_bool).unwrap_or(false);
-    let ignore_min = call
-        .get("ignore_min_interval")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let has_force_param = call.get("force").is_some();
     let now = call
         .get("now_unix_secs")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    // 声明式 UI 按钮触发时不带 `force` 与 `now_unix_secs`，视为用户手动立即同步。
+    let manual_ui_click = !has_force_param && call.get("now_unix_secs").is_none();
+    let force = call
+        .get("force")
+        .and_then(Value::as_bool)
+        .unwrap_or(manual_ui_click);
+    let ignore_min = call
+        .get("ignore_min_interval")
+        .and_then(Value::as_bool)
+        .unwrap_or(manual_ui_click);
     let ttl = effective_ttl_secs(settings);
     let mut meta = load_meta(io);
 
@@ -379,7 +424,7 @@ pub fn refresh_catalog(
             save_meta(io, &meta)?;
             Ok(json!({
                 "ok": true,
-                "refreshed": true,
+                "refreshed": false,
                 "skipped": false,
                 "not_modified": true,
                 "source": "models.dev",
@@ -459,7 +504,8 @@ fn find_model_entry<'a>(
     None
 }
 
-pub(crate) fn lookup_reasoning_entry(
+/// 精确目录推理查找（maker -> provider -> 跨目录裸键 -> 主流聚合器尾部键），不含同族启发式回退。
+pub(crate) fn lookup_exact_reasoning_entry(
     indexed: &IndexedCatalog,
     provider_id: &str,
     keys: &ResolvedLookupKeys,
@@ -494,43 +540,7 @@ pub(crate) fn lookup_reasoning_entry(
         Some(OfflineReasoningProfile::NonReasoning)
     );
 
-    // Priority 3: Versionless kin inheritance inside maker / dynamic vendor catalog (O(1) bucket lookup)
-    if !is_known_non_reasoning
-        && let Some((want_kin, want_ver)) = versionless_kin_and_version(&keys.bare)
-    {
-        let mut best: Option<(&[u32], &ModelsDevReasoning)> = None;
-        for cat_key in &keys.vendor_keys {
-            let Some(kin_map) = indexed.kin_by_provider.get(cat_key) else {
-                continue;
-            };
-            let Some(bucket) = kin_map.get(&want_kin) else {
-                continue;
-            };
-            let Some(models) = catalog.providers.get(cat_key) else {
-                continue;
-            };
-            for (cand_ver, model_key) in bucket {
-                if cand_ver > &want_ver {
-                    continue;
-                }
-                let Some(reasoning) = models.get(model_key).and_then(|e| e.reasoning.as_ref())
-                else {
-                    continue;
-                };
-                if best
-                    .as_ref()
-                    .is_none_or(|(best_ver, _)| cand_ver.as_slice() > *best_ver)
-                {
-                    best = Some((cand_ver.as_slice(), reasoning));
-                }
-            }
-        }
-        if let Some((_, reasoning)) = best {
-            return Some(reasoning.to_match());
-        }
-    }
-
-    // Priority 4: Cross-catalog global fallback (O(1) via pre-built `by_exact_key` & `agg_by_tail`)
+    // Priority 3: Cross-catalog exact global fallback (O(1) via pre-built `by_exact_key` & `agg_by_tail`)
     if !is_known_non_reasoning {
         let mut best_bare: Option<((bool, usize), &ModelsDevReasoning)> = None;
         for cand in &keys.cands {
@@ -592,6 +602,312 @@ pub(crate) fn lookup_reasoning_entry(
     }
 
     None
+}
+
+fn ordered_sibling_catalogs(
+    provider_id: &str,
+    keys: &ResolvedLookupKeys,
+) -> Vec<(String, u8, bool)> {
+    let mut out: Vec<(String, u8, bool)> = Vec::new();
+    let mut push = |key: String, prio: u8| {
+        if !key.is_empty() && !out.iter().any(|(existing, _, _)| existing == &key) {
+            let is_agg_cat = AGGREGATOR_CATALOGS.contains(&key.as_str());
+            out.push((key, prio, is_agg_cat));
+        }
+    };
+    for cat_key in &keys.vendor_keys {
+        push(cat_key.clone(), 3);
+    }
+    for prov_key in normalize_provider_catalog_key(provider_id) {
+        push(prov_key, 2);
+    }
+    for &agg_key in MAJOR_AGGREGATOR_CATALOGS {
+        push(agg_key.to_string(), 1);
+    }
+    out
+}
+
+fn reasoning_effort_count(r: &ModelsDevReasoning) -> usize {
+    match r.to_match() {
+        ModelsDevMatch::Reasoning { efforts } => efforts.len(),
+        ModelsDevMatch::Disabled => 0,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SiblingRank<'a> {
+    tier: u8,
+    ver: &'a [u32],
+    prio: u8,
+    extra: usize,
+}
+
+impl SiblingRank<'_> {
+    fn beats(&self, other: &SiblingRank<'_>) -> bool {
+        self.tier
+            .cmp(&other.tier)
+            .then_with(|| cmp_version_tuple(self.ver, other.ver))
+            .then_with(|| self.prio.cmp(&other.prio))
+            .then_with(|| self.extra.cmp(&other.extra))
+            == Ordering::Greater
+    }
+}
+
+/// 同家族兄弟模型推理档位启发式查找。
+///
+/// 优先顺序：精确同族（如 `deepseek-v-flash`）> 规范基础家族（如 `deepseek-v`）> 更老版本变体；
+/// 版本只向前继承（`cand_ver <= want_ver`），并严格隔离厂商命名空间与非对话/已知非推理模型。
+/// 显式禁用推理（`Disabled`）的兄弟条目同样参与排序：若最高优先级兄弟为 `Disabled`，
+/// 直接返回 `Some(ModelsDevMatch::Disabled)` 阻断向更低层级变体或更老版本回退，杜绝假阳性。
+pub(crate) fn lookup_sibling_reasoning(
+    indexed: &IndexedCatalog,
+    provider_id: &str,
+    keys: &ResolvedLookupKeys,
+    same_major_only: bool,
+) -> Option<ModelsDevMatch> {
+    let catalog = &indexed.catalog;
+    if catalog.providers.is_empty() || is_non_chat_utility_id(&keys.bare) {
+        return None;
+    }
+    if matches!(
+        offline_reasoning_profile(&keys.bare),
+        Some(OfflineReasoningProfile::NonReasoning)
+    ) {
+        return None;
+    }
+    let (want_kin, want_ver) = versionless_kin_and_version(&keys.bare)?;
+    let want_base = base_family_from_kin(&want_kin).unwrap_or_else(|| want_kin.clone());
+    let want_major = want_ver.first().copied().unwrap_or(0);
+    let allow_base_fallback = keys.explicit_vendor.is_some() || !keys.vendor_keys.is_empty();
+
+    let catalogs = ordered_sibling_catalogs(provider_id, keys);
+    let mut best: Option<(SiblingRank<'_>, &ModelsDevReasoning)> = None;
+
+    for (prov_key, prio, is_agg_cat) in &catalogs {
+        let Some(models) = catalog.providers.get(prov_key) else {
+            continue;
+        };
+
+        // Tier 1: 精确同族键（如 `deepseek-v-flash`、`claude-sonnet`、`gpt-sol`）
+        if let Some(bucket) = indexed
+            .kin_by_provider
+            .get(prov_key)
+            .and_then(|m| m.get(&want_kin))
+        {
+            for cand in bucket {
+                if cmp_version_tuple(&cand.ver, &want_ver) == Ordering::Greater {
+                    continue;
+                }
+                if same_major_only && cand.ver.first().copied().unwrap_or(0) != want_major {
+                    continue;
+                }
+                if (*is_agg_cat || cand.vendor_head.is_some())
+                    && !vendor_matches_target(cand.vendor_head.as_deref(), keys)
+                {
+                    continue;
+                }
+                let Some(reasoning) = models
+                    .get(&cand.model_key)
+                    .and_then(|e| e.reasoning.as_ref())
+                    .filter(|r| {
+                        r.is_inheritable_kin() || matches!(r, ModelsDevReasoning::Disabled)
+                    })
+                else {
+                    continue;
+                };
+                let rank = SiblingRank {
+                    tier: 2,
+                    ver: cand.ver.as_slice(),
+                    prio: *prio,
+                    extra: reasoning_effort_count(reasoning),
+                };
+                if best.as_ref().is_none_or(|(b, _)| rank.beats(b)) {
+                    best = Some((rank, reasoning));
+                }
+            }
+        }
+
+        // Tier 2: 基础家族回退（如 `deepseek-v4.1-flash` -> `deepseek-v4` / `deepseek-v3.2`）
+        if allow_base_fallback
+            && let Some(bucket) = indexed
+                .base_by_provider
+                .get(prov_key)
+                .and_then(|m| m.get(&want_base))
+        {
+            for cand in bucket {
+                let cmp = cmp_version_tuple(&cand.ver, &want_ver);
+                if cmp == Ordering::Greater {
+                    continue;
+                }
+                let tier = if cand.is_base_canonical {
+                    1u8
+                } else if cmp == Ordering::Less {
+                    0u8
+                } else {
+                    continue;
+                };
+                if same_major_only && cand.ver.first().copied().unwrap_or(0) != want_major {
+                    continue;
+                }
+                if (*is_agg_cat || cand.vendor_head.is_some())
+                    && !vendor_matches_target(cand.vendor_head.as_deref(), keys)
+                {
+                    continue;
+                }
+                let Some(reasoning) = models
+                    .get(&cand.model_key)
+                    .and_then(|e| e.reasoning.as_ref())
+                    .filter(|r| {
+                        r.is_inheritable_kin() || matches!(r, ModelsDevReasoning::Disabled)
+                    })
+                else {
+                    continue;
+                };
+                let rank = SiblingRank {
+                    tier,
+                    ver: cand.ver.as_slice(),
+                    prio: *prio,
+                    extra: reasoning_effort_count(reasoning),
+                };
+                if best.as_ref().is_none_or(|(b, _)| rank.beats(b)) {
+                    best = Some((rank, reasoning));
+                }
+            }
+        }
+    }
+
+    best.map(|(_, reasoning)| reasoning.to_match())
+}
+
+fn conservative_sibling_metadata(entry: &CompactModelEntry) -> Option<CompactModelEntry> {
+    let modalities = entry.modalities.as_ref().and_then(|m| {
+        let valid_chat = m.output.is_empty() || m.output.iter().any(|o| o == "text");
+        valid_chat.then(|| m.clone())
+    });
+    let out = CompactModelEntry {
+        reasoning: None,
+        limit: entry.limit.clone(),
+        modalities,
+        pricing: None,
+        release_date: None,
+        tool_call: entry.tool_call,
+        attachment: entry.attachment,
+    };
+    out.is_useful().then_some(out)
+}
+
+fn metadata_richness(entry: &CompactModelEntry) -> usize {
+    let lim_score = match &entry.limit {
+        Some(l) if l.context.is_some() && l.output.is_some() => 4,
+        Some(_) => 2,
+        None => 0,
+    };
+    lim_score
+        + usize::from(entry.modalities.is_some())
+        + usize::from(entry.tool_call.is_some())
+        + usize::from(entry.attachment.is_some())
+}
+
+/// 同家族兄弟模型保守元数据启发式查找（仅继承 `limit`、文本模态、`tool_call` 与 `attachment`，绝不继承价格或发布日期）。
+pub(crate) fn lookup_sibling_metadata(
+    indexed: &IndexedCatalog,
+    provider_id: &str,
+    keys: &ResolvedLookupKeys,
+) -> Option<CompactModelEntry> {
+    let catalog = &indexed.catalog;
+    if catalog.providers.is_empty() || is_non_chat_utility_id(&keys.bare) {
+        return None;
+    }
+    let (want_kin, want_ver) = versionless_kin_and_version(&keys.bare)?;
+    let want_base = base_family_from_kin(&want_kin).unwrap_or_else(|| want_kin.clone());
+    let want_major = want_ver.first().copied().unwrap_or(0);
+    let allow_base_fallback = keys.explicit_vendor.is_some() || !keys.vendor_keys.is_empty();
+
+    let catalogs = ordered_sibling_catalogs(provider_id, keys);
+    let mut best: Option<(SiblingRank<'_>, CompactModelEntry)> = None;
+
+    for (prov_key, prio, is_agg_cat) in &catalogs {
+        let Some(models) = catalog.providers.get(prov_key) else {
+            continue;
+        };
+
+        if let Some(bucket) = indexed
+            .kin_by_provider
+            .get(prov_key)
+            .and_then(|m| m.get(&want_kin))
+        {
+            for cand in bucket {
+                if cmp_version_tuple(&cand.ver, &want_ver) == Ordering::Greater {
+                    continue;
+                }
+                if (*is_agg_cat || cand.vendor_head.is_some())
+                    && !vendor_matches_target(cand.vendor_head.as_deref(), keys)
+                {
+                    continue;
+                }
+                let Some(meta) = models
+                    .get(&cand.model_key)
+                    .and_then(conservative_sibling_metadata)
+                else {
+                    continue;
+                };
+                let same_maj_bonus = u8::from(cand.ver.first().copied().unwrap_or(0) == want_major);
+                let rank = SiblingRank {
+                    tier: 4 + same_maj_bonus,
+                    ver: cand.ver.as_slice(),
+                    prio: *prio,
+                    extra: metadata_richness(&meta),
+                };
+                if best.as_ref().is_none_or(|(b, _)| rank.beats(b)) {
+                    best = Some((rank, meta));
+                }
+            }
+        }
+
+        if allow_base_fallback
+            && let Some(bucket) = indexed
+                .base_by_provider
+                .get(prov_key)
+                .and_then(|m| m.get(&want_base))
+        {
+            for cand in bucket {
+                let cmp = cmp_version_tuple(&cand.ver, &want_ver);
+                if cmp == Ordering::Greater {
+                    continue;
+                }
+                let base_tier = if cand.is_base_canonical {
+                    2u8
+                } else if cmp == Ordering::Less {
+                    0u8
+                } else {
+                    continue;
+                };
+                if (*is_agg_cat || cand.vendor_head.is_some())
+                    && !vendor_matches_target(cand.vendor_head.as_deref(), keys)
+                {
+                    continue;
+                }
+                let Some(meta) = models
+                    .get(&cand.model_key)
+                    .and_then(conservative_sibling_metadata)
+                else {
+                    continue;
+                };
+                let same_maj_bonus = u8::from(cand.ver.first().copied().unwrap_or(0) == want_major);
+                let rank = SiblingRank {
+                    tier: base_tier + same_maj_bonus,
+                    ver: cand.ver.as_slice(),
+                    prio: *prio,
+                    extra: metadata_richness(&meta),
+                };
+                if best.as_ref().is_none_or(|(b, _)| rank.beats(b)) {
+                    best = Some((rank, meta));
+                }
+            }
+        }
+    }
+
+    best.map(|(_, meta)| meta)
 }
 
 fn merge_catalog_entry(acc: &mut Option<CompactModelEntry>, entry: &CompactModelEntry) {

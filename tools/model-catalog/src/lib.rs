@@ -5,7 +5,7 @@
 //! - 通过 `ui-decl#invoke-action` 暴露通用模型目录能力协议：
 //!   - `model-catalog-info`：声明自身提供 `model-catalog` 能力；
 //!   - `model-catalog-refresh`：通过 `http-send` + 分块 `body-read-chunk` 零 DOM 流式拉取 `https://models.dev/api.json` 并落盘紧凑索引；
-//!   - `model-catalog-enrich`：按批次解析厂商/聚合器映射、上下文与输出上限、模态、价格、发布日期、离线推理档位矩阵与能力分类；
+//!   - `model-catalog-enrich`：按批次解析厂商/聚合器映射、上下文与输出上限、模态、价格、发布日期、同家族兄弟启发式补齐、离线推理档位矩阵、能力分类与未命中信号（`has_catalog_misses`）；
 //!   - `model-catalog-status`：返回缓存模型数、厂商数、上次拉取时间、ETag 与源状态。
 
 pub mod catalog;
@@ -34,7 +34,7 @@ pub use parser::{
 pub use ui::describe_ui;
 
 /// 插件版本号（与 `plugin.toml` 同步）。
-pub const PLUGIN_VERSION: &str = "0.0.3";
+pub const PLUGIN_VERSION: &str = "0.0.4";
 
 /// 声明模型目录能力元信息（供宿主动态发现，无需硬编码插件 ID）。
 pub fn backend_info_json() -> Value {
