@@ -20,7 +20,10 @@ use zenpie_plugins_kit::{
     catalog::{parse_gemini_native_models, parse_openai_compatible_models},
     check_non_blank_key, join_url,
     media::parse_media_route_with_operation_id,
-    provider::{bearer_auth_headers, gemini_native_auth_headers, parse_simple_allowlist},
+    provider::{
+        AuthMethodSpec, ProviderDescriptor, bearer_auth_headers, gemini_native_auth_headers,
+        parse_simple_allowlist,
+    },
 };
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
@@ -193,51 +196,46 @@ pub fn describe(settings_val: &Value) -> Value {
     })
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", api_key_only);
-zenpie_plugin::export!("provider", "finish", api_key_only);
-zenpie_plugin::export!("provider", "refresh", api_key_only);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota_unsupported);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn api_key_only(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "Google Gemini 仅支持通过 API 密钥接入，请在设置页中配置密钥",
-    )))
-}
-
-fn quota_unsupported(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "Google Gemini 官方 API 暂不提供余额/配额查询接口，请前往 Google AI Studio 查看用量",
-    )))
-}
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    models: wasm::models,
+    call: wasm::call,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+    api_key_only_msg: "Google Gemini 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+    quota_unsupported_msg: "Google Gemini 官方 API 暂不提供余额/配额查询接口，请前往 Google AI Studio 查看用量",
+);
 
 fn list_providers(_: Value) -> Option<Value> {
-    result(Ok(json!([{
-        "id": PROVIDER_ID,
-        "name": "Google Gemini",
-        "kind": PROVIDER_ID,
-        "protocols": PROTOCOLS,
-        "auth": ["api_key"],
-        "quota_supported": false,
-        "default_base_url": API_BASE,
-    }])))
+    result(Ok(Value::Array(vec![
+        ProviderDescriptor::new(
+            PROVIDER_ID,
+            "Google Gemini",
+            PROVIDER_ID,
+            &PROTOCOLS,
+            &["api_key"],
+            false,
+        )
+        .brand_label("Google Gemini")
+        .short_label("Gemini")
+        .aliases(&["google", "google-gemini"])
+        .default_base_url(API_BASE)
+        .key_prefixes(&["AIza"])
+        .console_url(CONSOLE_URL)
+        .auth_methods(&[AuthMethodSpec::api_key()])
+        .into_value(),
+    ])))
 }
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
-    use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        header, key_outcome, retry_after_ms, str_of,
+        header, key_outcome, str_of,
         wasm::{
-            acquire_valid_key, call_gemini_media, drop_req_body, http, http_status_error,
-            pool_of as kit_pool_of, report_send_failure, settings,
+            ForwardCall, KeyedJsonReq, acquire_valid_key, call_gemini_media, drop_req_body,
+            fetch_json_with_keypool, forward_inference_call, pool_of as kit_pool_of,
+            run_test_connection, settings,
         },
     };
 
@@ -248,39 +246,25 @@ mod wasm {
         kit_pool_of(args, PROVIDER_ID)
     }
 
-    fn acquire_valid(pool: &str) -> Result<(String, String), PluginError> {
-        acquire_valid_key(pool, check_key)
-    }
-
     pub fn models(args: Value) -> Option<Value> {
         result((|| {
             let pool = pool_of(&args);
             let cfg = settings("default");
             let allowlist = parse_simple_allowlist(&cfg);
-            let (key_id, key) = acquire_valid(&pool)?;
-            let headers = vec![
-                header("accept", "application/json"),
-                header("x-goog-api-key", &key),
-            ];
-            let (status, resp_headers, body) =
-                match http("GET", MODELS_URL, headers, None, METADATA_TIMEOUT_MS) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        report_send_failure(&pool, &key_id, &e);
-                        return Err(e);
-                    }
-                };
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&resp_headers));
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            if status >= 400 {
-                return Err(http_status_error(
-                    outcome,
-                    retry,
-                    format!("获取 Google Gemini 模型列表失败：HTTP {status}"),
-                ));
-            }
-            let parsed: Value = serde_json::from_slice(&body)
-                .map_err(|_| PluginError::internal("Google Gemini 模型列表不是合法 JSON"))?;
+            let (key_id, key) = acquire_valid_key(&pool, check_key)?;
+            let parsed = fetch_json_with_keypool(KeyedJsonReq {
+                method: "GET",
+                url: MODELS_URL,
+                headers: vec![
+                    header("accept", "application/json"),
+                    header("x-goog-api-key", &key),
+                ],
+                body: None,
+                timeout_ms: METADATA_TIMEOUT_MS,
+                pool: &pool,
+                key_id: &key_id,
+                error_prefix: "获取 Google Gemini 模型列表失败",
+            })?;
             Ok(Value::Array(parse_models(&parsed, allowlist.as_deref())?))
         })())
     }
@@ -312,7 +296,7 @@ mod wasm {
             };
 
             let pool = pool_of(&args);
-            let (key_id, key) = match acquire_valid(&pool) {
+            let (key_id, key) = match acquire_valid_key(&pool, check_key) {
                 Ok(pair) => pair,
                 Err(e) => {
                     drop_req_body(req);
@@ -325,29 +309,19 @@ mod wasm {
             }
 
             let url = passthrough_url.unwrap_or_default();
-            let body = if method.eq_ignore_ascii_case("GET") {
-                drop_req_body(req);
-                Value::Null
-            } else {
-                req.get("body").cloned().unwrap_or(Value::Null)
-            };
-            let resp = match host::http_send(&json!({
-                "method": method.to_ascii_uppercase(),
-                "url": url,
-                "headers": auth_headers(&req["headers"], &key, gateway_path),
-                "body": body,
-                "timeout-ms": req.get("timeout-ms").and_then(Value::as_u64).unwrap_or(CALL_TIMEOUT_MS),
-            })) {
-                Ok(r) => r,
-                Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
-                    return Err(e);
-                }
-            };
-            let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&resp["headers"]));
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            Ok(resp)
+            let upper_method = method.to_ascii_uppercase();
+            forward_inference_call(
+                ForwardCall {
+                    req,
+                    method: &upper_method,
+                    url: &url,
+                    headers: auth_headers(&req["headers"], &key, gateway_path),
+                    pool: &pool,
+                    key_id: Some(&key_id),
+                    default_timeout_ms: CALL_TIMEOUT_MS,
+                },
+                key_outcome,
+            )
         })())
     }
 
@@ -356,47 +330,11 @@ mod wasm {
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        let call = args.get("call").unwrap_or(&args);
-        if str_of(call, "action") != "test_connection" {
-            return result(Err(PluginError::unsupported(format!(
-                "provider-gemini 不支持动作 `{}`",
-                str_of(call, "action")
-            ))));
-        }
-        let Some(reply) = models(json!({ "provider-id": PROVIDER_ID, "cred": {} })) else {
-            return result(Err(PluginError::internal("测试连接未返回结果")));
-        };
-        match zenpie_plugin::unwrap_result(reply) {
-            Ok(list) => {
-                let count = list.as_array().map_or(0, Vec::len);
-                result(Ok(json!({
-                    "ok": true,
-                    "provider_id": PROVIDER_ID,
-                    "models_count": count,
-                    "message": format!("已连接到 Google Gemini（获取到 {count} 个可用模型）。"),
-                })))
-            }
-            Err(e) => result(Err(e)),
-        }
+        run_test_connection(
+            &args,
+            &[PROVIDER_ID],
+            "provider-gemini 不支持该操作",
+            |pid| models(json!({ "provider-id": pid, "cred": {} })),
+        )
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{call, models, ui_describe, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_describe(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
 }

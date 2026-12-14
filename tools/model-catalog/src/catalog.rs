@@ -1,6 +1,6 @@
 //! `tools-model-catalog` 目录缓存刷新、状态查询与批量能力富化引擎。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
@@ -11,6 +11,79 @@ use crate::keys::{
 };
 use crate::matrix::{OfflineReasoningProfile, offline_reasoning_profile};
 use crate::parser::{CompactModelEntry, ModelsDevMatch, ModelsDevReasoning, ParsedCatalog};
+
+type KinBucket = Vec<(Vec<u32>, String)>;
+type ProviderKinMap = HashMap<String, KinBucket>;
+
+/// 预构建 O(1) 辅助索引的目录视图（消除 `enrich_catalog` 中的 O(M * C) 全表扫描）。
+#[derive(Debug, Clone, Default)]
+pub struct IndexedCatalog {
+    pub catalog: ParsedCatalog,
+    /// `model_key -> [(prov_key, is_maker)]`（支持跨目录 O(1) 裸键命中）
+    by_exact_key: HashMap<String, Vec<(String, bool)>>,
+    /// 主流聚合器 `<vendor>/<tail>` 按 `tail` 倒排索引：`tail -> [(agg_prov, vendor, full_key)]`
+    agg_by_tail: HashMap<String, Vec<(String, String, String)>>,
+    /// 同族版本倒排索引：`prov_key -> kin -> [(ver, model_key)]`
+    kin_by_provider: HashMap<String, ProviderKinMap>,
+}
+
+impl IndexedCatalog {
+    /// 加载后一次性构建全部倒排索引。
+    pub fn new(catalog: ParsedCatalog) -> Self {
+        let mut by_exact_key: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+        let mut agg_by_tail: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
+        let mut kin_by_provider: HashMap<String, ProviderKinMap> = HashMap::new();
+
+        for (prov_key, models) in &catalog.providers {
+            let is_maker = !AGGREGATOR_CATALOGS.contains(&prov_key.as_str());
+            let is_major_agg = MAJOR_AGGREGATOR_CATALOGS.contains(&prov_key.as_str());
+            let mut kin_map: ProviderKinMap = HashMap::new();
+
+            for (model_key, entry) in models {
+                by_exact_key
+                    .entry(model_key.clone())
+                    .or_default()
+                    .push((prov_key.clone(), is_maker));
+
+                if is_major_agg && let Some((head, tail)) = model_key.rsplit_once('/') {
+                    agg_by_tail.entry(tail.to_string()).or_default().push((
+                        prov_key.clone(),
+                        head.to_string(),
+                        model_key.clone(),
+                    ));
+                }
+
+                if entry
+                    .reasoning
+                    .as_ref()
+                    .is_some_and(ModelsDevReasoning::is_inheritable_kin)
+                {
+                    let k_bare = bare_model_id(model_key);
+                    if let Some((kin, ver)) = versionless_kin_and_version(&k_bare) {
+                        kin_map
+                            .entry(kin)
+                            .or_default()
+                            .push((ver, model_key.clone()));
+                    }
+                }
+            }
+            if !kin_map.is_empty() {
+                kin_by_provider.insert(prov_key.clone(), kin_map);
+            }
+        }
+
+        Self {
+            catalog,
+            by_exact_key,
+            agg_by_tail,
+            kin_by_provider,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.catalog.providers.is_empty()
+    }
+}
 
 /// 默认目录 URL。
 pub const MODELS_DEV_URL: &str = "https://models.dev/api.json";
@@ -387,10 +460,11 @@ fn find_model_entry<'a>(
 }
 
 pub(crate) fn lookup_reasoning_entry(
-    catalog: &ParsedCatalog,
+    indexed: &IndexedCatalog,
     provider_id: &str,
     keys: &ResolvedLookupKeys,
 ) -> Option<ModelsDevMatch> {
+    let catalog = &indexed.catalog;
     if catalog.providers.is_empty() {
         return None;
     }
@@ -420,34 +494,34 @@ pub(crate) fn lookup_reasoning_entry(
         Some(OfflineReasoningProfile::NonReasoning)
     );
 
-    // Priority 3: Versionless kin inheritance inside maker / dynamic vendor catalog
+    // Priority 3: Versionless kin inheritance inside maker / dynamic vendor catalog (O(1) bucket lookup)
     if !is_known_non_reasoning
         && let Some((want_kin, want_ver)) = versionless_kin_and_version(&keys.bare)
     {
-        let mut best: Option<(Vec<u32>, &ModelsDevReasoning)> = None;
+        let mut best: Option<(&[u32], &ModelsDevReasoning)> = None;
         for cat_key in &keys.vendor_keys {
+            let Some(kin_map) = indexed.kin_by_provider.get(cat_key) else {
+                continue;
+            };
+            let Some(bucket) = kin_map.get(&want_kin) else {
+                continue;
+            };
             let Some(models) = catalog.providers.get(cat_key) else {
                 continue;
             };
-            for (k, entry) in models {
-                let Some(ref reasoning) = entry.reasoning else {
-                    continue;
-                };
-                if !reasoning.is_inheritable_kin() {
+            for (cand_ver, model_key) in bucket {
+                if cand_ver > &want_ver {
                     continue;
                 }
-                let k_bare = bare_model_id(k);
-                let Some((cand_kin, cand_ver)) = versionless_kin_and_version(&k_bare) else {
+                let Some(reasoning) = models.get(model_key).and_then(|e| e.reasoning.as_ref())
+                else {
                     continue;
                 };
-                if cand_kin != want_kin || cand_ver > want_ver {
-                    continue;
-                }
                 if best
                     .as_ref()
-                    .is_none_or(|(best_ver, _)| cand_ver > *best_ver)
+                    .is_none_or(|(best_ver, _)| cand_ver.as_slice() > *best_ver)
                 {
-                    best = Some((cand_ver, reasoning));
+                    best = Some((cand_ver.as_slice(), reasoning));
                 }
             }
         }
@@ -456,22 +530,24 @@ pub(crate) fn lookup_reasoning_entry(
         }
     }
 
-    // Priority 4: Cross-catalog global fallback
+    // Priority 4: Cross-catalog global fallback (O(1) via pre-built `by_exact_key` & `agg_by_tail`)
     if !is_known_non_reasoning {
         let mut best_bare: Option<((bool, usize), &ModelsDevReasoning)> = None;
-        for (prov_key, models) in &catalog.providers {
-            let is_maker_catalog = !AGGREGATOR_CATALOGS.contains(&prov_key.as_str());
-            for cand in &keys.cands {
-                if let Some(entry) = models.get(cand)
-                    && let Some(ref r @ ModelsDevReasoning::Effort { ref values }) = entry.reasoning
-                    && !values.is_empty()
-                {
-                    let rank = (is_maker_catalog, values.len());
-                    if best_bare
-                        .as_ref()
-                        .is_none_or(|(best_rank, _)| rank > *best_rank)
+        for cand in &keys.cands {
+            if let Some(hits) = indexed.by_exact_key.get(cand) {
+                for (prov_key, is_maker_catalog) in hits {
+                    if let Some(entry) = catalog.providers.get(prov_key).and_then(|m| m.get(cand))
+                        && let Some(ref r @ ModelsDevReasoning::Effort { ref values }) =
+                            entry.reasoning
+                        && !values.is_empty()
                     {
-                        best_bare = Some((rank, r));
+                        let rank = (*is_maker_catalog, values.len());
+                        if best_bare
+                            .as_ref()
+                            .is_none_or(|(best_rank, _)| rank > *best_rank)
+                        {
+                            best_bare = Some((rank, r));
+                        }
                     }
                 }
             }
@@ -482,21 +558,23 @@ pub(crate) fn lookup_reasoning_entry(
 
         let explicit_vendor = keys.explicit_vendor.as_deref();
         let mut best_agg: Option<((bool, usize), &ModelsDevReasoning)> = None;
-        for &agg_key in MAJOR_AGGREGATOR_CATALOGS {
-            let Some(models) = catalog.providers.get(agg_key) else {
-                continue;
-            };
-            for (k, entry) in models {
-                let Some(ref r @ ModelsDevReasoning::Effort { ref values }) = entry.reasoning
-                else {
-                    continue;
-                };
-                if values.is_empty() {
-                    continue;
-                }
-                if let Some((head, tail)) = k.rsplit_once('/')
-                    && keys.cands.iter().any(|c| c == tail)
-                {
+        for cand in &keys.cands {
+            if let Some(hits) = indexed.agg_by_tail.get(cand) {
+                for (agg_prov, head, full_key) in hits {
+                    let Some(entry) = catalog
+                        .providers
+                        .get(agg_prov)
+                        .and_then(|m| m.get(full_key))
+                    else {
+                        continue;
+                    };
+                    let Some(ref r @ ModelsDevReasoning::Effort { ref values }) = entry.reasoning
+                    else {
+                        continue;
+                    };
+                    if values.is_empty() {
+                        continue;
+                    }
                     let vendor_match = explicit_vendor.is_some_and(|ev| head == ev);
                     let rank = (vendor_match, values.len());
                     if best_agg
@@ -555,10 +633,11 @@ fn merge_catalog_entry(acc: &mut Option<CompactModelEntry>, entry: &CompactModel
 }
 
 pub(crate) fn lookup_catalog_metadata(
-    catalog: &ParsedCatalog,
+    indexed: &IndexedCatalog,
     provider_id: &str,
     keys: &ResolvedLookupKeys,
 ) -> Option<CompactModelEntry> {
+    let catalog = &indexed.catalog;
     if catalog.providers.is_empty() {
         return None;
     }
@@ -581,14 +660,15 @@ pub(crate) fn lookup_catalog_metadata(
     }
 
     let mut agg_matches: Vec<&CompactModelEntry> = Vec::new();
-    for (prov_key, models) in &catalog.providers {
-        let is_maker = !AGGREGATOR_CATALOGS.contains(&prov_key.as_str());
-        for cand in &keys.cands {
-            if let Some(found) = models.get(cand) {
-                if is_maker {
-                    merge_catalog_entry(&mut acc, found);
-                } else {
-                    agg_matches.push(found);
+    for cand in &keys.cands {
+        if let Some(hits) = indexed.by_exact_key.get(cand) {
+            for (prov_key, is_maker) in hits {
+                if let Some(found) = catalog.providers.get(prov_key).and_then(|m| m.get(cand)) {
+                    if *is_maker {
+                        merge_catalog_entry(&mut acc, found);
+                    } else {
+                        agg_matches.push(found);
+                    }
                 }
             }
         }
@@ -599,16 +679,17 @@ pub(crate) fn lookup_catalog_metadata(
 
     if acc.is_none() {
         let explicit_vendor = keys.explicit_vendor.as_deref();
-        for &agg_key in MAJOR_AGGREGATOR_CATALOGS {
-            let Some(models) = catalog.providers.get(agg_key) else {
-                continue;
-            };
-            for (k, found) in models {
-                if let Some((head, tail)) = k.rsplit_once('/')
-                    && keys.cands.iter().any(|c| c == tail)
-                    && explicit_vendor.is_none_or(|ev| head == ev)
-                {
-                    merge_catalog_entry(&mut acc, found);
+        for cand in &keys.cands {
+            if let Some(hits) = indexed.agg_by_tail.get(cand) {
+                for (agg_prov, head, full_key) in hits {
+                    if explicit_vendor.is_none_or(|ev| head == ev)
+                        && let Some(found) = catalog
+                            .providers
+                            .get(agg_prov)
+                            .and_then(|m| m.get(full_key))
+                    {
+                        merge_catalog_entry(&mut acc, found);
+                    }
                 }
             }
         }

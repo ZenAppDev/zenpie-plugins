@@ -84,7 +84,7 @@ pub fn describe() -> Value {
                 },
                 {
                     "label": "支持格式",
-                    "value": "OpenAI · Responses · Anthropic · Embeddings",
+                    "value": "OpenAI · Responses · Anthropic · Embeddings · Images (Seedream) · Videos (Seedance)",
                     "tone": "neutral",
                     "mono": false
                 },

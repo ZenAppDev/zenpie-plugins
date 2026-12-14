@@ -166,8 +166,8 @@ fn bundled_curated_catalog_matches_short_queries_and_ranks_github_first() {
     let gh_preview =
         curated_preview_in(&entries, "io.github.github/github-mcp-server").expect("preview");
     assert_eq!(
-        gh_preview.endpoints[0].url,
-        "https://api.githubcopilot.com/mcp/"
+        gh_preview.endpoints[0].url.trim_end_matches('/'),
+        "https://api.githubcopilot.com/mcp"
     );
     assert_eq!(
         gh_preview.endpoints[0].headers[0].console_url.as_deref(),

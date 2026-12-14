@@ -7,11 +7,12 @@ use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{header, without_headers};
 
 use crate::ir::{ProtocolKind, RequestMeta};
-use crate::reasoning::{clamp_request_token_limits, inject_reasoning_effort};
+use crate::reasoning::{clamp_request_token_limits, inject_reasoning_effort_with_caps};
 use crate::web_search::{
     CanonicalWebSearch, STANDIN_SEARCH_TOOL_FALLBACK_NAME, STANDIN_SEARCH_TOOL_NAME,
     is_anthropic_web_search_type, is_deepseek_flash_model, is_responses_web_search_type,
-    parse_string_list, sanitize_synthetic_search_history,
+    parse_string_list, sanitize_synthetic_search_history, standin_search_tool_description,
+    standin_search_tool_schema,
 };
 use crate::{PureRequestOut, ir};
 
@@ -371,23 +372,11 @@ pub fn strip_native_web_search_in_place(protocol: ProtocolKind, req: &mut Value)
     }
 }
 
-const STANDIN_SCHEMA_JSON: &str = r#"{"type":"object","properties":{"query":{"type":"string","description":"Search query string."},"count":{"type":"integer","minimum":1,"maximum":20,"description":"Number of results (1-20)."}},"required":["query"]}"#;
-
 fn standin_schema_and_desc(inb: &InboundWebSearchInfo) -> (String, Value) {
-    let mut desc = String::from(
-        "Search the web. Returns what the pages found say, with their URLs. Cite the URLs you use.",
-    );
-    if !inb.allowed_domains.is_empty() {
-        desc.push_str(" Allowed domains: ");
-        desc.push_str(&inb.allowed_domains.join(", "));
-        desc.push('.');
-    } else if !inb.blocked_domains.is_empty() {
-        desc.push_str(" Excluded domains: ");
-        desc.push_str(&inb.blocked_domains.join(", "));
-        desc.push('.');
-    }
-    let schema = serde_json::from_str(STANDIN_SCHEMA_JSON).unwrap_or(Value::Null);
-    (desc, schema)
+    (
+        standin_search_tool_description(&inb.allowed_domains, &inb.blocked_domains),
+        standin_search_tool_schema().clone(),
+    )
 }
 
 fn pick_standin_name(existing: &BTreeSet<String>) -> String {
@@ -629,12 +618,13 @@ pub fn prepare_same_protocol_pure_with_url(
 
     let mut applied_effort = None;
     if let Some(eff) = ir::get_non_empty_str_val(ctx, &["reasoning_effort"])
-        && inject_reasoning_effort(
+        && inject_reasoning_effort_with_caps(
             &mut body_json,
             proto,
             target_model,
             effective_output_cap,
             eff,
+            ctx.get("model_capabilities"),
         )
     {
         applied_effort = Some(eff.to_string());

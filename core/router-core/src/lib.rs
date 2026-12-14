@@ -85,7 +85,7 @@ pub fn same_protocol(a: &str, b: &str) -> bool {
     normalize_protocol(a) == normalize_protocol(b)
 }
 
-/// 运行期状态（存于插件隔离存储 `state.json`）。
+/// 运行期状态（存于宿主易失内存键 `mem.router.state`，避免热路径落盘与并发覆盖）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     /// 轮询游标：`route → counter`。
@@ -93,6 +93,21 @@ pub struct State {
     /// 连续失败：`plugin/provider/model` 或 `peer:<peer_id>/model` → n。
     pub failures: serde_json::Map<String, Value>,
 }
+
+impl affinity::JsonState for State {
+    fn from_json(v: &Value) -> Self {
+        Self::from_json(v)
+    }
+
+    fn to_json(&self) -> Value {
+        Self::to_json(self)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+const ROUTER_STATE_KEY: &str = "mem.router.state";
+#[cfg(target_arch = "wasm32")]
+const DECISION_RESPONSE_LIMIT_BYTES: usize = 256 * 1024;
 
 impl State {
     /// 从存储 JSON 恢复。
@@ -260,7 +275,11 @@ impl DecisionEnv for WasmEnv {
         let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
         let elapsed_ms = resp.get("elapsed-ms").and_then(Value::as_u64).unwrap_or(0);
         let body_handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let raw_body = host::body_read_all(body_handle)?;
+        let raw_body = zenpie_plugins_kit::wasm::read_body_bounded(
+            body_handle,
+            DECISION_RESPONSE_LIMIT_BYTES,
+            "决策模型响应体超出 256 KiB 上限",
+        )?;
         Ok(HttpCallResult {
             status,
             headers: resp.get("headers").cloned().unwrap_or(Value::Null),
@@ -275,47 +294,62 @@ impl DecisionEnv for WasmEnv {
 
 #[cfg(target_arch = "wasm32")]
 fn wasm_select(args: Value) -> Option<Value> {
-    use zenpie_plugins_kit::wasm::{load_json, save_json, settings};
-    let mut state = State::from_json(&load_json("state.json"));
+    use zenpie_plugins_kit::wasm::settings;
+    let cfg = settings("default");
+    let (_, mut state) = affinity::read_cas_json::<WasmEnv, State>(&WasmEnv, ROUTER_STATE_KEY);
     let before = state.clone();
-    let out = select_with_env(
-        &settings("default"),
-        &mut state,
-        &args["route-ctx"],
-        &WasmEnv,
-    );
+    let out = select_with_env(&cfg, &mut state, &args["route-ctx"], &WasmEnv);
     if state != before {
-        let _ = save_json("state.json", &state.to_json());
+        let next_cursor = state.cursor;
+        let next_failures = state.failures;
+        affinity::cas_update_json::<WasmEnv, State, _, _>(&WasmEnv, ROUTER_STATE_KEY, |cur| {
+            let mut dirty = false;
+            for (k, v) in &next_cursor {
+                if cur.cursor.get(k) != Some(v) {
+                    cur.cursor.insert(k.clone(), v.clone());
+                    dirty = true;
+                }
+            }
+            for (k, v) in &next_failures {
+                if cur.failures.get(k) != Some(v) {
+                    cur.failures.insert(k.clone(), v.clone());
+                    dirty = true;
+                }
+            }
+            (dirty, ())
+        });
     }
     result(Ok(out))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn wasm_on_outcome(args: Value) -> Option<Value> {
-    use zenpie_plugins_kit::wasm::{load_json, save_json, settings};
-    let mut state = State::from_json(&load_json("state.json"));
-    let before = state.clone();
-    record_with_env(&settings("default"), &mut state, &args["outcome"], &WasmEnv);
-    if state != before {
-        let _ = save_json("state.json", &state.to_json());
-    }
+    use zenpie_plugins_kit::wasm::settings;
+    let cfg = settings("default");
+    let outcome = &args["outcome"];
+    affinity::cas_update_json::<WasmEnv, State, _, _>(&WasmEnv, ROUTER_STATE_KEY, |state| {
+        let before = state.clone();
+        record_with_env(&cfg, state, outcome, &WasmEnv);
+        (*state != before, ())
+    });
     None
 }
 
 #[cfg(target_arch = "wasm32")]
-fn wasm_describe(_: Value) -> Option<Value> {
-    use zenpie_plugins_kit::wasm::{load_json, settings};
+fn wasm_describe(args: Value) -> Option<Value> {
+    use zenpie_plugins_kit::wasm::settings;
     let cfg = settings("default");
-    let mut state = State::from_json(&load_json("state.json"));
+    let (_, mut state) = affinity::read_cas_json::<WasmEnv, State>(&WasmEnv, ROUTER_STATE_KEY);
     let demoted = state
         .failures
         .values()
         .filter(|v| v.as_u64().unwrap_or(0) >= BREAKER_THRESHOLD)
         .count();
+    let now_ms = args.get("now_ms").and_then(Value::as_u64).unwrap_or(0);
     let rt_status = select_with_env(
         &cfg,
         &mut state,
-        &json!({"op": "status", "now_ms": 0}),
+        &json!({"op": "status", "now_ms": now_ms}),
         &WasmEnv,
     );
     result(Ok(describe_with_status(&cfg, Some(&rt_status), demoted)))

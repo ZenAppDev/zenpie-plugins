@@ -1,6 +1,7 @@
 //! Curated MCP catalog parsing, offline bundled fallback, matching, and preview generation.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 use zenpie_plugins_kit::str_of;
@@ -170,12 +171,20 @@ pub fn parse_curated_catalog(body: &Value) -> Result<Vec<CuratedEntry>, String> 
     Ok(out)
 }
 
+/// Parse compile-time bundled `catalogs/mcp-curated.json` once and cache in memory.
+pub fn bundled_curated_slice() -> &'static [CuratedEntry] {
+    static BUNDLED: OnceLock<Vec<CuratedEntry>> = OnceLock::new();
+    BUNDLED.get_or_init(|| {
+        serde_json::from_str::<Value>(BUNDLED_CURATED_JSON)
+            .ok()
+            .and_then(|v| parse_curated_catalog(&v).ok())
+            .unwrap_or_default()
+    })
+}
+
 /// Parse compile-time bundled `catalogs/mcp-curated.json` as offline fallback.
 pub fn bundled_curated_entries() -> Vec<CuratedEntry> {
-    serde_json::from_str::<Value>(BUNDLED_CURATED_JSON)
-        .ok()
-        .and_then(|v| parse_curated_catalog(&v).ok())
-        .unwrap_or_default()
+    bundled_curated_slice().to_vec()
 }
 
 /// Match curated entries against normalized lowercase query.
@@ -433,21 +442,52 @@ fn enrich_listing_meta_json(curated: &[CuratedEntry], item: &Value) -> Value {
     )
 }
 
-const CURATED_META_STATIC: &str = r#"{"schema_version":1,"sources":[{"id":"all","label":"全部","badge_label":null,"preview_hint":null,"optional_key_pool":null,"optional_key_label":null,"attribution":null},{"id":"curated","label":"官方精选","badge_label":"官方精选","preview_hint":"curated","optional_key_pool":null,"optional_key_label":null,"attribution":null},{"id":"official","label":"Official Registry","badge_label":"Official Registry","preview_hint":"official","optional_key_pool":null,"optional_key_label":null,"attribution":null},{"id":"glama","label":"Glama","badge_label":"Glama","preview_hint":"glama","optional_key_pool":"registry-glama","optional_key_label":"Glama 目录搜索密钥","attribution":"https://glama.ai"},{"id":"smithery","label":"Smithery","badge_label":"Smithery","preview_hint":"smithery","optional_key_pool":"registry-smithery","optional_key_label":"Smithery 目录搜索密钥","attribution":"https://smithery.ai"}],"categories":[{"code":"all","label":"全部"},{"code":"dev","label":"代码与 Git"},{"code":"docs","label":"文档检索"},{"code":"data","label":"数据库与云"},{"code":"design","label":"设计与协作"},{"code":"search","label":"搜索与网页"},{"code":"ops","label":"运维监控"}],"category_rules":{"default_category":"dev","rules":[{"category":"design","keywords":["figma","canva","sketch","design","设计","画板","图层"]},{"category":"search","keywords":["search","exa","tavily","firecrawl","brave","scrape","crawl","搜索","抓取"]},{"category":"data","keywords":["postgres","supabase","neon","mysql","redis","stripe","posthog","sql","database","数据库","账单","埋点"]},{"category":"ops","keywords":["vercel","sentry","netlify","grafana","datadog","docker","k8s","deploy","部署","监控","告警","运维"]},{"category":"docs","keywords":["context7","notion","deepwiki","wiki","docs","文档","知识库"]}]},"auth_badge_rules":{"keyless_label":"免密钥","required_label":"需密钥","keyless_hints":["免密钥","免鉴权","keyless"],"required_hints":["必填","api key","token","密钥"]}}"#;
+const CURATED_SOURCES_STATIC: &str = r#"[{"id":"all","label":"全部","badge_label":null,"preview_hint":null,"optional_key_pool":null,"optional_key_label":null,"attribution":null},{"id":"curated","label":"官方精选","badge_label":"官方精选","preview_hint":"curated","optional_key_pool":null,"optional_key_label":null,"attribution":null},{"id":"official","label":"Official Registry","badge_label":"Official Registry","preview_hint":"official","optional_key_pool":null,"optional_key_label":null,"attribution":null},{"id":"glama","label":"Glama","badge_label":"Glama","preview_hint":"glama","optional_key_pool":"registry-glama","optional_key_label":"Glama 目录搜索密钥","attribution":"https://glama.ai"},{"id":"smithery","label":"Smithery","badge_label":"Smithery","preview_hint":"smithery","optional_key_pool":"registry-smithery","optional_key_label":"Smithery 目录搜索密钥","attribution":"https://smithery.ai"}]"#;
+
+fn curated_meta_base() -> &'static Value {
+    static BASE: OnceLock<Value> = OnceLock::new();
+    BASE.get_or_init(|| {
+        let categories: Vec<Value> = CATEGORY_DEFS
+            .iter()
+            .map(|(code, label)| jobj!("code": *code, "label": *label))
+            .collect();
+        let rules: Vec<Value> = CATEGORY_KEYWORD_RULES
+            .iter()
+            .map(|(cat, kws)| {
+                jobj!(
+                    "category": *cat,
+                    "keywords": Value::Array(kws.iter().map(|k| Value::String((*k).to_string())).collect()),
+                )
+            })
+            .collect();
+        let curated = bundled_curated_slice();
+        let entries: Vec<Value> = curated.iter().map(curated_entry_meta_json).collect();
+        jobj!(
+            "schema_version": 1u64,
+            "sources": parse_static_json(CURATED_SOURCES_STATIC),
+            "categories": categories,
+            "category_rules": jobj!("default_category": "dev", "rules": rules),
+            "auth_badge_rules": jobj!(
+                "keyless_label": "免密钥",
+                "required_label": "需密钥",
+                "keyless_hints": Value::Array(KEYLESS_DESC_HINTS.iter().map(|s| Value::String((*s).to_string())).collect()),
+                "required_hints": Value::Array(REQUIRED_DESC_HINTS.iter().map(|s| Value::String((*s).to_string())).collect()),
+            ),
+            "entries": entries,
+        )
+    })
+}
 
 /// Build `ui-decl#invoke-action("mcp-curated-meta")` response directly from bundled `mcp-curated.json`.
 /// Optionally enriches caller-supplied `listings` with category, auth badge, source badge, and console URL.
 pub fn curated_meta_action(call: &Value) -> Value {
-    let curated = bundled_curated_entries();
-    let entries: Vec<Value> = curated.iter().map(curated_entry_meta_json).collect();
-
-    let mut out = parse_static_json(CURATED_META_STATIC);
-    set_field(&mut out, "entries", Value::Array(entries));
+    let mut out = curated_meta_base().clone();
 
     if let Some(listings) = call.get("listings").and_then(Value::as_array) {
+        let curated = bundled_curated_slice();
         let mut enriched = Vec::with_capacity(listings.len());
         for item in listings {
-            enriched.push(enrich_listing_meta_json(&curated, item));
+            enriched.push(enrich_listing_meta_json(curated, item));
         }
         set_field(&mut out, "enriched_listings", Value::Array(enriched));
     }

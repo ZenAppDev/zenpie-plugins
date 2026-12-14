@@ -1,15 +1,15 @@
 schema_version = 1
 id = "provider-xai"
 name = "xAI Grok"
-version = "0.0.4"
+version = "0.0.5"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.1"
+min_host_version = "0.0.6"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "接入 xAI Grok 官方模型，支持 OpenAI Chat / Responses、Anthropic Messages、Embeddings 与原生联网搜索能力声明。"
+description = "接入 xAI Grok 官方模型，支持 OpenAI Chat / Responses、Anthropic Messages、Embeddings、原生联网搜索以及 Grok Imagine 图像与视频生成。"
 
 [[modules]]
 slot = "provider"
@@ -24,11 +24,6 @@ icon = "icon.svg"
 
 [capabilities]
 http_allow_hosts = ["api.x.ai", "vidgen.x.ai"]
-allow_private_network = false
-use_slots = []
-storage = false
-agent_paths = []
-probe_binaries = []
 
 [limits]
 call_timeout_ms = 600000

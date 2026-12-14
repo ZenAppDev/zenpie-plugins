@@ -42,6 +42,8 @@ fn wasm_size_budget_bytes(manifest: &Manifest) -> u64 {
         "protocol-bridge" => 1_450_000,
         // 多源 MCP 黄页 + 混合 WebSearch + 远程 MCP 代理
         "mcp-hub" => 580_000,
+        // 本地请求追踪 + 8 分区上下文校准 + 7 项查询动作 + zenpie-decl 1.1 UI
+        "observer-usage" => 380_000,
         _ => match manifest.primary_slot().map(|s| s.as_str()) {
             Some("agent") => 220_000,
             Some("observer") => 300_000,
@@ -161,11 +163,14 @@ fn build(args: &[String]) -> Result<(), String> {
     if !status.success() {
         return Err("插件编译失败".into());
     }
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root().join("target"));
+    let release_dir = target_dir.join("wasm32-unknown-unknown/release");
     for p in &list {
         let Some(c) = &p.crate_name else { continue };
-        let wasm = root()
-            .join("target/wasm32-unknown-unknown/release")
-            .join(format!("{}.wasm", c.replace('-', "_")));
+        let wasm = release_dir.join(format!("{}.wasm", c.replace('-', "_")));
         std::fs::copy(&wasm, p.dir.join("plugin.wasm"))
             .map_err(|e| format!("复制 {}：{e}", wasm.display()))?;
         println!(
@@ -182,6 +187,10 @@ fn run_lint_gate() -> Result<(), String> {
     let rs_count = lint_gate::check_rust_gate(&repo)?;
     println!(
         "ok    lint-gate             Rust 静态门禁通过（检查 {rs_count} 个 .rs 文件，0 mod.rs，0 allow/dead_code）"
+    );
+    let crate_count = lint_gate::check_workspace_lints_inherited(&repo)?;
+    println!(
+        "ok    workspace-lints       所有工作区 crate 均继承 [lints] workspace = true（检查 {crate_count} 个 Cargo.toml）"
     );
     let (file_count, max_lines) = lint_gate::check_file_line_limits(&repo)?;
     println!(
@@ -228,7 +237,7 @@ fn check() -> Result<(), String> {
         if !p.rel.starts_with(expected_cat) {
             errors.push(format!("{}: 槽位应放在 {expected_cat}/ 下", p.rel));
         }
-        if let Err(e) = check_icon(&p.dir) {
+        if let Err(e) = check_icon(&p.dir, &p.manifest) {
             errors.push(format!("{}: {e}", p.rel));
         }
         if p.manifest.kind == PluginKind::Wasm && p.crate_name.is_none() {
@@ -274,12 +283,15 @@ fn check() -> Result<(), String> {
     }
 }
 
-/// 图标守门（03-plugin-abi.md §6.1）：`<= 32 KB`、SVG 根元素、无脚本 / 事件属性 / 外链。
-fn check_icon(dir: &Path) -> Result<(), String> {
+/// 图标守门（03-plugin-abi.md §6.1）：`<= 32 KB`、SVG 根元素、无脚本 / 事件属性 / 外链，且存在 `icon.svg` 时 `[ui]` 必须声明 `icon = "icon.svg"`。
+fn check_icon(dir: &Path, manifest: &Manifest) -> Result<(), String> {
     let path = dir.join("icon.svg");
     let Ok(raw) = std::fs::read(&path) else {
         return Ok(());
     };
+    if manifest.ui.as_ref().map(|u| u.icon.as_str()) != Some("icon.svg") {
+        return Err("目录存在 icon.svg，但 plugin.toml 的 [ui] 未声明 icon = \"icon.svg\"".into());
+    }
     if raw.len() > 32 * 1024 {
         return Err(format!("icon.svg {} 字节超过 32 KB", raw.len()));
     }

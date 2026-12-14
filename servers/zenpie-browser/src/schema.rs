@@ -1,5 +1,7 @@
 //! Unified `browser` MCP tool schema, action unfolding, and output text normalization.
 
+use std::sync::OnceLock;
+
 use serde_json::{Map, Value, json};
 
 /// Internal pseudo-tool name handled directly by the server for `record_start` / `record_stop`.
@@ -86,8 +88,13 @@ pub fn is_direct_extension_tool(name: &str) -> bool {
     DIRECT_TOOLS.contains(&name)
 }
 
-/// Builds the single unified `browser` tool definition for `tools/list`.
+/// Builds the single unified `browser` tool definition for `tools/list` (cached via `OnceLock`).
 pub fn browser_tool_schema() -> Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(build_browser_tool_schema).clone()
+}
+
+fn build_browser_tool_schema() -> Value {
     let str_p = |desc: &str| json!({ "type": "string", "description": desc });
     let bool_p = |desc: &str| json!({ "type": "boolean", "description": desc });
     let num_p = |desc: &str| json!({ "type": "number", "description": desc });
@@ -291,6 +298,7 @@ pub fn rewrite_tool_mentions(result: &mut Value) {
     for item in items {
         if item.get("type").and_then(Value::as_str) == Some("text")
             && let Some(s) = item.get("text").and_then(Value::as_str)
+            && s.contains("browser_")
         {
             let rewritten = rewrite_text(s);
             item["text"] = Value::String(rewritten);
@@ -299,6 +307,9 @@ pub fn rewrite_tool_mentions(result: &mut Value) {
 }
 
 fn rewrite_text(input: &str) -> String {
+    if !input.contains("browser_") {
+        return input.to_string();
+    }
     let mut s = input
         .replace("browser_tabs with action new", "the tab_new action")
         .replace("browser_tabs with action browsers", "the browsers action")

@@ -1,0 +1,33 @@
+schema_version = 1
+id = "agent-copilot-cli"
+name = "Copilot CLI"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 GitHub Copilot CLI 同步自定义网关配置（config.json）、MCP 聚合网关（mcp-config.json）、技能库与指令规则。"
+
+[[modules]]
+slot = "agent"
+name = "copilot-cli"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "Copilot CLI"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.copilot/config.json",
+  "~/.copilot/mcp-config.json",
+  "~/.copilot/copilot-instructions.md",
+  "~/.copilot/skills/**",
+  "$WORKSPACE/.github/copilot-instructions.md",
+]
+probe_binaries = ["copilot"]

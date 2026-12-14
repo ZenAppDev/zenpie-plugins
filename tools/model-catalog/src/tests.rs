@@ -484,8 +484,9 @@ fn enrich_covers_vendor_mapping_kin_inheritance_offline_matrix_and_capability_fl
                     ]
                 },
                 {
-                    "plugin_id": "provider-std",
+                    "plugin_id": "provider-custom",
                     "provider_id": "my-custom-gateway",
+                    "is_aggregator": true,
                     "default_protocols": ["openai"],
                     "models": [
                         {"id": "[vip]gpt-5.4"},
@@ -623,15 +624,140 @@ fn enrich_covers_vendor_mapping_kin_inheritance_offline_matrix_and_capability_fl
 }
 
 #[test]
-fn is_catalog_aggregator_supports_provider_custom_and_legacy_std_without_single_vendor() {
+fn is_catalog_aggregator_supports_provider_custom_without_single_vendor() {
     assert!(is_catalog_aggregator("provider-custom", "my-relay"));
     assert!(is_catalog_aggregator("provider-custom", "custom"));
     assert!(is_catalog_aggregator("PROVIDER-CUSTOM", "custom"));
-    assert!(is_catalog_aggregator("provider-std", "my-custom-gateway"));
+    assert!(is_catalog_aggregator("provider-openrouter", "openrouter"));
 
     assert!(!is_catalog_aggregator("provider-openai", "openai"));
     assert!(!is_catalog_aggregator("provider-anthropic", "anthropic"));
     assert!(!is_catalog_aggregator("provider-gemini", "gemini"));
+    assert!(!is_catalog_aggregator("provider-minimax", "minimax"));
+}
+
+#[test]
+fn recommended_marks_strictly_latest_generation_canonical_models() {
+    let io = MemoryIo::default();
+    let res = enrich_catalog(
+        &io,
+        &json!({
+            "requests": [
+                {
+                    "plugin_id": "provider-openai",
+                    "provider_id": "openai",
+                    "default_protocols": ["openai"],
+                    "models": [
+                        {"id": "gpt-3.5-turbo"},
+                        {"id": "gpt-4"},
+                        {"id": "gpt-4o"},
+                        {"id": "gpt-4o-mini"},
+                        {"id": "gpt-4.1"},
+                        {"id": "gpt-5"},
+                        {"id": "gpt-5.2"},
+                        {"id": "gpt-5.4"},
+                        {"id": "gpt-5.4-2026-01-15"},
+                        {"id": "gpt-5-mini"},
+                        {"id": "gpt-5.4-mini"},
+                        {"id": "o1"},
+                        {"id": "o3"},
+                        {"id": "o4-mini"},
+                        {"id": "o3-mini"}
+                    ]
+                },
+                {
+                    "plugin_id": "provider-anthropic",
+                    "provider_id": "anthropic",
+                    "default_protocols": ["anthropic"],
+                    "models": [
+                        {"id": "claude-3-5-sonnet"},
+                        {"id": "claude-3-7-sonnet"},
+                        {"id": "claude-sonnet-4-5"},
+                        {"id": "claude-sonnet-4-6"},
+                        {"id": "claude-opus-4-6"},
+                        {"id": "claude-opus-4-7"},
+                        {"id": "claude-opus-4-7-20260115"},
+                        {"id": "claude-haiku-4-5"}
+                    ]
+                },
+                {
+                    "plugin_id": "provider-gemini",
+                    "provider_id": "gemini",
+                    "default_protocols": ["gemini"],
+                    "models": [
+                        {"id": "gemini-1.5-pro"},
+                        {"id": "gemini-2.0-flash"},
+                        {"id": "gemini-2.5-pro"},
+                        {"id": "gemini-2.5-pro-preview"},
+                        {"id": "gemini-2.5-pro-preview-05-06"},
+                        {"id": "gemini-3-pro"},
+                        {"id": "gemini-2.5-flash"},
+                        {"id": "gemini-2.5-flash-preview-04-17"}
+                    ]
+                },
+                {
+                    "plugin_id": "provider-openrouter",
+                    "provider_id": "openrouter",
+                    "is_aggregator": true,
+                    "default_protocols": ["openai"],
+                    "models": [
+                        {"id": "deepseek/deepseek-v2"},
+                        {"id": "deepseek/deepseek-v3"},
+                        {"id": "deepseek/deepseek-v3-0324"},
+                        {"id": "deepseek/deepseek-v3.2"},
+                        {"id": "deepseek/deepseek-v4"},
+                        {"id": "deepseek/deepseek-chat"},
+                        {"id": "z-ai/glm-4"},
+                        {"id": "z-ai/glm-4.5"},
+                        {"id": "z-ai/glm-5"},
+                        {"id": "z-ai/glm-5.3"},
+                        {"id": "moonshotai/moonshot-v1-32k"},
+                        {"id": "moonshotai/kimi-k2.5"},
+                        {"id": "moonshotai/kimi-k3.1"},
+                        {"id": "minimax/abab6.5-chat"},
+                        {"id": "minimax/minimax-m2"},
+                        {"id": "minimax/minimax-m3"},
+                        {"id": "qwen/qwen2.5-72b"},
+                        {"id": "qwen/qwen3-plus"},
+                        {"id": "qwen/qwen4-plus"},
+                        {"id": "x-ai/grok-2"},
+                        {"id": "x-ai/grok-3"},
+                        {"id": "x-ai/grok-4.5"}
+                    ]
+                }
+            ]
+        }),
+    )
+    .expect("enrich");
+
+    let rec_ids = |idx: usize| -> Vec<String> {
+        res["results"][idx]["models"]
+            .as_array()
+            .expect("models")
+            .iter()
+            .filter(|m| m["recommended"] == true)
+            .filter_map(|m| m["id"].as_str().map(str::to_string))
+            .collect()
+    };
+
+    assert_eq!(rec_ids(0), vec!["gpt-5.4", "gpt-5.4-mini", "o3", "o4-mini"]);
+    assert_eq!(
+        rec_ids(1),
+        vec!["claude-sonnet-4-6", "claude-opus-4-7", "claude-haiku-4-5"]
+    );
+    assert_eq!(rec_ids(2), vec!["gemini-3-pro", "gemini-2.5-flash"]);
+    assert_eq!(
+        rec_ids(3),
+        vec![
+            "deepseek/deepseek-v4",
+            "deepseek/deepseek-chat",
+            "z-ai/glm-5.3",
+            "moonshotai/kimi-k3.1",
+            "minimax/minimax-m3",
+            "qwen/qwen4-plus",
+            "x-ai/grok-4.5",
+        ]
+    );
 }
 
 #[test]

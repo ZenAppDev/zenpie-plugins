@@ -19,8 +19,9 @@
 //!   - `/v1/responses` → Coding `/api/v1/responses`（PAYG 不支持，直接拒绝）
 //!   - `/v1/messages` → `/api/anthropic/v1/messages`（同时携带 `x-api-key` 与 `Authorization: Bearer`）
 //!   - 严格保留客户端原生 `User-Agent` 及自定义 Agent 头（不改写、不注入）；
-//!   - 对 `/v1/responses` 的非流式 JSON `200` 响应自动解包智谱/Z.ai 业务拒绝信封（`{"success":false,"code":...}`），
-//!     将其还原为真实 HTTP 状态码并准确回报 KeyPool；其余 `200` 与全部 SSE 流保持零拷贝 `BodyHandle` 直通。
+//!   - 对非流式 JSON `200` 响应（`/v1/responses`、`/v1/chat/completions`、`/v1/messages`）自动解包
+//!     智谱/Z.ai 业务拒绝信封（`{"success":false,"code":...}`），将其还原为真实 HTTP 状态码并准确回报
+//!     KeyPool；其余 `200` 与全部 SSE 流保持零拷贝 `BodyHandle` 直通。
 //! - `authorize` / `finish` / `refresh`：完整实现 ZCode 浏览器 OAuth 登录流程
 //!   （`zai`、`bigmodel`、`zai_cn` 及团队席位 `team`），支持 403 `CopyRefused` 短期项目令牌（PAT）自动签发与 `401` 自动刷新重试。
 //! - `models`：请求上游 `{openai_base}/models` 并合并内置 GLM 能力表，上游 `404`/`405` 时回退到内置清单。
@@ -42,6 +43,7 @@ mod tests;
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
 
 pub use catalog::{curated_models, merge_upstream_models};
 pub use oauth::{
@@ -390,6 +392,24 @@ pub fn resolve_provider(id: &str, cfg: PluginSettings) -> Option<&'static Provid
         "glm" => Some(spec_for(site, cfg.default_plan)),
         "glm-coding" => Some(spec_for(site, PlanKind::Coding)),
         "glm-payg" => Some(spec_for(site, PlanKind::Payg)),
+        "zhipu" => cfg
+            .region
+            .includes(Site::BigModel)
+            .then_some(spec_for(Site::BigModel, cfg.default_plan)),
+        "zhipu-coding" => cfg
+            .region
+            .includes(Site::BigModel)
+            .then_some(&BIGMODEL_CODING),
+        "zhipu-payg" => cfg
+            .region
+            .includes(Site::BigModel)
+            .then_some(&BIGMODEL_PAYG),
+        "zai" => cfg
+            .region
+            .includes(Site::Zai)
+            .then_some(spec_for(Site::Zai, cfg.default_plan)),
+        "zai-coding" => cfg.region.includes(Site::Zai).then_some(&ZAI_CODING),
+        "zai-payg" => cfg.region.includes(Site::Zai).then_some(&ZAI_PAYG),
         _ => None,
     }
 }
@@ -413,76 +433,101 @@ pub fn visible_providers(cfg: PluginSettings) -> Vec<&'static ProviderSpec> {
 
 /// `list-providers` 返回值（纯函数）。
 pub fn providers_payload(cfg: PluginSettings) -> Value {
+    let cn_coding_auth = [
+        AuthMethodSpec::new("bigmodel", "智谱 BigModel 账号", Some("browser_poll")),
+        AuthMethodSpec::new("zai_cn", "Z.ai 中国区", Some("browser_poll")),
+        AuthMethodSpec::new("team", "企业团队账号", Some("browser_poll")),
+        AuthMethodSpec::new("zai_cn_team", "Z.ai 中国区团队", Some("browser_poll")),
+        AuthMethodSpec::api_key(),
+    ];
+    let global_coding_auth = [
+        AuthMethodSpec::new("zai", "Z.ai 账号", Some("browser_poll")),
+        AuthMethodSpec::new("team", "Z.ai 团队账号", Some("browser_poll")),
+        AuthMethodSpec::api_key(),
+    ];
+    let payg_auth = [AuthMethodSpec::api_key()];
+
     Value::Array(
         visible_providers(cfg)
             .into_iter()
             .map(|p| {
-                json!({
-                    "id": p.id,
-                    "name": p.label,
-                    "kind": "glm",
-                    "region": p.site.region_code(),
-                    "site": p.site.as_str(),
-                    "plan": p.plan.as_str(),
-                    "protocols": p.protocols(),
-                    "auth": p.auth_methods(),
-                    "quota_supported": true,
-                })
+                let (brand, short, aliases, plan_label, console_url, auth_methods) = match p.id {
+                    "glm-bigmodel-coding" => (
+                        "智谱 GLM",
+                        "GLM Coding CN",
+                        &["glm", "glm-coding", "zhipu", "zhipu-coding"][..],
+                        "Coding Plan",
+                        "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
+                        &cn_coding_auth[..],
+                    ),
+                    "glm-bigmodel" => (
+                        "智谱 GLM",
+                        "GLM CN",
+                        &["glm-payg", "zhipu-payg"][..],
+                        "按量付费",
+                        "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
+                        &payg_auth[..],
+                    ),
+                    "glm-zai-coding" => (
+                        "Z.ai GLM",
+                        "GLM Coding Global",
+                        &["zai", "zai-coding"][..],
+                        "Coding Plan",
+                        "https://z.ai/manage-apikey/apikey-list",
+                        &global_coding_auth[..],
+                    ),
+                    _ => (
+                        "Z.ai GLM",
+                        "GLM Global",
+                        &["zai-payg"][..],
+                        "按量付费",
+                        "https://z.ai/manage-apikey/apikey-list",
+                        &payg_auth[..],
+                    ),
+                };
+                let mut desc = ProviderDescriptor::new(
+                    p.id,
+                    p.label,
+                    "glm",
+                    p.protocols(),
+                    p.auth_methods(),
+                    true,
+                )
+                .brand_label(brand)
+                .short_label(short)
+                .region(p.site.region_code())
+                .plan(p.plan.as_str(), plan_label)
+                .default_base_url(p.openai_base())
+                .console_url(console_url)
+                .auth_methods(auth_methods)
+                .extra("site", json!(p.site.as_str()));
+                if !aliases.is_empty() {
+                    desc = desc.aliases(aliases);
+                }
+                desc.into_value()
             })
             .collect(),
     )
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", authorize);
-zenpie_plugin::export!("provider", "finish", finish);
-zenpie_plugin::export!("provider", "refresh", refresh);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
 #[cfg(target_arch = "wasm32")]
-use wasm::{
-    authorize, call, finish, list_providers, models, quota, refresh, ui_describe, ui_invoke_action,
-};
+fn list_providers(args: Value) -> Option<Value> {
+    wasm::list_providers(args)
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn list_providers(_: Value) -> Option<Value> {
-    None
+    zenpie_plugin::result(Ok(providers_payload(PluginSettings::default())))
 }
-#[cfg(not(target_arch = "wasm32"))]
-fn authorize(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn finish(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn refresh(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn quota(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_describe(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
-}
+
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    authorize: wasm::authorize,
+    finish: wasm::finish,
+    refresh: wasm::refresh,
+    models: wasm::models,
+    call: wasm::call,
+    quota: wasm::quota,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+);

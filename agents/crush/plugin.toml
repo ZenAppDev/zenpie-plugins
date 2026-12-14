@@ -1,0 +1,33 @@
+schema_version = 1
+id = "agent-crush"
+name = "Crush"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 Charm Crush CLI 同步 OpenAI 兼容供应商（providers.zenpie）、默认模型、HTTP MCP 网关、技能库与 CRUSH.md 规则。"
+
+[[modules]]
+slot = "agent"
+name = "crush"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "Crush"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.config/crush/crush.json",
+  "~/.config/crush/CRUSH.md",
+  "~/.config/crush/skills/**",
+  "$WORKSPACE/.crush.json",
+  "$WORKSPACE/CRUSH.md",
+]
+probe_binaries = ["crush"]

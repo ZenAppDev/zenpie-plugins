@@ -1,6 +1,6 @@
 # SiliconFlow (`provider-siliconflow`)
 
-SiliconFlow 这是 ZenPie 的模型供应商插件（`slot = "provider"`，`activation = "lazy"`，见 [`plugin.toml`](plugin.toml)）。它同时导出国内站和国际站两个渠道。
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`activation = "lazy"`，见 [`plugin.toml`](plugin.toml)）。它同时导出国内站和国际站两个渠道。
 
 ## 怎么拿 Key
 

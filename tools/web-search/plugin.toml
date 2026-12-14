@@ -1,10 +1,10 @@
 schema_version = 1
 id = "tools-web-search"
 name = "联网搜索与正文抓取"
-version = "0.0.4"
+version = "0.0.5"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.1"
+min_host_version = "0.0.6"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -29,10 +29,7 @@ http_allow_hosts = [
   "api.exa.ai",
   "api.search.brave.com",
 ]
-use_slots = []
 storage = true
-agent_paths = []
-probe_binaries = []
 
 [limits]
 call_timeout_ms = 60000

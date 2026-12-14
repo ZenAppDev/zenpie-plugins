@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use base64::Engine as _;
 use serde_json::Value;
@@ -52,12 +53,17 @@ const STATIC_ASSETS: &[(&str, &[u8])] = &[
     ("icon-128.png", ICON_128),
 ];
 
-/// Returns the version declared in the embedded `manifest.json`.
+/// Returns the version declared in the embedded `manifest.json` (parsed once via `OnceLock`).
 pub fn bundled_version() -> String {
-    serde_json::from_slice::<Value>(MANIFEST_JSON)
-        .ok()
-        .and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            serde_json::from_slice::<Value>(MANIFEST_JSON)
+                .ok()
+                .and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+        })
+        .clone()
 }
 
 /// Computes a Chromium Extension ID (`a..=p` 32-char string) from a base64-encoded SPKI public key.

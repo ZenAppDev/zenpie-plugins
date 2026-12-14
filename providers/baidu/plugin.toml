@@ -1,0 +1,29 @@
+schema_version = 1
+id = "provider-baidu"
+name = "百度千帆"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入百度千帆（Baidu Qianfan）Token Plan 个人/企业套餐及 v2 按量付费接口，支持 OpenAI Chat、Responses 与 Anthropic Messages 零拷贝直通。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "百度千帆"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["qianfan.baidubce.com"]
+
+[limits]
+call_timeout_ms = 600000

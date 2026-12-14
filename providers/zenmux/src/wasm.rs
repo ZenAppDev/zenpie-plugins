@@ -4,8 +4,9 @@ use zenpie_plugins_kit::{
     media::{MAX_MEDIA_REQ_BYTES, MAX_MEDIA_RESP_BYTES},
     retry_after_ms, str_of,
     wasm::{
-        acquire_key as acquire, acquire_valid_key, bearer_json_headers as bearer, http,
-        json_response, pool_of as kit_pool_of, read_body_bounded, report_send_failure, settings,
+        acquire_key as acquire, acquire_valid_key, bearer_json_headers as bearer, drop_req_body,
+        http, json_response, pool_of as kit_pool_of, read_body_bounded, report_send_failure,
+        run_test_connection, settings,
     },
     without_headers,
 };
@@ -18,6 +19,100 @@ const METADATA_TIMEOUT_MS: u32 = 15_000;
 const CALL_TIMEOUT_MS: u64 = 600_000;
 /// 读错误体的块大小。
 const CHUNK: usize = 8 * 1024;
+
+/// 解析当前生效的接入主机名与是否开启自动故障切换。
+fn resolve_active_host(raw_settings: &Value) -> (&'static str, bool) {
+    match EndpointDomain::parse(raw_settings) {
+        EndpointDomain::Primary => (PRIMARY_DOMAIN, false),
+        EndpointDomain::Fallback => (FALLBACK_DOMAIN, false),
+        EndpointDomain::Auto => {
+            let cached = host::storage_read(ACTIVE_DOMAIN_MEM_KEY)
+                .ok()
+                .flatten()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .map(|s| s.trim().to_ascii_lowercase());
+            if cached.as_deref() == Some(FALLBACK_DOMAIN) {
+                (FALLBACK_DOMAIN, true)
+            } else {
+                (PRIMARY_DOMAIN, true)
+            }
+        }
+    }
+}
+
+/// 将自动模式最近成功的备用主机写入易失存储，避免后续请求重复超时。
+fn record_active_host(host: &'static str) {
+    let _ = host::storage_write(ACTIVE_DOMAIN_MEM_KEY, host.as_bytes());
+}
+
+/// 发送可重放 HTTP 请求；在 `auto` 模式下遇连接/超时错误时自动切到另一域名立即重试一次。
+fn http_with_failover<F>(
+    is_auto: bool,
+    active_host: &'static str,
+    method: &str,
+    make_url: F,
+    headers: Vec<Value>,
+    body: Option<&[u8]>,
+    timeout_ms: u32,
+) -> Result<(&'static str, u16, Value, Vec<u8>), PluginError>
+where
+    F: Fn(&str) -> String,
+{
+    match http(
+        method,
+        &make_url(active_host),
+        headers.clone(),
+        body,
+        timeout_ms,
+    ) {
+        Ok((status, resp_headers, raw)) => Ok((active_host, status, resp_headers, raw)),
+        Err(first_err) if is_auto && is_connect_failover_error(&first_err) => {
+            let next = alternate_host(active_host);
+            let (status, resp_headers, raw) =
+                http(method, &make_url(next), headers, body, timeout_ms)?;
+            record_active_host(next);
+            Ok((next, status, resp_headers, raw))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// 发送可重放 `host::http_send` 请求；在 `auto` 模式下遇连接/超时错误自动切换另一域名并缓存。
+fn http_send_buffered_with_failover<F>(
+    is_auto: bool,
+    active_host: &'static str,
+    method: &str,
+    make_url: F,
+    headers: &[Value],
+    body_bytes: Option<&[u8]>,
+    timeout_ms: u64,
+) -> Result<Value, PluginError>
+where
+    F: Fn(&str) -> String,
+{
+    let send_once = |host: &str| {
+        let body_val = body_bytes
+            .map(|b| json!(host::body_from_bytes(b)))
+            .unwrap_or(Value::Null);
+        host::http_send(&json!({
+            "method": method,
+            "url": make_url(host),
+            "headers": headers,
+            "body": body_val,
+            "timeout-ms": timeout_ms,
+        }))
+    };
+    match send_once(active_host) {
+        Ok(resp) => Ok(resp),
+        Err(first_err) if is_auto && is_connect_failover_error(&first_err) => {
+            let next = alternate_host(active_host);
+            let resp = send_once(next)?;
+            record_active_host(next);
+            Ok(resp)
+        }
+        Err(e) => Err(e),
+    }
+}
 
 /// 请求要用哪个 KeyPool：网关在 `cred.pool` 里指定了就用它，否则用 provider 同名的池。
 fn pool_of(args: &Value) -> String {
@@ -41,10 +136,10 @@ fn acquire_plan_key(plan: &Plan, pool: &str) -> Result<(String, String), PluginE
 }
 
 /// 拉取公开模型详情接口（不发送 API Key）；失败或响应异常时返回 `None`，不影响基础模型目录。
-fn fetch_model_details() -> Option<Value> {
+fn fetch_model_details(host: &str) -> Option<Value> {
     let (status, _, body) = http(
         "GET",
-        MODEL_DETAILS_URL,
+        &model_details_url_for(host),
         vec![header("accept", "application/json")],
         None,
         METADATA_TIMEOUT_MS,
@@ -62,26 +157,37 @@ fn fetch_model_details() -> Option<Value> {
 }
 
 pub fn list_providers(_: Value) -> Option<Value> {
-    result(Ok(providers_payload()))
+    let raw = settings("default");
+    let host = EndpointDomain::parse(&raw).display_host();
+    result(Ok(providers_payload_for_host(host)))
 }
 
 pub fn models(args: Value) -> Option<Value> {
     result((|| {
         let plan = plan_of(&args)?;
-        let allowlist = parse_allowlist(&settings("default"), plan)?;
+        let raw_settings = settings("default");
+        let allowlist = parse_allowlist(&raw_settings, plan)?;
         if allowlist.as_deref().is_some_and(<[String]>::is_empty) {
             return Ok(Value::Array(Vec::new()));
         }
         let pool = pool_of(&args);
         let (key_id, key) = acquire_plan_key(plan, &pool)?;
-        let (status, headers, body) =
-            match http("GET", MODELS_URL, bearer(&key), None, METADATA_TIMEOUT_MS) {
-                Ok(resp) => resp,
-                Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
-                    return Err(e);
-                }
-            };
+        let (active_host, is_auto) = resolve_active_host(&raw_settings);
+        let (used_host, status, headers, body) = match http_with_failover(
+            is_auto,
+            active_host,
+            "GET",
+            models_url_for,
+            bearer(&key),
+            None,
+            METADATA_TIMEOUT_MS,
+        ) {
+            Ok(resp) => resp,
+            Err(e) => {
+                report_send_failure(&pool, &key_id, &e);
+                return Err(e);
+            }
+        };
         let err_ty = error_type(&body);
         // GET /api/v1/models 不涉及内容安全拦截；403 若非 safety_check_failed 均视为凭据无权
         let (outcome, retry) = if status == 403 && err_ty.as_deref() != Some("safety_check_failed")
@@ -104,7 +210,7 @@ pub fn models(args: Value) -> Option<Value> {
         if !v.get("data").is_some_and(Value::is_array) {
             return Err(PluginError::internal("ZenMux 模型列表缺少 data 数组"));
         }
-        let details = fetch_model_details();
+        let details = fetch_model_details(used_host);
         Ok(Value::Array(catalog_models(
             &v,
             details.as_ref(),
@@ -135,15 +241,28 @@ fn inspect_body(mut resp: Value) -> Result<(Value, Option<String>), PluginError>
     Ok((resp, error_type(&bytes)))
 }
 
+struct MediaCallCtx<'a> {
+    pool: &'a str,
+    key_id: &'a str,
+    key: &'a str,
+    active_host: &'static str,
+    is_auto: bool,
+}
+
 /// 处理图像生成/编辑调用：Gemini 多模态模型转 Vertex `:generateContent` 并翻译响应，其余直通 `/api/v1/images/*`。
 fn call_media_image(
     args: &Value,
     route: &MediaRoute,
     gateway_path: &str,
-    pool: &str,
-    key_id: &str,
-    key: &str,
+    ctx: &MediaCallCtx<'_>,
 ) -> Result<Value, PluginError> {
+    let MediaCallCtx {
+        pool,
+        key_id,
+        key,
+        active_host,
+        is_auto,
+    } = *ctx;
     let raw_bytes = match args["req"].get("body").and_then(Value::as_u64) {
         Some(h) => read_body_bounded(
             h as u32,
@@ -162,22 +281,28 @@ fn call_media_image(
 
     if is_gemini_multimodal_image_model(model) {
         let is_edit = matches!(route, MediaRoute::ImageEdits);
-        let (vertex_url, vertex_body) = build_vertex_gemini_image_request(&req_json, is_edit)?;
+        let (vertex_url_template, vertex_body) =
+            build_vertex_gemini_image_request_for(active_host, &req_json, is_edit)?;
+        let suffix = vertex_url_template
+            .strip_prefix(&format!("https://{active_host}"))
+            .unwrap_or(vertex_url_template.as_str())
+            .to_string();
         let payload = serde_json::to_vec(&vertex_body)
             .map_err(|e| PluginError::internal(format!("序列化生图请求失败：{e}")))?;
-        let handle = host::body_from_bytes(&payload);
         let mut hdrs = without_headers(
             &Value::Array(auth_headers(&args["req"]["headers"], key, gateway_path)),
             &["content-type"],
         );
         hdrs.push(header("content-type", "application/json"));
-        let resp = match host::http_send(&json!({
-            "method": "POST",
-            "url": vertex_url,
-            "headers": hdrs,
-            "body": handle,
-            "timeout-ms": timeout_ms,
-        })) {
+        let resp = match http_send_buffered_with_failover(
+            is_auto,
+            active_host,
+            "POST",
+            |h| format!("https://{h}{suffix}"),
+            &hdrs,
+            Some(&payload),
+            timeout_ms,
+        ) {
             Ok(r) => r,
             Err(e) => {
                 report_send_failure(pool, key_id, &e);
@@ -215,15 +340,16 @@ fn call_media_image(
         return Ok(json_response(200, &normalized));
     }
 
-    let rebuilt = host::body_from_bytes(&raw_bytes);
-    let url = direct_media_upstream_url(route);
-    let resp = match host::http_send(&json!({
-        "method": "POST",
-        "url": url,
-        "headers": auth_headers(&args["req"]["headers"], key, gateway_path),
-        "body": rebuilt,
-        "timeout-ms": timeout_ms,
-    })) {
+    let hdrs = auth_headers(&args["req"]["headers"], key, gateway_path);
+    let resp = match http_send_buffered_with_failover(
+        is_auto,
+        active_host,
+        "POST",
+        |h| direct_media_upstream_url_for(h, route),
+        &hdrs,
+        Some(&raw_bytes),
+        timeout_ms,
+    ) {
         Ok(r) => r,
         Err(e) => {
             report_send_failure(pool, key_id, &e);
@@ -243,8 +369,14 @@ fn call_media_image(
 
 pub fn call(args: Value) -> Option<Value> {
     result((|| {
-        let plan = plan_of(&args)?;
         let req = &args["req"];
+        let plan = match plan_of(&args) {
+            Ok(p) => p,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         let gateway_path = str_of(req, "url");
         let media_route = parse_media_route(method, gateway_path);
@@ -253,40 +385,89 @@ pub fn call(args: Value) -> Option<Value> {
             Some(MediaRoute::VideoStatus(_) | MediaRoute::VideoContent(_))
         );
         if method.eq_ignore_ascii_case("GET") && !is_get_video {
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-zenmux 对 `{gateway_path}` 不支持 GET 方法"
             )));
         }
         if !is_allowed_inference_method(method) {
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-zenmux 不支持方法 `{method}`"
             )));
         }
         let pool = pool_of(&args);
-        let (key_id, key) = acquire_plan_key(plan, &pool)?;
+        let (key_id, key) = match acquire_plan_key(plan, &pool) {
+            Ok(pair) => pair,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
+        let raw_settings = settings("default");
+        let (active_host, is_auto) = resolve_active_host(&raw_settings);
         if let Some(route @ (MediaRoute::ImageGenerations | MediaRoute::ImageEdits)) =
             media_route.as_ref()
         {
-            return call_media_image(&args, route, gateway_path, &pool, &key_id, &key);
+            return call_media_image(
+                &args,
+                route,
+                gateway_path,
+                &MediaCallCtx {
+                    pool: &pool,
+                    key_id: &key_id,
+                    key: &key,
+                    active_host,
+                    is_auto,
+                },
+            );
         }
-        let url = upstream_url(gateway_path).ok_or_else(|| {
-            PluginError::invalid_input(format!(
+        let Some(url) = upstream_url_for(active_host, gateway_path) else {
+            drop_req_body(req);
+            return Err(PluginError::invalid_input(format!(
                 "provider-zenmux 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH}、{SYSTEMONE_PATH}、{IMAGES_GENERATIONS_PATH}、{VIDEOS_PATH} 与 /v1beta/models/{{vendor}}/{{model}}:{{generateContent|streamGenerateContent}}）"
-            ))
-        })?;
-        let upstream_method = if is_get_video { "GET" } else { "POST" };
-        let resp = match host::http_send(&json!({
-            "method": upstream_method,
-            "url": url,
-            "headers": auth_headers(&req["headers"], &key, gateway_path),
-            // 句柄直通：客户端请求体不进 Wasm 内存
-            "body": if is_get_video { Value::Null } else { req.get("body").cloned().unwrap_or(Value::Null) },
-            "timeout-ms": req.get("timeout-ms").and_then(Value::as_u64).unwrap_or(CALL_TIMEOUT_MS),
-        })) {
-            Ok(r) => r,
-            Err(e) => {
-                report_send_failure(pool.as_str(), &key_id, &e);
-                return Err(e);
+            )));
+        };
+        let timeout_ms = req
+            .get("timeout-ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(CALL_TIMEOUT_MS);
+        let hdrs = auth_headers(&req["headers"], &key, gateway_path);
+        let resp = if is_get_video {
+            drop_req_body(req);
+            match http_send_buffered_with_failover(
+                is_auto,
+                active_host,
+                "GET",
+                |h| upstream_url_for(h, gateway_path).unwrap_or_else(|| url.clone()),
+                &hdrs,
+                None,
+                timeout_ms,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    report_send_failure(pool.as_str(), &key_id, &e);
+                    return Err(e);
+                }
+            }
+        } else {
+            let body = req.get("body").cloned().unwrap_or(Value::Null);
+            match host::http_send(&json!({
+                "method": "POST",
+                "url": url,
+                "headers": hdrs,
+                // 句柄直通：客户端请求体不进 Wasm 内存
+                "body": body,
+                "timeout-ms": timeout_ms,
+            })) {
+                Ok(r) => r,
+                Err(e) => {
+                    if is_auto && is_connect_failover_error(&e) {
+                        record_active_host(alternate_host(active_host));
+                    }
+                    report_send_failure(pool.as_str(), &key_id, &e);
+                    return Err(e);
+                }
             }
         };
         let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
@@ -352,9 +533,13 @@ pub fn quota(args: Value) -> Option<Value> {
                 return Err(e);
             }
         };
-        let (status, headers, body) = match http(
+        let raw_settings = settings("default");
+        let (active_host, is_auto) = resolve_active_host(&raw_settings);
+        let (_, status, headers, body) = match http_with_failover(
+            is_auto,
+            active_host,
             "GET",
-            &format!("{API_BASE}/{}", plan.usage_path),
+            |h| usage_url_for(h, plan),
             bearer(&key),
             None,
             METADATA_TIMEOUT_MS,
@@ -397,32 +582,14 @@ pub fn quota(args: Value) -> Option<Value> {
 }
 
 pub fn ui_describe(_: Value) -> Option<Value> {
-    result(Ok(describe()))
+    result(Ok(describe_with_settings(&settings("default"))))
 }
 
 pub fn ui_invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    if str_of(call, "action") != "test_connection" {
-        return api_key_only(args);
-    }
-    let target_id = call
-        .get("provider_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(PAYG.id);
-    let Some(reply) = models(json!({ "provider-id": target_id, "cred": {} })) else {
-        return result(Err(PluginError::internal("测试连接未返回结果")));
-    };
-    match zenpie_plugin::unwrap_result(reply) {
-        Ok(list) => {
-            let count = list.as_array().map_or(0, Vec::len);
-            result(Ok(json!({
-                "ok": true,
-                "provider_id": target_id,
-                "models_count": count,
-                "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
-            })))
-        }
-        Err(e) => result(Err(e)),
-    }
+    run_test_connection(
+        &args,
+        &[PAYG.id, BUILDER.id],
+        "provider-zenmux 不支持该操作",
+        |pid| models(json!({ "provider-id": pid, "cred": {} })),
+    )
 }

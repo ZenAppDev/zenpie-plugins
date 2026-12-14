@@ -1,10 +1,10 @@
 schema_version = 1
 id = "provider-stepfun"
 name = "StepFun"
-version = "0.0.3"
+version = "0.0.4"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.1"
+min_host_version = "0.0.6"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -24,10 +24,6 @@ icon = "icon.svg"
 
 [capabilities]
 http_allow_hosts = ["api.stepfun.com", "api.stepfun.ai"]
-use_slots = []
-storage = false
-agent_paths = []
-probe_binaries = []
 
 [limits]
 call_timeout_ms = 600000

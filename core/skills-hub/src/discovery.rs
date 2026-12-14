@@ -11,14 +11,16 @@ mod import;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
-use zenpie_plugins_kit::percent_encode;
+use zenpie_plugins_kit::{action_call, percent_encode};
 
 use cache::{CacheSyncParams, cache_sync};
 use curated::{
-    CURATED_CATEGORIES, bundled_curated_skills, curated_meta_action, curated_topics_json,
-    enrich_skill_metadata, search_curated,
+    CURATED_CATEGORIES, bundled_curated_slice, curated_meta_action, curated_topics_json,
+    enrich_skill_metadata, search_curated, source_label_for,
 };
 use github::{Repository, resolve_commit};
 
@@ -52,7 +54,7 @@ fn parse_skills_sh_items(body: &Value) -> Result<Vec<Value>, PluginError> {
         .get("skills")
         .and_then(Value::as_array)
         .ok_or_else(|| PluginError::internal("skills.sh 响应缺少 skills 数组"))?;
-    let curated = bundled_curated_skills();
+    let curated = bundled_curated_slice();
     let mut items = Vec::new();
     for raw in arr {
         let Some(name) = raw.get("name").and_then(Value::as_str) else {
@@ -70,7 +72,7 @@ fn parse_skills_sh_items(body: &Value) -> Result<Vec<Value>, PluginError> {
         };
         if Repository::parse(source).is_ok() && portable_part(skill_id) && name.len() <= 256 {
             let (topic, summary_zh, is_curated) =
-                enrich_skill_metadata(&curated, source, skill_id, name, None, None);
+                enrich_skill_metadata(curated, source, skill_id, name, None, None);
             items.push(json!({
                 "name": name,
                 "source": source,
@@ -118,11 +120,13 @@ fn skills_search(
 
     // 显式指定 `curated`，或默认搜索词为空时直接返回内置精选推荐，避免空白屏。
     if source == "curated" || query.trim().is_empty() {
-        let curated = bundled_curated_skills();
-        let items = search_curated(&curated, query, category);
+        let curated = bundled_curated_slice();
+        let items = search_curated(curated, query, category);
         return Ok(json!({
             "items": items,
             "source": "curated",
+            "source_id": "curated",
+            "source_label": source_label_for("curated"),
             "categories": CURATED_CATEGORIES,
             "fetched_at": (now > 0).then_some(now),
             "stale": false,
@@ -144,7 +148,12 @@ fn skills_search(
             force,
             now,
         },
-        |body| parse_skills_sh_items(body).map(|_| ()),
+        |body| {
+            body.get("skills")
+                .and_then(Value::as_array)
+                .ok_or_else(|| PluginError::internal("skills.sh 响应缺少 skills 数组"))
+                .map(|_| ())
+        },
     )?
     else {
         return Ok(Value::Null);
@@ -152,6 +161,8 @@ fn skills_search(
     let items = parse_skills_sh_items(&res.body)?;
     Ok(json!({
         "items": items,
+        "source_id": "skills_sh",
+        "source_label": source_label_for("skills_sh"),
         "fetched_at": res.fetched_at,
         "stale": res.stale,
         "offline": res.offline,
@@ -252,53 +263,85 @@ fn skills_discover(
         ));
     }
 
-    let mut candidates = Vec::with_capacity(candidate_paths.len());
-    for cand in candidate_paths {
-        let prefix = if cand.is_empty() {
-            String::new()
-        } else {
-            format!("{cand}/")
+    let mut blobs_by_cand: BTreeMap<String, Vec<Value>> = candidate_paths
+        .iter()
+        .map(|c| (c.clone(), Vec::new()))
+        .collect();
+    let has_root_cand = blobs_by_cand.contains_key("");
+
+    for entry in raw_entries {
+        let Some(path) = entry.get("path").and_then(Value::as_str) else {
+            continue;
         };
-        let mut blobs = Vec::new();
-        for entry in raw_entries {
-            let Some(path) = entry.get("path").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(rel) = path.strip_prefix(&prefix) else {
-                continue;
-            };
-            let kind = entry
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if kind == "tree" {
-                continue;
-            }
-            let mode = entry
-                .get("mode")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let size = entry.get("size").and_then(Value::as_u64);
-            blobs.push(json!({
-                "path": rel,
+        let kind = entry
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if kind == "tree" {
+            continue;
+        }
+        let mode = entry
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let size = entry.get("size").and_then(Value::as_u64);
+
+        if has_root_cand && let Some(list) = blobs_by_cand.get_mut("") {
+            list.push(json!({
+                "path": path,
                 "size": size,
                 "executable": mode == "100755",
                 "mode": mode,
                 "kind": kind,
             }));
         }
-        candidates.push(json!({
-            "subpath": cand,
-            "blobs": blobs,
-        }));
+        let mut cur = path;
+        while let Some((parent, _)) = cur.rsplit_once('/') {
+            if let Some(list) = blobs_by_cand.get_mut(parent)
+                && let Some(rel) = path.strip_prefix(parent).and_then(|r| r.strip_prefix('/'))
+            {
+                list.push(json!({
+                    "path": rel,
+                    "size": size,
+                    "executable": mode == "100755",
+                    "mode": mode,
+                    "kind": kind,
+                }));
+            }
+            cur = parent;
+        }
     }
+
+    let candidates: Vec<Value> = candidate_paths
+        .into_iter()
+        .map(|cand| {
+            let blobs = blobs_by_cand.remove(&cand).unwrap_or_default();
+            json!({
+                "subpath": cand,
+                "blobs": blobs,
+            })
+        })
+        .collect();
+
+    let source_id = args
+        .get("source")
+        .or_else(|| args.get("source_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if skill.is_some() {
+            "skills_sh"
+        } else {
+            "github"
+        });
 
     Ok(json!({
         "owner": repo.owner,
         "repo": repo.repo,
         "repository_url": repo.web_url(),
         "commit_sha": commit_sha,
-        "from_skills_sh": skill.is_some(),
+        "source_id": source_id,
+        "source_label": source_label_for(source_id),
         "candidates": candidates,
     }))
 }
@@ -309,11 +352,7 @@ pub fn invoke_action_with(
     http: &impl HttpClient,
     store: &impl CacheStore,
 ) -> Result<Value, PluginError> {
-    let call = args.get("call").filter(|v| v.is_object()).unwrap_or(args);
-    let action = call
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let (call, action) = action_call(args);
     match action {
         "skills-capabilities" => Ok(json!({
             "skills_search": true,

@@ -217,20 +217,24 @@ pub enum Protocol {
 }
 
 impl Protocol {
+    /// 按规范协议名解析（优先使用宿主上下文传入的 `ctx.protocol`）。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "anthropic" | "anthropic_messages" | "anthropic-messages" | "messages" | "claude" => {
+                Some(Protocol::Anthropic)
+            }
+            "openai" | "openai_chat" | "openai-chat" | "chat" | "chat_completions" => {
+                Some(Protocol::OpenAi)
+            }
+            "responses" | "openai_responses" | "openai-responses" => Some(Protocol::Responses),
+            "gemini" | "google" | "google_gemini" => Some(Protocol::Gemini),
+            _ => None,
+        }
+    }
+
     /// 按网关路径判断；其余路径不处理。
     pub fn of(url: &str) -> Option<Self> {
-        let path = url.split('?').next().unwrap_or_default();
-        if path == "/v1/messages" {
-            Some(Protocol::Anthropic)
-        } else if path == "/v1/chat/completions" {
-            Some(Protocol::OpenAi)
-        } else if path == "/v1/responses" {
-            Some(Protocol::Responses)
-        } else if path.ends_with(":generateContent") || path.ends_with(":streamGenerateContent") {
-            Some(Protocol::Gemini)
-        } else {
-            None
-        }
+        zenpie_plugins_kit::infer_protocol_from_path(url).and_then(Self::parse)
     }
 }
 
@@ -394,7 +398,6 @@ fn add_note(proto: Protocol, v: &mut Value) {
                 s.push_str("\n\n");
                 s.push_str(NOTE);
             }
-            Value::Array(a) => a.push(json!({"role": "developer", "content": NOTE})),
             other => *other = NOTE.into(),
         },
         Protocol::Gemini => {

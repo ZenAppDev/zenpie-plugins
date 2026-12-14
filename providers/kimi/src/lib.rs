@@ -22,6 +22,7 @@ mod tests;
 
 use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
+use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor, oauth::check_ascii_token};
 
 pub use catalog::{catalog_models, is_model_id, parse_allowlist, seed_models};
 pub use oauth::{
@@ -161,79 +162,71 @@ pub fn resolve_provider(id: &str) -> Result<&'static ProviderSpec, PluginError> 
 
 /// 校验 Kimi API Key 或 OAuth 令牌非空且为可见 ASCII。
 pub fn check_key(secret: &str) -> Result<String, PluginError> {
-    let key = secret.trim();
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(PluginError::new(
-            "unauthorized",
-            "Moonshot Kimi 密钥或令牌不能为空，且不能包含空白或控制字符",
-        ));
-    }
-    Ok(key.to_string())
+    check_ascii_token(secret, "Moonshot Kimi 密钥或令牌")
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", authorize);
-zenpie_plugin::export!("provider", "finish", finish);
-zenpie_plugin::export!("provider", "refresh", refresh);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    authorize: wasm::authorize,
+    finish: wasm::finish,
+    refresh: wasm::refresh,
+    models: wasm::models,
+    call: wasm::call,
+    quota: wasm::quota,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+);
 
 fn list_providers(_: Value) -> Option<Value> {
+    let coding_auth = [
+        AuthMethodSpec::device_code("Kimi 设备码登录"),
+        AuthMethodSpec::api_key(),
+    ];
+    let payg_auth = [AuthMethodSpec::api_key()];
     let list: Vec<Value> = PROVIDERS
         .iter()
         .map(|p| {
-            serde_json::json!({
-                "id": p.id,
-                "name": p.label,
-                "kind": "kimi",
-                "region": p.region,
-                "endpoint": p.openai_base,
-                "protocols": PROTOCOLS,
-                "auth": p.auth_methods(),
-                "quota_supported": true,
-            })
+            let (short, plan, plan_label, console_url, auth_methods) = match p.id {
+                "kimi-code-cn" => (
+                    "Kimi Coding CN",
+                    "coding",
+                    "Kimi Coding",
+                    "https://www.kimi.com/code",
+                    &coding_auth[..],
+                ),
+                "kimi-code-global" => (
+                    "Kimi Coding",
+                    "coding",
+                    "Kimi Coding",
+                    "https://www.kimi.ai/code",
+                    &coding_auth[..],
+                ),
+                "kimi-cn" => (
+                    "Kimi CN",
+                    "payg",
+                    "按量付费",
+                    "https://platform.moonshot.cn/console/api-keys",
+                    &payg_auth[..],
+                ),
+                _ => (
+                    "Kimi Global",
+                    "payg",
+                    "按量付费",
+                    "https://platform.moonshot.ai/console/api-keys",
+                    &payg_auth[..],
+                ),
+            };
+            ProviderDescriptor::new(p.id, p.label, "kimi", &PROTOCOLS, p.auth_methods(), true)
+                .brand_label("Moonshot Kimi")
+                .short_label(short)
+                .region(p.region)
+                .plan(plan, plan_label)
+                .default_base_url(p.openai_base)
+                .key_prefixes(&["sk-"])
+                .console_url(console_url)
+                .auth_methods(auth_methods)
+                .into_value()
         })
         .collect();
     result(Ok(Value::Array(list)))
-}
-
-fn ui_describe(_: Value) -> Option<Value> {
-    result(Ok(describe()))
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{authorize, call, finish, models, quota, refresh, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn authorize(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn finish(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn refresh(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn quota(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
 }

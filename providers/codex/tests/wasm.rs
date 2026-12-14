@@ -105,6 +105,10 @@ async fn stage4_device_code_and_pkce_oauth_flows() {
         .await
         .expect("authorize pkce");
     let state = pkce_auth["auth_id"].as_str().expect("state").to_string();
+    assert_eq!(
+        pkce_auth["redirect_uri"],
+        "http://localhost:1455/auth/callback"
+    );
     assert!(
         pkce_auth["verification_uri"]
             .as_str()
@@ -156,6 +160,8 @@ async fn stage4_call_refresh_models_and_quota_end_to_end() {
         }),
     ));
     let sse_body = concat!(
+        "event: response.output_item.done\n",
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"done\"}]}}\n\n",
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"output\":[]}}\n\n"
     );
@@ -166,6 +172,7 @@ async fn stage4_call_refresh_models_and_quota_end_to_end() {
         "stream": false,
         "store": true,
         "max_output_tokens": 1000,
+        "service_tier": "fast",
         "input": "hello"
     }))
     .expect("req json");
@@ -176,6 +183,7 @@ async fn stage4_call_refresh_models_and_quota_end_to_end() {
     assert_eq!(resp.status, 200);
     let parsed_resp: serde_json::Value = serde_json::from_slice(&resp.body).expect("json body");
     assert_eq!(parsed_resp["id"], "resp_ok");
+    assert_eq!(parsed_resp["output"][0]["content"][0]["text"], "done");
 
     // 2. Subsequent models call reuses cached refreshed token directly (no extra refresh)
     fx.http.push(Reply::json(
@@ -233,13 +241,28 @@ async fn stage4_call_refresh_models_and_quota_end_to_end() {
         sent[2].header("authorization"),
         Some(format!("Bearer {new_jwt}").as_str())
     );
+    assert_eq!(sent[2].header("version"), Some("0.169.1"));
+    assert!(
+        sent[2]
+            .header("user-agent")
+            .unwrap()
+            .starts_with("codex_cli_rs/0.169.1")
+    );
+    assert!(sent[2].header("session-id").is_some());
+    assert_eq!(sent[2].header("session-id"), sent[2].header("thread-id"));
+    assert_eq!(
+        sent[2].header("x-codex-routing-hint"),
+        Some("model=gpt-5.4;tier=priority")
+    );
     let sent_payload = sent[2].json();
     assert_eq!(sent_payload["stream"], true);
     assert_eq!(sent_payload["store"], false);
+    assert_eq!(sent_payload["service_tier"], "priority");
+    assert_eq!(sent_payload["tool_choice"], "auto");
     assert!(sent_payload.get("max_output_tokens").is_none());
     assert_eq!(
         sent[3].url,
-        "https://chatgpt.com/backend-api/codex/models?client_version=0.101.0"
+        "https://chatgpt.com/backend-api/codex/models?client_version=0.169.1"
     );
     assert_eq!(
         sent[3].header("authorization"),

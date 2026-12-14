@@ -160,24 +160,27 @@ fn check_key_and_list_providers_contract() {
 
     let listed =
         zenpie_plugin::unwrap_result(list_providers(json!({})).expect("result")).expect("ok list");
+    assert_eq!(listed[0]["id"], "gemini");
+    assert_eq!(listed[0]["name"], "Google Gemini");
+    assert_eq!(listed[0]["kind"], "gemini");
+    assert_eq!(listed[0]["brand_label"], "Google Gemini");
+    assert_eq!(listed[0]["short_label"], "Gemini");
+    assert_eq!(listed[0]["protocols"], json!(["gemini", "openai"]));
+    assert_eq!(listed[0]["auth"], json!(["api_key"]));
+    assert_eq!(listed[0]["quota_supported"], false);
     assert_eq!(
-        listed,
-        json!([{
-            "id": "gemini",
-            "name": "Google Gemini",
-            "kind": "gemini",
-            "protocols": ["gemini", "openai"],
-            "auth": ["api_key"],
-            "quota_supported": false,
-            "default_base_url": "https://generativelanguage.googleapis.com"
-        }])
+        listed[0]["default_base_url"],
+        "https://generativelanguage.googleapis.com"
     );
+    assert_eq!(listed[0]["key_prefixes"], json!(["AIza"]));
+    assert_eq!(listed[0]["console_url"], CONSOLE_URL);
 
-    let oauth_err = zenpie_plugin::unwrap_result(api_key_only(json!({})).expect("result"))
+    let oauth_err = zenpie_plugin::unwrap_result(__zp_api_key_only(json!({})).expect("result"))
         .expect_err("unsupported");
     assert_eq!(oauth_err.code, "unsupported");
-    let quota_err = zenpie_plugin::unwrap_result(quota_unsupported(json!({})).expect("result"))
-        .expect_err("unsupported");
+    let quota_err =
+        zenpie_plugin::unwrap_result(__zp_quota_unsupported(json!({})).expect("result"))
+            .expect_err("unsupported");
     assert_eq!(quota_err.code, "unsupported");
 }
 

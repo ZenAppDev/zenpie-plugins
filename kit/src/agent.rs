@@ -36,10 +36,18 @@
 //! - `prune_files`：仅在 `full_takeover` 模式下清理目标技能目录内非 ZenPie 受管的私有文件（严格校验前缀）；
 //! - `plan-unsync` 只需要 `scope`、`skills`（要移除的技能名），删除本插件拥有的键、区块与技能副本。
 
+mod helpers;
+
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
+
+pub use helpers::{
+    ACTIVE_THINKING_EFFORTS, MCP_SERVERS_OWNED, active_thinking_efforts,
+    build_pi_family_model_base, clamp_agent_thinking_level, extract_private_mcp_servers,
+    http_mcp_server_entries, supported_thinking_levels,
+};
 
 use crate::agent_skills::{
     ROUTER_SKILL_NAME, build_dynamic_skills_router, collapse_whitespace, parse_dynamic_skills,
@@ -297,6 +305,33 @@ pub struct Scope {
     pub skills: Option<&'static str>,
 }
 
+/// Agent 专用 API Key 交付与提示元数据（供桌面端去硬编码，如 Zed 独立密钥库交付）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthDeliverySpec {
+    /// 交付机制类型（如 `"desktop_key_store"`）。
+    pub kind: &'static str,
+    /// 分配给该 Agent 的密钥命名标识（如 `"zed"`）。
+    pub agent_key_id: &'static str,
+    /// 可选的系统钥匙串条目模板（如 `"zed:url={api_url}"`）。
+    pub keychain_account_template: Option<&'static str>,
+    /// 同步完成或详情页展示给用户的简短提示文本。
+    pub notice: &'static str,
+}
+
+impl AuthDeliverySpec {
+    /// 转为规范 JSON 对象。
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("kind".into(), json!(self.kind));
+        obj.insert("agent_key_id".into(), json!(self.agent_key_id));
+        if let Some(tpl) = self.keychain_account_template {
+            obj.insert("keychain_account_template".into(), json!(tpl));
+        }
+        obj.insert("notice".into(), json!(self.notice));
+        Value::Object(obj)
+    }
+}
+
 /// 一个 Agent 的接入描述。
 #[derive(Debug, Clone, Copy)]
 pub struct Profile {
@@ -312,6 +347,10 @@ pub struct Profile {
     pub aliases: &'static [&'static str],
     /// 可执行文件名。
     pub binary: &'static str,
+    /// 非 PATH 目录下的补充可执行文件探测路径（供宿主检测未加入 PATH 的安装位置）。
+    pub probe_paths: &'static [&'static str],
+    /// 可选的独立 API Key 交付声明（如 Zed 需由桌面端保存并提示填入）。
+    pub auth_delivery: Option<AuthDeliverySpec>,
     /// 全局配置。
     pub global: Scope,
     /// 项目级配置（`$WORKSPACE`）。
@@ -327,6 +366,8 @@ impl Profile {
         short_label: None,
         aliases: &[],
         binary: "",
+        probe_paths: &[],
+        auth_delivery: None,
         global: Scope {
             structured: &[],
             rules: None,
@@ -334,6 +375,21 @@ impl Profile {
         },
         workspace: None,
     };
+
+    /// 返回该 Agent 支持的全部规则文件路径（全局 + 项目级去重）。
+    pub fn rules_paths(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if let Some(r) = self.global.rules {
+            out.push(r);
+        }
+        if let Some(ws) = self.workspace
+            && let Some(r) = ws.rules
+            && !out.contains(&r)
+        {
+            out.push(r);
+        }
+        out
+    }
 
     /// 返回生效的短展示名：优先采用去空白后的 `short_label`，否则回退 `label`。
     pub fn effective_short_label(&self) -> &'static str {
@@ -651,16 +707,22 @@ pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginErr
 
 /// `list-agents`。
 pub fn list_agents(p: &Profile) -> Value {
-    json!([{
+    let mut entry = json!({
         "id": p.agent_id,
         "label": p.label,
         "short_label": p.effective_short_label(),
         "aliases": p.normalized_aliases(),
         "binary": p.binary,
+        "probe_paths": p.probe_paths,
         "scopes": if p.workspace.is_some() { json!(["global", "workspace"]) } else { json!(["global"]) },
         "skills": p.global.skills.is_some(),
         "skills_dir": p.global.skills,
-    }])
+        "rules_paths": p.rules_paths(),
+    });
+    if let Some(delivery) = &p.auth_delivery {
+        entry["auth_delivery"] = delivery.to_json();
+    }
+    Value::Array(vec![entry])
 }
 
 /// 设置页声明（GridCards 卡片抽屉）。
@@ -683,184 +745,7 @@ pub fn describe(p: &Profile) -> Value {
     })
 }
 
-/// 剥离 JSONC 行注释（`//`）、块注释（`/* ... */`）及尾随逗号（保留字符串字面量原样）。
-fn strip_jsonc(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut no_comments = String::with_capacity(raw.len());
-    let mut i = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    while i < bytes.len() {
-        let ch = raw[i..].chars().next().unwrap();
-        let ch_len = ch.len_utf8();
-        if in_string {
-            no_comments.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            i += ch_len;
-            continue;
-        }
-        if ch == '"' {
-            in_string = true;
-            no_comments.push('"');
-            i += 1;
-            continue;
-        }
-        if raw[i..].starts_with("//") {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if raw[i..].starts_with("/*") {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-            continue;
-        }
-        no_comments.push(ch);
-        i += ch_len;
-    }
-
-    // 去除对象或数组闭括号前的尾随逗号（仅在字符串之外）。
-    let stripped = no_comments.as_str();
-    let sbytes = stripped.as_bytes();
-    let mut out = String::with_capacity(stripped.len());
-    let mut j = 0usize;
-    in_string = false;
-    escaped = false;
-    while j < sbytes.len() {
-        let ch = stripped[j..].chars().next().unwrap();
-        let ch_len = ch.len_utf8();
-        if in_string {
-            out.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            j += ch_len;
-            continue;
-        }
-        if ch == '"' {
-            in_string = true;
-            out.push('"');
-            j += 1;
-            continue;
-        }
-        if ch == ',' {
-            let mut k = j + 1;
-            while k < sbytes.len() && sbytes[k].is_ascii_whitespace() {
-                k += 1;
-            }
-            if k < sbytes.len() && matches!(sbytes[k], b'}' | b']') {
-                j += 1;
-                continue;
-            }
-        }
-        out.push(ch);
-        j += ch_len;
-    }
-    out
-}
-
-fn push_mcp_map_keys(out: &mut BTreeSet<String>, val: Option<&Value>, skip_servers_key: bool) {
-    let Some(map) = val.and_then(Value::as_object) else {
-        return;
-    };
-    for (name, entry) in map {
-        if name.eq_ignore_ascii_case("zenpie") || (skip_servers_key && name == "servers") {
-            continue;
-        }
-        if entry.is_object() && !name.trim().is_empty() {
-            out.insert(name.clone());
-        }
-    }
-}
-
-fn unquote_toml_ident(raw: &str) -> String {
-    let t = raw.trim();
-    if t.len() >= 2
-        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
-    {
-        return t[1..t.len() - 1].to_string();
-    }
-    t.to_string()
-}
-
-fn parse_toml_header_server(header: &str) -> Option<String> {
-    let rest = header.strip_prefix("mcp_servers")?.trim_start();
-    let rest = rest.strip_prefix('.')?.trim_start();
-    if rest.is_empty() {
-        return None;
-    }
-    let name = if let Some(q @ ('"' | '\'')) = rest.chars().next() {
-        let inner = &rest[1..];
-        let end = inner.find(q)?;
-        inner[..end].to_string()
-    } else {
-        let seg = rest.split('.').next()?.trim();
-        unquote_toml_ident(seg)
-    };
-    let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("zenpie") {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-/// 从 Agent 原生结构化配置文件（JSONC / TOML）中提取非 `zenpie` 的私有 MCP 服务器名称列表。
-pub fn extract_private_mcp_servers(format: &str, raw: &str) -> Vec<String> {
-    let mut out = BTreeSet::new();
-    match format.trim().to_ascii_lowercase().as_str() {
-        "json" | "jsonc" => {
-            let clean = strip_jsonc(raw);
-            let Ok(doc) = serde_json::from_str::<Value>(&clean) else {
-                return Vec::new();
-            };
-            push_mcp_map_keys(&mut out, doc.get("mcpServers"), false);
-            push_mcp_map_keys(&mut out, doc.get("context_servers"), false);
-            if let Some(mcp) = doc.get("mcp") {
-                push_mcp_map_keys(&mut out, mcp.get("servers"), false);
-                push_mcp_map_keys(&mut out, Some(mcp), true);
-            }
-        }
-        "toml" => {
-            for line in raw.lines() {
-                let trimmed = line.trim();
-                if !trimmed.starts_with('[') || trimmed.starts_with("[[") {
-                    continue;
-                }
-                let Some(end) = trimmed.rfind(']') else {
-                    continue;
-                };
-                let after = trimmed[end + 1..].trim();
-                if !after.is_empty() && !after.starts_with('#') {
-                    continue;
-                }
-                let header = trimmed[1..end].trim();
-                if let Some(name) = parse_toml_header_server(header) {
-                    out.insert(name);
-                }
-            }
-        }
-        _ => {}
-    }
-    out.into_iter().collect()
-}
-
-/// `detect`：只读探测二进制、全局配置文件及现有私有 MCP 名称列表。
+/// `detect`：只读探测二进制、全局配置文件、规则路径、技能目录及现有私有 MCP 名称列表。
 ///
 /// 仅当本机真正探测到可执行文件（`binary.is_some()`）时才报告 `installed: true`；
 /// 孤立残留或由第三方工具写入的配置文件仅通过 `configs` 回传作诊断信息，绝不误判为已安装。
@@ -889,8 +774,11 @@ pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
         "agent": p.agent_id,
         "installed": binary.is_some(),
         "binary": binary,
+        "probe_paths": p.probe_paths,
         "configs": configs,
         "private_mcp_servers": private_mcp_servers,
+        "rules_paths": p.rules_paths(),
+        "skills_dir": p.global.skills,
     }))
 }
 

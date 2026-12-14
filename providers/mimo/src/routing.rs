@@ -61,9 +61,22 @@ fn clamp_u64_field(obj: &mut Map<String, Value>, key: &str, cap: u64) -> bool {
 /// - OpenAI Responses 路径下把 `reasoning.effort = "off"` 归一化为 `"none"`。
 ///
 /// 若无需修改则返回 `None`，调用方可保持原字节转发。
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
 pub fn sanitize_inference_body(gateway_path: &str, raw: &[u8]) -> Option<Vec<u8>> {
     let path = gateway_path.split('?').next().unwrap_or(gateway_path);
     if !should_sanitize_inference_body(path) || raw.is_empty() {
+        return None;
+    }
+    // 快速字节扫描：仅当请求体包含待裁剪/映射的字段名时才解析 JSON DOM。
+    let needs_parse = contains_bytes(raw, b"max_completion_tokens")
+        || contains_bytes(raw, b"max_tokens")
+        || contains_bytes(raw, b"max_output_tokens")
+        || contains_bytes(raw, b"budget_tokens")
+        || contains_bytes(raw, b"reasoning");
+    if !needs_parse {
         return None;
     }
     let Value::Object(mut obj) = serde_json::from_slice::<Value>(raw).ok()? else {

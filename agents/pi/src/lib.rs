@@ -15,7 +15,8 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{
-    Entry, Gateway, Profile, Scope, Structured, clamp_thinking_level, clamp_token_limits, entry,
+    ACTIVE_THINKING_EFFORTS, Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope, Structured,
+    active_thinking_efforts, build_pi_family_model_base, clamp_agent_thinking_level, entry,
     has_reasoning_effort,
 };
 
@@ -37,54 +38,6 @@ fn escape_pi_config_value(raw: &str) -> String {
     }
 }
 
-/// 将 ZenPie 规范思考强度归一化为 Pi 1.x `settings.json` 的 `defaultThinkingLevel`。
-///
-/// Pi 仅接受 `off | minimal | low | medium | high | xhigh | max`，不接受 `"none"`，
-/// 因此必须把 `"none"` 映射为 `"off"`。
-fn normalize_pi_thinking_level(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "off" | "none" => Some("off"),
-        "minimal" => Some("minimal"),
-        "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" => Some("high"),
-        "xhigh" => Some("xhigh"),
-        "max" => Some("max"),
-        _ => None,
-    }
-}
-
-fn has_active_thinking_level(efforts: &[String]) -> bool {
-    ["minimal", "low", "medium", "high", "xhigh", "max"]
-        .iter()
-        .any(|lvl| has_reasoning_effort(efforts, lvl))
-}
-
-/// 按 Pi `getSupportedThinkingLevels` 语义列出该模型实际支持的 Pi 思考档位。
-fn supported_pi_thinking_levels(efforts: &[String]) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if has_reasoning_effort(efforts, "none") || has_reasoning_effort(efforts, "off") {
-        out.push("off");
-    }
-    for lvl in ["minimal", "low", "medium", "high", "xhigh", "max"] {
-        if has_reasoning_effort(efforts, lvl) {
-            out.push(lvl);
-        }
-    }
-    out
-}
-
-/// 将目标思考强度按默认模型真实支持档位裁剪（对齐 Pi `clampThinkingLevel` 与 `magpie::piClamp`）：
-/// 精确匹配优先，否则向上取最近支持档位，再否则向下取最近支持档位。
-fn clamp_pi_thinking_level(raw: &str, efforts: &[String]) -> Option<&'static str> {
-    let desired = normalize_pi_thinking_level(raw)?;
-    if efforts.is_empty() {
-        return Some(desired);
-    }
-    let supported = supported_pi_thinking_levels(efforts);
-    clamp_thinking_level(desired, &supported)
-}
-
 /// 为 Pi 1.x `models.json` 构造单模型的 `thinkingLevelMap`：
 /// - `pi-ai::getSupportedThinkingLevels` 仅在 `model.reasoning == true` 且 `xhigh`/`max`
 ///   在 `thinkingLevelMap` 中显式映射时才会开放对应档位；
@@ -100,7 +53,7 @@ fn build_pi_thinking_level_map(efforts: &[String]) -> Value {
         Value::Null
     };
     map.insert("off".to_string(), off_val);
-    for lvl in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+    for lvl in ACTIVE_THINKING_EFFORTS {
         if has_reasoning_effort(efforts, lvl) {
             map.insert(lvl.to_string(), json!(lvl));
         } else {
@@ -118,31 +71,13 @@ fn models(gw: &Gateway) -> Vec<Entry> {
         .unique_resolved_models()
         .into_iter()
         .map(|m| {
-            let mut obj = Map::new();
-            obj.insert("id".to_string(), json!(m.id));
-            if m.label != m.id {
-                obj.insert("name".to_string(), json!(m.label));
-            }
-            if has_active_thinking_level(&m.reasoning_efforts) {
+            let mut obj = build_pi_family_model_base(&m, PI_DEFAULT_MAX_TOKENS);
+            if !active_thinking_efforts(&m.reasoning_efforts).is_empty() {
                 obj.insert("reasoning".to_string(), json!(true));
                 obj.insert(
                     "thinkingLevelMap".to_string(),
                     build_pi_thinking_level_map(&m.reasoning_efforts),
                 );
-            }
-            let input = if m.supports_images == Some(false) {
-                json!(["text"])
-            } else {
-                json!(["text", "image"])
-            };
-            obj.insert("input".to_string(), input);
-            let (ctx, out) =
-                clamp_token_limits(m.max_tokens, m.max_output_tokens, PI_DEFAULT_MAX_TOKENS);
-            if let Some(ctx) = ctx {
-                obj.insert("contextWindow".to_string(), json!(ctx));
-            }
-            if let Some(out) = out {
-                obj.insert("maxTokens".to_string(), json!(out));
             }
             Value::Object(obj)
         })
@@ -184,7 +119,7 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
         if let Some(effort) = gw
             .reasoning_effort
             .as_deref()
-            .and_then(|raw| clamp_pi_thinking_level(raw, &m.reasoning_efforts))
+            .and_then(|raw| clamp_agent_thinking_level(raw, &m.reasoning_efforts, false))
         {
             v.push(entry(&["defaultThinkingLevel"], json!(effort)));
         }
@@ -194,7 +129,7 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
         if let Some(effort) = gw
             .reasoning_effort
             .as_deref()
-            .and_then(normalize_pi_thinking_level)
+            .and_then(|raw| clamp_agent_thinking_level(raw, &[], false))
         {
             v.push(entry(&["defaultThinkingLevel"], json!(effort)));
         }
@@ -249,7 +184,6 @@ const SETTINGS_OWNED: &[&[&str]] = &[
     &["defaultModel"],
     &["defaultThinkingLevel"],
 ];
-const MCP_OWNED: &[&[&str]] = &[&["mcpServers", "zenpie"]];
 
 /// Pi Agent 接入描述。
 pub static PROFILE: Profile = Profile {
@@ -277,7 +211,7 @@ pub static PROFILE: Profile = Profile {
                 path: "~/.pi/agent/mcp.json",
                 format: "jsonc",
                 entries: mcp,
-                owned: MCP_OWNED,
+                owned: MCP_SERVERS_OWNED,
             },
         ],
         rules: Some("~/.pi/agent/AGENTS.md"),
@@ -295,12 +229,13 @@ pub static PROFILE: Profile = Profile {
                 path: "$WORKSPACE/.pi/mcp.json",
                 format: "jsonc",
                 entries: mcp,
-                owned: MCP_OWNED,
+                owned: MCP_SERVERS_OWNED,
             },
         ],
         rules: Some("$WORKSPACE/AGENTS.md"),
         skills: Some("$WORKSPACE/.pi/skills"),
     }),
+    ..Profile::DEFAULTS
 };
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);

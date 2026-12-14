@@ -116,13 +116,8 @@ impl Credential {
     }
 }
 
-/// 去除首尾空白；空白串返回 `None`。
-pub fn non_empty_str(v: Option<&Value>) -> Option<String> {
-    v.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
+/// 去除首尾空白；空白串返回 `None`（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::provider::oauth::non_empty_value_str as non_empty_str;
 
 /// 校验 HTTP 鉴权头中使用的 Key 不含空白或控制字符（防 CRLF / 头注入）。
 pub fn is_safe_header_token(key: &str) -> bool {
@@ -321,18 +316,8 @@ pub fn validate_authorize_method(method: &str) -> Result<(), PluginError> {
     }
 }
 
-/// URL 路径段百分号编码（RFC 3986 非保留字符直接保留）。
-pub fn encode_path_segment(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
+/// URL 路径段百分号编码（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::percent_encode as encode_path_segment;
 
 /// 控制面设备授权发起 URL。
 pub fn device_start_url(control_base: &str) -> String {
@@ -363,24 +348,9 @@ pub fn device_start_body(device_host: &str) -> Value {
     })
 }
 
-/// 将 `device_id` 映射为符合宿主存储键规范（`[A-Za-z0-9._-]`、不以 `.` 开头、<= 128 字节）的隔离存储键。
-///
-/// 使用两路域分离 64 位 FNV-1a 拼接成 128 位十六进制摘要，零外部依赖且不在文件名暴露原始 `device_id`。
+/// 将 `device_id` 映射为符合宿主存储键规范的 SHA-256 隔离存储键。
 pub fn device_storage_key(device_id: &str) -> String {
-    fn fnv1a64(seed: u64, data: &[u8]) -> u64 {
-        let mut h = seed;
-        for &b in data {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01B3);
-        }
-        h
-    }
-    let h1 = fnv1a64(0xcbf2_9ce4_8422_2325, device_id.as_bytes());
-    let mut second = Vec::with_capacity(device_id.len() + 12);
-    second.extend_from_slice(b"opendesign:");
-    second.extend_from_slice(device_id.as_bytes());
-    let h2 = fnv1a64(0x8422_2325_cbf2_9ce4, &second);
-    format!("dev-{h1:016x}{h2:016x}")
+    format!("dev-{}", zenpie_plugins_kit::sha256_hex_prefix(device_id))
 }
 
 /// 设备授权发起的解析结果。

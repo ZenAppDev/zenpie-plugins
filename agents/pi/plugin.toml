@@ -1,10 +1,10 @@
 schema_version = 1
 id = "agent-pi"
 name = "Pi"
-version = "0.0.5"
+version = "0.0.6"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.1"
+min_host_version = "0.0.6"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -20,13 +20,10 @@ cardinality = "multi"
 # Multi-instance agent plugin: aggregated into the Agents workspace (never mounts a sidebar entry)
 nav_slot = "none"
 layout = "grid_cards"
-label = "Pi"
+label = "Pi Agent"
 icon = "icon.svg"
 
 [capabilities]
-http_allow_hosts = []
-use_slots = []
-storage = false
 agent_paths = [
   "~/.pi/agent/settings.json",
   "~/.pi/agent/models.json",

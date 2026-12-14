@@ -6,7 +6,7 @@
 
 这个插件默认不预置任何官方供应商（空配置时不会列出 OpenAI、Anthropic 或 Gemini；官方直连请分别安装 `provider-openai`、`provider-anthropic`、`provider-gemini`）。
 
-在插件设置里填写服务地址 `api_base`（或通过 `instances` 添加多个自定义实例）并选择协议模式（`openai`、`openai_responses`、`anthropic`、`gemini`）。需要鉴权的服务把 API Key 加进对应实例的 KeyPool 即可；局域网免密服务（如自建 vLLM 或 Ollama）可以不填 Key，或将 `auth_mode` 设为 `none`。
+在插件设置里填写服务地址 `api_base`（或通过 `instances` 添加多个自定义实例）并选择协议模式（`openai`、`openai_responses`、`anthropic`、`gemini`）。需要鉴权的服务把 API Key 加进对应实例的 KeyPool 即可；局域网免密服务（如自建 vLLM、Ollama、LM Studio、llama.cpp、GPUStack、MLX-Serve 或 oMLX）可以不填 Key，或将 `auth_mode` 设为 `none`。设置页内置 `list_presets` 快捷模板，覆盖 `lmstudio`、`llamacpp`、`gpustack`、`mlx-serve`、`omlx`、`vllm-lan`、`ollama-lan`、`new-api` 与 `litellm`。
 
 插件不预放行任何外网域名（`http_allow_hosts = []`）。填写自定义地址前，需要先在宿主的允许主机列表（`granted_hosts`）里放行对应域名或局域网 IP。
 

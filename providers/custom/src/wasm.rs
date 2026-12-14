@@ -5,11 +5,11 @@ use zenpie_plugin::{PluginError, guest::host, result};
 use zenpie_plugins_kit::{
     check_non_blank_key, key_outcome, key_outcome_for_response,
     media::parse_media_route_with_operation_id,
-    provider::is_allowed_inference_method,
+    provider::{AuthMethodSpec, ProviderDescriptor, is_allowed_inference_method},
     retry_after_ms, str_of,
     wasm::{
-        call_gemini_media, drop_req_body, http_json, http_status_error, optional_key,
-        pool_of as kit_pool_of, report_send_failure, settings,
+        ForwardCall, call_gemini_media, drop_req_body, forward_inference_call, http_json,
+        http_status_error, optional_key, pool_of as kit_pool_of, report_send_failure, settings,
     },
 };
 
@@ -46,15 +46,24 @@ pub fn list_providers(_: Value) -> Option<Value> {
     let list: Vec<Value> = instances(&settings("default"))
         .into_iter()
         .map(|i| {
-            json!({
-                "id": i.id,
-                "name": i.label,
-                "kind": i.kind,
-                "protocols": i.protocols,
-                "auth": ["api_key", "none"],
-                "quota_supported": false,
-                "supports_custom_instances": true,
-            })
+            let protos: Vec<&str> = i.protocols.iter().map(String::as_str).collect();
+            ProviderDescriptor::new(
+                &i.id,
+                &i.label,
+                &i.kind,
+                &protos,
+                &["api_key", "none"],
+                false,
+            )
+            .brand_label(&i.label)
+            .short_label(&i.label)
+            .auth_methods(&[
+                AuthMethodSpec::api_key(),
+                AuthMethodSpec::new("none", "免密钥（局域网/内网）", Some("none")),
+            ])
+            .supports_custom_endpoints(true)
+            .extra("supports_custom_instances", json!(true))
+            .into_value()
         })
         .collect();
     result(Ok(Value::Array(list)))
@@ -133,34 +142,19 @@ pub fn call(args: Value) -> Option<Value> {
             return call_gemini_media(&inst.base_url, route, req, &pool, key_id, secret);
         }
 
-        let body = if method.eq_ignore_ascii_case("GET") {
-            drop_req_body(req);
-            Value::Null
-        } else {
-            req.get("body").cloned().unwrap_or(Value::Null)
-        };
-        let upstream = json!({
-            "method": method,
-            "url": inst.upstream_url(gateway_path),
-            "headers": inst.auth_headers_for_path(&req["headers"], secret, gateway_path),
-            "body": body,
-            "timeout-ms": req.get("timeout-ms").cloned().unwrap_or(json!(600_000)),
-        });
-        let resp = match host::http_send(&upstream) {
-            Ok(r) => r,
-            Err(e) => {
-                if let Some(kid) = key_id {
-                    report_send_failure(&pool, kid, &e);
-                }
-                return Err(e);
-            }
-        };
-        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-        if let Some(kid) = key_id {
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&resp["headers"]));
-            host::keypool_report(&pool, kid, outcome, retry);
-        }
-        Ok(resp)
+        let upstream_url = inst.upstream_url(gateway_path);
+        forward_inference_call(
+            ForwardCall {
+                req,
+                method,
+                url: &upstream_url,
+                headers: inst.auth_headers_for_path(&req["headers"], secret, gateway_path),
+                pool: &pool,
+                key_id,
+                default_timeout_ms: 600_000,
+            },
+            key_outcome,
+        )
     })();
     result(outcome)
 }

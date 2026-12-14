@@ -9,7 +9,7 @@ use zenpie_plugin::PluginError;
 
 use crate::ir::ProtocolKind;
 use crate::reasoning::extract_inbound_reasoning_effort;
-use crate::web_search::CanonicalSearchHit;
+use crate::web_search::{CanonicalSearchHit, parse_raw_search_tool_result};
 use emitter::{EmulatedClientEmitter, RoundParsed, RoundToolCall, RoundUsage};
 use round::{append_target_round_exchange, format_hits_for_model, parse_round_payload};
 use same_proto::{extract_inbound_web_search, remove_standin_tool_from_target};
@@ -39,11 +39,32 @@ pub fn handle_inspect_inbound_with_headers(
     let ws = extract_inbound_web_search(proto, &body).map(|i| i.to_json());
     let routing_features =
         crate::routing_inspect::extract_routing_features(proto, req_headers, &body);
-    Ok(json!({
+    let include_context = ctx
+        .get("include_context")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let include_preview = ctx
+        .get("include_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut out = json!({
         "reasoning_effort": effort,
         "web_search": ws,
         "routing_features": routing_features,
-    }))
+    });
+    if include_context {
+        let mut extracted =
+            crate::context_breakdown::extract_context_breakdown(proto, &body, include_preview);
+        if let (Value::Object(m), Value::Object(src)) = (&mut out, &mut extracted) {
+            if let Some(bd) = src.remove("context_breakdown") {
+                m.insert("context_breakdown".into(), bd);
+            }
+            if include_preview && let Some(previews) = src.remove("preview_sections") {
+                m.insert("preview_sections".into(), previews);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `ctx.op == "ws-append-round"`：在目标协议请求体中追加一轮替身调用及搜索结果（必要时移除替身声明）。
@@ -231,11 +252,16 @@ pub fn handle_ws_emit_searches(raw_body: &[u8]) -> Result<Vec<u8>, PluginError> 
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            let hits: Vec<CanonicalSearchHit> = s
+            let mut hits: Vec<CanonicalSearchHit> = s
                 .get("hits")
                 .and_then(Value::as_array)
                 .map(|arr| arr.iter().map(CanonicalSearchHit::from_json).collect())
                 .unwrap_or_default();
+            if hits.is_empty()
+                && let Some(raw_res) = s.get("raw_tool_result")
+            {
+                hits = parse_raw_search_tool_result(raw_res);
+            }
             let error_code = s
                 .get("error_code")
                 .and_then(Value::as_str)

@@ -1,15 +1,30 @@
 use serde_json::{Value, json};
 
 use crate::{
-    API_BASE, BUILDER, CHAT_PATH, CHAT_URL, EMBEDDINGS_PATH, EMBEDDINGS_URL, GEMINI_BASE,
-    IMAGES_GENERATIONS_PATH, MANAGEMENT_CONSOLE_URL, MANAGEMENT_KEY_PREFIXES, MANAGEMENT_POOL,
-    MESSAGES_PATH, MESSAGES_URL, PAYG, PAYG_CONSOLE_URL, RERANK_PATH, RERANK_URL, RESPONSES_PATH,
-    RESPONSES_URL, SUBSCRIPTION_CONSOLE_URL, SYSTEMONE_PATH, SYSTEMONE_URL, VIDEOS_PATH,
+    BUILDER, CHAT_PATH, EMBEDDINGS_PATH, EndpointDomain, FALLBACK_DOMAIN, IMAGES_GENERATIONS_PATH,
+    MANAGEMENT_CONSOLE_URL, MANAGEMENT_KEY_PREFIXES, MANAGEMENT_POOL, MESSAGES_PATH, PAYG,
+    PAYG_CONSOLE_URL, PRIMARY_DOMAIN, RERANK_PATH, RESPONSES_PATH, SUBSCRIPTION_CONSOLE_URL,
+    SYSTEMONE_PATH, VIDEOS_PATH, anthropic_base_for, api_base_for, gemini_base_for,
 };
 
-/// 设置页声明（`form_settings` 1.0 视图 + `zenpie-decl 1.1` 增量 `config_schema`）：
-/// 凭据一律在宿主的 KeyPool 加密管理，不落明文到插件设置。
+/// 设置页声明（默认设置，供无参单测使用）。
 pub fn describe() -> Value {
+    describe_with_settings(&Value::Null)
+}
+
+/// 按当前设置生成设置页声明（`form_settings` 1.0 视图 + `zenpie-decl 1.1` `config_schema`）：
+/// 凭据一律在宿主的 KeyPool 加密管理，不落明文到插件设置。
+pub fn describe_with_settings(raw_settings: &Value) -> Value {
+    let domain = EndpointDomain::parse(raw_settings);
+    let host = domain.display_host();
+    let api_base = api_base_for(host);
+    let anthropic_base = anthropic_base_for(host);
+    let gemini_base = gemini_base_for(host);
+    let domain_summary = match domain {
+        EndpointDomain::Auto => format!("自动优选（{PRIMARY_DOMAIN} → {FALLBACK_DOMAIN}）"),
+        EndpointDomain::Primary => format!("主域名（{PRIMARY_DOMAIN}）"),
+        EndpointDomain::Fallback => format!("备用域名（{FALLBACK_DOMAIN}）"),
+    };
     let key_pool = |id: &str| format!("provider-zenmux/{id}");
     let mgmt_prefixes = MANAGEMENT_KEY_PREFIXES.join(" / ");
     json!({
@@ -23,17 +38,18 @@ pub fn describe() -> Value {
                     [PAYG.id, "Pay As You Go（按 Token 计费）", PAYG.key_prefixes.join(" / "), key_pool(PAYG.id)]
                  ]}
             ]},
-            {"type": "section", "title": "接口与上游地址", "children": [
+            {"type": "section", "title": "接口与上游地址（支持 zenmux.ai / zenmux.dev 双域名）", "children": [
+                {"type": "key_value", "label": "当前域名策略", "value": domain_summary},
                 {"type": "table", "columns": ["网关路径", "格式", "ZenMux 地址"], "rows": [
-                    [CHAT_PATH, "openai", CHAT_URL],
-                    [RESPONSES_PATH, "openai_responses", RESPONSES_URL],
-                    [MESSAGES_PATH, "anthropic", MESSAGES_URL],
-                    [EMBEDDINGS_PATH, "embeddings", EMBEDDINGS_URL],
-                    [RERANK_PATH, "rerank", RERANK_URL],
-                    [SYSTEMONE_PATH, "systemone", SYSTEMONE_URL],
-                    [IMAGES_GENERATIONS_PATH, "images", format!("{API_BASE}/images/generations（Gemini 多模态自动转 Vertex）")],
-                    [VIDEOS_PATH, "videos", format!("{API_BASE}/videos")],
-                    ["/v1beta/models/{vendor}/{model}:{action}", "gemini", format!("{GEMINI_BASE}/publishers/{{vendor}}/models/{{model}}:{{action}}")]
+                    [CHAT_PATH, "openai", format!("{api_base}/chat/completions")],
+                    [RESPONSES_PATH, "openai_responses", format!("{api_base}/responses")],
+                    [MESSAGES_PATH, "anthropic", format!("{anthropic_base}/messages")],
+                    [EMBEDDINGS_PATH, "embeddings", format!("{api_base}/embeddings")],
+                    [RERANK_PATH, "rerank", format!("{api_base}/rerank")],
+                    [SYSTEMONE_PATH, "systemone", format!("{api_base}/systemone")],
+                    [IMAGES_GENERATIONS_PATH, "images", format!("{api_base}/images/generations（Gemini 多模态自动转 Vertex）")],
+                    [VIDEOS_PATH, "videos", format!("{api_base}/videos")],
+                    ["/v1beta/models/{vendor}/{model}:{action}", "gemini", format!("{gemini_base}/publishers/{{vendor}}/models/{{model}}:{{action}}")]
                 ]}
             ]},
             {"type": "section", "title": "额度查询（可选）", "children": [
@@ -46,7 +62,7 @@ pub fn describe() -> Value {
         ],
         "config_schema": {
             "title": "ZenMux 密钥与额度配置",
-            "description": "对话密钥按计费方式分别管理，管理密钥仅用于查询订阅额度与按量余额，不参与对话请求。",
+            "description": "对话密钥按计费方式分别管理，管理密钥仅用于查询订阅额度与按量余额；支持 zenmux.ai 与 zenmux.dev 双域名自动容灾切换。",
             "module": "default",
             "fields": [
                 {
@@ -78,6 +94,22 @@ pub fn describe() -> Value {
                     "kind": { "type": "secret", "pool": MANAGEMENT_POOL },
                     "required": false,
                     "placeholder": "sk-mg-v1-..."
+                },
+                {
+                    "key": "endpoint_domain",
+                    "label": "接口域名",
+                    "description": "部分网络环境无法直连 zenmux.ai 时，可选择备用域名 zenmux.dev 或保持自动优选。",
+                    "group": "网络与域名",
+                    "kind": {
+                        "type": "select",
+                        "options": [
+                            { "value": "auto", "label": "自动优选（zenmux.ai 不通自动切换 zenmux.dev）" },
+                            { "value": PRIMARY_DOMAIN, "label": "主域名（zenmux.ai）" },
+                            { "value": FALLBACK_DOMAIN, "label": "备用域名（zenmux.dev）" }
+                        ]
+                    },
+                    "default": "auto",
+                    "required": false
                 }
             ]
         },
@@ -85,14 +117,20 @@ pub fn describe() -> Value {
             {
                 "id": "test_connection",
                 "label": "测试连接",
-                "description": "请求 /api/v1/models 验证 ZenMux 密钥是否可用。",
+                "description": "请求 /api/v1/models 验证 ZenMux 密钥与当前域名连通性。",
                 "style": "default"
             }
         ],
         "status": {
-            "summary": "ZenMux 已就绪 · 支持订阅与按量计费",
+            "summary": "ZenMux 已就绪 · 支持订阅、按量计费与双域名自动切换",
             "tone": "ok",
             "items": [
+                {
+                    "label": "域名策略",
+                    "value": domain_summary,
+                    "tone": "ok",
+                    "mono": false
+                },
                 {
                     "label": "计费通道",
                     "value": format!("{}, {}", BUILDER.id, PAYG.id),

@@ -1,10 +1,10 @@
 schema_version = 1
 id = "provider-copilot"
 name = "GitHub Copilot"
-version = "0.0.2"
+version = "0.0.3"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.1"
+min_host_version = "0.0.6"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -20,13 +20,11 @@ cardinality = "multi"
 nav_slot = "none"
 layout = "form_settings"
 label = "GitHub Copilot"
+icon = "icon.svg"
 
 [capabilities]
 http_allow_hosts = ["github.com", "api.github.com", "api.githubcopilot.com"]
-use_slots = []
 storage = true
-agent_paths = []
-probe_binaries = []
 
 [limits]
 call_timeout_ms = 600000

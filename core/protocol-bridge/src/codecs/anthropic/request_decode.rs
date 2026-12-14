@@ -5,7 +5,8 @@ use crate::ir::{
     CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalThinking,
     CanonicalTool, CanonicalToolChoice, CanonicalUserLocation, CanonicalWebSearch, FileSource,
     ImageSource, ProtocolKind, Role, SealedThinking, WarningSink, WebSearchQuirks,
-    decode_safe_anthropic_id, parse_arguments_object,
+    decode_safe_anthropic_id, is_foreign_signature_envelope, parse_arguments_object,
+    unwrap_foreign_signature,
 };
 use crate::web_search::{is_anthropic_web_search_type, parse_string_list};
 use serde_json::{Value, json};
@@ -23,16 +24,10 @@ pub fn decode_request(
         .ok_or_else(|| PluginError::invalid_input("anthropic request must be a JSON object"))?;
 
     if obj.get("cache_control").is_some() {
-        warnings.warn_or_reject(
-            "dropped:cache_control",
-            "anthropic cache_control cannot be mapped losslessly",
-        )?;
+        warnings.note("dropped:cache_control");
     }
     if obj.get("service_tier").is_some() {
-        warnings.warn_or_reject(
-            "dropped:service_tier",
-            "anthropic service_tier is provider-specific",
-        )?;
+        warnings.note("dropped:service_tier");
     }
 
     let model = obj
@@ -57,10 +52,7 @@ pub fn decode_request(
         Some(Value::Array(blocks)) => {
             for b in blocks {
                 if b.get("cache_control").is_some() {
-                    warnings.warn_or_reject(
-                        "dropped:cache_control",
-                        "anthropic system block cache_control cannot be mapped losslessly",
-                    )?;
+                    warnings.note("dropped:cache_control");
                 }
                 if let Some(t) = b.get("text").and_then(Value::as_str)
                     && !t.is_empty()
@@ -103,10 +95,7 @@ pub fn decode_request(
                     Some(Value::Array(blocks)) => {
                         for b in blocks {
                             if b.get("cache_control").is_some() {
-                                warnings.warn_or_reject(
-                                    "dropped:cache_control",
-                                    "anthropic message block cache_control cannot be mapped losslessly",
-                                )?;
+                                warnings.note("dropped:cache_control");
                             }
                             let ty = b.get("type").and_then(Value::as_str).unwrap_or("text");
                             match ty {
@@ -161,10 +150,7 @@ pub fn decode_request(
                 Some(Value::Array(blocks)) => {
                     for b in blocks {
                         if b.get("cache_control").is_some() {
-                            warnings.warn_or_reject(
-                                "dropped:cache_control",
-                                "anthropic message block cache_control cannot be mapped losslessly",
-                            )?;
+                            warnings.note("dropped:cache_control");
                         }
                         let ty = b.get("type").and_then(Value::as_str).unwrap_or("text");
                         match ty {
@@ -270,16 +256,27 @@ pub fn decode_request(
                                     .and_then(Value::as_str)
                                     .unwrap_or_default()
                                     .to_string();
-                                let signature = b
+                                let raw_sig = b
                                     .get("signature")
                                     .and_then(Value::as_str)
-                                    .filter(|s| !s.is_empty())
-                                    .map(str::to_string);
+                                    .filter(|s| !s.is_empty());
+                                let (signature, signature_protocol) = match raw_sig {
+                                    Some(sig) => {
+                                        if let Some((proto, decoded)) =
+                                            unwrap_foreign_signature(sig)
+                                        {
+                                            (Some(decoded), Some(proto))
+                                        } else if is_foreign_signature_envelope(sig) {
+                                            (None, None)
+                                        } else {
+                                            (Some(sig.to_string()), Some(ProtocolKind::Anthropic))
+                                        }
+                                    }
+                                    None => (None, None),
+                                };
                                 parts.push(CanonicalPart::Thinking {
                                     text,
-                                    signature_protocol: signature
-                                        .as_ref()
-                                        .map(|_| ProtocolKind::Anthropic),
+                                    signature_protocol,
                                     signature,
                                     sealed: None,
                                 });
@@ -365,10 +362,7 @@ pub fn decode_request(
                 continue;
             }
             if t.get("cache_control").is_some() {
-                warnings.warn_or_reject(
-                    "dropped:cache_control",
-                    "anthropic tool cache_control cannot be mapped losslessly",
-                )?;
+                warnings.note("dropped:cache_control");
             }
             // Anthropic 原生 WebSearch 工具（web_search_20250305 / 20260209 / 20260318 / deepseek_web_search）解码为一等 IR
             if let Some(ty) = t.get("type").and_then(Value::as_str)

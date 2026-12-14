@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use zenpie_plugins_kit::{str_of, utc_date_from_secs};
+use zenpie_plugins_kit::{currency_symbol, str_of, utc_date_from_secs};
 
 mod ui;
 pub use ui::{actions, build_status_view, build_ui_describe, config_schema};
@@ -153,16 +153,24 @@ impl BudgetSettings {
             / 1_000_000.0
     }
 
-    /// 校验 Webhook URL 是否为合法 HTTPS 地址。
+    /// 校验 Webhook URL 是否为合法 HTTP / HTTPS 地址（允许内网与本机地址，拒绝云元数据与内联凭据）。
     pub fn valid_webhook_url(&self) -> Result<Option<&str>, String> {
         let Some(url) = self.webhook_url.as_deref() else {
             return Ok(None);
         };
-        if !url.starts_with("https://") || url.len() <= "https://".len() {
-            return Err("通知地址必须是以 https:// 开头的完整网址".into());
-        }
+        let _ = zenpie_plugins_kit::net::validate_user_http_url(url, 2048, "通知地址")?;
         Ok(Some(url))
     }
+}
+
+/// 单次完成请求的 Token 细分统计。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
 }
 
 /// 聚合分桶（按天、按模型或按 Agent 复用）。
@@ -173,6 +181,9 @@ pub struct Bucket {
     pub mcp_calls: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
     pub estimated_cost_usd: f64,
 }
 
@@ -187,6 +198,15 @@ impl Bucket {
             mcp_calls: v.get("mcp_calls").and_then(Value::as_u64).unwrap_or(0),
             input_tokens: v.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
             output_tokens: v.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+            cached_tokens: v.get("cached_tokens").and_then(Value::as_u64).unwrap_or(0),
+            cache_write_tokens: v
+                .get("cache_write_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            reasoning_tokens: v
+                .get("reasoning_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             estimated_cost_usd: v
                 .get("estimated_cost_usd")
                 .and_then(Value::as_f64)
@@ -202,14 +222,22 @@ impl Bucket {
             "mcp_calls": self.mcp_calls,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
+            "cached_tokens": self.cached_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
             "estimated_cost_usd": round_usd(self.estimated_cost_usd),
         })
     }
 
-    fn add_completed(&mut self, input_tokens: u64, output_tokens: u64, cost_usd: f64) {
+    fn add_completed(&mut self, usage: TokenUsage, cost_usd: f64) {
         self.requests = self.requests.saturating_add(1);
-        self.input_tokens = self.input_tokens.saturating_add(input_tokens);
-        self.output_tokens = self.output_tokens.saturating_add(output_tokens);
+        self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(usage.output_tokens);
+        self.cached_tokens = self.cached_tokens.saturating_add(usage.cached_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(usage.cache_write_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(usage.reasoning_tokens);
         self.estimated_cost_usd += cost_usd;
     }
 }
@@ -335,34 +363,41 @@ impl Ledger {
             "request.completed" => {
                 let model = normalize_label(str_of(payload, "model"), "unknown");
                 let agent = normalize_label(str_of(payload, "agent_id"), "anonymous");
-                let usage = payload.get("usage").unwrap_or(&Value::Null);
-                let input_tokens = usage
-                    .get("input_tokens")
-                    .or_else(|| usage.get("prompt_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let output_tokens = usage
-                    .get("output_tokens")
-                    .or_else(|| usage.get("completion_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let cost = cfg.estimate_cost(&model, input_tokens, output_tokens);
-                self.total.add_completed(input_tokens, output_tokens, cost);
-                self.daily.entry(day.clone()).or_default().add_completed(
-                    input_tokens,
-                    output_tokens,
-                    cost,
-                );
-                upsert_bucket(&mut self.by_model, &model).add_completed(
-                    input_tokens,
-                    output_tokens,
-                    cost,
-                );
-                upsert_bucket(&mut self.by_agent, &agent).add_completed(
-                    input_tokens,
-                    output_tokens,
-                    cost,
-                );
+                let usage_val = payload.get("usage").unwrap_or(&Value::Null);
+                let usage = TokenUsage {
+                    input_tokens: usage_val
+                        .get("input_tokens")
+                        .or_else(|| usage_val.get("prompt_tokens"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    output_tokens: usage_val
+                        .get("output_tokens")
+                        .or_else(|| usage_val.get("completion_tokens"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    cached_tokens: usage_val
+                        .get("cached_tokens")
+                        .or_else(|| usage_val.get("cache_read_input_tokens"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    cache_write_tokens: usage_val
+                        .get("cache_write_tokens")
+                        .or_else(|| usage_val.get("cache_creation_input_tokens"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    reasoning_tokens: usage_val
+                        .get("reasoning_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                };
+                let cost = resolve_event_cost(payload, &model, usage, cfg);
+                self.total.add_completed(usage, cost);
+                self.daily
+                    .entry(day.clone())
+                    .or_default()
+                    .add_completed(usage, cost);
+                upsert_bucket(&mut self.by_model, &model).add_completed(usage, cost);
+                upsert_bucket(&mut self.by_agent, &agent).add_completed(usage, cost);
                 self.prune_days(cfg.retention_days);
                 self.check_alert(&day, cfg)
             }
@@ -509,12 +544,55 @@ fn day_from_payload(payload: &Value) -> String {
     }
 }
 
+fn resolve_event_cost(
+    payload: &Value,
+    model: &str,
+    usage: TokenUsage,
+    cfg: &BudgetSettings,
+) -> f64 {
+    if let Some(explicit) = payload
+        .get("cost_usd")
+        .and_then(Value::as_f64)
+        .filter(|c| c.is_finite() && *c >= 0.0)
+    {
+        return explicit;
+    }
+    if let Some(pricing) = payload.get("pricing").and_then(Value::as_object) {
+        let rate = |primary: &str, alt: &str| -> Option<f64> {
+            pricing
+                .get(primary)
+                .or_else(|| pricing.get(alt))
+                .and_then(Value::as_f64)
+                .filter(|r| r.is_finite() && *r >= 0.0)
+        };
+        let r_in = rate("input", "input_per_1m");
+        let r_out = rate("output", "output_per_1m");
+        let r_cache_r = rate("cache_read", "cache_read_per_1m");
+        let r_cache_w = rate("cache_write", "cache_write_per_1m");
+        let r_reason = rate("reasoning", "reasoning_per_1m");
+        if r_in.is_some()
+            || r_out.is_some()
+            || r_cache_r.is_some()
+            || r_cache_w.is_some()
+            || r_reason.is_some()
+        {
+            let total = usage.input_tokens as f64 * r_in.unwrap_or(0.0)
+                + usage.output_tokens as f64 * r_out.unwrap_or(0.0)
+                + usage.cached_tokens as f64 * r_cache_r.unwrap_or(0.0)
+                + usage.cache_write_tokens as f64 * r_cache_w.unwrap_or(0.0)
+                + usage.reasoning_tokens as f64 * r_reason.unwrap_or(0.0);
+            return total / 1_000_000.0;
+        }
+    }
+    cfg.estimate_cost(model, usage.input_tokens, usage.output_tokens)
+}
+
 fn round_usd(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
 pub(crate) fn format_usd(v: f64) -> String {
-    format!("${v:.4}")
+    format!("{}{v:.4}", currency_symbol("USD"))
 }
 
 zenpie_plugin::abi_section!("observer-plugin");
@@ -529,17 +607,45 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugin::{PluginError, result};
-    use zenpie_plugins_kit::header;
-    use zenpie_plugins_kit::wasm::{http_json, load_json, save_json, settings};
+    use zenpie_plugins_kit::net::{cas_pack, cas_unpack};
+    use zenpie_plugins_kit::wasm::{http_json, settings};
+    use zenpie_plugins_kit::{action_call, header, key_outcome, retry_after_ms};
 
     const WEBHOOK_TIMEOUT_MS: u32 = 5_000;
+    const CAS_MAX_RETRIES: usize = 8;
 
     fn current_settings() -> BudgetSettings {
         BudgetSettings::from_json(&settings("default"))
     }
 
+    fn read_ledger_cas() -> (u64, Ledger) {
+        let Ok(Some(raw)) = host::storage_read(LEDGER_STORAGE_KEY) else {
+            return (0, Ledger::default());
+        };
+        let (ver, body) = cas_unpack(&raw);
+        let ledger = serde_json::from_slice::<Value>(body)
+            .map(|v| Ledger::from_json(&v))
+            .unwrap_or_default();
+        (ver, ledger)
+    }
+
     fn load_ledger() -> Ledger {
-        Ledger::from_json(&load_json(LEDGER_STORAGE_KEY))
+        read_ledger_cas().1
+    }
+
+    /// 乐观 CAS 更新本地账本（闭包内严禁执行网络 IO）。
+    fn update_ledger_cas<R>(mut f: impl FnMut(&mut Ledger) -> R) -> Result<R, PluginError> {
+        for attempt in 0..CAS_MAX_RETRIES {
+            let (ver, mut ledger) = read_ledger_cas();
+            let out = f(&mut ledger);
+            let payload = serde_json::to_vec(&ledger.to_json()).unwrap_or_default();
+            match host::storage_write(LEDGER_STORAGE_KEY, &cas_pack(ver, &payload)) {
+                Ok(()) => return Ok(out),
+                Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(PluginError::internal("账本并发写入冲突次数过多"))
     }
 
     fn send_webhook(cfg: &BudgetSettings, payload: &Value) -> Result<u16, String> {
@@ -549,16 +655,10 @@ mod wasm {
         let mut headers = Vec::new();
         if let Ok((key_id, token)) = host::keypool_acquire(WEBHOOK_SECRET_POOL) {
             headers.push(header("authorization", &format!("Bearer {}", token.trim())));
-            let res = http_json("POST", url, headers, Some(payload), WEBHOOK_TIMEOUT_MS);
-            match res {
-                Ok((status, _, _)) => {
-                    let outcome = match status {
-                        401 | 403 => "unauthorized",
-                        429 => "rate-limited",
-                        500..=599 => "transient-error",
-                        _ => "ok",
-                    };
-                    host::keypool_report(WEBHOOK_SECRET_POOL, &key_id, outcome, None);
+            match http_json("POST", url, headers, Some(payload), WEBHOOK_TIMEOUT_MS) {
+                Ok((status, hdrs, _)) => {
+                    let (outcome, retry_ms) = key_outcome(status, retry_after_ms(&hdrs));
+                    host::keypool_report(WEBHOOK_SECRET_POOL, &key_id, outcome, retry_ms);
                     if (200..300).contains(&status) {
                         Ok(status)
                     } else {
@@ -586,36 +686,36 @@ mod wasm {
             let event_type = str_of(&args, "event-type");
             let payload = args.get("payload").unwrap_or(&Value::Null);
             let cfg = current_settings();
-            let mut ledger = load_ledger();
-            let alert = ledger.apply_event(event_type, payload, &cfg);
-            if let Some(alert) = alert {
+            // 阶段 1：CAS 记账并认领去重后的告警任务（闭包内不做网络 IO）。
+            let pending_webhook = update_ledger_cas(|ledger| {
+                let alert = ledger.apply_event(event_type, payload, &cfg)?;
                 ledger.last_alert_key = alert.dedup_key.clone();
-                if cfg.webhook_url.is_some() {
-                    let sev = if alert.severity == "exceeded" {
-                        "超限"
-                    } else {
-                        "预警"
-                    };
-                    match send_webhook(&cfg, &alert.to_webhook_payload(&ledger)) {
-                        Ok(status) => {
-                            ledger.last_alert_status = format!("已发送{sev}告警（HTTP {status}）");
-                            ledger.last_alert_error = None;
-                        }
-                        Err(err) => {
-                            ledger.last_alert_status = "告警推送失败".into();
-                            ledger.last_alert_error = Some(err);
-                        }
-                    }
+                let sev = if alert.severity == "exceeded" {
+                    "超限"
                 } else {
-                    let sev = if alert.severity == "exceeded" {
-                        "超限"
-                    } else {
-                        "预警"
-                    };
+                    "预警"
+                };
+                if cfg.webhook_url.is_some() {
+                    Some((sev, alert.to_webhook_payload(ledger)))
+                } else {
                     ledger.last_alert_status = format!("已触发{sev}（未配置通知地址）");
+                    None
                 }
+            })?;
+            // 阶段 2：在 CAS 之外发送 Webhook，再写回告警状态。
+            if let Some((sev, body)) = pending_webhook {
+                let send_res = send_webhook(&cfg, &body);
+                let _ = update_ledger_cas(|ledger| match &send_res {
+                    Ok(status) => {
+                        ledger.last_alert_status = format!("已发送{sev}告警（HTTP {status}）");
+                        ledger.last_alert_error = None;
+                    }
+                    Err(err) => {
+                        ledger.last_alert_status = "告警推送失败".into();
+                        ledger.last_alert_error = Some(err.clone());
+                    }
+                });
             }
-            save_json(LEDGER_STORAGE_KEY, &ledger.to_json())?;
             Ok(Value::Null)
         })())
     }
@@ -639,8 +739,7 @@ mod wasm {
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        let call = args.get("call").unwrap_or(&args);
-        let action = str_of(call, "action");
+        let (_call, action) = action_call(&args);
         result(match action {
             "reset_ledger" => {
                 let _ = host::storage_delete(LEDGER_STORAGE_KEY);
@@ -658,19 +757,20 @@ mod wasm {
             }
             "test_alert" => {
                 let cfg = current_settings();
-                let mut ledger = load_ledger();
+                let snapshot = load_ledger();
                 let sample = json!({
                     "source": "observer-budget",
                     "event": "budget.test_alert",
                     "severity": "test",
-                    "estimated_spend_usd": round_usd(ledger.total.estimated_cost_usd),
-                    "total_requests": ledger.total.requests,
+                    "estimated_spend_usd": round_usd(snapshot.total.estimated_cost_usd),
+                    "total_requests": snapshot.total.requests,
                 });
                 match send_webhook(&cfg, &sample) {
                     Ok(status) => {
-                        ledger.last_alert_status = format!("测试告警已送达（HTTP {status}）");
-                        ledger.last_alert_error = None;
-                        let _ = save_json(LEDGER_STORAGE_KEY, &ledger.to_json());
+                        let _ = update_ledger_cas(|ledger| {
+                            ledger.last_alert_status = format!("测试告警已送达（HTTP {status}）");
+                            ledger.last_alert_error = None;
+                        });
                         Ok(json!({
                             "ok": true,
                             "status": status,
@@ -678,9 +778,10 @@ mod wasm {
                         }))
                     }
                     Err(err) => {
-                        ledger.last_alert_status = "测试告警失败".into();
-                        ledger.last_alert_error = Some(err.clone());
-                        let _ = save_json(LEDGER_STORAGE_KEY, &ledger.to_json());
+                        let _ = update_ledger_cas(|ledger| {
+                            ledger.last_alert_status = "测试告警失败".into();
+                            ledger.last_alert_error = Some(err.clone());
+                        });
                         Err(PluginError::internal(format!("测试告警发送失败：{err}")))
                     }
                 }
@@ -783,9 +884,21 @@ mod tests {
 
     #[test]
     fn ui_decl_schema_actions_and_status_pass_zenpie_decl_validators() {
+        let ok_http = BudgetSettings::from_json(&json!({
+            "webhook_url": "http://alertmanager.corp.internal:9093/hook"
+        }));
+        assert_eq!(
+            ok_http.valid_webhook_url().expect("intranet http webhook"),
+            Some("http://alertmanager.corp.internal:9093/hook")
+        );
+        let ok_local = BudgetSettings::from_json(&json!({
+            "webhook_url": "http://127.0.0.1:8080/budget"
+        }));
+        assert!(ok_local.valid_webhook_url().is_ok());
+
         let cfg = BudgetSettings::from_json(&json!({
             "daily_budget_usd": 5.0,
-            "webhook_url": "http://insecure.example.com"
+            "webhook_url": "http://169.254.169.254/latest/meta-data"
         }));
         let ledger = Ledger::default();
         let desc = build_ui_describe(&ledger, &cfg);
@@ -799,5 +912,59 @@ mod tests {
         validate_status_view(status).expect("status");
         assert_eq!(status.tone, StatusTone::Warn);
         assert!(!status.notices.is_empty());
+    }
+
+    #[test]
+    fn explicit_cost_usd_and_pricing_with_cache_and_reasoning_tokens() {
+        let cfg = BudgetSettings::default();
+        let mut ledger = Ledger::default();
+
+        // 1) Explicit cost_usd takes precedence over pricing / fallback rates
+        let ev1 = json!({
+            "timestamp_ms": 1_765_324_800_000u64,
+            "model": "claude-opus-4-6",
+            "agent_id": "claude",
+            "cost_usd": 0.42,
+            "usage": {
+                "input_tokens": 1_000,
+                "output_tokens": 500,
+                "cached_tokens": 8_000,
+                "cache_write_tokens": 2_000,
+                "reasoning_tokens": 300
+            }
+        });
+        ledger.apply_event("request.completed", &ev1, &cfg);
+        assert!((ledger.total.estimated_cost_usd - 0.42).abs() < 1e-9);
+        assert_eq!(ledger.total.cached_tokens, 8_000);
+        assert_eq!(ledger.total.cache_write_tokens, 2_000);
+        assert_eq!(ledger.total.reasoning_tokens, 300);
+
+        // 2) Explicit per-1M pricing computes exact cost across all 5 token buckets
+        let ev2 = json!({
+            "timestamp_ms": 1_765_324_900_000u64,
+            "model": "gpt-5.4",
+            "agent_id": "codex",
+            "pricing": {
+                "input": 2.0,
+                "output": 8.0,
+                "cache_read": 0.5,
+                "cache_write": 2.5,
+                "reasoning": 10.0
+            },
+            "usage": {
+                "input_tokens": 100_000,
+                "output_tokens": 50_000,
+                "cache_read_input_tokens": 200_000,
+                "cache_creation_input_tokens": 40_000,
+                "reasoning_tokens": 10_000
+            }
+        });
+        ledger.apply_event("request.completed", &ev2, &cfg);
+        // 0.2 + 0.4 + 0.1 + 0.1 + 0.1 = 0.9 -> total 1.32
+        assert!((ledger.total.estimated_cost_usd - 1.32).abs() < 1e-9);
+        let restored = Ledger::from_json(&ledger.to_json());
+        assert_eq!(restored.total.cached_tokens, 208_000);
+        assert_eq!(restored.total.cache_write_tokens, 42_000);
+        assert_eq!(restored.total.reasoning_tokens, 10_300);
     }
 }

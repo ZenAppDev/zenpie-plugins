@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{
-    canonical_supported_api, extract_model_protocols_and_apis, is_passthrough_protocol,
+    catalog::{MediaKind, apply_media_metadata},
+    extract_model_protocols_and_apis, is_passthrough_protocol,
+    provider::{apply_pure_passthrough_metadata, parse_scoped_allowlist, positive_u64},
 };
 
 use crate::ProviderSpec;
@@ -14,12 +16,6 @@ const DEFAULT_CONTEXT_LIMIT: u64 = 131_072;
 const DEFAULT_OUTPUT_LIMIT: u64 = 16_384;
 const CHAT_APIS: [&str; 2] = ["chat.completions", "messages"];
 const CHAT_PROTOCOLS: [&str; 2] = ["openai", "anthropic"];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MediaKind {
-    Image,
-    Video,
-}
 
 struct MediaSeed {
     id: &'static str,
@@ -220,42 +216,15 @@ pub fn parse_allowlist(
     settings: &Value,
     spec: &ProviderSpec,
 ) -> Result<Option<Vec<String>>, PluginError> {
-    if settings.is_null() {
-        return Ok(None);
-    }
-    let Some(obj) = settings.as_object() else {
-        return Err(PluginError::invalid_input(
-            "provider-qwen 设置必须是 JSON 对象",
-        ));
-    };
-    let models_val = obj
-        .get(spec.id)
-        .and_then(|s| s.get("models"))
-        .or_else(|| obj.get("models"));
-    let Some(val) = models_val else {
-        return Ok(None);
-    };
-    if val.is_null() {
-        return Ok(None);
-    }
-    let Some(arr) = val.as_array() else {
-        return Err(PluginError::invalid_input(
-            "`models` 必须是模型 ID 字符串数组",
-        ));
-    };
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        let Some(id) = item.as_str().map(str::trim).filter(|s| is_model_id(s)) else {
-            return Err(PluginError::invalid_input(
-                "`models` 里的每一项都必须是合法的非空模型 ID",
-            ));
-        };
-        out.push(id.to_string());
-    }
-    Ok(Some(out))
+    parse_scoped_allowlist(
+        settings,
+        "provider-qwen",
+        &[spec.id],
+        true,
+        is_model_id,
+        "`models` 里的每一项都必须是合法的非空模型 ID",
+    )
 }
-
-use zenpie_plugins_kit::provider::positive_u64;
 
 fn enrich_entry(mut obj: Map<String, Value>) -> Value {
     let id = obj
@@ -288,51 +257,16 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
     obj.insert("limit".into(), json!({"context": ctx, "output": out_lim}));
 
     if let Some(media_kind) = classify_media_model(&id) {
-        let (proto, modality, is_image, is_video) = match media_kind {
-            MediaKind::Image => ("images", "image", true, false),
-            MediaKind::Video => ("videos", "video", false, true),
-        };
-        obj.insert(
-            "capabilities".into(),
-            json!({
-                "reasoning": false,
-                "tool_call": false,
-                "supports_images": true,
-                "attachment": true,
-                "output_modalities": [modality],
-                "output": { "text": false, "image": is_image, "video": is_video },
-            }),
-        );
-        obj.insert("supported_apis".into(), json!([proto]));
-        obj.insert("protocols".into(), json!([proto]));
-        obj.insert("preferred_api".into(), json!(proto));
-        obj.insert("preferred_protocol".into(), json!(proto));
-        obj.insert(
-            "web_search".into(),
-            json!({
-                "protocols": [],
-                "with_function_tools": false,
-                "quirks": [],
-            }),
-        );
-        obj.remove("reasoning_efforts");
-        obj.remove("default_reasoning_effort");
+        apply_media_metadata(&mut obj, media_kind);
+        if let Some(caps) = obj.get_mut("capabilities").and_then(Value::as_object_mut) {
+            caps.insert("supports_images".into(), json!(true));
+            caps.insert("attachment".into(), json!(true));
+        }
         return Value::Object(obj);
     }
 
     if pure_passthrough {
-        let pref_proto = extracted_protos[0].clone();
-        let pref_api = canonical_supported_api(&pref_proto).unwrap_or("embeddings");
-        obj.insert(
-            "capabilities".into(),
-            json!({"reasoning": false, "tool_call": false, "supports_images": false}),
-        );
-        if !obj.get("supported_apis").is_some_and(Value::is_array) && !extracted_apis.is_empty() {
-            obj.insert("supported_apis".into(), json!(extracted_apis));
-        }
-        obj.insert("protocols".into(), json!(extracted_protos));
-        obj.insert("preferred_api".into(), json!(pref_api));
-        obj.insert("preferred_protocol".into(), json!(pref_proto));
+        apply_pure_passthrough_metadata(&mut obj, &extracted_protos, &extracted_apis);
         return Value::Object(obj);
     }
 

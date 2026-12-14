@@ -1,16 +1,22 @@
-# OpenTelemetry Exporter (`observer-otel`)
+# OpenTelemetry 监控导出（`observer-otel`）
 
-`observer-otel` is a ZenPie `observer` slot plugin with `cardinality = "multi"` and lazy activation. It runs inside `zenpie` and batches gateway telemetry events (completed and failed requests, MCP tool calls, keypool outcomes, and plugin lifecycle events) and exports them as OTLP/HTTP JSON (`/v1/traces` and `/v1/metrics`) to a collector you configure. Use it when you want model-call latency, token usage, and traces in an external observability backend such as Grafana, Jaeger, Tempo, or Langfuse.
+将 ZenPie 网关的对话调用链路、耗时、Token 细分指标与费用批量组装为标准 OTLP/HTTP JSON，通过 `http://` 或 `https://`（支持自建内网与本机 `http://otel-collector:4318`）上报到 Grafana、Jaeger、Tempo 或 Langfuse 等监控平台。
 
-## How to use
+## 核心特点
 
-Set the OTLP endpoint root address in the settings page. The plugin appends `/v1/traces` and `/v1/metrics` itself. You can also set whether traces and metrics are exported, the service name, extra resource attributes, the batch size that triggers a flush, how many events to buffer locally, and the export timeout. The available settings and their ranges are defined in [`src/lib.rs`](src/lib.rs).
+- **完整 GenAI 指标与属性**：支持导出输入/输出 Token、缓存读取/写入 Token、思考 Token（`gen_ai.usage.*`）以及请求费用（`gen_ai.usage.cost_usd` / `zenpie.cost.usd`）。
+- **易失内存队列 + CAS 并发安全**：待上报事件缓存在宿主内存键 `mem.otel.queue` / `mem.otel.stats`，通过乐观 CAS 原子入队和取出批次，HTTP 上报在 CAS 外执行，避免热路径写盘与并发丢数据。
+- **调用超时安全**：单次 HTTP 上报超时上限钳制在 6000 ms，确保同时发送 `/v1/traces` 和 `/v1/metrics` 仍在 15 秒插件调用时限内。
 
-Events are buffered in plugin storage. The plugin flushes automatically when the batch size is reached and when the host asks it to flush. If the buffer fills up, the oldest events are dropped so memory and storage stay bounded. If you configure an auth header, the token comes from an encrypted KeyPool entry named `observer-otel-auth`. The endpoint's hostname is authorized at runtime through the settings field, so nothing is sent anywhere until you set an endpoint.
+## 清单与权限（`plugin.toml`）
 
-## Limitations
+- 插件 ID：`observer-otel`（版本 `0.0.4`，要求宿主 `>= 0.0.6`）
+- 槽位：`observer`（多例模块 `default`）
+- 最小权限：`storage = true`（接收端域名由用户在设置页通过 `granted_hosts` 动态放行，令牌存于 `observer-otel-auth` 密钥池）
+- 超时限制：`call_timeout_ms = 15000`
 
-- Export is best-effort. Dropped events are not retried, and a collector that is down simply loses the batch. Check the exporter status on the settings page after a collector outage.
-- Only the events listed above are exported, with the attributes the plugin maps for them (such as model, input and output tokens, agent, surface, and zone). Other request data, including prompts and replies, is not sent.
+## 界面动作
 
-The action names for flushing, testing an export, and clearing the queue are defined in [`src/lib.rs`](src/lib.rs).
+- `flush_now`：立即上报当前缓存在队列中的全部事件。
+- `test_export`：发送一条健康检查链路记录，验证接收端连通性。
+- `clear_queue`：清空尚未上报的本地队列。

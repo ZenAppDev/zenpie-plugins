@@ -54,6 +54,7 @@ pub fn encode_request(
         }
         let mut response_parts = Vec::new();
         let mut normal_parts = Vec::new();
+        let mut pending_gemini_sig: Option<String> = None;
 
         for p in &msg.parts {
             match p {
@@ -149,6 +150,8 @@ pub fn encode_request(
                                 "thought": true,
                                 "thoughtSignature": sig,
                             }));
+                        } else {
+                            pending_gemini_sig = Some(sig.to_string());
                         }
                     } else if signature.is_some() {
                         warnings.note("dropped:thinking.signature");
@@ -172,7 +175,12 @@ pub fn encode_request(
                         fc["id"] = json!(id);
                     }
                     let mut part = json!({ "functionCall": fc });
-                    if let Some(sig) = thought_signature.as_deref().filter(|s| !s.is_empty()) {
+                    if let Some(sig) = thought_signature
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| pending_gemini_sig.take())
+                    {
                         part["thoughtSignature"] = json!(sig);
                     }
                     normal_parts.push(part);

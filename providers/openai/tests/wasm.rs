@@ -22,18 +22,19 @@ async fn stage4_list_providers_ui_decl_and_unsupported_methods() {
         .provider("list-providers", json!({}))
         .await
         .expect("list-providers");
-    assert_eq!(
-        listed,
-        json!([{
-            "id": "openai",
-            "name": "OpenAI",
-            "kind": "openai",
-            "protocols": ["openai", "openai_responses"],
-            "auth": ["api_key"],
-            "quota_supported": false,
-            "default_base_url": "https://api.openai.com",
-        }])
-    );
+    let arr = listed.as_array().expect("providers array");
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], "openai");
+    assert_eq!(arr[0]["name"], "OpenAI");
+    assert_eq!(arr[0]["kind"], "openai");
+    assert_eq!(arr[0]["protocols"], json!(["openai", "openai_responses"]));
+    assert_eq!(arr[0]["auth"], json!(["api_key"]));
+    assert_eq!(arr[0]["quota_supported"], false);
+    assert_eq!(arr[0]["default_base_url"], "https://api.openai.com");
+    assert!(arr[0].get("endpoint").is_none());
+    assert_eq!(arr[0]["brand_label"], "OpenAI");
+    assert_eq!(arr[0]["short_label"], "OpenAI");
+    assert_eq!(arr[0]["key_prefixes"], json!(["sk-proj-", "sk-"]));
 
     for (func, args) in [
         (

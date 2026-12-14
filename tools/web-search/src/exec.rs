@@ -1,7 +1,7 @@
 //! 搜索结果 LRU 缓存、无池源冷却表与多源编排执行器（纯函数 + `SearchIo` 抽象）。
 
 use serde_json::{Value, json};
-use zenpie_plugins_kit::net::{LruCache, Store};
+use zenpie_plugins_kit::net::{LruCache, Store, cas_unpack};
 use zenpie_plugins_kit::{retry_after_ms, str_of};
 
 use crate::providers::{
@@ -13,13 +13,11 @@ use crate::{
     SearchScope, Source, matches_domain_scope, sources,
 };
 
-/// 插件 `DirStorage` 内的搜索缓存命名空间。
-pub const SEARCH_CACHE: LruCache = LruCache::new(
-    "search.cache.idx.json",
-    "search.c.",
-    SEARCH_CACHE_MAX_ENTRIES,
-);
-const COOLDOWN_STORAGE_KEY: &str = "search.cooldown.json";
+/// 插件宿主易失内存中的搜索缓存命名空间（`mem.*` 不落盘）。
+pub const SEARCH_CACHE: LruCache =
+    LruCache::new("mem.search.idx", "mem.search.c.", SEARCH_CACHE_MAX_ENTRIES);
+/// 无 KeyPool 搜索源冷却表的宿主易失内存键名。
+pub const COOLDOWN_STORAGE_KEY: &str = "mem.search.cool";
 
 /// 构造键哈希缓存键（仅基于规范化查询、结果数、域名过滤与启用的源配置，绝不含明文密钥）。
 pub fn search_cache_key(
@@ -93,7 +91,10 @@ pub fn write_search_cache(store: &dyn Store, cache_key: &str, payload: &Value, n
 fn load_cooldowns(store: &dyn Store) -> serde_json::Map<String, Value> {
     store
         .read(COOLDOWN_STORAGE_KEY)
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|raw| {
+            let (_, body) = cas_unpack(&raw);
+            serde_json::from_slice::<Value>(body).ok()
+        })
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
 }

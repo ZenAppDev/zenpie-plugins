@@ -2,11 +2,9 @@
 
 use serde_json::Value;
 use zenpie_plugin::PluginError;
-use zenpie_plugins_kit::percent_encode;
+use zenpie_plugins_kit::{percent_decode, percent_encode};
 
-use super::cache::{
-    CacheStore, CacheSyncParams, DETAIL_TTL_SECS, HttpClient, cache_sync, http_get_with_redirects,
-};
+use super::cache::{CacheStore, CacheSyncParams, DETAIL_TTL_SECS, HttpClient, cache_sync};
 
 fn hidden(c: char) -> bool {
     c.is_control()
@@ -61,24 +59,8 @@ pub fn is_commit_sha(value: &str) -> bool {
 }
 
 fn decode_segment(segment: &str) -> Result<String, PluginError> {
-    let mut remaining = segment.as_bytes();
-    let mut bytes = Vec::with_capacity(remaining.len());
-    while let Some((&first, tail)) = remaining.split_first() {
-        if first == b'%' {
-            let encoded = tail
-                .get(..2)
-                .and_then(|n| std::str::from_utf8(n).ok())
-                .and_then(|n| u8::from_str_radix(n, 16).ok())
-                .ok_or_else(|| PluginError::invalid_input("GitHub 地址的转义无效"))?;
-            bytes.push(encoded);
-            remaining = &tail[2..];
-        } else {
-            bytes.push(first);
-            remaining = tail;
-        }
-    }
-    let value = String::from_utf8(bytes)
-        .map_err(|e| PluginError::invalid_input(format!("GitHub 地址编码无效：{e}")))?;
+    let value = percent_decode(segment)
+        .ok_or_else(|| PluginError::invalid_input("GitHub 地址的转义或 UTF-8 编码无效"))?;
     if !portable_part(&value) {
         return Err(PluginError::invalid_input("GitHub 地址包含非移植路径"));
     }
@@ -248,27 +230,32 @@ pub(super) fn resolve_commit(
     }
 
     let count = repo.tree.len();
-    let req_headers = [
-        ("accept", "application/json"),
-        ("user-agent", "zenpie-skills-hub/1.2.0"),
-    ];
     for i in (1..=count).rev() {
         let branch = repo.tree[..i].join("/");
         let url = repo.api_url(&["commits", &branch], None);
-        let resp = http_get_with_redirects(http, &url, &req_headers, ALLOWED)?;
-        if matches!(resp.status, 404 | 422) {
-            continue;
+        match cache_sync(
+            store,
+            http,
+            &CacheSyncParams {
+                url: &url,
+                allowed_hosts: ALLOWED,
+                ttl: DETAIL_TTL_SECS,
+                cache_only: false,
+                force: false,
+                now,
+            },
+            |body| extract_commit_and_tree(body).map(|_| ()),
+        ) {
+            Ok(Some(res)) => {
+                let (sha, tree_sha) = extract_commit_and_tree(&res.body)?;
+                return Ok((sha, tree_sha, repo.tree[i..].join("/")));
+            }
+            Ok(None) => continue,
+            Err(e) if e.message.contains("状态码 404") || e.message.contains("状态码 422") => {
+                continue;
+            }
+            Err(e) => return Err(e),
         }
-        if !(200..=299).contains(&resp.status) {
-            return Err(PluginError::internal(format!(
-                "GitHub 查询分支提交失败（HTTP {}）",
-                resp.status
-            )));
-        }
-        let body: Value = serde_json::from_slice(&resp.body)
-            .map_err(|e| PluginError::internal(format!("GitHub 提交响应解析失败：{e}")))?;
-        let (sha, tree_sha) = extract_commit_and_tree(&body)?;
-        return Ok((sha, tree_sha, repo.tree[i..].join("/")));
     }
     Err(PluginError::invalid_input(
         "GitHub 找不到该分支、标签或提交",

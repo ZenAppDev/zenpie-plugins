@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::{PluginError, result};
+use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
 use zenpie_plugins_kit::{
     canonical_supported_api, extract_model_protocols_and_apis, header, is_passthrough_protocol,
     join_url, str_of, without_headers,
@@ -23,6 +24,27 @@ pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 pub fn upstream_url(copilot_base: &str, gateway_path: &str) -> String {
     let suffix = gateway_path.strip_prefix("/v1").unwrap_or(gateway_path);
     join_url(copilot_base, suffix)
+}
+
+/// 校验并解析 Copilot 允许转发的推理路径（拒绝 `#`/`?` 注入与非允许路径）。
+pub fn resolve_inference_url(copilot_base: &str, gateway_path: &str) -> Option<String> {
+    if gateway_path.contains('#') || gateway_path.contains('?') {
+        return None;
+    }
+    let allowed = matches!(
+        gateway_path,
+        "/v1/chat/completions"
+            | "/chat/completions"
+            | "/v1/responses"
+            | "/responses"
+            | "/v1/embeddings"
+            | "/embeddings"
+            | "/v1/rerank"
+            | "/rerank"
+            | "/v1/systemone"
+            | "/systemone"
+    );
+    allowed.then(|| upstream_url(copilot_base, gateway_path))
 }
 
 /// 组装发往 Copilot API 的鉴权与标识请求头。
@@ -70,25 +92,8 @@ impl Settings {
     }
 }
 
-/// `application/x-www-form-urlencoded` 编码。
-pub fn form(pairs: &[(&str, &str)]) -> String {
-    let enc = |s: &str| {
-        s.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    (b as char).to_string()
-                }
-                b' ' => "+".to_string(),
-                _ => format!("%{b:02X}"),
-            })
-            .collect::<String>()
-    };
-    pairs
-        .iter()
-        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
-        .collect::<Vec<_>>()
-        .join("&")
-}
+/// `application/x-www-form-urlencoded` 编码（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::form_urlencoded as form;
 
 /// 设备码换 token 的响应解释（纯函数）。
 pub fn interpret_token_response(v: &Value) -> Result<Value, PluginError> {
@@ -174,12 +179,12 @@ pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
             entry.insert("protocols".into(), json!(["openai"]));
             entry.insert("supported_apis".into(), json!(["chat.completions"]));
             entry.insert("preferred_api".into(), json!("chat.completions"));
-            // GitHub Copilot 仅在 Responses 协议支持原生 web_search；Chat 通道走插件模拟
+            // 当前插件仅导出 OpenAI Chat 协议；web_search 由插件模拟，不声明未导出的协议
             entry.insert(
                 "web_search".into(),
                 json!({
-                    "protocols": ["openai_responses"],
-                    "with_function_tools": true,
+                    "protocols": [],
+                    "with_function_tools": false,
                     "quirks": [],
                 }),
             );
@@ -290,28 +295,35 @@ pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
     Ok(out)
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", authorize);
-zenpie_plugin::export!("provider", "finish", finish);
-zenpie_plugin::export!("provider", "refresh", unsupported);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", unsupported);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn unsupported(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "provider-copilot 不支持该操作",
-    )))
-}
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    authorize: wasm::authorize,
+    finish: wasm::finish,
+    models: wasm::models,
+    call: wasm::call,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+    unsupported_msg: "provider-copilot 不支持该操作",
+);
 
 fn list_providers(_: Value) -> Option<Value> {
-    result(Ok(
-        json!([{"id": "copilot", "name": "GitHub Copilot", "kind": "copilot", "protocols": ["openai"], "auth": ["device_code"], "quota_supported": false}]),
-    ))
+    let auth_methods = [AuthMethodSpec::device_code("GitHub 设备码登录")];
+    let desc = ProviderDescriptor::new(
+        "copilot",
+        "GitHub Copilot",
+        "copilot",
+        &["openai"],
+        &["device_code"],
+        false,
+    )
+    .brand_label("GitHub Copilot")
+    .short_label("Copilot")
+    .aliases(&["github-copilot"])
+    .plan("subscription", "Copilot 订阅")
+    .default_base_url("https://api.githubcopilot.com")
+    .console_url("https://github.com/settings/copilot")
+    .auth_methods(&auth_methods);
+    result(Ok(Value::Array(vec![desc.into_value()])))
 }
 
 /// 声明式设置页（兼容 1.0 `layout`/`nodes` + `zenpie-decl 1.1` `config_schema`/`actions`/`status`）。
@@ -415,8 +427,17 @@ pub fn describe_ui(settings: &Value) -> Value {
 mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
-    use zenpie_plugins_kit::wasm::{http, load_json, save_json, settings};
+    use zenpie_plugins_kit::provider::{is_post_only, oauth::check_ascii_token};
+    use zenpie_plugins_kit::wasm::oauth::{oauth_token_cache_key, post_form_json};
+    use zenpie_plugins_kit::wasm::{
+        drop_req_body, http, load_json, pool_of as kit_pool_of, read_body_bounded,
+        report_send_failure, run_test_connection, save_json, settings,
+    };
     use zenpie_plugins_kit::{header, key_outcome, retry_after_ms};
+
+    const CONTROL_TIMEOUT_MS: u32 = 15_000;
+    const CALL_TIMEOUT_MS: u64 = 600_000;
+    const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 
     fn cfg() -> Result<Settings, PluginError> {
         let s = Settings::from(&settings("default"));
@@ -429,12 +450,7 @@ mod wasm {
     }
 
     fn post_form(url: &str, body: &str) -> Result<Value, PluginError> {
-        let headers = vec![
-            header("accept", "application/json"),
-            header("content-type", "application/x-www-form-urlencoded"),
-        ];
-        let (status, _, raw) = http("POST", url, headers, Some(body.as_bytes()), 15_000)?;
-        let v: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+        let (status, _, v) = post_form_json(url, Vec::new(), body, CONTROL_TIMEOUT_MS)?;
         if status >= 400 {
             return Err(PluginError::internal(format!("{url} 返回 {status}")));
         }
@@ -478,7 +494,7 @@ mod wasm {
         github_token: &str,
         force: bool,
     ) -> Result<String, PluginError> {
-        let cache_key = format!("token-{key_id}");
+        let cache_key = oauth_token_cache_key(pool, key_id);
         if !force && let Some(t) = load_json(&cache_key).get("token").and_then(Value::as_str) {
             return Ok(t.to_string());
         }
@@ -490,7 +506,7 @@ mod wasm {
                 header("accept", "application/json"),
             ],
             None,
-            15_000,
+            CONTROL_TIMEOUT_MS,
         )?;
         let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
         if status >= 400 {
@@ -514,23 +530,34 @@ mod wasm {
     }
 
     fn pool_of(args: &Value) -> String {
-        let p = str_of(&args["cred"], "pool");
-        if p.is_empty() { "copilot" } else { p }.to_string()
+        kit_pool_of(args, "copilot")
+    }
+
+    fn acquire_github_token(pool: &str) -> Result<(String, String), PluginError> {
+        let (key_id, secret) = host::keypool_acquire(pool)?;
+        let cred: Value = serde_json::from_str(&secret).unwrap_or(Value::Null);
+        let raw_token = str_of(&cred, "github_token");
+        if raw_token.is_empty() {
+            host::keypool_report(pool, &key_id, "unauthorized", None);
+            return Err(PluginError::new(
+                "needs-reauth",
+                "Copilot 凭据缺少 github_token，请重新完成 OAuth 设备码登录",
+            ));
+        }
+        match check_ascii_token(raw_token, "Copilot github_token") {
+            Ok(tok) => Ok((key_id, tok)),
+            Err(e) => {
+                host::keypool_report(pool, &key_id, "unauthorized", None);
+                Err(e)
+            }
+        }
     }
 
     pub fn models(args: Value) -> Option<Value> {
         result((|| {
             let s = Settings::from(&settings("default"));
             let pool = pool_of(&args);
-            let (key_id, secret) = host::keypool_acquire(&pool)?;
-            let cred: Value = serde_json::from_str(&secret).unwrap_or(Value::Null);
-            let github_token = str_of(&cred, "github_token").to_string();
-            if github_token.is_empty() {
-                return Err(PluginError::new(
-                    "needs-reauth",
-                    "Copilot 凭据缺少 github_token，请重新完成 OAuth 设备码登录",
-                ));
-            }
+            let (key_id, github_token) = acquire_github_token(&pool)?;
             let url = format!("{}/models", s.copilot_base);
             let mut force = false;
             loop {
@@ -545,13 +572,14 @@ mod wasm {
                     header("copilot-integration-id", "zenpie"),
                     header("openai-intent", "conversation-panel"),
                 ];
-                let (status, resp_headers, raw) = match http("GET", &url, headers, None, 15_000) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        host::keypool_report(&pool, &key_id, "transient-error", None);
-                        return Err(e);
-                    }
-                };
+                let (status, resp_headers, raw) =
+                    match http("GET", &url, headers, None, CONTROL_TIMEOUT_MS) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            report_send_failure(&pool, &key_id, &e);
+                            return Err(e);
+                        }
+                    };
                 if status == 401 && !force {
                     force = true;
                     continue;
@@ -575,30 +603,62 @@ mod wasm {
 
     pub fn call(args: Value) -> Option<Value> {
         result((|| {
-            let s = Settings::from(&settings("default"));
-            let pool = pool_of(&args);
-            let (key_id, secret) = host::keypool_acquire(&pool)?;
-            let cred: Value = serde_json::from_str(&secret).unwrap_or(Value::Null);
-            let github_token = str_of(&cred, "github_token").to_string();
             let req = &args["req"];
-            // 401 时要重发一次，所以先把请求体读出来（控制面大小）
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
+            if !is_post_only(method) {
+                drop_req_body(req);
+                return Err(PluginError::invalid_input(format!(
+                    "provider-copilot 推理接口只支持 POST，收到 `{method}`"
+                )));
+            }
+            let s = Settings::from(&settings("default"));
+            let gateway_path = str_of(req, "url");
+            let Some(url) = resolve_inference_url(&s.copilot_base, gateway_path) else {
+                drop_req_body(req);
+                return Err(PluginError::invalid_input(format!(
+                    "provider-copilot 不支持推理路径 `{gateway_path}`"
+                )));
+            };
+            let pool = pool_of(&args);
+            let (key_id, github_token) = match acquire_github_token(&pool) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    drop_req_body(req);
+                    return Err(e);
+                }
+            };
+            // 401 时要重发一次，所以按上限读取请求体
             let body = match req.get("body").and_then(Value::as_u64) {
-                Some(h) => host::body_read_all(h as u32)?,
+                Some(h) => read_body_bounded(
+                    h as u32,
+                    MAX_REQUEST_BYTES,
+                    "GitHub Copilot 请求体超过 32 MiB 上限",
+                )?,
                 None => Vec::new(),
             };
-            let gateway_path = str_of(req, "url");
-            let url = upstream_url(&s.copilot_base, gateway_path);
+            let timeout_ms = req
+                .get("timeout-ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(CALL_TIMEOUT_MS);
             let mut force = false;
             loop {
                 let token = copilot_token(&s, &pool, &key_id, &github_token, force)?;
                 let headers = auth_headers(&req["headers"], &token);
-                let resp = host::http_send(&json!({
+                let resp = match host::http_send(&json!({
                     "method": "POST", "url": url, "headers": headers,
-                    "body": host::body_from_bytes(&body), "timeout-ms": 600_000,
-                }))?;
+                    "body": host::body_from_bytes(&body), "timeout-ms": timeout_ms,
+                })) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        report_send_failure(&pool, &key_id, &e);
+                        return Err(e);
+                    }
+                };
                 let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
                 if status == 401 && !force {
-                    host::body_drop(resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32);
+                    if let Some(h) = resp.get("body").and_then(Value::as_u64) {
+                        host::body_drop(h as u32);
+                    }
                     force = true;
                     continue;
                 }
@@ -614,55 +674,13 @@ mod wasm {
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        let call = args.get("call").unwrap_or(&args);
-        if str_of(call, "action") != "test_connection" {
-            return unsupported(args);
-        }
-        let Some(reply) = models(json!({ "provider-id": "copilot", "cred": {} })) else {
-            return result(Err(PluginError::internal("测试连接未返回结果")));
-        };
-        match zenpie_plugin::unwrap_result(reply) {
-            Ok(list) => {
-                let count = list.as_array().map_or(0, Vec::len);
-                result(Ok(json!({
-                    "ok": true,
-                    "provider_id": "copilot",
-                    "models_count": count,
-                    "message": format!("已连接到 GitHub Copilot（获取到 {count} 个可用模型）。"),
-                })))
-            }
-            Err(e) => result(Err(e)),
-        }
+        run_test_connection(
+            &args,
+            &["copilot"],
+            "provider-copilot 不支持该操作",
+            |id| models(json!({ "provider-id": id, "cred": {} })),
+        )
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{authorize, call, finish, models, ui_describe, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_describe(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn authorize(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn finish(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
 }
 
 #[cfg(test)]

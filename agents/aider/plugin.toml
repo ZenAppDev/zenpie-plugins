@@ -1,0 +1,31 @@
+schema_version = 1
+id = "agent-aider"
+name = "Aider"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 Aider CLI 同步 ~/.aider.conf.yml 与项目级 .aider.conf.yml（指向 ZenPie OpenAI 兼容网关并写入默认模型）。"
+
+[[modules]]
+slot = "agent"
+name = "aider"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "Aider"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.aider.conf.yml",
+  "$WORKSPACE/.aider.conf.yml",
+  "$WORKSPACE/CONVENTIONS.md",
+]
+probe_binaries = ["aider"]

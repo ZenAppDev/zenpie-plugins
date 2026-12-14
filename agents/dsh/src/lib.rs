@@ -52,6 +52,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/AGENTS.md"),
         skills: None,
     }),
+    ..Profile::DEFAULTS
 };
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);

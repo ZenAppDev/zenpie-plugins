@@ -423,3 +423,140 @@ pub fn extract_routing_features(
         "is_compact": is_compact,
     })
 }
+
+/// 从任意四种入站协议请求体中提取首/末用户文本、总字符数与是否剥离了非文本块（供 `ctx.op == "extract-prompt-texts"` 消费）。
+#[inline(never)]
+pub fn extract_prompt_texts(protocol: ProtocolKind, request: &Value) -> Value {
+    let mut first_user = String::new();
+    let mut last_user = String::new();
+    let mut input_chars = 0usize;
+    let mut stripped_non_text = false;
+
+    for seg in collect_system_segments(request, protocol) {
+        input_chars += seg.chars().count();
+    }
+
+    let mut record_user = |txt: String| {
+        if txt.is_empty() {
+            return;
+        }
+        if first_user.is_empty() {
+            first_user = txt.clone();
+        }
+        last_user = txt;
+    };
+
+    let scan_blocks =
+        |blocks: &[Value], stripped: &mut bool, chars: &mut usize| -> Option<String> {
+            let mut parts = Vec::new();
+            for b in blocks {
+                let ty = b.get("type").and_then(Value::as_str);
+                if matches!(ty, Some("text" | "input_text" | "output_text"))
+                    && let Some(t) = b
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                {
+                    *chars += t.chars().count();
+                    parts.push(t);
+                } else if ty.is_none()
+                    && let Some(t) = b
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                {
+                    *chars += t.chars().count();
+                    parts.push(t);
+                } else {
+                    *stripped = true;
+                }
+            }
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        };
+
+    match protocol {
+        ProtocolKind::Gemini => {
+            if let Some(contents) = request.get("contents").and_then(Value::as_array) {
+                for item in contents {
+                    if let Some(parts) = item.get("parts").and_then(Value::as_array) {
+                        let txt = scan_blocks(parts, &mut stripped_non_text, &mut input_chars);
+                        if item.get("role").and_then(Value::as_str).unwrap_or("user") == "user"
+                            && let Some(t) = txt
+                        {
+                            record_user(t);
+                        }
+                    }
+                }
+            }
+        }
+        ProtocolKind::OpenAiResponses if request.get("messages").is_none() => {
+            match request.get("input") {
+                Some(Value::String(s)) if !s.is_empty() => {
+                    input_chars += s.chars().count();
+                    record_user(s.clone());
+                }
+                Some(Value::Array(items)) => {
+                    for item in items {
+                        let role = item.get("role").and_then(Value::as_str);
+                        let ty = item.get("type").and_then(Value::as_str);
+                        if matches!(
+                            ty,
+                            Some("function_call" | "function_call_output" | "custom_tool_call")
+                        ) {
+                            stripped_non_text = true;
+                            continue;
+                        }
+                        let txt = match item.get("content") {
+                            Some(Value::String(s)) if !s.is_empty() => {
+                                input_chars += s.chars().count();
+                                Some(s.clone())
+                            }
+                            Some(Value::Array(blocks)) => {
+                                scan_blocks(blocks, &mut stripped_non_text, &mut input_chars)
+                            }
+                            _ => None,
+                        };
+                        if role == Some("user")
+                            && let Some(t) = txt
+                        {
+                            record_user(t);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {
+            if let Some(messages) = request.get("messages").and_then(Value::as_array) {
+                for msg in messages {
+                    let role = msg.get("role").and_then(Value::as_str);
+                    if role == Some("tool") || msg.get("tool_calls").is_some() {
+                        stripped_non_text = true;
+                    }
+                    let txt = match msg.get("content") {
+                        Some(Value::String(s)) if !s.is_empty() => {
+                            input_chars += s.chars().count();
+                            Some(s.clone())
+                        }
+                        Some(Value::Array(blocks)) => {
+                            scan_blocks(blocks, &mut stripped_non_text, &mut input_chars)
+                        }
+                        _ => None,
+                    };
+                    if role == Some("user")
+                        && let Some(t) = txt
+                    {
+                        record_user(t);
+                    }
+                }
+            }
+        }
+    }
+
+    json!({
+        "first_user": first_user,
+        "last_user": last_user,
+        "input_chars": input_chars,
+        "stripped_non_text": stripped_non_text,
+    })
+}

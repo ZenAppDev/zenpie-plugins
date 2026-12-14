@@ -7,8 +7,14 @@
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
-    EMBEDDINGS_PATH, SYSTEMONE_PATH, extract_model_protocols_and_apis, format_unix_secs_rfc3339,
-    header, header_value, is_passthrough_protocol, without_headers,
+    EMBEDDINGS_PATH, SYSTEMONE_PATH,
+    catalog::attach_reasoning_metadata,
+    extract_model_protocols_and_apis, format_unix_secs_rfc3339, is_passthrough_protocol,
+    parse_json_f64,
+    provider::{
+        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor,
+        apply_pure_passthrough_metadata, auth_headers_for_path,
+    },
 };
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
@@ -34,7 +40,7 @@ pub const CREDITS_URL: &str = "https://ai-gateway.vercel.sh/v1/credits";
 /// Vercel AI Gateway 控制台地址。
 pub const CONSOLE_URL: &str = "https://vercel.com/ai-gateway";
 /// Anthropic 默认版本头。
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub const ANTHROPIC_VERSION: &str = DEFAULT_ANTHROPIC_VERSION;
 /// 支持的对话协议列表。
 pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 
@@ -56,17 +62,7 @@ pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
 
 /// 组装转发给 Vercel AI Gateway 的请求头（剥离客户端凭据与逐跳头，保留原生 `User-Agent`）。
 pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -> Vec<Value> {
-    let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
-    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
-    if path == "/v1/messages" {
-        headers.push(header("x-api-key", api_key));
-        if header_value(client_headers, "anthropic-version").is_none() {
-            headers.push(header("anthropic-version", ANTHROPIC_VERSION));
-        }
-    } else {
-        headers.push(header("authorization", &format!("Bearer {api_key}")));
-    }
-    headers
+    auth_headers_for_path(client_headers, api_key, gateway_path, ANTHROPIC_VERSION)
 }
 
 /// 校验 API Key 非空且不含空白或控制字符。
@@ -128,15 +124,14 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
         let pure_passthrough =
             !protocols.is_empty() && protocols.iter().all(|p| is_passthrough_protocol(p));
         if pure_passthrough {
-            let mut entry = json!({
-                "id": id,
-                "name": obj.get("name").and_then(Value::as_str).unwrap_or(id),
-                "protocols": protocols,
-            });
-            if !supported_apis.is_empty() {
-                entry["supported_apis"] = json!(supported_apis);
-            }
-            out.push(entry);
+            let mut map = serde_json::Map::new();
+            map.insert("id".into(), json!(id));
+            map.insert(
+                "name".into(),
+                json!(obj.get("name").and_then(Value::as_str).unwrap_or(id)),
+            );
+            apply_pure_passthrough_metadata(&mut map, &protocols, &supported_apis);
+            out.push(Value::Object(map));
             continue;
         }
         if protocols.is_empty() {
@@ -156,6 +151,9 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
         });
         if !supported_apis.is_empty() {
             entry["supported_apis"] = json!(supported_apis);
+        }
+        if let Some(map) = entry.as_object_mut() {
+            attach_reasoning_metadata(id, obj, map);
         }
         let ctx = obj
             .get("context_window")
@@ -186,10 +184,6 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
         out.push(entry);
     }
     out
-}
-
-fn parse_finite_number(v: Option<&Value>) -> Option<f64> {
-    zenpie_plugins_kit::parse_json_f64(v)
 }
 
 fn parse_timestamp(v: Option<&Value>) -> Option<String> {
@@ -226,8 +220,8 @@ pub fn parse_credits_quota(body: &Value) -> Result<Value, PluginError> {
     use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
 
     let data = body.get("data").filter(|d| d.is_object()).unwrap_or(body);
-    let balance = parse_finite_number(data.get("balance"));
-    let total_used = parse_finite_number(data.get("total_used"));
+    let balance = parse_json_f64(data.get("balance"));
+    let total_used = parse_json_f64(data.get("total_used"));
     let token_pass = data.get("token_pass").and_then(Value::as_object);
     if balance.is_none() && token_pass.is_none() {
         return Err(PluginError::internal(
@@ -237,9 +231,9 @@ pub fn parse_credits_quota(body: &Value) -> Result<Value, PluginError> {
 
     let mut windows = Vec::new();
     if let Some(tp) = token_pass {
-        let remaining = parse_finite_number(tp.get("remaining"));
-        let limit = parse_finite_number(tp.get("limit").or_else(|| tp.get("total")));
-        let used = parse_finite_number(tp.get("used")).or_else(|| match (limit, remaining) {
+        let remaining = parse_json_f64(tp.get("remaining"));
+        let limit = parse_json_f64(tp.get("limit").or_else(|| tp.get("total")));
+        let used = parse_json_f64(tp.get("used")).or_else(|| match (limit, remaining) {
             (Some(l), Some(r)) => Some((l - r).max(0.0)),
             _ => None,
         });
@@ -350,44 +344,48 @@ pub fn describe(settings_val: &Value) -> Value {
     })
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", api_key_only);
-zenpie_plugin::export!("provider", "finish", api_key_only);
-zenpie_plugin::export!("provider", "refresh", api_key_only);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn api_key_only(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "Vercel AI Gateway 仅支持通过 API 密钥接入，请在设置页中配置密钥",
-    )))
-}
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    models: wasm::models,
+    call: wasm::call,
+    quota: wasm::quota,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+    api_key_only_msg: "Vercel AI Gateway 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+);
 
 fn list_providers(_: Value) -> Option<Value> {
-    result(Ok(json!([{
-        "id": PROVIDER_ID,
-        "name": "Vercel AI Gateway",
-        "kind": PROVIDER_ID,
-        "protocols": PROTOCOLS,
-        "auth": ["api_key"],
-        "quota_supported": true,
-    }])))
+    result(Ok(Value::Array(vec![
+        ProviderDescriptor::new(
+            PROVIDER_ID,
+            "Vercel AI Gateway",
+            PROVIDER_ID,
+            &PROTOCOLS,
+            &["api_key"],
+            true,
+        )
+        .brand_label("Vercel AI Gateway")
+        .short_label("Vercel")
+        .aliases(&["vercel-ai-gateway", "vercel-ai"])
+        .default_base_url(API_BASE)
+        .key_prefixes(&["vck_"])
+        .console_url(CONSOLE_URL)
+        .auth_methods(&[AuthMethodSpec::api_key()])
+        .into_value(),
+    ])))
 }
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
-    use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        key_outcome, retry_after_ms, str_of,
+        key_outcome,
+        quota::QuotaReply,
+        str_of,
         wasm::{
-            acquire_valid_key, bearer_json_headers, http, pool_of as kit_pool_of,
-            report_send_failure, settings,
+            ForwardCall, KeyedJsonReq, acquire_valid_key, bearer_json_headers, drop_req_body,
+            fetch_json_with_keypool, forward_inference_call, is_unconfigured_error,
+            pool_of as kit_pool_of, run_test_connection, settings,
         },
     };
 
@@ -398,43 +396,21 @@ mod wasm {
         kit_pool_of(args, PROVIDER_ID)
     }
 
-    fn acquire_valid(pool: &str) -> Result<(String, String), PluginError> {
-        acquire_valid_key(pool, check_key)
-    }
-
     pub fn models(args: Value) -> Option<Value> {
         result((|| {
             let allowlist = parse_allowlist(&settings("default"));
             let pool = pool_of(&args);
-            let (key_id, key) = acquire_valid(&pool)?;
-            let (status, headers, body) = match http(
-                "GET",
-                MODELS_URL,
-                bearer_json_headers(&key),
-                None,
-                METADATA_TIMEOUT_MS,
-            ) {
-                Ok(r) => r,
-                Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
-                    return Err(e);
-                }
-            };
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            if status >= 400 {
-                return Err(match outcome {
-                    "unauthorized" => {
-                        PluginError::new("unauthorized", format!("Vercel AI Gateway 返回 {status}"))
-                    }
-                    "rate-limited" => PluginError::quota_exhausted("Vercel AI Gateway 限流", retry),
-                    _ => PluginError::internal(format!(
-                        "获取 Vercel AI Gateway 模型列表失败：HTTP {status}"
-                    )),
-                });
-            }
-            let v: Value = serde_json::from_slice(&body)
-                .map_err(|_| PluginError::internal("Vercel AI Gateway 模型列表不是合法 JSON"))?;
+            let (key_id, key) = acquire_valid_key(&pool, check_key)?;
+            let v = fetch_json_with_keypool(KeyedJsonReq {
+                method: "GET",
+                url: MODELS_URL,
+                headers: bearer_json_headers(&key),
+                body: None,
+                timeout_ms: METADATA_TIMEOUT_MS,
+                pool: &pool,
+                key_id: &key_id,
+                error_prefix: "获取 Vercel AI Gateway 模型列表失败",
+            })?;
             Ok(Value::Array(parse_models(&v, allowlist.as_deref())))
         })())
     }
@@ -444,45 +420,45 @@ mod wasm {
             let req = &args["req"];
             let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
             if !method.eq_ignore_ascii_case("POST") {
+                drop_req_body(req);
                 return Err(PluginError::invalid_input(format!(
                     "provider-vercel 推理接口只支持 POST，收到 `{method}`"
                 )));
             }
             let gateway_path = str_of(req, "url");
-            let url = upstream_url(gateway_path).ok_or_else(|| {
-                PluginError::invalid_input(format!(
+            let Some(url) = upstream_url(gateway_path) else {
+                drop_req_body(req);
+                return Err(PluginError::invalid_input(format!(
                     "provider-vercel 不支持推理路径 `{gateway_path}`"
-                ))
-            })?;
+                )));
+            };
             let pool = pool_of(&args);
-            let (key_id, key) = acquire_valid(&pool)?;
-            let resp = match host::http_send(&json!({
-                "method": "POST",
-                "url": url,
-                "headers": auth_headers(&req["headers"], &key, gateway_path),
-                "body": req.get("body").cloned().unwrap_or(Value::Null),
-                "timeout-ms": req.get("timeout-ms").and_then(Value::as_u64).unwrap_or(CALL_TIMEOUT_MS),
-            })) {
-                Ok(r) => r,
+            let (key_id, key) = match acquire_valid_key(&pool, check_key) {
+                Ok(pair) => pair,
                 Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
+                    drop_req_body(req);
                     return Err(e);
                 }
             };
-            let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&resp["headers"]));
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            Ok(resp)
+            forward_inference_call(
+                ForwardCall {
+                    req,
+                    method: "POST",
+                    url,
+                    headers: auth_headers(&req["headers"], &key, gateway_path),
+                    pool: &pool,
+                    key_id: Some(&key_id),
+                    default_timeout_ms: CALL_TIMEOUT_MS,
+                },
+                key_outcome,
+            )
         })())
     }
 
     pub fn quota(args: Value) -> Option<Value> {
-        use zenpie_plugins_kit::quota::QuotaReply;
-        use zenpie_plugins_kit::wasm::is_unconfigured_error;
-
         result((|| {
             let pool = pool_of(&args);
-            let (key_id, key) = match acquire_valid(&pool) {
+            let (key_id, key) = match acquire_valid_key(&pool, check_key) {
                 Ok(pair) => pair,
                 Err(e) if is_unconfigured_error(&e) => {
                     return Ok(QuotaReply::unconfigured(e.message)
@@ -493,37 +469,15 @@ mod wasm {
                 }
                 Err(e) => return Err(e),
             };
-            let (status, headers, body) = match http(
-                "GET",
-                CREDITS_URL,
-                bearer_json_headers(&key),
-                None,
-                METADATA_TIMEOUT_MS,
-            ) {
-                Ok(r) => r,
-                Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
-                    return Err(e);
-                }
-            };
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            if status >= 400 {
-                return Err(match outcome {
-                    "unauthorized" => PluginError::new(
-                        "unauthorized",
-                        format!("Vercel AI Gateway 密钥无效（HTTP {status}）"),
-                    ),
-                    "rate-limited" => {
-                        PluginError::quota_exhausted("Vercel AI Gateway 余额查询限流", retry)
-                    }
-                    _ => PluginError::internal(format!(
-                        "查询 Vercel AI Gateway Credits 失败：HTTP {status}"
-                    )),
-                });
-            }
-            let v: Value = serde_json::from_slice(&body).map_err(|_| {
-                PluginError::internal("Vercel AI Gateway Credits 响应不是合法 JSON")
+            let v = fetch_json_with_keypool(KeyedJsonReq {
+                method: "GET",
+                url: CREDITS_URL,
+                headers: bearer_json_headers(&key),
+                body: None,
+                timeout_ms: METADATA_TIMEOUT_MS,
+                pool: &pool,
+                key_id: &key_id,
+                error_prefix: "查询 Vercel AI Gateway Credits 失败",
             })?;
             parse_credits_quota(&v)
         })())
@@ -534,50 +488,13 @@ mod wasm {
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        let call = args.get("call").unwrap_or(&args);
-        if str_of(call, "action") != "test_connection" {
-            return api_key_only(args);
-        }
-        let Some(reply) = models(json!({ "provider-id": PROVIDER_ID, "cred": {} })) else {
-            return result(Err(PluginError::internal("测试连接未返回结果")));
-        };
-        match zenpie_plugin::unwrap_result(reply) {
-            Ok(list) => {
-                let count = list.as_array().map_or(0, Vec::len);
-                result(Ok(json!({
-                    "ok": true,
-                    "provider_id": PROVIDER_ID,
-                    "models_count": count,
-                    "message": format!("已连接到 Vercel AI Gateway（获取到 {count} 个可用模型）。"),
-                })))
-            }
-            Err(e) => result(Err(e)),
-        }
+        run_test_connection(
+            &args,
+            &[PROVIDER_ID],
+            "provider-vercel 不支持该操作",
+            |pid| models(json!({ "provider-id": pid, "cred": {} })),
+        )
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{call, models, quota, ui_describe, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn quota(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_describe(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
 }
 
 #[cfg(test)]

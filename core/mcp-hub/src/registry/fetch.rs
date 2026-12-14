@@ -178,7 +178,10 @@ pub fn cached_get_json(
 
     let mut req_headers = vec![
         header("accept", "application/json"),
-        header("user-agent", "zenpie-mcp-hub/1.2.0"),
+        header(
+            "user-agent",
+            &cat2("zenpie-mcp-hub/", crate::PLUGIN_VERSION),
+        ),
     ];
     if let Some(etag) = &cached_etag {
         req_headers.push(header("if-none-match", etag));

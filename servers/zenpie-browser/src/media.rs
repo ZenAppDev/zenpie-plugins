@@ -31,19 +31,23 @@ const RECORD_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 const MEDIA_TTL_SECS: u64 = 3600;
 const MEDIA_MAX_BYTES: usize = 256 * 1024 * 1024;
 
-/// Decodes a base64 PNG/JPEG screenshot, downscales it to at most `1024px` wide, and re-encodes as JPEG.
-pub fn downscale_screenshot_jpeg(b64_data: &str) -> Option<String> {
+/// Decodes a base64 PNG/JPEG screenshot once into a [`DynamicImage`].
+pub fn decode_screenshot_image(b64_data: &str) -> Result<DynamicImage, String> {
     let raw = base64::engine::general_purpose::STANDARD
         .decode(b64_data.trim())
-        .ok()?;
-    let img = image::load_from_memory(&raw).ok()?;
-    let resized = if img.width() > INLINE_SHOT_MAX_WIDTH {
+        .map_err(|e| format!("base64 decode failed: {e}"))?;
+    image::load_from_memory(&raw).map_err(|e| format!("image decode failed: {e}"))
+}
+
+/// Downscales an already-decoded screenshot to at most `1024px` wide and encodes as base64 JPEG.
+pub fn downscale_decoded_jpeg(img: &DynamicImage) -> Option<String> {
+    let rgb = if img.width() > INLINE_SHOT_MAX_WIDTH {
         let new_h = (img.height().saturating_mul(INLINE_SHOT_MAX_WIDTH) / img.width()).max(1);
         img.resize_exact(INLINE_SHOT_MAX_WIDTH, new_h, FilterType::Triangle)
+            .to_rgb8()
     } else {
-        img
+        img.to_rgb8()
     };
-    let rgb = resized.to_rgb8();
     let mut out = Vec::new();
     let mut enc = JpegEncoder::new_with_quality(&mut out, 75);
     enc.encode(
@@ -54,6 +58,12 @@ pub fn downscale_screenshot_jpeg(b64_data: &str) -> Option<String> {
     )
     .ok()?;
     Some(base64::engine::general_purpose::STANDARD.encode(out))
+}
+
+/// Decodes a base64 PNG/JPEG screenshot, downscales it to at most `1024px` wide, and re-encodes as JPEG.
+pub fn downscale_screenshot_jpeg(b64_data: &str) -> Option<String> {
+    let img = decode_screenshot_image(b64_data).ok()?;
+    downscale_decoded_jpeg(&img)
 }
 
 /// Returns `true` when an extension tool call can mutate visible page state and warrants a recording frame.
@@ -108,12 +118,11 @@ pub fn recording_caption(step: usize, action: &str, args: &Value) -> String {
     caption
 }
 
-/// Renders one `800px`-wide RGBA recording frame (even dimensions `>= 16`) with its bottom caption strip.
-pub fn render_recording_frame(b64_data: &str, caption: &str) -> Result<RgbaImage, String> {
-    let raw = base64::engine::general_purpose::STANDARD
-        .decode(b64_data.trim())
-        .map_err(|e| format!("base64 decode failed: {e}"))?;
-    let src = image::load_from_memory(&raw).map_err(|e| format!("image decode failed: {e}"))?;
+/// Renders one `800px`-wide RGBA recording frame from an already-decoded [`DynamicImage`].
+pub fn render_recording_frame_from_image(
+    src: &DynamicImage,
+    caption: &str,
+) -> Result<RgbaImage, String> {
     if src.width() == 0 || src.height() == 0 {
         return Err("empty screenshot dimensions".to_string());
     }
@@ -129,6 +138,12 @@ pub fn render_recording_frame(b64_data: &str, caption: &str) -> Result<RgbaImage
     image::imageops::replace(&mut canvas, &scaled, 0, 0);
     draw_caption_strip(&mut canvas, content_h, caption);
     Ok(canvas)
+}
+
+/// Renders one `800px`-wide RGBA recording frame (even dimensions `>= 16`) with its bottom caption strip.
+pub fn render_recording_frame(b64_data: &str, caption: &str) -> Result<RgbaImage, String> {
+    let src = decode_screenshot_image(b64_data)?;
+    render_recording_frame_from_image(&src, caption)
 }
 
 /// Active recording session snapshot returned by [`RecordingBook::stop`].

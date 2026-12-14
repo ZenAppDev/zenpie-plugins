@@ -2,6 +2,10 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::provider::oauth::{
+    extract_oauth_error_detail as extract_error_detail, non_empty_value_str as non_empty_string,
+    parse_interval_secs,
+};
 use zenpie_plugins_kit::{form_urlencoded, header, sha256_hex_prefix};
 
 use crate::{ProviderSpec, check_key};
@@ -69,13 +73,6 @@ pub enum StoredCredential {
     ApiKey(String),
     /// Kimi Code OAuth 凭据。
     OAuth(OAuthCredential),
-}
-
-fn non_empty_string(v: Option<&Value>) -> Option<String> {
-    v.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 /// 从 JSON 对象解析 Kimi 凭据（支持 OAuth JSON 或 `{api_key}` 对象）。
@@ -243,11 +240,7 @@ pub fn interpret_device_auth_start(
         .or_else(|| non_empty_string(body.get("verification_uri_complete")))
         .ok_or_else(|| PluginError::internal("Kimi Code 设备码响应缺少 verification_uri"))?;
     let verification_uri_complete = non_empty_string(body.get("verification_uri_complete"));
-    let interval = body
-        .get("interval")
-        .and_then(Value::as_u64)
-        .unwrap_or(5)
-        .clamp(2, 15);
+    let interval = parse_interval_secs(body.get("interval"), 5);
     let expires_in = body
         .get("expires_in")
         .and_then(Value::as_u64)
@@ -281,20 +274,6 @@ pub enum DeviceTokenPoll {
     Expired(String),
     /// 其它临时错误。
     Transient(String),
-}
-
-fn extract_error_detail(body: &Value) -> Option<String> {
-    let desc = non_empty_string(body.get("error_description"))
-        .or_else(|| non_empty_string(body.get("message")))
-        .or_else(|| non_empty_string(body.pointer("/error/message")));
-    let code = non_empty_string(body.get("error"))
-        .or_else(|| non_empty_string(body.pointer("/error/code")));
-    match (code, desc) {
-        (Some(c), Some(d)) if c != d => Some(format!("{d}（{c}）")),
-        (Some(c), _) => Some(c),
-        (None, Some(d)) => Some(d),
-        (None, None) => None,
-    }
 }
 
 /// 解析 `POST /api/oauth/token`（`device_code` 轮询）响应。

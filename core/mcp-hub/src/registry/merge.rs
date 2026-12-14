@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::net::percent_encode;
+use crate::net::{percent_decode, percent_encode};
 
 use super::{
     Listing, SOURCE_CURATED, SOURCE_GLAMA, SOURCE_OFFICIAL, SOURCE_SMITHERY, canonical_mcp_slug,
@@ -51,7 +51,7 @@ pub fn rank_listings(items: &mut [Listing], query: &str) {
         });
         return;
     }
-    items.sort_by_key(|item| {
+    items.sort_by_cached_key(|item| {
         let slug = canonical_mcp_slug(&item.name);
         let title_low = item.title.to_ascii_lowercase();
         let tail_low = item
@@ -179,25 +179,4 @@ impl MultiCursor {
         }
         out
     }
-}
-
-fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return None;
-            }
-            let hi = (bytes[i + 1] as char).to_digit(16)?;
-            let lo = (bytes[i + 2] as char).to_digit(16)?;
-            out.push(((hi << 4) | lo) as u8);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }

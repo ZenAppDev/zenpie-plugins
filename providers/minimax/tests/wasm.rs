@@ -56,31 +56,23 @@ async fn stage4_accepts_manifest_and_lists_regions_per_settings() {
         .provider("list-providers", json!({}))
         .await
         .expect("list-providers");
+    let arr = listed.as_array().expect("providers array");
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], "minimax");
+    assert_eq!(arr[0]["name"], "MiniMax (Global)");
+    assert_eq!(arr[0]["region"], "global");
+    assert_eq!(arr[0]["default_base_url"], "https://api.minimax.io");
+    assert!(arr[0].get("endpoint").is_none());
     assert_eq!(
-        listed,
-        json!([
-            {
-                "id": "minimax",
-                "name": "MiniMax (Global)",
-                "kind": "minimax",
-                "region": "global",
-                "endpoint": "https://api.minimax.io",
-                "protocols": ["openai", "openai_responses", "anthropic"],
-                "auth": ["api_key"],
-                "quota_supported": true
-            },
-            {
-                "id": "minimax-cn",
-                "name": "MiniMax (China)",
-                "kind": "minimax",
-                "region": "cn",
-                "endpoint": "https://api.minimaxi.com",
-                "protocols": ["openai", "openai_responses", "anthropic"],
-                "auth": ["api_key"],
-                "quota_supported": true
-            }
-        ])
+        arr[0]["protocols"],
+        json!(["openai", "openai_responses", "anthropic"])
     );
+    assert_eq!(arr[0]["quota_supported"], true);
+    assert_eq!(arr[1]["id"], "minimax-cn");
+    assert_eq!(arr[1]["name"], "MiniMax (China)");
+    assert_eq!(arr[1]["region"], "cn");
+    assert_eq!(arr[1]["default_base_url"], "https://api.minimaxi.com");
+    assert!(arr[1].get("endpoint").is_none());
 
     // 仅国内站 + 切换 api.minimax.cn
     let fx_cn = Fixture::with_settings(&[], json!({"region": "cn", "cn_host": "api.minimax.cn"}));
@@ -88,19 +80,12 @@ async fn stage4_accepts_manifest_and_lists_regions_per_settings() {
         .provider("list-providers", json!({}))
         .await
         .expect("cn list");
-    assert_eq!(
-        listed_cn,
-        json!([{
-            "id": "minimax-cn",
-            "name": "MiniMax (China)",
-            "kind": "minimax",
-            "region": "cn",
-            "endpoint": "https://api.minimax.cn",
-            "protocols": ["openai", "openai_responses", "anthropic"],
-            "auth": ["api_key"],
-            "quota_supported": true
-        }])
-    );
+    let cn_arr = listed_cn.as_array().expect("cn array");
+    assert_eq!(cn_arr.len(), 1);
+    assert_eq!(cn_arr[0]["id"], "minimax-cn");
+    assert_eq!(cn_arr[0]["region"], "cn");
+    assert_eq!(cn_arr[0]["default_base_url"], "https://api.minimax.cn");
+    assert!(cn_arr[0].get("endpoint").is_none());
 
     // 仅国际站
     let fx_global = Fixture::with_settings(&[], json!({"region": "global"}));

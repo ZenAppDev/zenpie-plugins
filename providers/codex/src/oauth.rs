@@ -2,6 +2,10 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::provider::oauth::{
+    check_ascii_token, extract_oauth_error_detail, non_empty_value_str as non_empty_string,
+    parse_interval_secs, parse_pkce_callback_input as kit_parse_pkce_callback_input,
+};
 use zenpie_plugins_kit::{
     b64url_decode, b64url_encode, form_urlencoded, percent_encode, sha256_digest, sha256_hex_prefix,
 };
@@ -38,13 +42,6 @@ pub struct JwtClaims {
     pub email: Option<String>,
     /// 订阅计划类型（如 `plus` / `pro` / `team`）。
     pub plan_type: Option<String>,
-}
-
-fn non_empty_string(v: Option<&Value>) -> Option<String> {
-    v.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 /// 解码 JWT payload，提取 `chatgpt_account_id`、`email` 与 `chatgpt_plan_type`。
@@ -137,14 +134,7 @@ impl StoredCredential {
 }
 
 fn validate_token_str(raw: &str, field: &str) -> Result<String, PluginError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(PluginError::new(
-            "unauthorized",
-            format!("ChatGPT Codex 凭据字段 `{field}` 无效（不能为空或包含空白字符）"),
-        ));
-    }
-    Ok(trimmed.to_string())
+    check_ascii_token(raw, &format!("ChatGPT Codex 凭据字段 `{field}`"))
 }
 
 /// 从 JSON 对象解析凭据（兼容本插件格式与 Codex CLI `~/.codex/auth.json` 格式）。
@@ -260,15 +250,6 @@ pub struct DeviceStart {
     pub interval: u64,
     /// 返回给宿主登录弹窗的公开载荷。
     pub public_payload: Value,
-}
-
-fn parse_interval_secs(v: Option<&Value>, default: u64) -> u64 {
-    v.and_then(|raw| {
-        raw.as_u64()
-            .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
-    })
-    .unwrap_or(default)
-    .clamp(2, 15)
 }
 
 /// 解释 `POST /api/accounts/deviceauth/usercode` 响应。
@@ -430,107 +411,12 @@ pub fn build_pkce_authorize_url(
     }
 }
 
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hi = (bytes[i + 1] as char).to_digit(16);
-                let lo = (bytes[i + 2] as char).to_digit(16);
-                if let (Some(h), Some(l)) = (hi, lo) {
-                    out.push(((h << 4) | l) as u8);
-                    i += 3;
-                } else {
-                    out.push(bytes[i]);
-                    i += 1;
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// 解析用户回填的浏览器回调链接、查询串或裸授权码，并在存在 `state` 时校验一致性。
 pub fn parse_pkce_callback_input(
     raw_input: &str,
     expected_state: &str,
 ) -> Result<String, PluginError> {
-    let trimmed = raw_input.trim();
-    if trimmed.is_empty() {
-        return Err(PluginError::new(
-            "refused",
-            "等待浏览器登录完成并粘贴回调链接或授权码",
-        ));
-    }
-
-    let query_part = if let Some((_, q)) = trimmed.split_once('?') {
-        Some(q.split('#').next().unwrap_or(q))
-    } else if trimmed.contains("code=") || trimmed.contains("error=") {
-        Some(trimmed.split('#').next().unwrap_or(trimmed))
-    } else {
-        None
-    };
-
-    if let Some(query) = query_part {
-        let mut code: Option<String> = None;
-        let mut state: Option<String> = None;
-        let mut oauth_err: Option<String> = None;
-        let mut oauth_err_desc: Option<String> = None;
-        for pair in query.split('&') {
-            if pair.is_empty() {
-                continue;
-            }
-            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            let decoded = percent_decode(v);
-            match k {
-                "code" if !decoded.trim().is_empty() => code = Some(decoded.trim().to_string()),
-                "state" if !decoded.trim().is_empty() => state = Some(decoded.trim().to_string()),
-                "error" if !decoded.trim().is_empty() => {
-                    oauth_err = Some(decoded.trim().to_string())
-                }
-                "error_description" if !decoded.trim().is_empty() => {
-                    oauth_err_desc = Some(decoded.trim().to_string())
-                }
-                _ => {}
-            }
-        }
-        if let Some(err) = oauth_err {
-            let msg = match oauth_err_desc {
-                Some(desc) => format!("ChatGPT 授权被拒绝：{err}（{desc}）"),
-                None => format!("ChatGPT 授权被拒绝：{err}"),
-            };
-            return Err(PluginError::new("needs-reauth", msg));
-        }
-        if let Some(actual_state) = state
-            && !expected_state.is_empty()
-            && actual_state != expected_state
-        {
-            return Err(PluginError::new(
-                "state-mismatch",
-                "回调链接中的 state 与本次登录会话不匹配，请重新发起登录",
-            ));
-        }
-        return code.ok_or_else(|| {
-            PluginError::invalid_input("回调链接中缺少 `code` 参数，请粘贴完整回调地址或授权码")
-        });
-    }
-
-    if trimmed.chars().any(char::is_whitespace) {
-        return Err(PluginError::invalid_input(
-            "授权码格式无效（不能包含空白字符）",
-        ));
-    }
-    Ok(trimmed.to_string())
+    kit_parse_pkce_callback_input(raw_input, expected_state, "ChatGPT")
 }
 
 /// 构造 `authorization_code` 换取 OAuth Token 的表单请求体。
@@ -556,25 +442,6 @@ pub fn build_refresh_body(client_id: &str, refresh_token: &str) -> String {
         ("refresh_token", refresh_token),
         ("client_id", client_id),
     ])
-}
-
-fn extract_oauth_error_detail(body: &Value) -> Option<String> {
-    let err_desc = non_empty_string(body.get("error_description"))
-        .or_else(|| non_empty_string(body.pointer("/error/message")))
-        .or_else(|| non_empty_string(body.get("message")))
-        .or_else(|| non_empty_string(body.get("detail")));
-    let err_code = non_empty_string(body.get("error"))
-        .or_else(|| non_empty_string(body.pointer("/error/code")));
-    match (err_code, err_desc) {
-        (Some(c), Some(d)) if c != d => Some(format!("{d}（{c}）")),
-        (Some(c), _) => Some(c),
-        (None, Some(d)) => Some(d),
-        (None, None) => body
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(160).collect()),
-    }
 }
 
 /// 解释 `POST /oauth/token` 响应（授权码换令牌与刷新令牌共用），并保留旧凭据里的元信息作兜底。

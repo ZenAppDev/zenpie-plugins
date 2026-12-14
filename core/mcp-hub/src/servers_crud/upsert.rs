@@ -333,6 +333,11 @@ fn prepare_add(call: &Value) -> Result<Value, String> {
     } else {
         Targets::Specific { agents }
     };
+    let load_mode = match opt_trimmed_str(call, "load_mode") {
+        Some(m) if m.eq_ignore_ascii_case("static") => LoadMode::Static,
+        _ => LoadMode::Dynamic,
+    };
+    let enabled = call.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     if let Some(assignments) = settings
         .get_mut("assignments")
         .and_then(Value::as_array_mut)
@@ -340,9 +345,9 @@ fn prepare_add(call: &Value) -> Result<Value, String> {
         assignments.push(assignment_to_json(&Assignment {
             id: id.clone(),
             label,
-            enabled: true,
+            enabled,
             targets,
-            load_mode: LoadMode::Dynamic,
+            load_mode,
         }));
     }
 
@@ -543,6 +548,14 @@ fn prepare_update(call: &Value) -> Result<Value, String> {
             .and_then(|a| a.get_mut(server_idx))
     {
         set_field(srv, "url", Value::String(url.clone()));
+    }
+    if let Some(source) = call.get("source").filter(|v| v.is_object())
+        && let Some(srv) = settings
+            .get_mut("servers")
+            .and_then(Value::as_array_mut)
+            .and_then(|a| a.get_mut(server_idx))
+    {
+        set_field(srv, "source", source.clone());
     }
 
     Ok(upsert_ok_resp(

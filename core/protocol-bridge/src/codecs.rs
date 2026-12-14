@@ -30,6 +30,9 @@ pub struct SseParser {
     event: Option<String>,
     data_lines: Vec<String>,
     bare_buf: String,
+    bare_depth: i32,
+    bare_in_str: bool,
+    bare_esc: bool,
 }
 
 impl SseParser {
@@ -37,16 +40,20 @@ impl SseParser {
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
         self.line_buf.extend_from_slice(chunk);
         let mut out = Vec::new();
-        while let Some(pos) = self.line_buf.iter().position(|&b| b == b'\n') {
-            let mut raw: Vec<u8> = self.line_buf.drain(..=pos).collect();
-            if raw.last() == Some(&b'\n') {
-                raw.pop();
-            }
-            if raw.last() == Some(&b'\r') {
-                raw.pop();
-            }
-            let line = String::from_utf8_lossy(&raw);
+        let mut cursor = 0usize;
+        while let Some(rel) = self.line_buf[cursor..].iter().position(|&b| b == b'\n') {
+            let end = cursor + rel;
+            let trimmed_end = if end > cursor && self.line_buf[end - 1] == b'\r' {
+                end - 1
+            } else {
+                end
+            };
+            let line = String::from_utf8_lossy(&self.line_buf[cursor..trimmed_end]).into_owned();
+            cursor = end + 1;
             self.process_line(&line, &mut out);
+        }
+        if cursor > 0 {
+            self.line_buf.drain(..cursor);
         }
         out
     }
@@ -97,10 +104,36 @@ impl SseParser {
         let trimmed = line.trim();
         if !self.bare_buf.is_empty() || trimmed.starts_with('{') || trimmed.starts_with('[') {
             if self.bare_buf.len() + line.len() <= BARE_JSON_LIMIT {
+                if self.bare_buf.is_empty() {
+                    self.bare_depth = 0;
+                    self.bare_in_str = false;
+                    self.bare_esc = false;
+                }
                 self.bare_buf.push_str(line);
                 self.bare_buf.push('\n');
-                if let Some(compact) = parse_bare_json_error(&self.bare_buf) {
-                    self.bare_buf.clear();
+                for b in line.bytes() {
+                    if self.bare_in_str {
+                        if self.bare_esc {
+                            self.bare_esc = false;
+                        } else if b == b'\\' {
+                            self.bare_esc = true;
+                        } else if b == b'"' {
+                            self.bare_in_str = false;
+                        }
+                    } else {
+                        match b {
+                            b'"' => self.bare_in_str = true,
+                            b'{' | b'[' => self.bare_depth += 1,
+                            b'}' | b']' => self.bare_depth -= 1,
+                            _ => {}
+                        }
+                    }
+                }
+                if self.bare_depth <= 0
+                    && !self.bare_in_str
+                    && let Some(compact) = parse_bare_json_error(&self.bare_buf)
+                {
+                    self.reset_bare();
                     self.flush_frame(out);
                     out.push(SseFrame {
                         event: None,
@@ -108,9 +141,16 @@ impl SseParser {
                     });
                 }
             } else {
-                self.bare_buf.clear();
+                self.reset_bare();
             }
         }
+    }
+
+    fn reset_bare(&mut self) {
+        self.bare_buf.clear();
+        self.bare_depth = 0;
+        self.bare_in_str = false;
+        self.bare_esc = false;
     }
 
     fn flush_bare(&mut self, out: &mut Vec<SseFrame>) {
@@ -118,6 +158,9 @@ impl SseParser {
             return;
         }
         let raw = std::mem::take(&mut self.bare_buf);
+        self.bare_depth = 0;
+        self.bare_in_str = false;
+        self.bare_esc = false;
         if let Some(compact) = parse_bare_json_error(&raw) {
             self.flush_frame(out);
             out.push(SseFrame {

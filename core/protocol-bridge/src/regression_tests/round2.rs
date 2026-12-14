@@ -108,7 +108,8 @@ fn round2_cross_vendor_thinking_signature_isolation() {
             .contains("gemini_opaque_sig")
     );
 
-    // 2. Gemini response with thoughtSignature -> Anthropic response emits signature: "" (not Gemini sig)
+    // 2. Gemini response with thoughtSignature -> Anthropic response wraps it in zp_sig:gemini:<b64>
+    // (never exposing raw Gemini sig as native Anthropic sig, and stripped before any real Anthropic upstream)
     let gem_resp = serde_json::to_vec(&json!({
         "candidates": [{
             "index": 0,
@@ -136,7 +137,12 @@ fn round2_cross_vendor_thinking_signature_isolation() {
     .unwrap();
     let anth_resp: Value = serde_json::from_slice(&anth_resp_bytes).unwrap();
     assert_eq!(anth_resp["content"][0]["type"], "thinking");
-    assert_eq!(anth_resp["content"][0]["signature"], "");
+    let wrapped_sig = anth_resp["content"][0]["signature"].as_str().unwrap();
+    assert!(wrapped_sig.starts_with("zp_sig:gemini:"));
+    assert_eq!(
+        crate::ir::unwrap_foreign_signature(wrapped_sig),
+        Some((ProtocolKind::Gemini, "gemini_resp_sig".into()))
+    );
 
     // 3. Anthropic thinking -> OpenAI Responses must NOT forge invalid reasoning item without id/encrypted_content
     let anth_req = serde_json::to_vec(&json!({

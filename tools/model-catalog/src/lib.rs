@@ -23,15 +23,18 @@ use serde_json::{Value, json};
 
 pub use catalog::{
     CatalogIo, CatalogMeta, DEFAULT_TTL_SECS, FORCE_MIN_INTERVAL_SECS, HttpStreamOutcome,
-    MODELS_DEV_URL, catalog_status, load_catalog, load_meta, refresh_catalog,
+    IndexedCatalog, MODELS_DEV_URL, catalog_status, load_catalog, load_meta, refresh_catalog,
     save_catalog_snapshot,
 };
-pub use enrich::enrich_catalog;
+pub use enrich::{enrich_catalog, enrich_catalog_with_index};
 pub use parser::{
     CompactModelEntry, ModelLimit, ModelModalities, ModelPricing, ModelsDevReasoning,
     ParsedCatalog, parse_models_dev_reader, parse_models_dev_slice,
 };
 pub use ui::describe_ui;
+
+/// 插件版本号（与 `plugin.toml` 同步）。
+pub const PLUGIN_VERSION: &str = "0.0.3";
 
 /// 声明模型目录能力元信息（供宿主动态发现，无需硬编码插件 ID）。
 pub fn backend_info_json() -> Value {
@@ -39,7 +42,7 @@ pub fn backend_info_json() -> Value {
         "capability": "model-catalog",
         "label": "模型目录与能力元数据（models.dev）",
         "source": "models.dev",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": PLUGIN_VERSION,
         "catalog_url": MODELS_DEV_URL,
         "ttl_secs": DEFAULT_TTL_SECS,
     })

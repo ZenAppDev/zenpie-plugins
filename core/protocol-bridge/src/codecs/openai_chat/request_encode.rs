@@ -625,7 +625,7 @@ fn content_to_part_vec(v: &Value) -> Option<Vec<Value>> {
 }
 
 /// 修复 OpenAI Chat messages 中 `tool_calls` 与 `tool` 消息的严格配对约束（对齐 magpie `pairToolMessages`）。
-fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
+fn pair_tool_messages(mut msgs: Vec<Value>) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::with_capacity(msgs.len());
     let mut pending: Vec<String> = Vec::new();
     let mut order: BTreeMap<String, usize> = BTreeMap::new();
@@ -693,7 +693,7 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
 
     let len = msgs.len();
     for i in 0..len {
-        let m = msgs[i].clone();
+        let m = std::mem::take(&mut msgs[i]);
         let role = m.get("role").and_then(Value::as_str).unwrap_or("");
         match role {
             "assistant" => {

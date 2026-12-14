@@ -1,0 +1,29 @@
+schema_version = 1
+id = "provider-aihubmix"
+name = "AIHubMix"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入 AIHubMix 多模型聚合网关（aihubmix.com），支持 OpenAI Chat Completions、Anthropic Messages 与 Embeddings。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "AIHubMix"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["aihubmix.com"]
+
+[limits]
+call_timeout_ms = 600000

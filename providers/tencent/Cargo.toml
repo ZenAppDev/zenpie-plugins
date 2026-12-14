@@ -1,0 +1,23 @@
+[package]
+name = "provider-tencent"
+description = "ZenPie provider 插件：腾讯云 TokenHub（国内/国际 Token Plan 与按量付费，支持 OpenAI / Responses / Anthropic）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[dev-dependencies]
+zenpie-decl.workspace = true
+zenpie-plugins-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

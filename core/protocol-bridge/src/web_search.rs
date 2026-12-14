@@ -2,6 +2,7 @@
 //! emulation stand-in tool helpers, and synthetic search history replay sanitization.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use serde_json::{Map, Value, json};
 
@@ -361,50 +362,196 @@ pub fn pick_standin_search_tool_name(existing_tools: &[CanonicalTool]) -> String
     STANDIN_SEARCH_TOOL_FALLBACK_NAME.to_string()
 }
 
-/// Construct the canonical stand-in function tool injected when `web_search_mode == Emulate`.
-pub fn build_standin_search_tool(name: String, cfg: &CanonicalWebSearch) -> CanonicalTool {
+const STANDIN_SCHEMA_JSON: &str = r#"{"type":"object","properties":{"query":{"type":"string","description":"Search query to look up on the web."},"count":{"type":"integer","minimum":1,"maximum":20,"description":"Number of search results to return (1-20)."},"allowed_domains":{"type":"array","items":{"type":"string"},"description":"Optional list of domains to restrict results to."},"blocked_domains":{"type":"array","items":{"type":"string"},"description":"Optional list of domains to exclude from results."}},"required":["query"]}"#;
+
+/// Cached stand-in web-search JSON Schema shared across cross-protocol and same-protocol emulation.
+pub(crate) fn standin_search_tool_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| serde_json::from_str(STANDIN_SCHEMA_JSON).unwrap_or(Value::Null))
+}
+
+/// Format the stand-in web-search tool description including optional domain filters.
+pub(crate) fn standin_search_tool_description(
+    allowed_domains: &[String],
+    blocked_domains: &[String],
+) -> String {
     let mut desc = String::from(
         "Search the web. Returns what the pages found say, with their URLs. Cite the URLs you use.",
     );
-    if !cfg.allowed_domains.is_empty() {
+    if !allowed_domains.is_empty() {
         desc.push_str(" Allowed domains: ");
-        desc.push_str(&cfg.allowed_domains.join(", "));
+        desc.push_str(&allowed_domains.join(", "));
         desc.push('.');
-    } else if !cfg.blocked_domains.is_empty() {
+    } else if !blocked_domains.is_empty() {
         desc.push_str(" Excluded domains: ");
-        desc.push_str(&cfg.blocked_domains.join(", "));
+        desc.push_str(&blocked_domains.join(", "));
         desc.push('.');
     }
+    desc
+}
+
+/// Construct the canonical stand-in function tool injected when `web_search_mode == Emulate`.
+pub fn build_standin_search_tool(name: String, cfg: &CanonicalWebSearch) -> CanonicalTool {
     CanonicalTool {
         name,
-        description: Some(desc),
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Search query to look up on the web."
-                },
-                "count": {
-                    "type": "integer",
-                    "description": "Number of search results to return (1-20)."
-                },
-                "allowed_domains": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional list of domains to restrict results to."
-                },
-                "blocked_domains": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional list of domains to exclude from results."
-                }
-            },
-            "required": ["query"]
-        }),
+        description: Some(standin_search_tool_description(
+            &cfg.allowed_domains,
+            &cfg.blocked_domains,
+        )),
+        parameters: standin_search_tool_schema().clone(),
         strict: None,
         responses_shape: None,
     }
+}
+
+/// Parse raw MCP/tool search output (JSON `{results:[...]}` or MCP `CallToolResult` or Markdown/text)
+/// into structured `CanonicalSearchHit` entries so the host does not need ad-hoc search parsers.
+#[inline(never)]
+pub fn parse_raw_search_tool_result(raw: &Value) -> Vec<CanonicalSearchHit> {
+    if let Some(arr) = raw.get("results").and_then(Value::as_array) {
+        return parse_hits_array(arr);
+    }
+    if let Some(arr) = raw.as_array() {
+        return parse_hits_array(arr);
+    }
+    let text = if let Some(s) = raw.as_str() {
+        s.to_string()
+    } else if let Some(content) = raw.get("content").and_then(Value::as_array) {
+        content
+            .iter()
+            .filter_map(|item| item.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        return Vec::new();
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+    {
+        let hits = if let Some(arr) = parsed.get("results").and_then(Value::as_array) {
+            parse_hits_array(arr)
+        } else if let Some(arr) = parsed.as_array() {
+            parse_hits_array(arr)
+        } else {
+            Vec::new()
+        };
+        if !hits.is_empty() {
+            return hits;
+        }
+    }
+    parse_text_search_hits(trimmed)
+}
+
+fn parse_hits_array(arr: &[Value]) -> Vec<CanonicalSearchHit> {
+    let mut hits = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in arr {
+        let hit = CanonicalSearchHit::from_json(item);
+        let url = hit.url.trim();
+        if !url.is_empty() && seen.insert(canonical_url_key(url)) {
+            hits.push(hit);
+        }
+    }
+    hits
+}
+
+fn parse_text_search_hits(text: &str) -> Vec<CanonicalSearchHit> {
+    let mut hits = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut cur_title = String::new();
+    let mut cur_url = String::new();
+    let mut cur_snippet = String::new();
+
+    let flush_cur = |hits: &mut Vec<CanonicalSearchHit>,
+                     seen: &mut BTreeSet<String>,
+                     title: &mut String,
+                     url: &mut String,
+                     snippet: &mut String| {
+        let u = url.trim();
+        if !u.is_empty() && seen.insert(canonical_url_key(u)) {
+            hits.push(CanonicalSearchHit {
+                title: std::mem::take(title),
+                url: u.to_string(),
+                snippet: std::mem::take(snippet),
+                page_age: None,
+            });
+        } else {
+            title.clear();
+            snippet.clear();
+        }
+        url.clear();
+    };
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            flush_cur(
+                &mut hits,
+                &mut seen,
+                &mut cur_title,
+                &mut cur_url,
+                &mut cur_snippet,
+            );
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = strip_ci_prefix(line, &lower, "title:") {
+            flush_cur(
+                &mut hits,
+                &mut seen,
+                &mut cur_title,
+                &mut cur_url,
+                &mut cur_snippet,
+            );
+            cur_title = rest.trim().to_string();
+            continue;
+        }
+        if let Some(rest) = strip_ci_prefix(line, &lower, "url:") {
+            cur_url = rest.trim().to_string();
+            continue;
+        }
+        if let Some(rest) = strip_ci_prefix(line, &lower, "snippet:") {
+            cur_snippet = rest.trim().to_string();
+            continue;
+        }
+        // Markdown `[title](https://...)`
+        if let Some((title, url)) = extract_markdown_link(line)
+            && seen.insert(canonical_url_key(url))
+        {
+            hits.push(CanonicalSearchHit {
+                title: title.to_string(),
+                url: url.to_string(),
+                snippet: String::new(),
+                page_age: None,
+            });
+        }
+    }
+    flush_cur(
+        &mut hits,
+        &mut seen,
+        &mut cur_title,
+        &mut cur_url,
+        &mut cur_snippet,
+    );
+    hits
+}
+
+fn strip_ci_prefix<'a>(line: &'a str, lower: &str, prefix: &str) -> Option<&'a str> {
+    lower.starts_with(prefix).then(|| &line[prefix.len()..])
+}
+
+fn extract_markdown_link(line: &str) -> Option<(&str, &str)> {
+    let open_b = line.find('[')?;
+    let close_b = line[open_b + 1..].find("](")? + open_b + 1;
+    let url_start = close_b + 2;
+    let close_p = line[url_start..].find(')')? + url_start;
+    let title = line[open_b + 1..close_b].trim();
+    let url = line[url_start..close_p].trim();
+    (url.starts_with("http://") || url.starts_with("https://")).then_some((title, url))
 }
 
 /// Whether a server tool / tool call ID was synthetically minted by ZenPie's WebSearch emulation.
@@ -595,14 +742,26 @@ pub fn canonical_url_key(url: &str) -> String {
 #[derive(Debug, Default, Clone)]
 pub struct LineCiter {
     hits: Vec<CanonicalSearchHit>,
+    indexed: Vec<(String, String)>,
     pending: String,
     offset: usize,
 }
 
 impl LineCiter {
     pub fn from_state(hits: Vec<CanonicalSearchHit>, pending: String, offset: usize) -> Self {
+        let indexed = hits
+            .iter()
+            .map(|h| {
+                let trimmed = h.url.trim();
+                (
+                    canonical_url_key(trimmed),
+                    trimmed.trim_end_matches('/').to_ascii_lowercase(),
+                )
+            })
+            .collect();
         Self {
             hits,
+            indexed,
             pending,
             offset,
         }
@@ -614,16 +773,15 @@ impl LineCiter {
 
     pub fn arm(&mut self, hits: &[CanonicalSearchHit]) {
         for hit in hits {
-            if hit.url.trim().is_empty() {
+            let trimmed = hit.url.trim();
+            if trimmed.is_empty() {
                 continue;
             }
-            let key = canonical_url_key(&hit.url);
-            if !self
-                .hits
-                .iter()
-                .any(|existing| canonical_url_key(&existing.url) == key)
-            {
+            let key = canonical_url_key(trimmed);
+            if !self.indexed.iter().any(|(existing, _)| *existing == key) {
+                let needle_exact = trimmed.trim_end_matches('/').to_ascii_lowercase();
                 self.hits.push(hit.clone());
+                self.indexed.push((key, needle_exact));
             }
         }
     }
@@ -674,11 +832,17 @@ impl LineCiter {
         }
         self.pending.push_str(delta);
         let mut out = Vec::new();
-        while let Some(nl) = self.pending.find('\n') {
-            let line: String = self.pending.drain(..=nl).collect();
-            let cits = self.match_line(&line, self.offset);
+        let mut cursor = 0usize;
+        while let Some(rel) = self.pending[cursor..].find('\n') {
+            let end = cursor + rel + 1;
+            let line = &self.pending[cursor..end];
+            let cits = self.match_line(line, self.offset);
             self.offset += line.len();
-            out.push((line, cits));
+            out.push((line.to_string(), cits));
+            cursor = end;
+        }
+        if cursor > 0 {
+            self.pending.drain(..cursor);
         }
         out
     }
@@ -702,21 +866,19 @@ impl LineCiter {
         let lower_line = line.to_ascii_lowercase();
         let mut matched = Vec::new();
         let mut seen_urls = BTreeSet::new();
-        for hit in &self.hits {
+        for (hit, (key, needle_exact)) in self.hits.iter().zip(self.indexed.iter()) {
             let url_trim = hit.url.trim();
             if url_trim.is_empty() {
                 continue;
             }
-            let key = canonical_url_key(url_trim);
-            let needle_exact = url_trim.trim_end_matches('/').to_ascii_lowercase();
             let found_pos = lower_line
-                .find(&needle_exact)
-                .or_else(|| lower_line.find(&key));
+                .find(needle_exact.as_str())
+                .or_else(|| lower_line.find(key.as_str()));
             if let Some(pos) = found_pos
-                && seen_urls.insert(key.clone())
+                && seen_urls.insert(key.as_str())
             {
                 let cited = clip_chars(line.trim(), MAX_CITED_TEXT_CHARS);
-                let match_len = if lower_line[pos..].starts_with(&needle_exact) {
+                let match_len = if lower_line[pos..].starts_with(needle_exact.as_str()) {
                     needle_exact.len()
                 } else {
                     key.len().min(line.len().saturating_sub(pos))

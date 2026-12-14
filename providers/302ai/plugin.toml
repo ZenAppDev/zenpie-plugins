@@ -1,0 +1,29 @@
+schema_version = 1
+id = "provider-302ai"
+name = "302.AI"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入 302.AI 多模型聚合平台（api.302.ai），支持 OpenAI Chat、Anthropic Messages、Embeddings 与 Rerank。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "302.AI"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["api.302.ai"]
+
+[limits]
+call_timeout_ms = 600000

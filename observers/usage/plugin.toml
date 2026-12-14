@@ -1,0 +1,29 @@
+schema_version = 1
+id = "observer-usage"
+name = "用量记录与上下文分析"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "在本地记录请求历史、Token 与费用汇总、缓存命中率及上下文构成拆解（系统提示词、工具定义、文件与对话占比），并与实时流转图和托盘小窗口联动。"
+
+[[modules]]
+slot = "observer"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "用量与上下文记录"
+icon = "icon.svg"
+
+[capabilities]
+storage = true
+
+[limits]
+call_timeout_ms = 10000

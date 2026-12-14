@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
-use zenpie_plugins_kit::provider::{is_valid_model_id, positive_u64};
+use zenpie_plugins_kit::provider::{is_valid_model_id, parse_scoped_allowlist, positive_u64};
 
 const DEFAULT_CONTEXT_LIMIT: u64 = 272_000;
 const DEFAULT_OUTPUT_LIMIT: u64 = 128_000;
@@ -87,39 +87,14 @@ fn find_seed(id: &str) -> Option<SeedModel> {
 
 /// 从模块设置解析可选模型白名单。
 pub fn parse_allowlist(settings: &Value) -> Result<Option<Vec<String>>, PluginError> {
-    if settings.is_null() {
-        return Ok(None);
-    }
-    let Some(obj) = settings.as_object() else {
-        return Err(PluginError::invalid_input(
-            "provider-codex 设置必须是 JSON 对象",
-        ));
-    };
-    let Some(val) = obj.get("models") else {
-        return Ok(None);
-    };
-    if val.is_null() {
-        return Ok(None);
-    }
-    let Some(arr) = val.as_array() else {
-        return Err(PluginError::invalid_input(
-            "`models` 必须是模型 ID 字符串数组",
-        ));
-    };
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        let Some(id) = item
-            .as_str()
-            .map(str::trim)
-            .filter(|s| is_valid_model_id(s))
-        else {
-            return Err(PluginError::invalid_input(
-                "`models` 里的每一项都必须是合法的非空模型 ID",
-            ));
-        };
-        out.push(id.to_string());
-    }
-    Ok(Some(out))
+    parse_scoped_allowlist(
+        settings,
+        "provider-codex",
+        &[],
+        true,
+        is_valid_model_id,
+        "`models` 里的每一项都必须是合法的非空模型 ID",
+    )
 }
 
 fn extract_reasoning_efforts(obj: &Map<String, Value>) -> Vec<String> {
@@ -304,6 +279,47 @@ pub fn catalog_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> 
         }
         if let Some(obj) = by_id.remove(&id) {
             out.push(build_model_entry(&id, Some(&obj)));
+        }
+    }
+    out
+}
+
+/// 从上游 `/backend-api/codex/models` 响应提取按模型 slug 索引的 `base_instructions`。
+pub fn extract_base_instructions_map(body: &Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some(items) = body
+        .get("models")
+        .and_then(Value::as_array)
+        .or_else(|| body.get("data").and_then(Value::as_array))
+        .or_else(|| body.as_array())
+    else {
+        return out;
+    };
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(id) = obj
+            .get("slug")
+            .or_else(|| obj.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| is_valid_model_id(s))
+        else {
+            continue;
+        };
+        let instr = obj
+            .get("base_instructions")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                obj.get("model_messages")
+                    .and_then(|m| m.get("instructions_template"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(text) = instr {
+            out.insert(id.to_string(), text.to_string());
         }
     }
     out

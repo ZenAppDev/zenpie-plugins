@@ -14,8 +14,10 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{
-    canonical_supported_api, extract_model_protocols_and_apis, is_passthrough_protocol,
-    provider::protocols_for_apis,
+    canonical_supported_api,
+    catalog::MediaKind,
+    extract_model_protocols_and_apis, is_passthrough_protocol,
+    provider::{is_valid_model_id, parse_scoped_allowlist, protocols_for_apis},
 };
 
 const DEFAULT_CONTEXT_LIMIT: u64 = 200_000;
@@ -192,12 +194,6 @@ pub const RATES: &[(&str, f64)] = &[
 /// 实测低于目录声明值的模型输出上限（Magpie #827）。
 pub const OUTPUT_CAPS: &[(&str, u64)] = &[("glm-5.3-flash", 131_072), ("gemini-3.8-flash", 65_536)];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MediaKind {
-    Image,
-    Video,
-}
-
 /// 按 ID 查种子模型。
 pub fn seed_model(id: &str) -> Option<&'static SeedModel> {
     SEED_MODELS.iter().find(|m| m.id == id)
@@ -254,39 +250,14 @@ pub fn output_cap(model_id: &str) -> Option<u64> {
 
 /// 从模块设置中解析可选模型白名单（`{"models": [...]}`）；未配置返回 `Ok(None)`。
 pub fn parse_allowlist(settings: &Value) -> Result<Option<Vec<String>>, PluginError> {
-    let Some(obj) = settings.as_object() else {
-        if settings.is_null() {
-            return Ok(None);
-        }
-        return Err(PluginError::invalid_input(
-            "provider-opendesign 设置必须是 JSON 对象",
-        ));
-    };
-    let Some(models_val) = obj.get("models") else {
-        return Ok(None);
-    };
-    if models_val.is_null() {
-        return Ok(None);
-    }
-    let Some(arr) = models_val.as_array() else {
-        return Err(PluginError::invalid_input(
-            "`models` 必须是模型 ID 字符串数组",
-        ));
-    };
-    let mut out = Vec::with_capacity(arr.len());
-    for entry in arr {
-        let Some(id) = entry
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.chars().any(char::is_whitespace))
-        else {
-            return Err(PluginError::invalid_input(
-                "`models` 中的每一项都必须是非空且不含空白的模型 ID",
-            ));
-        };
-        out.push(id.to_string());
-    }
-    Ok(Some(out))
+    parse_scoped_allowlist(
+        settings,
+        "provider-opendesign",
+        &[],
+        true,
+        is_valid_model_id,
+        "`models` 中的每一项都必须是非空且不含空白的模型 ID",
+    )
 }
 
 fn positive_u64(v: Option<&Value>) -> Option<u64> {

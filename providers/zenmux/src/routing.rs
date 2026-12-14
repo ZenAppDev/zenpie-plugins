@@ -13,11 +13,11 @@
 use serde_json::Value;
 use zenpie_plugins_kit::{header, header_value, without_headers};
 
-use crate::media::{direct_media_upstream_url, parse_media_route};
+use crate::media::{direct_media_upstream_url_for, parse_media_route};
 use crate::{
-    ANTHROPIC_VERSION, CHAT_PATH, CHAT_URL, EMBEDDINGS_PATH, EMBEDDINGS_URL, GEMINI_BASE,
-    MESSAGES_PATH, MESSAGES_URL, RATE_LIMIT_RETRY_MS, RERANK_PATH, RERANK_URL, RESPONSES_PATH,
-    RESPONSES_URL, STRIPPED_HEADERS, SYSTEMONE_PATH, SYSTEMONE_URL,
+    ANTHROPIC_VERSION, CHAT_PATH, EMBEDDINGS_PATH, MESSAGES_PATH, PRIMARY_DOMAIN,
+    RATE_LIMIT_RETRY_MS, RERANK_PATH, RESPONSES_PATH, STRIPPED_HEADERS, SYSTEMONE_PATH,
+    anthropic_base_for, api_base_for, gemini_base_for,
 };
 
 /// 校验单个路径段（publisher 或 model name）：非空、非 `.`/`..`、仅含 `[A-Za-z0-9._-]`。
@@ -69,11 +69,11 @@ fn has_alt_sse(query: Option<&str>) -> bool {
     })
 }
 
-/// 网关路径（含可选查询串）→ ZenMux 上游地址。
+/// 网关路径（含可选查询串）→ 指定 ZenMux 域名的上游地址。
 ///
 /// 严格按白名单映射，拒绝未知路径、片段（`#`）、路径穿越与无 publisher 前缀的模型名，
 /// 确保推理 Key 绝不会被发往非预期端点。
-pub fn upstream_url(gateway_path: &str) -> Option<String> {
+pub fn upstream_url_for(host: &str, gateway_path: &str) -> Option<String> {
     if gateway_path.contains('#') {
         return None;
     }
@@ -81,20 +81,22 @@ pub fn upstream_url(gateway_path: &str) -> Option<String> {
         Some((p, q)) => (p, Some(q)),
         None => (gateway_path, None),
     };
+    let api_base = api_base_for(host);
+    let anthropic_base = anthropic_base_for(host);
     match path {
-        CHAT_PATH if query.is_none() => return Some(CHAT_URL.to_string()),
-        RESPONSES_PATH if query.is_none() => return Some(RESPONSES_URL.to_string()),
-        MESSAGES_PATH if query.is_none() => return Some(MESSAGES_URL.to_string()),
-        EMBEDDINGS_PATH if query.is_none() => return Some(EMBEDDINGS_URL.to_string()),
-        RERANK_PATH if query.is_none() => return Some(RERANK_URL.to_string()),
-        SYSTEMONE_PATH if query.is_none() => return Some(SYSTEMONE_URL.to_string()),
+        CHAT_PATH if query.is_none() => return Some(format!("{api_base}/chat/completions")),
+        RESPONSES_PATH if query.is_none() => return Some(format!("{api_base}/responses")),
+        MESSAGES_PATH if query.is_none() => return Some(format!("{anthropic_base}/messages")),
+        EMBEDDINGS_PATH if query.is_none() => return Some(format!("{api_base}/embeddings")),
+        RERANK_PATH if query.is_none() => return Some(format!("{api_base}/rerank")),
+        SYSTEMONE_PATH if query.is_none() => return Some(format!("{api_base}/systemone")),
         _ => {}
     }
     if query.is_none()
         && let Some(route) =
             parse_media_route("POST", path).or_else(|| parse_media_route("GET", path))
     {
-        return Some(direct_media_upstream_url(&route));
+        return Some(direct_media_upstream_url_for(host, &route));
     }
 
     let parsed = if let Some(rest) = path.strip_prefix("/v1beta/models/") {
@@ -108,11 +110,17 @@ pub fn upstream_url(gateway_path: &str) -> Option<String> {
     };
 
     let (publisher, name, action) = parsed?;
-    let mut url = format!("{GEMINI_BASE}/publishers/{publisher}/models/{name}:{action}");
+    let gemini_base = gemini_base_for(host);
+    let mut url = format!("{gemini_base}/publishers/{publisher}/models/{name}:{action}");
     if action == "streamGenerateContent" && has_alt_sse(query) {
         url.push_str("?alt=sse");
     }
     Some(url)
+}
+
+/// 网关路径（含可选查询串）→ 默认主域名（`zenmux.ai`）ZenMux 上游地址。
+pub fn upstream_url(gateway_path: &str) -> Option<String> {
+    upstream_url_for(PRIMARY_DOMAIN, gateway_path)
 }
 
 /// 推理与媒体接口允许 `POST` 与 `GET`（`GET` 仅放行 `/v1/videos/{id}` 与 `/v1/videos/{id}/content`）。

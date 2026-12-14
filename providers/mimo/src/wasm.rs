@@ -3,10 +3,14 @@
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugins_kit::{
+    media::MAX_MEDIA_REQ_BYTES,
+    quota::QuotaReply,
     retry_after_ms, str_of,
     wasm::{
-        acquire_valid_key as kit_acquire_valid_key, bearer_json_headers as bearer, http,
-        pool_of as kit_pool_of, report_send_failure, settings,
+        KeyedJsonReq, acquire_valid_key as kit_acquire_valid_key, bearer_json_headers as bearer,
+        drop_req_body, fetch_json_with_keypool, http, http_status_error, is_unconfigured_error,
+        pool_of as kit_pool_of, read_body_bounded, report_send_failure, run_test_connection,
+        settings,
     },
 };
 
@@ -21,6 +25,10 @@ fn pool_of(args: &Value, spec: &ProviderSpec) -> String {
 
 fn acquire_valid_key(spec: &ProviderSpec, pool: &str) -> Result<(String, String), PluginError> {
     kit_acquire_valid_key(pool, |secret| check_key(spec, secret))
+}
+
+pub fn ui_describe(_: Value) -> Option<Value> {
+    result(Ok(describe()))
 }
 
 pub fn models(args: Value) -> Option<Value> {
@@ -56,12 +64,11 @@ pub fn models(args: Value) -> Option<Value> {
         let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
         host::keypool_report(&pool, &key_id, outcome, retry);
         if status >= 400 {
-            let msg = format!("获取 {} 模型列表失败：HTTP {status}", spec.label);
-            return Err(match outcome {
-                "unauthorized" => PluginError::new("unauthorized", msg),
-                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
-                _ => PluginError::internal(msg),
-            });
+            return Err(http_status_error(
+                outcome,
+                retry,
+                format!("获取 {} 模型列表失败：HTTP {status}", spec.label),
+            ));
         }
 
         let v: Value = serde_json::from_slice(&body)
@@ -76,26 +83,44 @@ pub fn models(args: Value) -> Option<Value> {
 
 pub fn call(args: Value) -> Option<Value> {
     result((|| {
-        let spec = resolve_provider(str_of(&args, "provider-id"))?;
         let req = &args["req"];
+        let spec = match resolve_provider(str_of(&args, "provider-id")) {
+            Ok(s) => s,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         if !is_allowed_inference_method(method) {
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-mimo 推理接口只支持 POST，收到 `{method}`"
             )));
         }
         let gateway_path = str_of(req, "url");
-        let url = upstream_url(spec, gateway_path).ok_or_else(|| {
-            PluginError::invalid_input(format!(
+        let Some(url) = upstream_url(spec, gateway_path) else {
+            drop_req_body(req);
+            return Err(PluginError::invalid_input(format!(
                 "provider-mimo `{}` 不支持推理路径 `{gateway_path}`",
                 spec.id
-            ))
-        })?;
+            )));
+        };
         let pool = pool_of(&args, spec);
-        let (key_id, key) = acquire_valid_key(spec, &pool)?;
+        let (key_id, key) = match acquire_valid_key(spec, &pool) {
+            Ok(pair) => pair,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
         let body_val = match req.get("body").and_then(Value::as_u64) {
             Some(handle) if should_sanitize_inference_body(gateway_path) => {
-                let raw = host::body_read_all(handle as u32)?;
+                let raw = read_body_bounded(
+                    handle as u32,
+                    MAX_MEDIA_REQ_BYTES,
+                    "MiMo 推理请求体超过 32 MiB 上限",
+                )?;
                 let rewritten = sanitize_inference_body(gateway_path, &raw);
                 let final_bytes = rewritten.as_deref().unwrap_or(&raw);
                 json!(host::body_from_bytes(final_bytes))
@@ -123,9 +148,6 @@ pub fn call(args: Value) -> Option<Value> {
 }
 
 pub fn quota(args: Value) -> Option<Value> {
-    use zenpie_plugins_kit::quota::QuotaReply;
-    use zenpie_plugins_kit::wasm::is_unconfigured_error;
-
     result((|| {
         let spec = resolve_provider(str_of(&args, "provider-id"))?;
         let pool = pool_of(&args, spec);
@@ -140,31 +162,18 @@ pub fn quota(args: Value) -> Option<Value> {
             }
             Err(e) => return Err(e),
         };
-        let (status, headers, body) = match http(
-            "GET",
-            &spec.quota_url(),
-            bearer(&key),
-            None,
-            METADATA_TIMEOUT_MS,
-        ) {
-            Ok(resp) => resp,
-            Err(e) => {
-                report_send_failure(&pool, &key_id, &e);
-                return Err(e);
-            }
-        };
-        let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
-        host::keypool_report(&pool, &key_id, outcome, retry);
-        if status >= 400 {
-            let msg = format!("查询 {} 配额失败：HTTP {status}", spec.label);
-            return Err(match outcome {
-                "unauthorized" => PluginError::new("unauthorized", msg),
-                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
-                _ => PluginError::internal(msg),
-            });
-        }
-        let v: Value = serde_json::from_slice(&body)
-            .map_err(|_| PluginError::internal("Xiaomi MiMo 配额响应不是合法 JSON"))?;
+        let url = spec.quota_url();
+        let err_prefix = format!("查询 {} 配额失败", spec.label);
+        let v = fetch_json_with_keypool(KeyedJsonReq {
+            method: "GET",
+            url: &url,
+            headers: bearer(&key),
+            body: None,
+            timeout_ms: METADATA_TIMEOUT_MS,
+            pool: &pool,
+            key_id: &key_id,
+            error_prefix: &err_prefix,
+        })?;
         if spec.is_plan {
             parse_token_plan_quota(spec, &v)
         } else {
@@ -311,30 +320,13 @@ fn invoke_daily_usage(call: &Value) -> Result<Value, PluginError> {
 
 pub fn ui_invoke_action(args: Value) -> Option<Value> {
     let call = args.get("call").unwrap_or(&args);
-    match str_of(call, "action") {
-        "test_connection" => {
-            let target_id = call
-                .get("provider_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(PLAN_CN.id);
-            let Some(reply) = models(json!({ "provider-id": target_id, "cred": {} })) else {
-                return result(Err(PluginError::internal("测试连接未返回结果")));
-            };
-            match zenpie_plugin::unwrap_result(reply) {
-                Ok(list) => {
-                    let count = list.as_array().map_or(0, Vec::len);
-                    result(Ok(json!({
-                        "ok": true,
-                        "provider_id": target_id,
-                        "models_count": count,
-                        "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
-                    })))
-                }
-                Err(e) => result(Err(e)),
-            }
-        }
-        "query_daily_usage" => result(invoke_daily_usage(call)),
-        _ => api_key_only(args),
+    if str_of(call, "action") == "query_daily_usage" {
+        return result(invoke_daily_usage(call));
     }
+    run_test_connection(
+        &args,
+        &[PLAN_CN.id, PLAN_SGP.id, PLAN_AMS.id, PAYG.id],
+        "provider-mimo 不支持该操作",
+        |pid| models(json!({ "provider-id": pid, "cred": {} })),
+    )
 }

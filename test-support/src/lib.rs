@@ -4,6 +4,7 @@
 //! `wasm32-unknown-unknown`（进程内按 crate 名缓存），经 Stage 0 / Stage 4 校验装入
 //! `WasmRuntime`，并提供可控假 HTTP、真实 `HostKeyPools`、内存设置与插件隔离 KV 存储。
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,6 +26,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 向上遍历查找包含 `[workspace]` 的工作区根目录（避免硬编码 `../..` 相对深度）。
+fn find_workspace_root(crate_dir: &Path) -> PathBuf {
+    for dir in crate_dir.ancestors() {
+        let cargo_toml = dir.join("Cargo.toml");
+        if let Ok(content) = std::fs::read_to_string(&cargo_toml)
+            && content.contains("[workspace]")
+        {
+            return dir.to_path_buf();
+        }
+    }
+    crate_dir.join("../..")
+}
+
 /// 按需把目标插件 crate 编译成 `wasm32-unknown-unknown`，进程内按 `crate_name` 缓存一次。
 pub fn compile_plugin_wasm(crate_dir: &Path, crate_name: &str) -> Arc<Vec<u8>> {
     static CACHE: OnceLock<Mutex<BTreeMap<String, Arc<Vec<u8>>>>> = OnceLock::new();
@@ -33,7 +47,7 @@ pub fn compile_plugin_wasm(crate_dir: &Path, crate_name: &str) -> Arc<Vec<u8>> {
         return Arc::clone(bytes);
     }
 
-    let workspace = crate_dir.join("../..");
+    let workspace = find_workspace_root(crate_dir);
     let target_root = std::env::var_os("CARGO_TARGET_DIR")
         .map_or_else(|| workspace.join("target"), PathBuf::from);
     // 独立 target 目录：不与 `cargo xtask build` 的 RUSTFLAGS 互相挤掉增量缓存
@@ -337,6 +351,44 @@ impl Default for FixtureOptions {
     }
 }
 
+/// 轻量单线程内存 KV 存储（供原生单测模拟插件隔离存储）。
+#[derive(Debug, Default)]
+pub struct MemStore {
+    data: RefCell<BTreeMap<String, Vec<u8>>>,
+}
+
+impl MemStore {
+    /// 创建空内存存储。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 读取键对应的字节。
+    pub fn get(&self, key: &str) -> Option<Vec<u8>> {
+        self.data.borrow().get(key).cloned()
+    }
+
+    /// 写入键对应的字节。
+    pub fn set(&self, key: impl Into<String>, val: Vec<u8>) {
+        self.data.borrow_mut().insert(key.into(), val);
+    }
+
+    /// 删除键。
+    pub fn delete(&self, key: &str) {
+        self.data.borrow_mut().remove(key);
+    }
+
+    /// 当前条目数。
+    pub fn len(&self) -> usize {
+        self.data.borrow().len()
+    }
+
+    /// 是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.data.borrow().is_empty()
+    }
+}
+
 /// 一个已加载的插件实例及其宿主服务。
 pub struct WasmFixture {
     /// `plugin.toml` 中声明的插件 ID。
@@ -509,6 +561,11 @@ impl WasmFixture {
         self.call("provider", function, args).await
     }
 
+    /// `agent` 接口的导出函数。
+    pub async fn agent(&self, function: &str, args: Value) -> Result<Value, PluginError> {
+        self.call("agent", function, args).await
+    }
+
     /// `observer` 接口的导出函数。
     pub async fn observer(&self, function: &str, args: Value) -> Result<Value, PluginError> {
         self.call("observer", function, args).await
@@ -639,4 +696,145 @@ macro_rules! define_fixture {
             }
         }
     };
+}
+
+/// 为 Agent 插件定义 Stage 4 `wasmi` 测试夹具（同 `define_fixture!`）。
+#[macro_export]
+macro_rules! define_agent_fixture {
+    () => {
+        $crate::define_fixture!();
+    };
+}
+
+/// 校验 Provider 插件的通用 Stage 4 契约：ABI、`list-providers`、`ui-decl#describe/render-view` 与未知动作拒绝。
+#[macro_export]
+macro_rules! assert_provider_stage4_contract {
+    ($fx:expr, $expected_ids:expr) => {{
+        let abi = $fx.plugin.module().abi();
+        assert_eq!(abi.abi, "1.0");
+        assert!(abi.worlds.iter().any(|w| w == "provider-plugin"));
+
+        let listed = $fx
+            .provider("list-providers", serde_json::json!({}))
+            .await
+            .expect("list-providers");
+        let items = listed.as_array().expect("providers array");
+        let got_ids: Vec<&str> = items
+            .iter()
+            .filter_map(|p| p.get("id").and_then(serde_json::Value::as_str))
+            .collect();
+        let want_ids: &[&str] = $expected_ids;
+        assert_eq!(got_ids, want_ids, "list-providers id mismatch");
+        for item in items {
+            assert!(
+                item.get("default_base_url")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| !s.is_empty()),
+                "provider `{}` missing default_base_url",
+                item["id"]
+            );
+            assert!(
+                item.get("brand_label")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| !s.is_empty()),
+                "provider `{}` missing brand_label",
+                item["id"]
+            );
+            assert!(
+                item.get("auth_methods")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|a| !a.is_empty()),
+                "provider `{}` missing auth_methods",
+                item["id"]
+            );
+        }
+
+        let described = $fx
+            .call("ui-decl", "describe", serde_json::json!({}))
+            .await
+            .expect("describe");
+        let rendered = $fx
+            .call("ui-decl", "render-view", serde_json::json!({}))
+            .await
+            .expect("render-view");
+        assert_eq!(rendered, described, "render-view must match describe");
+
+        let unknown = $fx
+            .call(
+                "ui-decl",
+                "invoke-action",
+                serde_json::json!({"action": "__unknown_audit_probe__"}),
+            )
+            .await
+            .expect_err("unknown action should fail");
+        assert_eq!(unknown.code.as_wit(), "unsupported");
+        listed
+    }};
+}
+
+/// 校验 Agent 插件的通用 Stage 4 契约：ABI、`list-agents`、`ui-decl#describe`、`plan-sync` 与 `plan-unsync`。
+#[macro_export]
+macro_rules! assert_agent_stage4_contract {
+    ($fx:expr, $expected_agent_id:expr, $expected_plugin_id:expr) => {{
+        let abi = $fx.plugin.module().abi();
+        assert_eq!(abi.abi, "1.0");
+        assert!(abi.worlds.iter().any(|w| w == "agent-plugin"));
+
+        let listed = $fx
+            .agent("list-agents", serde_json::json!({}))
+            .await
+            .expect("list-agents");
+        assert_eq!(listed[0]["id"], $expected_agent_id);
+        assert!(
+            listed[0]
+                .get("label")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert!(listed[0].get("rules_paths").and_then(serde_json::Value::as_array).is_some());
+        assert!(listed[0].get("probe_paths").and_then(serde_json::Value::as_array).is_some());
+
+        let described = $fx
+            .call("ui-decl", "describe", serde_json::json!({}))
+            .await
+            .expect("describe");
+        let rendered = $fx
+            .call("ui-decl", "render-view", serde_json::json!({}))
+            .await
+            .expect("render-view");
+        assert_eq!(rendered, described);
+
+        let sync_plan = $fx
+            .agent(
+                "plan-sync",
+                serde_json::json!({
+                    "input": {
+                        "scope": "global",
+                        "gateway": {
+                            "base_url": "http://127.0.0.1:3625",
+                            "api_key": "zpk_stage4_test",
+                            "models": ["claude-sonnet-4"]
+                        }
+                    }
+                }),
+            )
+            .await
+            .expect("plan-sync");
+        assert_eq!(sync_plan["agent"], $expected_plugin_id);
+        assert!(
+            sync_plan["operations"]
+                .as_array()
+                .is_some_and(|ops| !ops.is_empty())
+        );
+
+        let unsync_plan = $fx
+            .agent(
+                "plan-unsync",
+                serde_json::json!({"input": {"scope": "global"}}),
+            )
+            .await
+            .expect("plan-unsync");
+        assert_eq!(unsync_plan["agent"], $expected_plugin_id);
+        listed
+    }};
 }

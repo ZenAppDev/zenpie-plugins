@@ -5,27 +5,10 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{Value, json};
 use zenpie_decl::FieldKind;
-use zenpie_plugins_kit::net::Store;
+use zenpie_plugins_kit::net::{MemStore, Store};
 use zenpie_plugins_kit::{header, header_value};
 
 use crate::*;
-
-#[derive(Default)]
-struct MemStore(RefCell<BTreeMap<String, Vec<u8>>>);
-
-impl Store for MemStore {
-    fn read(&self, key: &str) -> Option<Vec<u8>> {
-        self.0.borrow().get(key).cloned()
-    }
-
-    fn write(&self, key: &str, data: &[u8]) {
-        self.0.borrow_mut().insert(key.to_string(), data.to_vec());
-    }
-
-    fn delete(&self, key: &str) {
-        self.0.borrow_mut().remove(key);
-    }
-}
 
 type HttpReply = Result<(u16, Value, Value), String>;
 
@@ -95,8 +78,25 @@ fn discover_tools_and_load_schema_match_slot_tools_contract() {
     assert_eq!(list.len(), 2);
     assert_eq!(list[0]["name"], "web_search");
     assert_eq!(list[0]["category"], "search");
+    assert_eq!(list[0]["category_label"], "联网搜索");
+    assert!(
+        list[0]["keywords"]
+            .as_array()
+            .is_some_and(|k| !k.is_empty())
+    );
     assert_eq!(list[0]["annotations"]["readOnlyHint"], true);
+    assert_eq!(disc["category_label"], "联网搜索");
+    assert!(
+        disc["plugin_description"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
     assert_eq!(list[1]["name"], "fetch");
+    assert!(
+        list[1]["keywords"]
+            .as_array()
+            .is_some_and(|k| !k.is_empty())
+    );
     assert_eq!(list[1]["input_schema"]["required"], json!(["url"]));
 
     let ws = tool_descriptor("web_search").expect("web_search descriptor");

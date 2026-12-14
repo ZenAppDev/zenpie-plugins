@@ -27,6 +27,18 @@ async fn stage4_empty_config_has_no_providers_and_list_presets_has_no_builtins()
     assert_eq!(presets["ok"], true);
     assert_eq!(presets["builtins"], json!([]));
     assert_eq!(presets["protocols"].as_array().map(Vec::len), Some(4));
+    let preset_ids: Vec<&str> = presets["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    for expected in ["lmstudio", "llamacpp", "gpustack", "mlx-serve", "omlx"] {
+        assert!(
+            preset_ids.contains(&expected),
+            "list_presets missing `{expected}`"
+        );
+    }
 
     let err = empty
         .call(

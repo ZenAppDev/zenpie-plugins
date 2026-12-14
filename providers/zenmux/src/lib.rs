@@ -46,16 +46,127 @@ pub use catalog::{
 };
 pub use media::{
     IMAGES_EDITS_PATH, IMAGES_GENERATIONS_PATH, MediaKind, MediaRoute, VIDEOS_PATH,
-    build_vertex_gemini_image_request, classify_media_model, direct_media_upstream_url,
-    is_gemini_multimodal_image_model, parse_media_route, translate_vertex_gemini_image_response,
+    build_vertex_gemini_image_request, build_vertex_gemini_image_request_for, classify_media_model,
+    direct_media_upstream_url, direct_media_upstream_url_for, is_gemini_multimodal_image_model,
+    parse_media_route, translate_vertex_gemini_image_response,
 };
 pub use pricing::{FlatPrices, model_cost};
 pub use quota::quota_view;
 pub use routing::{
     auth_headers, error_type, is_allowed_inference_method, key_outcome, management_key_outcome,
-    upstream_url,
+    upstream_url, upstream_url_for,
 };
-pub use ui::describe;
+pub use ui::{describe, describe_with_settings};
+
+/// 主域名（默认）。
+pub const PRIMARY_DOMAIN: &str = "zenmux.ai";
+/// 备用域名（主域名不可达时自动切换或手动指定）。
+pub const FALLBACK_DOMAIN: &str = "zenmux.dev";
+/// 运行期易失存储键：记录自动模式下当前生效的域名（进程重启自动恢复默认探测）。
+pub const ACTIVE_DOMAIN_MEM_KEY: &str = "mem.zenmux.active_domain";
+
+/// 上游接入域名策略（模块设置 `default.endpoint_domain`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EndpointDomain {
+    /// 自动优选：默认访问 `zenmux.ai`，遇连接/超时故障自动切到 `zenmux.dev`。
+    #[default]
+    Auto,
+    /// 固定主域名 `zenmux.ai`。
+    Primary,
+    /// 固定备用域名 `zenmux.dev`。
+    Fallback,
+}
+
+impl EndpointDomain {
+    /// 从模块设置 JSON 解析域名策略（兼容 `endpoint_domain` 与 `domain` 键）。
+    pub fn parse(settings: &Value) -> Self {
+        let raw = settings
+            .get("endpoint_domain")
+            .or_else(|| settings.get("domain"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match raw.as_str() {
+            "zenmux.ai" | "ai" | "primary" => Self::Primary,
+            "zenmux.dev" | "dev" | "fallback" => Self::Fallback,
+            _ => Self::Auto,
+        }
+    }
+
+    /// 配置字符串值。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Primary => PRIMARY_DOMAIN,
+            Self::Fallback => FALLBACK_DOMAIN,
+        }
+    }
+
+    /// 显式锁定域名时返回主机名，自动模式返回 `None`。
+    pub const fn fixed_host(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Primary => Some(PRIMARY_DOMAIN),
+            Self::Fallback => Some(FALLBACK_DOMAIN),
+        }
+    }
+
+    /// 展示给界面/默认描述的域名。
+    pub const fn display_host(self) -> &'static str {
+        match self {
+            Self::Fallback => FALLBACK_DOMAIN,
+            Self::Auto | Self::Primary => PRIMARY_DOMAIN,
+        }
+    }
+}
+
+/// 返回指定域名对应的 OpenAI 兼容根地址。
+pub fn api_base_for(host: &str) -> String {
+    format!("https://{host}/api/v1")
+}
+
+/// 返回指定域名对应的 Anthropic 兼容根地址。
+pub fn anthropic_base_for(host: &str) -> String {
+    format!("https://{host}/api/anthropic/v1")
+}
+
+/// 返回指定域名对应的 Gemini / Vertex AI 兼容根地址。
+pub fn gemini_base_for(host: &str) -> String {
+    format!("https://{host}/api/vertex-ai/v1")
+}
+
+/// 返回指定域名对应的 `/api/v1/models` 地址。
+pub fn models_url_for(host: &str) -> String {
+    format!("https://{host}/api/v1/models")
+}
+
+/// 返回指定域名对应的前端模型详情地址。
+pub fn model_details_url_for(host: &str) -> String {
+    format!("https://{host}/api/frontend/model/available/list")
+}
+
+/// 返回指定域名与计划对应的额度查询地址。
+pub fn usage_url_for(host: &str, plan: &Plan) -> String {
+    format!("https://{host}/api/v1/{}", plan.usage_path)
+}
+
+/// 返回与当前主机互补的另一个 ZenMux 域名。
+pub const fn alternate_host(host: &str) -> &'static str {
+    if matches!(host.as_bytes(), b"zenmux.dev") {
+        PRIMARY_DOMAIN
+    } else {
+        FALLBACK_DOMAIN
+    }
+}
+
+/// 判断传输层错误是否属于可触发域名故障切换的连接/超时错误。
+pub fn is_connect_failover_error(err: &PluginError) -> bool {
+    matches!(
+        err.code.as_str(),
+        "timeout" | "device-unavailable" | "transient-error" | "network-error" | "internal"
+    )
+}
 
 /// OpenAI 兼容接口的根地址（模型列表与管理接口也在它下面）。
 pub const API_BASE: &str = "https://zenmux.ai/api/v1";
@@ -239,71 +350,78 @@ pub fn extra_pools_payload() -> Value {
     ])
 }
 
-/// `provider.list-providers` 返回值（纯函数）：同时暴露 `quota_supported`、`quota_pool` 与通用 `extra_pools`。
-pub fn providers_payload() -> Value {
-    let extra_pools = extra_pools_payload();
+/// `provider.list-providers` 返回值（按指定主机生成 URL，供设置页选择 `zenmux.dev` 时对齐）。
+pub fn providers_payload_for_host(host: &str) -> Value {
+    use zenpie_plugins_kit::provider::{AuthMethodSpec, ExtraPoolSpec, ProviderDescriptor};
+    let api_base = api_base_for(host);
+    let systemone_url = format!("{api_base}/systemone");
+    let extra_pools = [ExtraPoolSpec {
+        pool: MANAGEMENT_POOL.into(),
+        label: "Management Key（用量/配额查询）".into(),
+        description: Some(format!(
+            "ZenMux 独立管理密钥（{} 开头），仅用于查询订阅额度与 PAYG 余额，不参与推理调用",
+            MANAGEMENT_KEY_PREFIXES.join(" 或 ")
+        )),
+        purpose: Some("quota".into()),
+        optional: true,
+        prefixes: MANAGEMENT_KEY_PREFIXES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        console_url: Some(MANAGEMENT_CONSOLE_URL.into()),
+    }];
+    let endpoints = json!({
+        "systemone": systemone_url,
+        "jev": systemone_url,
+    });
     Value::Array(
         PLANS
             .iter()
             .map(|p| {
-                json!({
-                    "id": p.id,
-                    "name": p.label,
-                    "kind": "zenmux",
-                    "protocols": PROTOCOLS,
-                    "auth": ["api_key"],
-                    "quota_supported": true,
-                    "quota_pool": MANAGEMENT_POOL,
-                    "extra_pools": extra_pools,
-                })
+                let (plan_id, plan_label, console) = if p.id == BUILDER.id {
+                    ("builder", "Builder Plan", SUBSCRIPTION_CONSOLE_URL)
+                } else {
+                    ("payg", "Pay As You Go", PAYG_CONSOLE_URL)
+                };
+                ProviderDescriptor::new(p.id, p.label, "zenmux", &PROTOCOLS, &["api_key"], true)
+                    .brand_label("ZenMux")
+                    .short_label("ZenMux")
+                    .aliases(&["zen-mux"])
+                    .plan(plan_id, plan_label)
+                    .default_base_url(&api_base)
+                    .key_prefixes(p.key_prefixes)
+                    .console_url(console)
+                    .auth_methods(&[AuthMethodSpec::api_key()])
+                    .quota_pool(MANAGEMENT_POOL)
+                    .extra_pools(&extra_pools)
+                    .extra("endpoints", endpoints.clone())
+                    .into_value()
             })
             .collect(),
     )
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", api_key_only);
-zenpie_plugin::export!("provider", "finish", api_key_only);
-zenpie_plugin::export!("provider", "refresh", api_key_only);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn api_key_only(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "ZenMux 仅支持通过 API 密钥接入，请在设置页中配置密钥",
-    )))
+/// `provider.list-providers` 返回值（纯函数）：同时暴露 `quota_supported`、`quota_pool` 与通用 `extra_pools`。
+pub fn providers_payload() -> Value {
+    providers_payload_for_host(PRIMARY_DOMAIN)
 }
 
 #[cfg(target_arch = "wasm32")]
-use wasm::{call, list_providers, models, quota, ui_describe, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
+fn list_providers(args: Value) -> Option<Value> {
+    wasm::list_providers(args)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn list_providers(_: Value) -> Option<Value> {
-    None
+    result(Ok(providers_payload()))
 }
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn quota(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_describe(_: Value) -> Option<Value> {
-    None
-}
+
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    models: wasm::models,
+    call: wasm::call,
+    quota: wasm::quota,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+    api_key_only_msg: "ZenMux 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+);

@@ -481,7 +481,7 @@ fn describe_renders_a_valid_form_settings_page() {
         .expect("config_schema 存在");
     assert_eq!(schema["module"], "default");
     let fields = schema["fields"].as_array().expect("fields array");
-    assert_eq!(fields.len(), 3);
+    assert_eq!(fields.len(), 4);
     let is_safe_key = |k: &str| {
         let b = k.as_bytes();
         (1..=64).contains(&b.len())
@@ -501,6 +501,10 @@ fn describe_renders_a_valid_form_settings_page() {
     for f in fields {
         let key = f["key"].as_str().expect("field key");
         assert!(is_safe_key(key), "非法字段键 {key}");
+        if key == "endpoint_domain" {
+            assert_eq!(f["kind"]["type"], "select");
+            continue;
+        }
         assert_eq!(f["kind"]["type"], "secret");
         let pool = f["kind"]["pool"].as_str().expect("secret pool");
         assert!(is_safe_pool(pool), "非法 KeyPool 名称 {pool}");
@@ -536,11 +540,60 @@ fn manifest_self_check_passes_stage0_and_decl_exposes_management_pool() {
         .expect("plugin.toml 通过 Stage 0 校验");
     assert_eq!(manifest.id, "provider-zenmux");
     assert_eq!(manifest.license.as_deref(), Some("MIT"));
-    assert_eq!(manifest.capabilities.http_allow_hosts, vec!["zenmux.ai"]);
+    assert_eq!(
+        manifest.capabilities.http_allow_hosts,
+        vec!["zenmux.ai", "zenmux.dev"]
+    );
+    assert!(manifest.capabilities.storage);
     assert!(!raw.contains("[[key_pools]]"));
 
     let ui = describe();
     let ui_text = serde_json::to_string(&ui).expect("json");
     assert!(ui_text.contains("zenmux-management"));
     assert!(ui_text.contains("sk-mg-v1-"));
+    assert!(ui_text.contains("endpoint_domain"));
+    assert!(ui_text.contains("zenmux.dev"));
+}
+
+#[test]
+fn dual_domain_parsing_routing_and_ui_describe() {
+    assert_eq!(EndpointDomain::parse(&json!({})), EndpointDomain::Auto);
+    assert_eq!(
+        EndpointDomain::parse(&json!({"endpoint_domain": "zenmux.dev"})),
+        EndpointDomain::Fallback
+    );
+    assert_eq!(
+        EndpointDomain::parse(&json!({"domain": "zenmux.ai"})),
+        EndpointDomain::Primary
+    );
+    assert_eq!(alternate_host(PRIMARY_DOMAIN), FALLBACK_DOMAIN);
+    assert_eq!(alternate_host(FALLBACK_DOMAIN), PRIMARY_DOMAIN);
+    assert_eq!(
+        upstream_url_for(FALLBACK_DOMAIN, CHAT_PATH).as_deref(),
+        Some("https://zenmux.dev/api/v1/chat/completions")
+    );
+    assert_eq!(
+        upstream_url_for(FALLBACK_DOMAIN, MESSAGES_PATH).as_deref(),
+        Some("https://zenmux.dev/api/anthropic/v1/messages")
+    );
+    assert_eq!(
+        upstream_url_for(
+            FALLBACK_DOMAIN,
+            "/v1beta/models/google/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        )
+        .as_deref(),
+        Some(
+            "https://zenmux.dev/api/vertex-ai/v1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        )
+    );
+    let ui_dev = describe_with_settings(&json!({"endpoint_domain": "zenmux.dev"}));
+    let decl: zenpie_decl::PluginUiDescribe =
+        serde_json::from_value(ui_dev.clone()).expect("decl 1.1");
+    zenpie_decl::validate_config_schema(decl.config_schema.as_ref().expect("schema"))
+        .expect("valid schema");
+    assert!(
+        serde_json::to_string(&ui_dev)
+            .unwrap()
+            .contains("https://zenmux.dev/api/v1/chat/completions")
+    );
 }

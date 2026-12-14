@@ -65,9 +65,9 @@ async fn stage4_github_sync_contract_private_check_empty_push_and_cache() {
         .expect_err("public repo must be rejected");
     assert_eq!(pub_err.code, zenpie_host::bus::ErrorCode::CapabilityDenied);
 
-    // 5. 空私有仓库初始化 + 原子提交推送
+    // 5. 空私有仓库初始化 + 原子提交推送（复用单次分支探测结果与未变更的 .gitignore Blob）
     let init_sha = sha('1');
-    let gitignore_sha = sha('2');
+    let gitignore_sha = tools_git_sync::git_blob_sha1(tools_git_sync::DEFAULT_GITIGNORE.as_bytes());
     let manifest_sha = sha('3');
     let tree_sha = sha('4');
     let commit_sha = sha('5');
@@ -80,18 +80,12 @@ async fn stage4_github_sync_contract_private_check_empty_push_and_cache() {
         409,
         &json!({"message": "Git Repository is empty."}),
     ));
-    fx.http.push(Reply::json(
-        409,
-        &json!({"message": "Git Repository is empty."}),
-    ));
     fx.http
         .push(Reply::json(201, &json!({"commit": {"sha": init_sha}})));
     fx.http.push(Reply::json(
         200,
         &json!({"truncated": false, "tree": [{"path": ".gitignore", "type": "blob", "sha": gitignore_sha}]}),
     ));
-    fx.http
-        .push(Reply::json(201, &json!({"sha": gitignore_sha})));
     fx.http
         .push(Reply::json(201, &json!({"sha": manifest_sha})));
     fx.http.push(Reply::json(201, &json!({"sha": tree_sha})));

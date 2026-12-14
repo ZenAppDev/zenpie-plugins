@@ -7,23 +7,29 @@
 //! - 全局技能同步为 `prompts/` 下的受管副本；项目规则写进 `.rules` 的受管区块。
 
 use serde_json::{Value, json};
-use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
+use zenpie_plugins_kit::agent::{
+    AuthDeliverySpec, Entry, Gateway, Profile, Scope, Structured, clamp_token_limits, entry,
+};
+
+const ZED_DEFAULT_MAX_TOKENS: u64 = 16_384;
 
 fn settings(gw: &Gateway) -> Vec<Entry> {
     let mut v = Vec::new();
     if gw.sync_models {
-        let resolved = gw.resolved_models();
+        let resolved = gw.unique_resolved_models();
         let models: Vec<Value> = resolved
             .iter()
             .map(|m| {
+                let (ctx, out) =
+                    clamp_token_limits(m.max_tokens, m.max_output_tokens, ZED_DEFAULT_MAX_TOKENS);
                 json!({
                     "name": m.id,
                     "display_name": m.label,
-                    "max_tokens": m.max_tokens.unwrap_or(128000),
-                    "max_output_tokens": m.max_output_tokens.unwrap_or(16384),
+                    "max_tokens": ctx.unwrap_or(128000),
+                    "max_output_tokens": out.unwrap_or(ZED_DEFAULT_MAX_TOKENS),
                     "capabilities": {
                         "tools": true,
-                        "images": true,
+                        "images": m.supports_images.unwrap_or(true),
                         "parallel_tool_calls": true,
                         "prompt_cache_key": true,
                         "chat_completions": true,
@@ -101,6 +107,13 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/.rules"),
         skills: None,
     }),
+    auth_delivery: Some(AuthDeliverySpec {
+        kind: "desktop_key_store",
+        agent_key_id: "zed",
+        keychain_account_template: Some("zed:url={api_url}"),
+        notice: "API Key 保存在 .zenpie/data/desktop-agent-keys.json（0600 文件），如 Zed 提示认证请粘贴填入。",
+    }),
+    ..Profile::DEFAULTS
 };
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);
@@ -120,6 +133,12 @@ mod tests {
         assert_eq!(agents[0]["short_label"], "Zed");
         assert_eq!(agents[0]["aliases"], json!(["zed-editor", "zed_editor"]));
         assert_eq!(agents[0]["skills_dir"], "$CONFIG_DIR/zed/prompts");
+        assert_eq!(agents[0]["auth_delivery"]["kind"], "desktop_key_store");
+        assert_eq!(agents[0]["auth_delivery"]["agent_key_id"], "zed");
+        assert_eq!(
+            agents[0]["auth_delivery"]["keychain_account_template"],
+            "zed:url={api_url}"
+        );
     }
 
     #[test]

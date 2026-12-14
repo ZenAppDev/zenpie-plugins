@@ -1,0 +1,33 @@
+schema_version = 1
+id = "agent-cline"
+name = "Cline"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 Cline 同步 ZenPie OpenAI 兼容模型提供商（providers.json）、MCP 聚合网关（cline_mcp_settings.json）、技能库与规则。"
+
+[[modules]]
+slot = "agent"
+name = "cline"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "Cline"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.cline/data/settings/providers.json",
+  "~/.cline/data/settings/cline_mcp_settings.json",
+  "~/.cline/rules/zenpie.md",
+  "~/.cline/skills/**",
+  "$WORKSPACE/.clinerules/zenpie.md",
+]
+probe_binaries = ["cline"]

@@ -7,13 +7,7 @@ use zenpie_plugins_kit::str_of;
 use crate::{TOOL_PREFIX, cat2, cat4, sort_strings_dedup, u_str};
 
 fn sort_keyed_vecs<T>(items: &mut [(String, T)]) {
-    for i in 1..items.len() {
-        let mut j = i;
-        while j > 0 && items[j - 1].0 > items[j].0 {
-            items.swap(j - 1, j);
-            j -= 1;
-        }
-    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
 }
 
 fn vec_has(items: &[String], target: &str) -> bool {
@@ -65,31 +59,12 @@ pub fn tool_plugin_id(assignment_id: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn is_legacy_single_tool_label(label: &str) -> bool {
-    matches!(
-        strip_detached_plugin_suffix(label)
-            .to_ascii_lowercase()
-            .as_str(),
-        "" | "web search"
-            | "web_search"
-            | "fetch"
-            | "web fetch"
-            | "web_fetch"
-            | "fetch web page"
-            | "fetch_web_page"
-            | "generate image"
-            | "generate_image"
-            | "generate video"
-            | "generate_video"
-            | "generation result"
-            | "generation_result"
-    )
-}
-
 #[derive(Debug, Clone)]
 struct ReflectedToolMeta {
     plugin_id: String,
     plugin_name: String,
+    plugin_description: Option<String>,
+    category_label: Option<String>,
     name: String,
     title: Option<String>,
     description: String,
@@ -108,35 +83,31 @@ impl ReflectedToolMeta {
         if plugin_id.is_empty() || name.is_empty() {
             return None;
         }
-        Some(Self {
-            plugin_id,
-            plugin_name: str_of(v, "plugin_name").trim().to_string(),
-            name,
-            title: v
-                .get("title")
+        let opt_str = |key: &str| {
+            v.get(key)
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_string),
+                .map(str::to_string)
+        };
+        Some(Self {
+            plugin_id,
+            plugin_name: str_of(v, "plugin_name").trim().to_string(),
+            plugin_description: opt_str("plugin_description"),
+            category_label: opt_str("category_label"),
+            name,
+            title: opt_str("title"),
             description: str_of(v, "description").trim().to_string(),
         })
     }
 }
 
 fn friendly_single_tool_name(tool: &ReflectedToolMeta) -> String {
-    match tool.name.trim() {
-        "web_search" => "实时网页搜索".to_string(),
-        "fetch" => "网页正文抓取".to_string(),
-        "generate_image" => "AI 图像生成".to_string(),
-        "generate_video" => "AI 视频生成".to_string(),
-        "generation_result" => "生成结果查询".to_string(),
-        other => tool
-            .title
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(other)
-            .to_string(),
-    }
+    tool.title
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(tool.name.trim())
+        .to_string()
 }
 
 fn friendly_tool_plugin_label(
@@ -144,25 +115,15 @@ fn friendly_tool_plugin_label(
     plugin_name: &str,
     tools: &[&ReflectedToolMeta],
 ) -> String {
-    let has_search = tools.iter().any(|t| t.name == "web_search");
-    let has_fetch = tools.iter().any(|t| t.name == "fetch");
-    if has_search && has_fetch {
-        return "联网搜索与网页抓取".to_string();
-    }
     let cleaned = strip_detached_plugin_suffix(plugin_name);
-    if !cleaned.is_empty() && cleaned != plugin_id && !is_legacy_single_tool_label(cleaned) {
+    if !cleaned.is_empty() && cleaned != plugin_id {
         return cleaned.to_string();
     }
-    let has_image = tools.iter().any(|t| t.name == "generate_image");
-    let has_video = tools.iter().any(|t| t.name == "generate_video");
-    if has_image && has_video {
-        return "图像与视频生成".to_string();
+    if let Some(cat_label) = tools.iter().find_map(|t| t.category_label.as_deref()) {
+        return cat_label.to_string();
     }
     if let [single] = tools {
         return friendly_single_tool_name(single);
-    }
-    if !cleaned.is_empty() && !is_legacy_single_tool_label(cleaned) {
-        return cleaned.to_string();
     }
     plugin_id
         .strip_prefix("tools-")
@@ -174,15 +135,8 @@ fn reflected_tool_summary(tools: &[&ReflectedToolMeta]) -> String {
     if tools.is_empty() {
         return "所属扩展工具插件当前未启用，可在右侧详情中打开插件配置或移除旧条目".to_string();
     }
-    let has_search = tools.iter().any(|t| t.name == "web_search");
-    let has_fetch = tools.iter().any(|t| t.name == "fetch");
-    if has_search && has_fetch {
-        return "包含实时网页搜索与网页正文抓取两项能力，一次开关同步生效".to_string();
-    }
-    let has_image = tools.iter().any(|t| t.name == "generate_image");
-    let has_video = tools.iter().any(|t| t.name == "generate_video");
-    if has_image && has_video {
-        return "包含 AI 图像生成、AI 视频生成与异步结果查询，一次分配同步生效".to_string();
+    if let Some(pdesc) = tools.iter().find_map(|t| t.plugin_description.as_deref()) {
+        return pdesc.to_string();
     }
     match tools {
         [single] => {
@@ -214,13 +168,10 @@ fn canonical_agent_id(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn legacy_bare_names_for_tools(tools: &[&ReflectedToolMeta]) -> Vec<String> {
+fn bare_names_for_tools(tools: &[&ReflectedToolMeta]) -> Vec<String> {
     let mut names = Vec::new();
     for t in tools {
         vec_push_uniq(&mut names, t.name.clone());
-        if t.name == "fetch" {
-            vec_push_uniq(&mut names, "web_fetch".to_string());
-        }
     }
     names
 }
@@ -253,9 +204,7 @@ fn merge_tool_assignments(
         && let Some(exact) = exact
     {
         let cleaned = strip_detached_plugin_suffix(&exact.label);
-        let label = if cleaned.is_empty()
-            || (prefer_unified_label && is_legacy_single_tool_label(cleaned))
-        {
+        let label = if cleaned.is_empty() || prefer_unified_label {
             default_label.to_string()
         } else {
             cleaned.to_string()
@@ -318,12 +267,12 @@ fn merge_tool_assignments(
     } else {
         exact
             .map(|a| strip_detached_plugin_suffix(&a.label))
-            .filter(|s| !s.is_empty() && !is_legacy_single_tool_label(s))
+            .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| {
                 active_iter.iter().find_map(|a| {
                     let t = strip_detached_plugin_suffix(&a.label);
-                    (!t.is_empty() && !is_legacy_single_tool_label(t)).then(|| t.to_string())
+                    (!t.is_empty()).then(|| t.to_string())
                 })
             })
             .unwrap_or_else(|| default_label.to_string())
@@ -417,7 +366,7 @@ pub fn tool_groups_normalize_action(call: &Value) -> Value {
             let bare_legacy: Vec<String> = by_plugin
                 .iter()
                 .find(|(k, _)| k == &pid)
-                .map(|(_, list)| legacy_bare_names_for_tools(list))
+                .map(|(_, list)| bare_names_for_tools(list))
                 .unwrap_or_default();
             let extra_legacy: Vec<String> = call
                 .get("legacy_ids")
@@ -451,7 +400,7 @@ pub fn tool_groups_normalize_action(call: &Value) -> Value {
     for (pid, plugin_tools) in &by_plugin {
         let canonical_id = cat2(TOOL_PREFIX, pid);
         let per_tool_prefix = cat2(&canonical_id, "::");
-        let bare_names = legacy_bare_names_for_tools(plugin_tools);
+        let bare_names = bare_names_for_tools(plugin_tools);
         let plugin_name = plugin_tools
             .iter()
             .find(|t| !t.plugin_name.is_empty())

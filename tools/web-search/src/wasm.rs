@@ -3,17 +3,49 @@
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::net::Store;
 use zenpie_plugins_kit::net::wasm::{DirStore, http_json_follow};
+use zenpie_plugins_kit::net::{Store, cas_pack, cas_unpack};
 use zenpie_plugins_kit::wasm::settings;
-use zenpie_plugins_kit::{retry_after_ms, str_of};
+use zenpie_plugins_kit::{action_call, retry_after_ms, str_of};
 
+use crate::exec::COOLDOWN_STORAGE_KEY;
 use crate::{
     FETCH, SearchIo, Source, WEB_SEARCH, build_extract, check_fetch_url, describe_ui,
-    discover_tools_response, error_code_for, execute_search, mcp_error_result, mcp_text_result,
-    normalize_extract, retryable_for, search_key_outcome_for, should_fallback_anonymous,
-    source_specs_json, sources, tool_descriptor,
+    discover_tools_response, error_code_for, execute_search, is_source_cooling, mcp_error_result,
+    mcp_text_result, normalize_extract, retryable_for, search_key_outcome_for,
+    should_fallback_anonymous, source_specs_json, sources, tool_descriptor,
 };
+
+const CAS_MAX_RETRIES: usize = 8;
+
+/// Wasm 侧对 `mem.search.cool` 执行乐观 CAS 冷却写入，避免并发 `web_search` / `fetch` 互相覆盖。
+fn record_cooldown_cas(source_id: &str, cooldown_ms: u64, now_unix_secs: u64) {
+    if now_unix_secs == 0 || cooldown_ms == 0 {
+        return;
+    }
+    let until = now_unix_secs.saturating_add(cooldown_ms.div_ceil(1000));
+    for attempt in 0..CAS_MAX_RETRIES {
+        let (ver, mut map) = match host::storage_read(COOLDOWN_STORAGE_KEY) {
+            Ok(Some(raw)) => {
+                let (v, body) = cas_unpack(&raw);
+                let m = serde_json::from_slice::<Value>(body)
+                    .ok()
+                    .and_then(|val| val.as_object().cloned())
+                    .unwrap_or_default();
+                (v, m)
+            }
+            _ => (0, serde_json::Map::new()),
+        };
+        map.retain(|_, v| v.as_u64().is_some_and(|u| u > now_unix_secs));
+        map.insert(source_id.to_string(), json!(until));
+        let payload = serde_json::to_vec(&Value::Object(map)).unwrap_or_default();
+        match host::storage_write(COOLDOWN_STORAGE_KEY, &cas_pack(ver, &payload)) {
+            Ok(()) => return,
+            Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
+            Err(_) => return,
+        }
+    }
+}
 
 struct WasmSearchIo {
     store: DirStore,
@@ -54,7 +86,11 @@ fn run_search(
         .map_err(|(code, msg)| PluginError::new(code, msg))
 }
 
-fn run_fetch(module_settings: &Value, args: &Value) -> Result<Value, PluginError> {
+fn run_fetch(
+    module_settings: &Value,
+    args: &Value,
+    now_unix_secs: u64,
+) -> Result<Value, PluginError> {
     let url = str_of(args, "url").trim().to_string();
     check_fetch_url(&url).map_err(PluginError::invalid_input)?;
     let list: Vec<Source> = sources(module_settings)
@@ -66,13 +102,26 @@ fn run_fetch(module_settings: &Value, args: &Value) -> Result<Value, PluginError
             "fetch 需要启用支持正文抓取的搜索源（AnySearch / Tavily / Exa）",
         ));
     }
+    let store = DirStore;
     let mut failures: Vec<String> = Vec::new();
     let mut last_code = "internal";
     for src in &list {
+        if src.pool.is_none() && is_source_cooling(&store, &src.id, now_unix_secs) {
+            failures.push(format!("{}: 处于冷却期", src.id));
+            last_code = "quota-exhausted";
+            continue;
+        }
         let lease = match &src.pool {
             Some(p) => match host::keypool_acquire(p) {
                 Ok(l) => Some((p.clone(), l)),
-                Err(e) if should_fallback_anonymous(src, &e.code) => None,
+                Err(e) if should_fallback_anonymous(src, &e.code) => {
+                    if is_source_cooling(&store, &src.id, now_unix_secs) {
+                        failures.push(format!("{}: 处于冷却期", src.id));
+                        last_code = "quota-exhausted";
+                        continue;
+                    }
+                    None
+                }
                 Err(e) => {
                     failures.push(format!("{}: {}", src.id, e.message));
                     last_code = "quota-exhausted";
@@ -87,9 +136,13 @@ fn run_fetch(module_settings: &Value, args: &Value) -> Result<Value, PluginError
             continue;
         };
         let report = |status: u16, h: &Value| {
+            let (o, r) = search_key_outcome_for(&src.kind, status, retry_after_ms(h));
             if let Some((pool, (key_id, _))) = &lease {
-                let (o, r) = search_key_outcome_for(&src.kind, status, retry_after_ms(h));
                 host::keypool_report(pool, key_id, o, r);
+            } else if o == "rate-limited"
+                && let Some(ms) = r
+            {
+                record_cooldown_cas(&src.id, ms, now_unix_secs);
             }
         };
         match http_json_follow(&method, &req_url, headers, body.as_ref(), 30_000, 2) {
@@ -147,7 +200,7 @@ pub fn call_tool(args: Value) -> Option<Value> {
             Ok(out) => result(Ok(mcp_text_result(&out))),
             Err(e) => result(Ok(mcp_error_result(e.message))),
         },
-        FETCH => match run_fetch(&s, arguments) {
+        FETCH => match run_fetch(&s, arguments, now_unix_secs) {
             Ok(out) => result(Ok(mcp_text_result(&out))),
             Err(e) => result(Ok(mcp_error_result(e.message))),
         },
@@ -163,8 +216,7 @@ pub fn ui_describe(_args: Value) -> Option<Value> {
 }
 
 pub fn invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    let action = str_of(call, "action");
+    let (call, action) = action_call(&args);
     match action {
         "source-specs" => result(Ok(source_specs_json())),
         "test_search" => {

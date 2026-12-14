@@ -133,23 +133,24 @@ fn resolve_media_model(
     Ok(candidates[0].clone())
 }
 
-/// 归一化 `bus_invoke("provider:<plugin>", "call", ...)` 返回值，拆出 `(status, headers, json_body)`。
+/// 归一化 `bus_invoke("provider:<plugin>", "call", ...)` 返回值，拆出 `(status, headers, json_body)`（按值移动 `body`，零大图深拷贝）。
 fn unpack_provider_reply(raw: Value) -> Result<(u16, Value, Value), String> {
-    let Some(obj) = raw.as_object() else {
+    let Value::Object(mut obj) = raw else {
         return Err("供应商返回格式无效".into());
     };
     if let Some(status) = obj.get("status").and_then(Value::as_u64) {
-        let headers = obj.get("headers").cloned().unwrap_or(Value::Null);
-        let body = if let Some(b) = obj.get("body") {
+        let headers = obj.remove("headers").unwrap_or(Value::Null);
+        let body = if let Some(b) = obj.remove("body") {
             match b {
-                Value::String(s) => {
-                    serde_json::from_str::<Value>(s).unwrap_or_else(|_| Value::String(s.clone()))
-                }
-                other => other.clone(),
+                Value::String(s) => serde_json::from_str::<Value>(&s).unwrap_or(Value::String(s)),
+                other => other,
             }
-        } else if let Some(b64) = obj.get("body_b64").and_then(Value::as_str) {
+        } else if let Some(b64) = obj.remove("body_b64").and_then(|v| match v {
+            Value::String(s) => Some(s),
+            _ => None,
+        }) {
             let bytes =
-                b64_decode(b64).ok_or_else(|| "供应商响应 body_b64 解码失败".to_string())?;
+                b64_decode(&b64).ok_or_else(|| "供应商响应 body_b64 解码失败".to_string())?;
             serde_json::from_slice::<Value>(&bytes)
                 .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         } else {
@@ -157,7 +158,7 @@ fn unpack_provider_reply(raw: Value) -> Result<(u16, Value, Value), String> {
         };
         return Ok((status as u16, headers, body));
     }
-    Ok((200, Value::Null, raw))
+    Ok((200, Value::Null, Value::Object(obj)))
 }
 
 pub(crate) fn provider_error_message(body: &Value, status: u16) -> String {
@@ -217,14 +218,33 @@ pub(crate) fn format_image_data_result(
     upstream_status: u16,
     body: &Value,
 ) -> Value {
-    let normalized;
+    let normalized = if body.get("data").and_then(Value::as_array).is_some() {
+        None
+    } else {
+        normalize_multimodal_image_body(body)
+    };
+    format_image_data_result_with_normalized(
+        model,
+        model_label,
+        protocol,
+        upstream_status,
+        body,
+        normalized.as_ref(),
+    )
+}
+
+fn format_image_data_result_with_normalized(
+    model: &AvailableMediaModel,
+    model_label: &str,
+    protocol: &str,
+    upstream_status: u16,
+    body: &Value,
+    pre_normalized: Option<&Value>,
+) -> Value {
     let body_ref = if body.get("data").and_then(Value::as_array).is_some() {
         body
-    } else if let Some(n) = normalize_multimodal_image_body(body) {
-        normalized = n;
-        &normalized
     } else {
-        body
+        pre_normalized.unwrap_or(body)
     };
     let Some(items) = body_ref.get("data").and_then(Value::as_array) else {
         return mcp_err_with_telemetry(
@@ -525,12 +545,18 @@ pub fn execute_generate_image(
         );
     }
 
-    // 兼容异步生图厂商（如 DashScope Wanx 返回 task id）：排除多模态聊天/Gemini 同步体后再进入 20s 轮询
-    let is_multimodal_resp = normalize_multimodal_image_body(&body).is_some()
+    // 兼容异步生图厂商（如 DashScope Wanx 返回 task id）：多模态归一化仅执行一次并复用至结果格式化
+    let has_data_array = body.get("data").and_then(Value::as_array).is_some();
+    let pre_normalized = if has_data_array {
+        None
+    } else {
+        normalize_multimodal_image_body(&body)
+    };
+    let is_multimodal_resp = pre_normalized.is_some()
         || body.get("choices").is_some()
         || body.get("candidates").is_some();
     if !is_multimodal_resp
-        && body.get("data").and_then(Value::as_array).is_none()
+        && !has_data_array
         && let Some(task_id) = body
             .get("id")
             .and_then(Value::as_str)
@@ -546,7 +572,14 @@ pub fn execute_generate_image(
         return poll_generation_job(io, &job_id, false, &model, protocol, task_id, ctx);
     }
 
-    format_image_data_result(&model, &model.id, protocol, status, &body)
+    format_image_data_result_with_normalized(
+        &model,
+        &model.id,
+        protocol,
+        status,
+        &body,
+        pre_normalized.as_ref(),
+    )
 }
 
 /// 当供应商不支持 `/v1/images/*` 时，对 Gemini Nano Banana / 多模态模型依次回退到

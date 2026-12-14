@@ -833,6 +833,31 @@ async fn stage4_ui_decl_describe_and_import_actions_work_end_to_end() {
     assert_eq!(prepared["label"], "Local MCP (8787)");
     assert_eq!(prepared["url"], "http://127.0.0.1:8787/mcp");
 
+    for ok_url in [
+        "http://localhost:8787/mcp",
+        "http://mcp.corp.internal:8080/mcp",
+    ] {
+        let ok_prepare = fx
+            .call(
+                "ui-decl",
+                "invoke-action",
+                json!({
+                    "module": "default",
+                    "call": {
+                        "action": "prepare_mcp_server",
+                        "input": {
+                            "mode": "add",
+                            "values": {"transport": "http", "url": ok_url},
+                            "secrets": []
+                        }
+                    }
+                }),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("should accept {ok_url}: {e}"));
+        assert_eq!(ok_prepare["url"], ok_url);
+    }
+
     let bad_prepare = fx
         .call(
             "ui-decl",
@@ -843,14 +868,14 @@ async fn stage4_ui_decl_describe_and_import_actions_work_end_to_end() {
                     "action": "prepare_mcp_server",
                     "input": {
                         "mode": "add",
-                        "values": {"transport": "http", "url": "http://localhost:8787/mcp"},
+                        "values": {"transport": "http", "url": "http://169.254.169.254/latest/meta-data"},
                         "secrets": []
                     }
                 }
             }),
         )
         .await
-        .expect_err("localhost must be rejected");
+        .expect_err("cloud metadata IP must be rejected");
     assert_eq!(bad_prepare.code.as_wit(), "invalid-input");
 }
 

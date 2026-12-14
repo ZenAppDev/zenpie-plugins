@@ -111,6 +111,11 @@ pub fn render_manifest(slot: &str, id: &str, display_name: &str) -> String {
         _ => "form_settings",
     };
     let storage = matches!(slot, "middleware" | "observer" | "tools");
+    let capabilities_block = if storage {
+        "\n[capabilities]\nstorage = true\n"
+    } else {
+        ""
+    };
     let timeout = if slot == "provider" {
         "\n[limits]\ncall_timeout_ms = 600000\n"
     } else {
@@ -123,7 +128,7 @@ name = "{display_name}"
 version = "0.0.1"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.1"
+min_host_version = "0.0.6"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -140,14 +145,7 @@ nav_slot = "none"
 layout = "{layout}"
 label = "{display_name}"
 icon = "icon.svg"
-
-[capabilities]
-http_allow_hosts = []
-use_slots = []
-storage = {storage}
-agent_paths = []
-probe_binaries = []
-{timeout}"#
+{capabilities_block}{timeout}"#
     )
 }
 
@@ -312,6 +310,7 @@ zenpie_plugins_kit::agent_plugin!(PROFILE);
 use serde_json::{{Value, json}};
 use zenpie_decl::{{ActionSpec, ActionStyle, ConfigSchema, PluginUiDescribe, StatusTone, StatusView}};
 use zenpie_plugin::{{PluginError, result}};
+use zenpie_plugins_kit::{{action_call, str_of}};
 
 pub fn describe_ui() -> PluginUiDescribe {{
     PluginUiDescribe {{
@@ -337,16 +336,33 @@ pub fn describe_ui() -> PluginUiDescribe {{
 }}
 
 zenpie_plugin::abi_section!("tools-plugin");
+zenpie_plugin::export!("tools", "discover-tools", discover_tools);
+zenpie_plugin::export!("tools", "load-tool-schema", load_tool_schema);
+zenpie_plugin::export!("tools", "call-tool", call_tool);
 zenpie_plugin::export!("ui-decl", "describe", ui_describe);
 zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
 zenpie_plugin::export!("ui-decl", "invoke-action", invoke_action);
+
+fn discover_tools(_args: Value) -> Option<Value> {{
+    result(Ok(json!({{"tools": []}})))
+}}
+
+fn load_tool_schema(args: Value) -> Option<Value> {{
+    let tool = str_of(&args, "tool").trim();
+    result(Err(PluginError::unsupported(format!("{id} does not expose MCP tool `{{tool}}`"))))
+}}
+
+fn call_tool(args: Value) -> Option<Value> {{
+    let tool = str_of(&args, "tool").trim();
+    result(Err(PluginError::unsupported(format!("{id} does not expose MCP tool `{{tool}}`"))))
+}}
 
 fn ui_describe(_args: Value) -> Option<Value> {{
     result(serde_json::to_value(describe_ui()).map_err(|e| PluginError::internal(e.to_string())))
 }}
 
 fn invoke_action(args: Value) -> Option<Value> {{
-    let action = args.get("action").and_then(Value::as_str).unwrap_or_default();
+    let (_call, action) = action_call(&args);
     match action {{
         "run" => result(Ok(json!({{"ok": true, "message": "{display_name} completed"}}))),
         other => result(Err(PluginError::invalid_input(format!("unknown action: {{other}}")))),
@@ -466,15 +482,19 @@ mod tests {
         ] {
             let manifest = render_manifest(slot, id, "Demo");
             assert!(manifest.contains("version = \"0.0.1\""));
-            assert!(manifest.contains("min_host_version = \"0.0.1\""));
+            assert!(manifest.contains("min_host_version = \"0.0.6\""));
             assert!(manifest.contains("license = \"MIT\""));
-            if slot != "tools" {
-                let parsed = zenpie_host::Manifest::parse(&manifest).expect("parse manifest");
-                parsed
-                    .validate(&zenpie_host::HostPolicy::default())
-                    .expect("validate manifest");
-            }
+            assert!(!manifest.contains("http_allow_hosts = []"));
+            let parsed = zenpie_host::Manifest::parse(&manifest).expect("parse manifest");
+            parsed
+                .validate(&zenpie_host::HostPolicy::default())
+                .expect("validate manifest");
             let lib = render_lib_rs(slot, id, "Demo");
+            if slot == "tools" {
+                assert!(lib.contains("discover-tools"));
+                assert!(lib.contains("load-tool-schema"));
+                assert!(lib.contains("call-tool"));
+            }
             let mut violations = Vec::new();
             crate::lint_gate::check_rust_source("src/lib.rs", &lib, &mut violations);
             assert!(violations.is_empty(), "{slot}: {violations:?}");

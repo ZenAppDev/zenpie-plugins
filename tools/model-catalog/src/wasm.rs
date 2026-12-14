@@ -1,22 +1,54 @@
 //! Wasm 运行期绑定：流式 `http-send` + `body-read-chunk` 解析、`storage` 持久化与 `ui-decl` 动作分发。
 
+use std::cell::RefCell;
 use std::io::{self, Read};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::settings;
-use zenpie_plugins_kit::{header, header_value, parse_utc_datetime_to_rfc3339, str_of};
+use zenpie_plugins_kit::{
+    action_call, header, header_value, parse_utc_datetime_to_rfc3339, str_of,
+};
 
 use crate::catalog::{
-    CatalogIo, HttpStreamOutcome, MODELS_DEV_URL, catalog_status, load_meta, refresh_catalog,
+    CatalogIo, HttpStreamOutcome, IndexedCatalog, MODELS_DEV_URL, catalog_status, load_catalog,
+    load_meta, refresh_catalog,
 };
-use crate::enrich::enrich_catalog;
+use crate::enrich::enrich_catalog_with_index;
 use crate::parser::parse_models_dev_reader;
-use crate::{backend_info_json, describe_ui, discover_tools_response};
+use crate::{PLUGIN_VERSION, backend_info_json, describe_ui, discover_tools_response};
 
 const STREAM_BUF_BYTES: usize = 16 * 1024;
 const ERROR_PREVIEW_BYTES: usize = 512;
+
+type CachedCatalogEntry = (u64, Option<String>, Rc<IndexedCatalog>);
+
+thread_local! {
+    /// 缓存已构建倒排索引的目录，避免重复 `model-catalog-enrich` 反复读盘与反序列化。
+    static CACHED_CATALOG: RefCell<Option<CachedCatalogEntry>> = const { RefCell::new(None) };
+}
+
+fn load_cached_indexed_catalog(io: &dyn CatalogIo) -> Option<Rc<IndexedCatalog>> {
+    let meta = load_meta(io);
+    if !meta.populated() {
+        CACHED_CATALOG.with_borrow_mut(|slot| *slot = None);
+        return None;
+    }
+    CACHED_CATALOG.with_borrow_mut(|slot| {
+        if let Some((fetched_at, etag, indexed)) = slot.as_ref()
+            && *fetched_at == meta.fetched_at
+            && *etag == meta.etag
+        {
+            return Some(Rc::clone(indexed));
+        }
+        let parsed = load_catalog(io)?;
+        let indexed = Rc::new(IndexedCatalog::new(parsed));
+        *slot = Some((meta.fetched_at, meta.etag, Rc::clone(&indexed)));
+        Some(indexed)
+    })
+}
 
 struct BodyChunkReader {
     handle: u32,
@@ -113,9 +145,10 @@ impl CatalogIo for WasmCatalogIo {
         etag: Option<&str>,
         timeout_ms: u32,
     ) -> Result<HttpStreamOutcome, PluginError> {
+        let ua = format!("ZenPie-Model-Catalog/{PLUGIN_VERSION}");
         let mut headers = vec![
             header("accept", "application/json"),
-            header("user-agent", "ZenPie-Model-Catalog/0.0.1"),
+            header("user-agent", &ua),
         ];
         if let Some(tag) = etag.map(str::trim).filter(|s| !s.is_empty()) {
             headers.push(header("if-none-match", tag));
@@ -215,15 +248,23 @@ pub fn ui_describe(_args: Value) -> Option<Value> {
 }
 
 pub fn invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    let action = str_of(call, "action");
+    let (call, action) = action_call(&args);
     let mod_settings = settings("default");
     let io = WasmCatalogIo;
 
     match action {
         "model-catalog-info" => result(Ok(backend_info_json())),
-        "model-catalog-refresh" => result(refresh_catalog(&io, call, &mod_settings)),
-        "model-catalog-enrich" => result(enrich_catalog(&io, call)),
+        "model-catalog-refresh" => {
+            let res = refresh_catalog(&io, call, &mod_settings);
+            if res.is_ok() {
+                CACHED_CATALOG.with_borrow_mut(|slot| *slot = None);
+            }
+            result(res)
+        }
+        "model-catalog-enrich" => {
+            let indexed = load_cached_indexed_catalog(&io);
+            result(enrich_catalog_with_index(indexed.as_deref(), call))
+        }
         "model-catalog-status" => result(Ok(catalog_status(&io, call, &mod_settings))),
         other => result(Err(PluginError::unsupported(format!(
             "tools-model-catalog 不支持动作 `{other}`"

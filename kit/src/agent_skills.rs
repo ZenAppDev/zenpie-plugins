@@ -224,12 +224,15 @@ pub fn pack_router_description(skills: &[DynamicSkill]) -> String {
 
     // 超多技能时退化为紧凑名称列表 + 剩余计数，严格不超 1024 字符
     let mut out = PREFIX.to_string();
+    let mut out_chars = out.chars().count();
     let total = skills.len();
     for (idx, s) in skills.iter().enumerate() {
         let sep = if idx == 0 { "" } else { ", " };
+        let sep_chars = sep.len();
+        let name_chars = s.name.chars().count();
         let remaining = total.saturating_sub(idx);
         let tail_reserve = format!(", … (+{remaining} more)").chars().count();
-        let next_len = out.chars().count() + sep.chars().count() + s.name.chars().count();
+        let next_len = out_chars + sep_chars + name_chars;
         let fits = if idx + 1 == total {
             next_len <= ROUTER_DESC_MAX_CHARS
         } else {
@@ -246,6 +249,7 @@ pub fn pack_router_description(skills: &[DynamicSkill]) -> String {
         }
         out.push_str(sep);
         out.push_str(&s.name);
+        out_chars = next_len;
     }
     truncate_chars(&out, ROUTER_DESC_MAX_CHARS)
 }

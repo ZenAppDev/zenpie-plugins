@@ -1,15 +1,16 @@
-# Media Generation Tools (`tools-media-gen`)
+# 生图与生视频工具（`tools-media-gen`）
 
-`tools-media-gen` is a ZenPie `tools` slot plugin with `cardinality = "multi"` and lazy activation. It runs inside `zenpie` and registers image and video generation as MCP tools (`generate_image`, `generate_video`, and `generation_result`) through the `tools` slot contract. It holds no provider keys of its own. Every generation is sent through a configured `provider` slot plugin, so key pools, failover, and request tracing work exactly as they do for ordinary model calls.
+通过 `Slot::Tools` 导出 `generate_image`、`generate_video`、`generation_result` 三个标准 MCP 工具，经由总线（`bus-invoke`）复用已配置供应商插件的密钥池与路由，不重复保存密钥，也不直连任何外部厂商域名。
 
-## How to use
+## 核心特点
 
-Configure at least one provider plugin that supports image or video generation, then call `generate_image` or `generate_video` from an MCP client with a prompt and, optionally, a model name and reference images. You can name a model by its full id, by the provider's upstream model name, by suffix, or by bare model name. When a provider has no `/v1/images/*` endpoint, the plugin falls back to multimodal chat endpoints (`:generateContent` or `/v1/chat/completions`) for providers that support them. Video jobs that take longer than one call return a pending id. Call `generation_result` with that id to collect the finished result.
+- **协议优先的多模态回退**：优先依据模型的 `output_modalities`、`protocols` 与 `preferred_api` 判定是否支持多模态生图；当供应商不支持 `/v1/images/*` 时自动回退至 Gemini `:generateContent` 或 OpenAI 多模态 `/v1/chat/completions`。
+- **零大图深拷贝**：拆解供应商返回的 Base64 图像载荷时按值移动 `body`，多模态响应仅归一化一次，避免多 MiB 重复内存分配。
+- **20 秒混合轮询与无状态恢复**：异步生图/生视频任务最多等待 20 秒，超时后返回 `vid_` / `img_` 任务 ID 供 `generation_result` 继续轮询，并按调用方 API Key 做归属隔离。
 
-Generated images come back as MCP `image` content blocks when they fit the inline limit, and larger images are cached by the host and handed back through `_meta["zenpie/media_blobs"]` instead. Videos are not held in Wasm memory at all: the host receives the upstream stream through `_meta["zenpie/video_stream"]` and serves the client a signed download URL. Each call also attaches `_meta["zenpie/telemetry"]` with the provider plugin, provider id, actual and upstream model, protocol, upstream status, and token counts when the provider reports them. That telemetry is stripped before the result reaches MCP clients, so clients only see the generated media.
+## 清单与权限（`plugin.toml`）
 
-## Limitations
-
-- One call waits at most a bounded time before returning a pending result instead of blocking the MCP client. The wait budget, poll interval, and inline size limit are defined in [`src/lib.rs`](src/lib.rs) as `WAIT_BUDGET_MS`, `POLL_INTERVAL_MS`, and `MAX_INLINE_IMAGE_BYTES`.
-- The plugin has no network hosts of its own. If no supported provider is configured, generation fails with a clear error rather than silently using another endpoint.
-- Model matching depends on the models the host reports as available. A name that matches no available model is rejected instead of being guessed.
+- 插件 ID：`tools-media-gen`（版本 `0.0.5`，要求宿主 `>= 0.0.6`）
+- 槽位：`tools`（多例模块 `default`）
+- 最小权限：`use_slots = ["provider"]`、`storage = true`（零直连外网域名）
+- 超时限制：`call_timeout_ms = 60000`

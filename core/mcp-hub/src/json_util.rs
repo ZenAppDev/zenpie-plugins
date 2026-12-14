@@ -4,13 +4,7 @@ use serde_json::{Map, Value};
 
 #[inline(never)]
 pub(crate) fn sort_strings_dedup(items: &mut Vec<String>) {
-    for i in 1..items.len() {
-        let mut j = i;
-        while j > 0 && items[j - 1] > items[j] {
-            items.swap(j - 1, j);
-            j -= 1;
-        }
-    }
+    items.sort();
     items.dedup();
 }
 

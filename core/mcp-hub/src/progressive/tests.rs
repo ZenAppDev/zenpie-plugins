@@ -12,6 +12,7 @@ fn sample_plugin_item(plugin: &str, name: &str, desc: &str, mode: LoadMode) -> C
         plugin_id: Some(plugin.to_string()),
         peer_id: None,
         group_label: None,
+        keywords: Vec::new(),
     }
 }
 
@@ -25,6 +26,7 @@ fn sample_placeholder_item(server_id: &str, label: &str) -> CatalogItem {
         plugin_id: None,
         peer_id: None,
         group_label: None,
+        keywords: Vec::new(),
     }
 }
 
@@ -215,7 +217,7 @@ fn tool_groups_normalize_unifies_per_tool_and_bare_legacy_assignments() {
     let groups = res["groups"].as_array().expect("groups");
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[0]["id"], "tool:tools-web-search");
-    assert_eq!(groups[0]["label"], "联网搜索与网页抓取");
+    assert_eq!(groups[0]["label"], "联网搜索");
     assert_eq!(groups[0]["assignment"]["enabled"], true);
     assert_eq!(groups[0]["detached"], false);
     assert_eq!(groups[1]["id"], "tool:tools-removed");

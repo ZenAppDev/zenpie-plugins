@@ -150,6 +150,7 @@ impl Listing {
     pub fn to_json(&self) -> Value {
         let mut obj = jobj!(
             "name": self.name.as_str(),
+            "canonical_slug": canonical_mcp_slug(&self.name),
             "version": self.version.as_str(),
             "title": self.title.as_str(),
             "description": self.description.as_str(),

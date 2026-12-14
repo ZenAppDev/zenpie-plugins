@@ -720,6 +720,7 @@ pub fn list_normalized_action(call: &Value) -> Value {
             .collect();
         let mut item = jobj!(
             "id": id,
+            "canonical_slug": canonical_mcp_slug(id),
             "label": label,
             "url": url,
             "command": opt_str_val(command),

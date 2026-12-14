@@ -1,0 +1,34 @@
+schema_version = 1
+id = "agent-gemini-cli"
+name = "Gemini CLI"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 Google Gemini CLI 同步默认模型、MCP 聚合网关、技能库与 GEMINI.md 全局/项目规则（Plan-Only 变更预览与自动备份）。"
+
+[[modules]]
+slot = "agent"
+name = "gemini-cli"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "Gemini CLI"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.gemini/settings.json",
+  "~/.gemini/GEMINI.md",
+  "~/.gemini/skills/**",
+  "$WORKSPACE/.gemini/settings.json",
+  "$WORKSPACE/GEMINI.md",
+  "$WORKSPACE/.gemini/skills/**",
+]
+probe_binaries = ["gemini"]

@@ -1,10 +1,10 @@
-# Router Core (`router-core`)
+# 模型路由（`router-core`）
 
-`router-core` is ZenPie's exclusive routing plugin. It uses the `router` slot with `cardinality = "exclusive"` and eager activation, and it runs inside `zenpie`. It picks which configured model provider handles each request, tries the next candidate when one fails, and provides logical model names that can point at several providers or at peer instances. If this plugin is disabled or uninstalled, direct `{provider}/{model}` and `{peer}/{model}` calls keep working. Route groups and aliases stop applying, but the saved rules are kept so they work again after reinstallation.
+`router-core` 是 ZenPie 的独占路由插件（`router` 槽位，`cardinality = "exclusive"`，eager 启用）。它负责为逻辑模型名挑选上游候选、在候选故障时自动切换、维护会话亲和与熔断降级。停用或卸载后，直接调用 `{provider}/{model}` 或 `{peer}/{model}` 仍正常工作，已保存的路由规则也会保留。
 
-## How to use
+## 使用方式
 
-Enable the plugin and write route groups in its settings. Each group has a `name`, a `strategy`, and an ordered `candidates` list. A minimal group looks like this:
+启用插件后，在设置中配置 `routes`（模型路线）、`aliases`（模型别名）和 `default_route`（默认路线）。每条路线包含 `name`、`strategy` 与有序 `candidates` 列表：
 
 ```json
 {
@@ -21,20 +21,18 @@ Enable the plugin and write route groups in its settings. Each group has a `name
 }
 ```
 
-The strategies are `failover` (try candidates in order and move on when one fails), `round_robin` (take turns in order), and `random` (rotate the order deterministically from a saved cursor). After repeated consecutive failures, a candidate moves to the end of its group until it succeeds again. That failure threshold is defined in [`src/lib.rs`](src/lib.rs) as `BREAKER_THRESHOLD`.
+- **分配策略**：支持 `failover`（顺序故障转移）、`round_robin`（轮询分摊）和 `random`（基于游标的确定性混洗）。连续失败达到 `BREAKER_THRESHOLD` 次的候选会自动排到队尾，恢复成功后归位。
+- **运行期状态**：轮询游标、失败计数、会话亲和与延迟熔断窗口全部保存在宿主易失内存键（`mem.router.state`、`mem.aff.*`、`mem.lat.*`）中，通过乐观 CAS 并发更新，不产生热路径磁盘写入。
+- **智能选路（可选）**：按路线开启 `systemone` 或 `openai_chat` 决策后端，支持滑动会话亲和、`p50/p90` 动态超时与 30 秒冷却半开单探测熔断（详见 [`src/config.rs`](src/config.rs)、[`src/breaker.rs`](src/breaker.rs) 和 [`src/affinity.rs`](src/affinity.rs)）。
 
-A group may turn on an optional decision backend (`kind = "systemone"` or `kind = "openai_chat"`) that helps choose a candidate, keeps a session on the same target while it stays healthy, adjusts the decision call timeout from recent latencies, and pauses decision calls after repeated failures. The settings, defaults, and limits for that behavior are defined in [`src/config.rs`](src/config.rs), [`src/breaker.rs`](src/breaker.rs), and [`src/affinity.rs`](src/affinity.rs).
+## 协议匹配规则
 
-## Model names and protocols
+- 路线查找顺序：精确路线名 → 别名 → `{provider_id}/{model_id}` → `default_route`（实现见 [`src/routing.rs`](src/routing.rs)）。
+- 对话协议（`openai_chat` / `openai_responses` / `anthropic` / `gemini`）优先同协议直通，找不到时可回退到 `translatable_protocols` 允许的异协议候选。
+- 非对话透传协议（`embeddings` / `rerank` / `systemone` / `images` / `videos`）严格只匹配同协议候选，不走 `default_route`、不做跨协议转换，也不进入外部决策。
 
-When a request names a model, `router-core` looks it up in this order: route group name, alias, provider-qualified model `{provider_id}/{model_id}`, then `default_route`. The lookup itself is implemented in [`src/routing.rs`](src/routing.rs).
+## 限制
 
-Chat requests can also use a candidate whose protocol differs from the request protocol when the route supplies `translatable_protocols`. Non-chat passthrough protocols only match candidates speaking the same protocol. They are never chosen through `default_route`, never used as a cross-protocol fallback for chat requests, and they skip the decision backend. The protocol groups and their accepted spellings are defined in [`src/lib.rs`](src/lib.rs) as `CHAT_PROTOCOLS`, `PASSTHROUGH_PROTOCOLS`, and `normalize_protocol`.
-
-A local candidate with no `protocol` or `protocols` field is treated as `openai_chat`. A peer candidate matches every protocol unless it sets `protocol` or `protocols`, because the peer host routes by protocol itself.
-
-## Limitations
-
-- Peer candidates are forwarded to the peer host once. The peer host receives `X-Zenpie-Hops-Remaining: 0` and does not forward the request onward.
-- `allow_cross_zone_fallback` defaults to `false`. It can be set on the group or on a single candidate, and the candidate value wins. `router-core` only passes the switch through. When it is off, `zenpie` blocks a silent fallback from a `local` or `intranet` node to an `external` node.
-- The decision backend needs its own model and network access. The plugin manifest allows no hosts, so each decision domain still needs explicit runtime authorization from the host. Static route groups without a decision backend work without it.
+- Peer 候选只转发一跳，对端收到 `X-Zenpie-Hops-Remaining: 0` 后不再继续转发。
+- `allow_cross_zone_fallback` 默认关闭，防止本机或内网路线静默回退到外部节点。
+- 清单默认不声明外网域名权限，使用外部决策后端时仍需宿主按域名授权。

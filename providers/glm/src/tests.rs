@@ -25,6 +25,10 @@ fn region_settings_control_visible_providers_and_aliases() {
     assert_eq!(both.region, RegionSelection::Both);
     assert_eq!(visible_providers(both).len(), 4);
     assert_eq!(resolve_provider("glm", both), Some(&BIGMODEL_CODING));
+    assert_eq!(resolve_provider("zhipu", both), Some(&BIGMODEL_CODING));
+    assert_eq!(resolve_provider("zhipu-payg", both), Some(&BIGMODEL_PAYG));
+    assert_eq!(resolve_provider("zai", both), Some(&ZAI_CODING));
+    assert_eq!(resolve_provider("zai-payg", both), Some(&ZAI_PAYG));
 
     let cn = PluginSettings::parse(&json!({"region": "cn", "default_plan": "payg"})).expect("cn");
     assert_eq!(
@@ -35,8 +39,10 @@ fn region_settings_control_visible_providers_and_aliases() {
         ["glm-bigmodel-coding", "glm-bigmodel"]
     );
     assert_eq!(resolve_provider("glm", cn), Some(&BIGMODEL_PAYG));
+    assert_eq!(resolve_provider("zhipu", cn), Some(&BIGMODEL_PAYG));
     assert_eq!(resolve_provider("glm-coding", cn), Some(&BIGMODEL_CODING));
     assert_eq!(resolve_provider("glm-zai-coding", cn), None);
+    assert_eq!(resolve_provider("zai", cn), None);
 
     let global = PluginSettings::parse(&json!({"region": "global"})).expect("global");
     assert_eq!(
