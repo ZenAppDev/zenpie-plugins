@@ -59,9 +59,34 @@ fn parses_all_three_credential_paths() {
     let overridden = Settings::from_value(&json!({"profile_arn": custom_arn}));
     assert_eq!(
         overridden.effective_profile_arn(&oidc).as_deref(),
-        Some(custom_arn),
-        "设置中的 Profile ARN 必须继续覆盖 Builder ID 默认值"
+        Some(BUILDER_ID_PROFILE_ARN),
+        "号池中凭据自带的 ARN 不得被全局设置覆盖"
     );
+    let mut without_arn = oidc.clone();
+    without_arn.profile_arn = None;
+    assert_eq!(
+        overridden.effective_profile_arn(&without_arn).as_deref(),
+        Some(custom_arn),
+        "凭据缺少 ARN 时继续使用设置项"
+    );
+}
+
+#[test]
+fn refresh_expiry_is_absolute_and_supports_both_wire_formats() {
+    let mut cred = parse_credential(
+        &json!({
+            "auth_type":"sso_oidc", "access_token":"old", "refresh_token":"rt",
+            "client_id":"cid", "client_secret":"sec", "expires_at":1
+        })
+        .to_string(),
+    )
+    .expect("credential");
+    crate::oauth::apply_refresh_expiry(&mut cred, &json!({"expiresIn":3600}), 1_000);
+    assert_eq!(cred.expires_at, Some(4_600));
+    crate::oauth::apply_refresh_expiry(&mut cred, &json!({"expires_in":"120"}), 2_000);
+    assert_eq!(cred.expires_at, Some(2_120));
+    crate::oauth::apply_refresh_expiry(&mut cred, &json!({}), 2_000);
+    assert_eq!(cred.expires_at, None);
 }
 
 #[test]

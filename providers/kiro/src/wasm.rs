@@ -105,9 +105,21 @@ fn load_effective_credential(pool: &str, key_id: &str, base: &KiroCredential) ->
     }
 }
 
+fn with_refresh_expiry(
+    result: Result<KiroCredential, PluginError>,
+    body: &Value,
+    now: i64,
+) -> Result<KiroCredential, PluginError> {
+    result.map(|mut cred| {
+        crate::oauth::apply_refresh_expiry(&mut cred, body, now);
+        cred
+    })
+}
+
 fn refresh_credential(
     cfg: &Settings,
     current: &KiroCredential,
+    now: i64,
 ) -> Result<KiroCredential, PluginError> {
     let region = cfg.effective_region(Some(current)).to_string();
     match current.auth_kind {
@@ -135,7 +147,7 @@ fn refresh_credential(
                 Some(&json!({ "refreshToken": rt })),
                 CONTROL_TIMEOUT_MS,
             )?;
-            interpret_social_refresh(status, &body, current)
+            with_refresh_expiry(interpret_social_refresh(status, &body, current), &body, now)
         }
         AuthKind::ExternalIdp => {
             let (Some(rt), Some(cid), Some(endpoint)) = (
@@ -167,7 +179,11 @@ fn refresh_credential(
             )?;
             let body = serde_json::from_slice::<Value>(&raw)
                 .unwrap_or_else(|_| json!({ "message": String::from_utf8_lossy(&raw) }));
-            interpret_external_idp_refresh(status, &body, current)
+            with_refresh_expiry(
+                interpret_external_idp_refresh(status, &body, current),
+                &body,
+                now,
+            )
         }
         AuthKind::SsoOidc => {
             let (Some(rt), Some(cid), Some(csec)) = (
@@ -189,7 +205,7 @@ fn refresh_credential(
             let body = build_oidc_refresh_body(cid, csec, rt);
             let (status, _, resp) =
                 http_json("POST", &url, Vec::new(), Some(&body), CONTROL_TIMEOUT_MS)?;
-            interpret_idc_token(status, &resp, current)
+            with_refresh_expiry(interpret_idc_token(status, &resp, current), &resp, now)
         }
     }
 }
@@ -200,8 +216,9 @@ fn try_refresh_for_pool(
     key_id: &str,
     seed_hash: &str,
     current: &KiroCredential,
+    now: i64,
 ) -> Result<KiroCredential, PluginError> {
-    match refresh_credential(cfg, current) {
+    match refresh_credential(cfg, current, now) {
         Ok(refreshed) => {
             save_cached_oauth_json(pool, key_id, seed_hash, refreshed.to_json());
             Ok(refreshed)
@@ -213,6 +230,21 @@ fn try_refresh_for_pool(
             }
             Err(e)
         }
+    }
+}
+
+fn ensure_fresh_credential(
+    cfg: &Settings,
+    pool: &str,
+    key_id: &str,
+    seed_hash: &str,
+    current: KiroCredential,
+    now: i64,
+) -> Result<KiroCredential, PluginError> {
+    if current.expires_at.is_some_and(|expires| expires <= now) && current.can_refresh() {
+        try_refresh_for_pool(cfg, pool, key_id, seed_hash, &current, now)
+    } else {
+        Ok(current)
     }
 }
 
@@ -337,7 +369,7 @@ fn verify_and_enrich_imported(
         .is_some_and(|expires_at| expires_at <= now_unix_secs.saturating_add(120));
     let mut refreshed = false;
     if cred.access_token.is_empty() || expired {
-        cred = refresh_credential(cfg, &cred)?;
+        cred = refresh_credential(cfg, &cred, now_unix_secs)?;
         refreshed = true;
     }
     maybe_discover_profile_arn(cfg, &mut cred);
@@ -345,7 +377,7 @@ fn verify_and_enrich_imported(
     match probe_account_email(cfg, &cred) {
         Ok(Some(email)) => cred.email = Some(email),
         Err(401) if !refreshed && cred.can_refresh() => {
-            cred = refresh_credential(cfg, &cred)?;
+            cred = refresh_credential(cfg, &cred, now_unix_secs)?;
             maybe_discover_profile_arn(cfg, &mut cred);
             if let Ok(Some(email)) = probe_account_email(cfg, &cred) {
                 cred.email = Some(email);
@@ -563,7 +595,11 @@ pub fn refresh(args: Value) -> Option<Value> {
             (Some((pool, key_id)), sh, effective)
         };
 
-        let refreshed = match refresh_credential(&cfg, &current) {
+        let now = args
+            .get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let refreshed = match refresh_credential(&cfg, &current, now) {
             Ok(r) => r,
             Err(e) => {
                 if let Some((pool, key_id)) = &pool_lease {
@@ -599,7 +635,12 @@ pub fn models(args: Value) -> Option<Value> {
         let pool = pool_of(&args);
         let (key_id, base) = acquire_credential(&pool)?;
         let seed_hash = base.seed_hash();
-        let mut active = load_effective_credential(&pool, &key_id, &base);
+        let now = args
+            .get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let active = load_effective_credential(&pool, &key_id, &base);
+        let mut active = ensure_fresh_credential(&cfg, &pool, &key_id, &seed_hash, active, now)?;
         let mut refreshed_once = false;
 
         loop {
@@ -644,8 +685,11 @@ pub fn models(args: Value) -> Option<Value> {
                 }
             };
 
-            if status == 401 && !refreshed_once && active.can_refresh() {
-                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active)?;
+            if crate::is_expired_auth_response(status, active.expires_at, now)
+                && !refreshed_once
+                && active.can_refresh()
+            {
+                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active, now)?;
                 refreshed_once = true;
                 continue;
             }
@@ -710,7 +754,18 @@ pub fn call(args: Value) -> Option<Value> {
         Err(e) => return result(Err(e)),
     };
     let seed_hash = base.seed_hash();
-    let mut active = load_effective_credential(&pool, &key_id, &base);
+    let now = args
+        .get("now-unix-secs")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let active = load_effective_credential(&pool, &key_id, &base);
+    let mut active = match ensure_fresh_credential(&cfg, &pool, &key_id, &seed_hash, active, now) {
+        Ok(active) => active,
+        Err(e) => {
+            drop_req_body(req);
+            return result(Err(e));
+        }
+    };
     let profile_arn = cfg.effective_profile_arn(&active);
     let conv_id = next_hex_id("kiro", &pool);
     let prepared = match build_kiro_request(&raw_body, profile_arn.as_deref(), &conv_id) {
@@ -748,16 +803,12 @@ pub fn call(args: Value) -> Option<Value> {
         };
 
         let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-        let now = args
-            .get("now-unix-secs")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
         let expired_auth_response = crate::is_expired_auth_response(status, active.expires_at, now);
         if expired_auth_response && !refreshed_once && active.can_refresh() {
             if let Some(h) = resp.get("body").and_then(Value::as_u64) {
                 host::body_drop(h as u32);
             }
-            match try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active) {
+            match try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active, now) {
                 Ok(fresh) => {
                     active = fresh;
                     refreshed_once = true;
@@ -883,7 +934,12 @@ pub fn quota(args: Value) -> Option<Value> {
             Err(e) => return Err(e),
         };
         let seed_hash = base.seed_hash();
-        let mut active = load_effective_credential(&pool, &key_id, &base);
+        let now = args
+            .get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let active = load_effective_credential(&pool, &key_id, &base);
+        let mut active = ensure_fresh_credential(&cfg, &pool, &key_id, &seed_hash, active, now)?;
         let mut refreshed_once = false;
 
         loop {
@@ -930,8 +986,11 @@ pub fn quota(args: Value) -> Option<Value> {
                 }
             };
 
-            if status == 401 && !refreshed_once && active.can_refresh() {
-                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active)?;
+            if crate::is_expired_auth_response(status, active.expires_at, now)
+                && !refreshed_once
+                && active.can_refresh()
+            {
+                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active, now)?;
                 refreshed_once = true;
                 continue;
             }

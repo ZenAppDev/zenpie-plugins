@@ -1483,6 +1483,19 @@ pub fn interpret_external_idp_refresh(
     })
 }
 
+/// 将刷新响应的 `expiresIn` / `expires_in` 转为绝对过期时间；缺少时清空旧时间，避免反复刷新。
+pub fn apply_refresh_expiry(cred: &mut KiroCredential, body: &Value, now: i64) {
+    let seconds = pick_str(body, &["expiresIn", "expires_in"])
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .or_else(|| {
+            body.get("expiresIn")
+                .or_else(|| body.get("expires_in"))
+                .and_then(Value::as_i64)
+        })
+        .filter(|seconds| *seconds >= 0);
+    cred.expires_at = seconds.and_then(|seconds| now.checked_add(seconds));
+}
+
 fn extract_error_message(body: &Value, status: u16, prefix: &str) -> String {
     let detail = pick_str(body, &["error_description", "message", "Message", "error"])
         .or_else(|| body.as_str().map(str::trim).filter(|s| !s.is_empty()));

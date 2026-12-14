@@ -158,7 +158,7 @@ async fn stage4_kiro_device_oauth_models_quota_and_eventstream_call() {
 }
 
 #[tokio::test]
-async fn stage5_expired_oidc_token_refreshes_once_after_403() {
+async fn stage5_expired_oidc_token_refreshes_before_inference() {
     let credential = json!({
         "auth_type": "sso_oidc",
         "access_token": "expired_at",
@@ -170,13 +170,12 @@ async fn stage5_expired_oidc_token_refreshes_once_after_403() {
     })
     .to_string();
     let fx = Fixture::new(&[("kiro", credential.as_str())]);
-    fx.http
-        .push(Reply::json(403, &json!({"message":"expired token"})));
     fx.http.push(Reply::json(
         200,
         &json!({
             "accessToken": "fresh_at",
-            "refreshToken": "fresh_rt"
+            "refreshToken": "fresh_rt",
+            "expiresIn": 3600
         }),
     ));
     let frame = provider_kiro::encode_event_frame(
@@ -202,9 +201,84 @@ async fn stage5_expired_oidc_token_refreshes_once_after_403() {
         .expect("expired 403 refresh");
     assert_eq!(response.status, 200);
     let sent = fx.http.sent();
-    assert_eq!(sent.len(), 3);
-    assert!(sent[1].url.ends_with("/token"));
-    assert_eq!(sent[2].header("authorization"), Some("Bearer fresh_at"));
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].url.ends_with("/token"));
+    assert_eq!(sent[1].header("authorization"), Some("Bearer fresh_at"));
+}
+
+#[tokio::test]
+async fn stage4_models_and_quota_refresh_expired_credentials_before_request() {
+    let credential = json!({
+        "auth_type": "sso_oidc",
+        "access_token": "expired_at",
+        "refresh_token": "refresh_rt",
+        "client_id": "cid_control",
+        "client_secret": "sec_control",
+        "expires_at": 900,
+        "region": "us-east-1"
+    })
+    .to_string();
+
+    let models_fx = Fixture::new(&[("kiro", credential.as_str())]);
+    models_fx.http.push(Reply::json(
+        200,
+        &json!({
+            "accessToken":"models_at", "refreshToken":"models_rt", "expiresIn":3600
+        }),
+    ));
+    models_fx.http.push(Reply::json(
+        200,
+        &json!({
+            "models":[{"modelId":"claude-sonnet-4.5","modelName":"Claude Sonnet 4.5"}]
+        }),
+    ));
+    let models = models_fx
+        .provider(
+            "models",
+            json!({
+                "provider-id":"kiro", "cred":{"pool":"kiro"}, "now-unix-secs":1000
+            }),
+        )
+        .await
+        .expect("models refresh");
+    assert_eq!(models[0]["id"], "claude-sonnet-4.5");
+    let models_sent = models_fx.http.sent();
+    assert_eq!(models_sent.len(), 2);
+    assert_eq!(
+        models_sent[1].header("authorization"),
+        Some("Bearer models_at")
+    );
+
+    let quota_fx = Fixture::new(&[("kiro", credential.as_str())]);
+    quota_fx.http.push(Reply::json(
+        200,
+        &json!({
+            "access_token":"quota_at", "refresh_token":"quota_rt", "expires_in":3600
+        }),
+    ));
+    quota_fx.http.push(Reply::json(
+        200,
+        &json!({
+            "subscriptionInfo":{"subscriptionTitle":"KIRO PRO"},
+            "usageBreakdownList":[]
+        }),
+    ));
+    let quota = quota_fx
+        .provider(
+            "quota",
+            json!({
+                "provider-id":"kiro", "cred":{"pool":"kiro"}, "now-unix-secs":1000
+            }),
+        )
+        .await
+        .expect("quota refresh");
+    assert_eq!(quota["tier"], "KIRO PRO");
+    let quota_sent = quota_fx.http.sent();
+    assert_eq!(quota_sent.len(), 2);
+    assert_eq!(
+        quota_sent[1].header("authorization"),
+        Some("Bearer quota_at")
+    );
 }
 
 #[tokio::test]

@@ -128,9 +128,9 @@ impl Settings {
 
     /// 推导生效 `profileArn`（API Key 场景可为空；Builder ID 回退固定 Profile ARN）。
     pub fn effective_profile_arn(&self, cred: &KiroCredential) -> Option<String> {
-        self.profile_arn
+        cred.profile_arn
             .clone()
-            .or_else(|| cred.profile_arn.clone())
+            .or_else(|| self.profile_arn.clone())
             .or_else(|| {
                 let start_url = cred.start_url.as_deref().unwrap_or("");
                 default_profile_arn(cred.auth_kind, start_url)
