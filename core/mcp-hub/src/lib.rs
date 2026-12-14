@@ -64,6 +64,9 @@ pub mod ui;
 
 pub use ui::describe;
 
+/// 插件自身版本（与 `plugin.toml` 的 `version` 保持同步）。
+pub const PLUGIN_VERSION: &str = "0.0.6";
+
 /// MCP 协议版本（HTTP 与 stdio 统一复用）。
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -245,7 +248,7 @@ pub fn initialize_request() -> Value {
         r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"","capabilities":{},"clientInfo":{"name":"zenpie-mcp-hub","version":""}}}"#,
     );
     req["params"]["protocolVersion"] = Value::String(MCP_PROTOCOL_VERSION.to_owned());
-    req["params"]["clientInfo"]["version"] = Value::String(env!("CARGO_PKG_VERSION").to_owned());
+    req["params"]["clientInfo"]["version"] = Value::String(PLUGIN_VERSION.to_owned());
     req
 }
 
@@ -459,11 +462,10 @@ pub fn servers(settings: &Value) -> Vec<Server> {
     out
 }
 
-/// 某个远程服务的分配；未配置时为「全局默认、静态常驻」。
-pub fn assignment(settings: &Value, server: &str) -> Assignment {
-    assignments_of(settings)
-        .into_iter()
+fn find_assignment_in(list: &[Assignment], server: &str) -> Assignment {
+    list.iter()
         .find(|a| a.id == server)
+        .cloned()
         .unwrap_or(Assignment {
             id: server.to_string(),
             label: server.to_string(),
@@ -473,12 +475,19 @@ pub fn assignment(settings: &Value, server: &str) -> Assignment {
         })
 }
 
+/// 某个远程服务的分配；未配置时为「全局默认、静态常驻」。
+pub fn assignment(settings: &Value, server: &str) -> Assignment {
+    let list = assignments_of(settings);
+    find_assignment_in(&list, server)
+}
+
 /// 对某个 Agent 可见的远程 MCP 服务及其加载模式。
 pub fn visible_servers(settings: &Value, agent: Option<&str>) -> Vec<(Server, LoadMode)> {
+    let list = assignments_of(settings);
     servers(settings)
         .into_iter()
         .filter_map(|s| {
-            let a = assignment(settings, &s.id);
+            let a = find_assignment_in(&list, &s.id);
             a.visible_to(agent).then_some((s, a.load_mode))
         })
         .collect()
@@ -503,6 +512,8 @@ pub struct ReflectedPluginTool {
     pub annotations: Option<Value>,
     /// 可选分类标签（如 `search` / `media`）。
     pub category: Option<String>,
+    /// 可选检索关键词（供 `zenpie_find_tools` 渐进式检索匹配中英文词）。
+    pub keywords: Vec<String>,
 }
 
 /// 解析 `ctx.plugin_tools`（缺失或格式不对时为空）。
@@ -542,6 +553,18 @@ pub fn parse_plugin_tools(ctx: &Value) -> Vec<ReflectedPluginTool> {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
+                    let keywords = item
+                        .get("keywords")
+                        .and_then(Value::as_array)
+                        .map(|ks| {
+                            ks.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     Some(ReflectedPluginTool {
                         plugin_id,
                         tool_id,
@@ -551,6 +574,7 @@ pub fn parse_plugin_tools(ctx: &Value) -> Vec<ReflectedPluginTool> {
                         input_schema,
                         annotations,
                         category,
+                        keywords,
                     })
                 })
                 .collect()
@@ -558,14 +582,7 @@ pub fn parse_plugin_tools(ctx: &Value) -> Vec<ReflectedPluginTool> {
         .unwrap_or_default()
 }
 
-/// 查询某条 `Slot::Tools` 反射工具的分配记录；未配置时默认关闭（`enabled: false`）。
-///
-/// 匹配优先级：
-/// 1. 精确单工具分配 `tool:<plugin_id>::<name>`；
-/// 2. 整插件分配 `tool:<plugin_id>`；
-/// 3. 兼容存量配置中的裸工具名 `<name>`（例如升级前保存的 `web_search` / `fetch` 分配）。
-pub fn plugin_tool_assignment(settings: &Value, plugin_id: &str, name: &str) -> Assignment {
-    let list = assignments_of(settings);
+fn find_plugin_tool_assignment_in(list: &[Assignment], plugin_id: &str, name: &str) -> Assignment {
     let exact = plugin_tool_id(plugin_id, name);
     let group = plugin_assignment_id(plugin_id);
     if let Some(a) = list.iter().find(|a| a.id == exact) {
@@ -586,6 +603,17 @@ pub fn plugin_tool_assignment(settings: &Value, plugin_id: &str, name: &str) -> 
     }
 }
 
+/// 查询某条 `Slot::Tools` 反射工具的分配记录；未配置时默认关闭（`enabled: false`）。
+///
+/// 匹配优先级：
+/// 1. 精确单工具分配 `tool:<plugin_id>::<name>`；
+/// 2. 整插件分配 `tool:<plugin_id>`；
+/// 3. 裸工具名 `<name>`。
+pub fn plugin_tool_assignment(settings: &Value, plugin_id: &str, name: &str) -> Assignment {
+    let list = assignments_of(settings);
+    find_plugin_tool_assignment_in(&list, plugin_id, name)
+}
+
 /// 按三维矩阵生成对某个 Agent 可见的 `Slot::Tools` 反射工具目录条目（纯函数）。
 ///
 /// - 默认保留工具原生名称（如 `web_search`、`generate_image`）；
@@ -596,10 +624,11 @@ pub fn plugin_tool_entries(
     agent: Option<&str>,
     tools: &[ReflectedPluginTool],
 ) -> Vec<Value> {
+    let list = assignments_of(settings);
     let visible: Vec<(&ReflectedPluginTool, LoadMode)> = tools
         .iter()
         .filter_map(|t| {
-            let a = plugin_tool_assignment(settings, &t.plugin_id, &t.name);
+            let a = find_plugin_tool_assignment_in(&list, &t.plugin_id, &t.name);
             a.visible_to(agent).then_some((t, a.load_mode))
         })
         .collect();
@@ -639,6 +668,9 @@ pub fn plugin_tool_entries(
         if let Some(category) = &t.category {
             e["category"] = Value::String(category.clone());
         }
+        if !t.keywords.is_empty() {
+            e["keywords"] = strs_to_json(&t.keywords);
+        }
         if let Some(annotations) = &t.annotations {
             e["annotations"] = annotations.clone();
         }
@@ -653,12 +685,11 @@ pub fn plugin_tool_entries(
     out
 }
 
-/// 某个对等节点的分配；未配置时默认不可见（需在矩阵里显式开启并勾选 Agent）。
-pub fn peer_assignment(settings: &Value, peer: &str) -> Assignment {
+fn find_peer_assignment_in(list: &[Assignment], peer: &str) -> Assignment {
     let id = peer_assignment_id(peer);
-    assignments_of(settings)
-        .into_iter()
+    list.iter()
         .find(|a| a.id == id)
+        .cloned()
         .unwrap_or(Assignment {
             label: peer.to_string(),
             id,
@@ -666,6 +697,12 @@ pub fn peer_assignment(settings: &Value, peer: &str) -> Assignment {
             targets: Targets::Global,
             load_mode: LoadMode::Static,
         })
+}
+
+/// 某个对等节点的分配；未配置时默认不可见（需在矩阵里显式开启并勾选 Agent）。
+pub fn peer_assignment(settings: &Value, peer: &str) -> Assignment {
+    let list = assignments_of(settings);
+    find_peer_assignment_in(&list, peer)
 }
 
 /// 宿主经 `ctx.peers` 下发的一个对等节点（只含对端**自有**工具，宿主已按安全域与在线态过滤）。
@@ -717,10 +754,11 @@ pub fn peer_entries(
     peers: &[PeerTools],
     reserved_names: &BTreeSet<String>,
 ) -> Vec<Value> {
+    let list = assignments_of(settings);
     let visible: Vec<(&PeerTools, LoadMode)> = peers
         .iter()
         .filter_map(|p| {
-            let a = peer_assignment(settings, &p.id);
+            let a = find_peer_assignment_in(&list, &p.id);
             a.visible_to(agent).then_some((p, a.load_mode))
         })
         .collect();

@@ -1,5 +1,4 @@
 //! ZCode 浏览器 OAuth 登录、项目密钥签发、403 `CopyRefused` 短期 PAT 降级与凭据解析
-//! （与 `magpie-community/plugins/packages/zcode/index.mjs` 对齐）。
 //!
 //! 流程概要：
 //! 1. `authorize`：`POST https://zcode.z.ai/api/v1/oauth/cli/init` 发起浏览器登录流程，
@@ -22,7 +21,7 @@ use crate::{BIGMODEL_CODING, ProviderSpec, Site, ZAI_CODING};
 
 /// ZCode OAuth 服务端点根地址。
 pub const ZCODE_ORIGIN: &str = "https://zcode.z.ai";
-/// ZCode 客户端版本（与 `magpie-community/plugins/packages/zcode` `FALLBACK_APP_VERSION` 对齐）。
+/// ZCode 客户端兜底版本号（`FALLBACK_APP_VERSION`）。
 pub const ZCODE_APP_VERSION: &str = "4.0.0";
 /// 创建 Coding Plan API Key 的 `usageScene` 常量（1 = Coding Plan，2 = PAYG）。
 pub const CODING_PLAN_SCENE: u64 = 1;

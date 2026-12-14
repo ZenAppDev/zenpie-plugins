@@ -1,7 +1,7 @@
 //! MiniMax 模型目录解析、能力元数据补全与按站点白名单过滤。
 //!
 //! 实时拉取 `GET https://{host}/v1/models`（带站点 Key），过滤纯媒体 / 向量类非对话模型，
-//! 并结合 MiniMax 官方与 Magpie 目录中已实测的上下文 / 输出上限、多模态输入和推理能力做元数据补全：
+//! 并结合 MiniMax 官方实测的上下文 / 输出上限、多模态输入和推理能力做元数据补全：
 //!
 //! - `MiniMax-M4`：1M 上下文（1,048,536）、262,144 输出、支持文本 / 图片 / 视频输入、支持思考与工具调用；
 //! - `MiniMax-M3` / `MiniMax-M3.1-Flash`（含 Preview）：1M 上下文（1,048,576）、524,288 输出、支持文本 / 图片 / 视频输入；
@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{
-    canonical_supported_api, extract_model_protocols_and_apis, is_passthrough_protocol,
+    canonical_supported_api,
+    catalog::{MediaKind, apply_media_metadata},
+    extract_model_protocols_and_apis, is_passthrough_protocol,
 };
 
 use crate::{Region, Site};
@@ -98,12 +100,6 @@ fn known_model(id: &str) -> Option<KnownModel> {
 /// 校验模型 ID 格式（非空、不含空白或控制字符）。
 /// 校验非空且仅含可见 ASCII 字符的模型 ID。
 pub use zenpie_plugins_kit::provider::is_valid_model_id as is_model_id;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MediaKind {
-    Image,
-    Video,
-}
 
 const MEDIA_SEEDS: &[(&str, MediaKind)] = &[
     ("image-01", MediaKind::Image),
@@ -252,45 +248,20 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
             {
                 obj.insert("display_name".into(), json!(id));
             }
-            let (proto, modality, is_image, is_video) = match media_kind {
-                MediaKind::Image => ("images", "image", true, false),
-                MediaKind::Video => ("videos", "video", false, true),
-            };
-            obj.insert(
-                "capabilities".into(),
-                json!({
-                    "reasoning": false,
-                    "tool_call": false,
-                    "attachment": true,
-                    "output_modalities": [modality],
-                    "input": {
+            apply_media_metadata(&mut obj, media_kind);
+            if let Some(caps) = obj.get_mut("capabilities").and_then(Value::as_object_mut) {
+                caps.insert("attachment".into(), json!(true));
+                caps.insert(
+                    "input".into(),
+                    json!({
                         "text": true,
                         "image": true,
                         "audio": false,
                         "video": false,
                         "file": false,
-                    },
-                    "output": {
-                        "text": false,
-                        "image": is_image,
-                        "video": is_video,
-                    },
-                }),
-            );
-            obj.insert(
-                "web_search".into(),
-                json!({
-                    "protocols": [],
-                    "with_function_tools": false,
-                    "quirks": [],
-                }),
-            );
-            obj.insert("supported_apis".into(), json!([proto]));
-            obj.insert("protocols".into(), json!([proto]));
-            obj.insert("preferred_api".into(), json!(proto));
-            obj.insert("preferred_protocol".into(), json!(proto));
-            obj.remove("reasoning_efforts");
-            obj.remove("default_reasoning_effort");
+                    }),
+                );
+            }
             out.push(Value::Object(obj));
             continue;
         }

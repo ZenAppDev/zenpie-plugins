@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use zenpie_plugins_kit::tokenize_shell_like;
+
 use crate::is_valid_env_name;
 use crate::net::clean_text;
 use crate::registry::safe_header;
@@ -44,51 +46,6 @@ fn parse_header_assignment(raw_header: &str) -> Option<ParsedSecret> {
         bearer,
         value,
     })
-}
-
-fn tokenize_shell_like(input: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some(q) if ch == q => quote = None,
-            Some(_) => cur.push(ch),
-            None if matches!(ch, '"' | '\'') => quote = Some(ch),
-            None if ch == '\\' => match chars.peek().copied() {
-                Some('\n') => {
-                    chars.next();
-                    if !cur.is_empty() {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                }
-                Some('\r') => {
-                    chars.next();
-                    if chars.peek().copied() == Some('\n') {
-                        chars.next();
-                    }
-                    if !cur.is_empty() {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                }
-                Some(next) if next.is_whitespace() || matches!(next, '"' | '\'') => {
-                    cur.push(chars.next().unwrap_or(ch));
-                }
-                _ => cur.push(ch),
-            },
-            None if ch.is_whitespace() => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            None => cur.push(ch),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
 }
 
 fn valid_gh_segment(s: &str) -> bool {

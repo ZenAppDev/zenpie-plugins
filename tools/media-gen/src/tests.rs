@@ -60,7 +60,7 @@ fn sample_ctx() -> Value {
         "available_media_models": [
             {
                 "id": "openai/gpt-image-1",
-                "provider_plugin_id": "provider-std",
+                "provider_plugin_id": "provider-openai",
                 "provider_id": "openai",
                 "output_modalities": ["image"]
             },
@@ -134,7 +134,7 @@ fn generate_image_sync_blobs_edits_and_ref_validation() {
     assert_eq!(
         res["_meta"][META_TELEMETRY],
         json!({
-            "provider_plugin_id": "provider-std",
+            "provider_plugin_id": "provider-openai",
             "provider_id": "openai",
             "actual_model": "openai/gpt-image-1",
             "upstream_model": "gpt-image-1",
@@ -147,7 +147,7 @@ fn generate_image_sync_blobs_edits_and_ref_validation() {
 
     let calls = io.calls.borrow();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, "provider-std");
+    assert_eq!(calls[0].0, "provider-openai");
     assert_eq!(calls[0].1["req"]["url"], "/v1/images/edits");
     assert_eq!(calls[0].1["req"]["body"]["resolution"], "2K");
     assert_eq!(
@@ -599,7 +599,7 @@ fn telemetry_captures_gemini_and_openai_chat_fallback_usage_and_upstream_errors(
     assert_eq!(
         res_t["_meta"][META_TELEMETRY],
         json!({
-            "provider_plugin_id": "provider-std",
+            "provider_plugin_id": "provider-openai",
             "provider_id": "openai",
             "actual_model": "openai/gpt-image-1",
             "upstream_model": "gpt-image-1",

@@ -1,5 +1,4 @@
-//! GLM 模型目录元数据与上游 `/models` 合并（参考 `yetone/magpie` `zhipu_plan_catalog.json`
-//! 与 `magpie-community/plugins/packages/zcode/index.mjs`）。
+//! GLM 模型目录元数据与上游 `/models` 合并（结合 Coding Plan 已知目录与 ZCode 社区插件规范）。
 
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::{extract_model_protocols_and_apis, is_passthrough_protocol};
@@ -57,6 +56,26 @@ const KNOWN_MODELS: &[KnownModel] = &[
         attachment: false,
         coding_only: false,
         efforts: &["none", "high", "max"],
+    },
+    KnownModel {
+        id: "glm-5.1",
+        display_name: "GLM-5.1",
+        context: 1_000_000,
+        output: 128_000,
+        reasoning: true,
+        attachment: false,
+        coding_only: false,
+        efforts: &["none", "high", "max"],
+    },
+    KnownModel {
+        id: "glm-5",
+        display_name: "GLM-5",
+        context: 202_752,
+        output: 131_072,
+        reasoning: true,
+        attachment: false,
+        coding_only: false,
+        efforts: &["none", "high"],
     },
     KnownModel {
         id: "glm-5-turbo",

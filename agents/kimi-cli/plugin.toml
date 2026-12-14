@@ -1,0 +1,31 @@
+schema_version = 1
+id = "agent-kimi-cli"
+name = "Kimi CLI"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 Moonshot Kimi CLI 同步 config.toml（[providers.zenpie]、模型映射、default_model 与 HTTP MCP）、技能库与 AGENTS.md 规则。"
+
+[[modules]]
+slot = "agent"
+name = "kimi-cli"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "Kimi CLI"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.kimi/config.toml",
+  "~/.kimi/AGENTS.md",
+  "~/.kimi/skills/**",
+]
+probe_binaries = ["kimi"]

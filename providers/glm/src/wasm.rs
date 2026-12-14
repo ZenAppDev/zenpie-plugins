@@ -2,7 +2,10 @@ mod oauth_flow;
 
 use zenpie_plugin::guest::host;
 use zenpie_plugin::result;
-use zenpie_plugins_kit::wasm::{acquire_key as acquire, http, report_send_failure, settings};
+use zenpie_plugins_kit::wasm::{
+    acquire_key as acquire, drop_req_body, http, read_body_bounded, report_send_failure,
+    run_test_connection, settings,
+};
 use zenpie_plugins_kit::{header, retry_after_ms, str_of};
 
 use super::*;
@@ -12,6 +15,7 @@ pub use oauth_flow::{authorize, finish, refresh};
 const METADATA_TIMEOUT_MS: u32 = 15_000;
 const CALL_TIMEOUT_MS: u64 = 600_000;
 const CHUNK: usize = 8 * 1024;
+const MAX_PAT_RETRY_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 fn current_settings() -> Result<PluginSettings, PluginError> {
     PluginSettings::parse(&settings("default"))
@@ -167,22 +171,48 @@ fn inspect_responses_200(mut resp: Value) -> Result<(Value, u16, Option<i64>), P
     let mut bytes = Vec::new();
     let mut buf = [0u8; CHUNK];
     let mut exceeded = false;
-    while let Some(n) = host::body_read_chunk(handle, &mut buf)? {
-        bytes.extend_from_slice(&buf[..n]);
-        if bytes.len() > ENVELOPE_INSPECT_CAP {
-            exceeded = true;
-            break;
+    loop {
+        match host::body_read_chunk(handle, &mut buf) {
+            Ok(Some(n)) => {
+                bytes.extend_from_slice(&buf[..n]);
+                if bytes.len() > ENVELOPE_INSPECT_CAP {
+                    exceeded = true;
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                host::body_drop(handle);
+                return Err(e);
+            }
         }
     }
     if exceeded {
         let (read_h, write_h) = host::body_new_pipe();
-        let _ = host::body_write_chunk(write_h, &bytes);
-        while let Some(n) = host::body_read_chunk(handle, &mut buf)? {
-            if host::body_write_chunk(write_h, &buf[..n]).is_err() {
-                break;
+        let mut pipe_err: Option<PluginError> = host::body_write_chunk(write_h, &bytes).err();
+        if pipe_err.is_none() {
+            loop {
+                match host::body_read_chunk(handle, &mut buf) {
+                    Ok(Some(n)) => {
+                        if let Err(e) = host::body_write_chunk(write_h, &buf[..n]) {
+                            pipe_err = Some(e);
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        pipe_err = Some(e);
+                        break;
+                    }
+                }
             }
         }
         host::body_drop(handle);
+        if let Some(err) = pipe_err {
+            host::body_finish(write_h, Some(&err));
+            host::body_drop(read_h);
+            return Err(err);
+        }
         host::body_finish(write_h, None);
         if let Some(obj) = resp.as_object_mut() {
             obj.insert("body".into(), json!(read_h));
@@ -209,40 +239,63 @@ fn inspect_responses_200(mut resp: Value) -> Result<(Value, u16, Option<i64>), P
 
 pub fn call(args: Value) -> Option<Value> {
     result((|| {
-        let spec = spec_of(&args)?;
         let req = &args["req"];
+        let spec = match spec_of(&args) {
+            Ok(s) => s,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         if !is_allowed_inference_method(method) {
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-glm 推理接口只支持 POST，收到 `{method}`"
             )));
         }
         let gateway_path = str_of(req, "url");
-        let url = upstream_url(spec, gateway_path).ok_or_else(|| {
-            if gateway_path == RESPONSES_PATH && spec.plan == PlanKind::Payg {
-                PluginError::invalid_input(format!(
-                    "`{}`（按量付费）不支持 {RESPONSES_PATH}，请改用 {CHAT_PATH} / {MESSAGES_PATH} 或切换到 Coding Plan",
-                    spec.id
-                ))
-            } else {
-                PluginError::invalid_input(format!(
-                    "provider-glm 不支持推理路径 `{gateway_path}`"
-                ))
+        let url = match upstream_url(spec, gateway_path) {
+            Some(u) => u,
+            None => {
+                drop_req_body(req);
+                return Err(
+                    if gateway_path == RESPONSES_PATH && spec.plan == PlanKind::Payg {
+                        PluginError::invalid_input(format!(
+                            "`{}`（按量付费）不支持 {RESPONSES_PATH}，请改用 {CHAT_PATH} / {MESSAGES_PATH} 或切换到 Coding Plan",
+                            spec.id
+                        ))
+                    } else {
+                        PluginError::invalid_input(format!(
+                            "provider-glm 不支持推理路径 `{gateway_path}`"
+                        ))
+                    },
+                );
             }
-        })?;
+        };
         let pool = pool_of(spec, &args);
-        let (key_id, cred) = acquire_cred(spec, &pool)?;
+        let (key_id, cred) = match acquire_cred(spec, &pool) {
+            Ok(pair) => pair,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
         let is_pat = matches!(cred, StoredCredential::OAuthPat { .. });
         let timeout = req
             .get("timeout-ms")
             .and_then(Value::as_u64)
             .unwrap_or(CALL_TIMEOUT_MS);
 
-        // PAT 模式可能因短期令牌过期触发一次 401 自动刷新重试，需要保留请求体；
+        // PAT 模式可能因短期令牌过期触发一次 401 自动刷新重试，按上限读取请求体；
         // 普通 API Key / 持久化 OAuth Key 走零拷贝句柄直通（字节不进 Wasm 内存）。
         let buffered_req = if is_pat {
             match req.get("body").and_then(Value::as_u64) {
-                Some(h) => Some(host::body_read_all(h as u32)?),
+                Some(h) => Some(read_body_bounded(
+                    h as u32,
+                    MAX_PAT_RETRY_BODY_BYTES,
+                    "GLM OAuth PAT 请求体超过 32 MiB 上限",
+                )?),
                 None => Some(Vec::new()),
             }
         } else {
@@ -270,8 +323,8 @@ pub fn call(args: Value) -> Option<Value> {
                 }
             };
             let raw_status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-            let (resp, status, biz_code) = if gateway_path == RESPONSES_PATH
-                && raw_status == 200
+            let (resp, status, biz_code) = if raw_status == 200
+                && matches!(gateway_path, RESPONSES_PATH | CHAT_PATH | MESSAGES_PATH)
                 && should_inspect_responses_200(&resp["headers"])
             {
                 inspect_responses_200(resp)?
@@ -418,36 +471,15 @@ pub fn ui_describe(_: Value) -> Option<Value> {
 }
 
 pub fn ui_invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    if str_of(call, "action") != "test_connection" {
-        return result(Err(PluginError::unsupported(
-            "智谱 GLM 请在设置页调整区域与密钥，或使用浏览器授权登录",
-        )));
-    }
     let cfg = match current_settings() {
         Ok(c) => c,
         Err(e) => return result(Err(e)),
     };
-    let active = visible_providers(cfg);
-    let target_id = call
-        .get("provider_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| active.first().map(|p| p.id))
-        .unwrap_or(BIGMODEL_CODING.id);
-    let Some(reply) = models(json!({ "provider-id": target_id, "cred": {} })) else {
-        return result(Err(PluginError::internal("测试连接未返回结果")));
-    };
-    match zenpie_plugin::unwrap_result(reply) {
-        Ok(list) => {
-            let count = list.as_array().map_or(0, Vec::len);
-            result(Ok(json!({
-                "ok": true,
-                "provider_id": target_id,
-                "models_count": count,
-                "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
-            })))
-        }
-        Err(e) => result(Err(e)),
-    }
+    let candidates: Vec<&str> = visible_providers(cfg).into_iter().map(|p| p.id).collect();
+    run_test_connection(
+        &args,
+        &candidates,
+        "智谱 GLM 请在设置页调整区域与密钥，或使用浏览器授权登录",
+        |id| models(json!({ "provider-id": id, "cred": {} })),
+    )
 }

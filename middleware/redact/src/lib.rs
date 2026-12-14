@@ -55,9 +55,11 @@ const META_LIMIT: usize = 60 * 1024;
 pub fn request_meta(key: &Key, request_id: &str, r: &Redacted) -> (Value, bool) {
     let plain = serde_json::to_vec(&r.map).unwrap_or_default();
     let sealed = b64_encode(&crypto::seal(key, request_id, &plain));
-    let meta = json!({"replaced": r.counts, "sealed": sealed});
-    if meta.to_string().len() <= META_LIMIT {
-        (meta, true)
+    // `sealed` 为纯 ASCII Base64，不含 JSON 转义字符，直接按字节数判定上限，避免 60 KiB 二次序列化。
+    let counts_len = serde_json::to_vec(&r.counts).map_or(2, |b| b.len());
+    const ENVELOPE_OVERHEAD: usize = r#"{"replaced":,"sealed":""}"#.len();
+    if ENVELOPE_OVERHEAD + counts_len + sealed.len() <= META_LIMIT {
+        (json!({"replaced": r.counts, "sealed": sealed}), true)
     } else {
         (json!({"replaced": r.counts}), false)
     }
@@ -372,17 +374,20 @@ zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
 mod wasm {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
+    use std::rc::Rc;
 
     use zenpie_plugin::guest::host;
     use zenpie_plugin::{PluginError, result};
-    use zenpie_plugins_kit::wasm::{load_json, save_json, settings};
-    use zenpie_plugins_kit::{header, header_value, str_of, without_headers};
+    use zenpie_plugins_kit::net::{cas_pack, cas_unpack};
+    use zenpie_plugins_kit::wasm::settings;
+    use zenpie_plugins_kit::{action_call, header, header_value, str_of, without_headers};
 
     use super::*;
 
     const KEY_STORE: &str = "hmac-key";
     const USERS_STORE: &str = "usernames.json";
     const CHUNK: usize = 16 * 1024;
+    const CAS_MAX_RETRIES: usize = 8;
     /// meta 放不下映射时退回实例内存，最多留最近这么多个请求。
     const RECENT_MAX: usize = 32;
 
@@ -393,6 +398,22 @@ mod wasm {
         /// 按字段缓存的替换结果，只在本实例内存里。
         static CACHE: RefCell<FieldCache> = RefCell::new(FieldCache::default());
         static STATS: Cell<RedactStats> = const { Cell::new(RedactStats::new()) };
+        /// 缓存已编译正则的设置对象，设置未变化时跳过重复 `Regex::new`。
+        static CACHED_SETTINGS: RefCell<Option<(Value, Rc<Settings>)>> = const { RefCell::new(None) };
+    }
+
+    fn current_settings() -> Rc<Settings> {
+        let raw = settings("default");
+        CACHED_SETTINGS.with_borrow_mut(|slot| {
+            if let Some((prev_raw, parsed)) = slot.as_ref()
+                && *prev_raw == raw
+            {
+                return Rc::clone(parsed);
+            }
+            let parsed = Rc::new(Settings::parse(&raw));
+            *slot = Some((raw, Rc::clone(&parsed)));
+            parsed
+        })
     }
 
     fn load_key() -> Result<Option<Key>, PluginError> {
@@ -434,8 +455,42 @@ mod wasm {
         })
     }
 
+    fn read_users_cas() -> (u64, Vec<String>) {
+        let Ok(Some(raw)) = host::storage_read(USERS_STORE) else {
+            return (0, Vec::new());
+        };
+        let (ver, body) = cas_unpack(&raw);
+        let users = serde_json::from_slice::<Vec<String>>(body).unwrap_or_default();
+        (ver, users)
+    }
+
     fn known_users() -> Vec<String> {
-        serde_json::from_value(load_json(USERS_STORE)).unwrap_or_default()
+        read_users_cas().1
+    }
+
+    /// 乐观 CAS 合并新识别出的本机用户名，避免并发请求互相覆盖。
+    fn merge_users_cas(learned: &[String]) -> Result<(), PluginError> {
+        for attempt in 0..CAS_MAX_RETRIES {
+            let (ver, mut stored) = read_users_cas();
+            let before_len = stored.len();
+            for u in learned {
+                if !stored.iter().any(|existing| existing == u) {
+                    stored.push(u.clone());
+                }
+            }
+            if stored.len() == before_len {
+                return Ok(());
+            }
+            let drop = stored.len().saturating_sub(crate::redact::MAX_KNOWN_USERS);
+            stored.drain(..drop);
+            let payload = serde_json::to_vec(&stored).unwrap_or_default();
+            match host::storage_write(USERS_STORE, &cas_pack(ver, &payload)) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     fn pass() -> Value {
@@ -448,13 +503,16 @@ mod wasm {
             if str_of(ctx, "surface") != "inference" {
                 return Ok(pass());
             }
-            let (Some(proto), Some(handle)) =
-                (Protocol::of(str_of(req, "url")), req["body"].as_u64())
-            else {
+            let proto = ctx
+                .get("protocol")
+                .and_then(Value::as_str)
+                .and_then(Protocol::parse)
+                .or_else(|| Protocol::of(str_of(req, "url")));
+            let (Some(proto), Some(handle)) = (proto, req["body"].as_u64()) else {
                 return Ok(pass());
             };
             let request_id = str_of(ctx, "request_id");
-            let cfg = Settings::parse(&settings("default"));
+            let cfg = current_settings();
             if let Some(e) = cfg.pattern_error() {
                 host::log(
                     3,
@@ -485,7 +543,7 @@ mod wasm {
             let out =
                 CACHE.with_borrow_mut(|c| redact_body(proto, &raw, &key, &cfg, &mut users, c));
             if users != before {
-                save_json(USERS_STORE, &json!(users))?;
+                merge_users_cas(&users)?;
             }
             let Some(r) = out else {
                 return Ok(pass());
@@ -595,16 +653,16 @@ mod wasm {
     }
 
     pub fn ui_describe(_: Value) -> Option<Value> {
+        let cfg = current_settings();
         result(Ok(describe_with_stats(
-            &Settings::parse(&settings("default")),
+            &cfg,
             known_users().len(),
             STATS.get(),
         )))
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        let call = args.get("call").unwrap_or(&args);
-        let action = str_of(call, "action");
+        let (call, action) = action_call(&args);
         result((|| match action {
             "test_redact" => {
                 let sample = call
@@ -616,7 +674,7 @@ mod wasm {
                 if sample.trim().is_empty() {
                     return Err(PluginError::invalid_input("请输入需要测试的文本"));
                 }
-                let cfg = Settings::parse(&settings("default"));
+                let cfg = current_settings();
                 let key = match load_key()? {
                     Some(k) => k,
                     None => crypto::derive_master("dry-run", sample.as_bytes()),

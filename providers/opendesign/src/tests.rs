@@ -1,3 +1,4 @@
+use serde_json::json;
 use zenpie_decl::{DeclNode, MAX_NODES, PageLayout, validate_layout, validate_tree};
 use zenpie_host::wasm::validate_storage_key;
 use zenpie_plugins_kit::{header, header_value};
@@ -42,7 +43,7 @@ fn provider_id_and_authorize_method_validation() {
 }
 
 #[test]
-fn credential_parsing_supports_oauth_magpie_and_api_key() {
+fn credential_parsing_supports_oauth_legacy_and_api_key() {
     let api = parse_credential("  sk-amr-abc123 \n").expect("api key");
     assert_eq!(api.runtime_key.as_deref(), Some("sk-amr-abc123"));
     assert_eq!(api.control_key, None);
@@ -79,20 +80,20 @@ fn credential_parsing_supports_oauth_magpie_and_api_key() {
     assert_eq!(oauth.account_id.as_deref(), Some("ada@example.com"));
     assert_eq!(oauth.uid.as_deref(), Some("u1"));
 
-    // 兼容 Magpie access/control/metadata.control 结构
-    let magpie_json = json!({
+    // 兼容第三方 access/control/metadata.control 结构
+    let legacy_json = json!({
         "access": "sk-amr-m1",
         "metadata": {"control": "vela_ctrl_m2"},
         "accountId": "dev@example.com",
         "appUserId": "u2"
     })
     .to_string();
-    let magpie = parse_credential(&magpie_json).expect("magpie json");
-    assert!(magpie.is_oauth);
-    assert_eq!(magpie.runtime_key.as_deref(), Some("sk-amr-m1"));
-    assert_eq!(magpie.control_key.as_deref(), Some("vela_ctrl_m2"));
-    assert_eq!(magpie.account_id.as_deref(), Some("dev@example.com"));
-    assert_eq!(magpie.uid.as_deref(), Some("u2"));
+    let legacy = parse_credential(&legacy_json).expect("legacy json");
+    assert!(legacy.is_oauth);
+    assert_eq!(legacy.runtime_key.as_deref(), Some("sk-amr-m1"));
+    assert_eq!(legacy.control_key.as_deref(), Some("vela_ctrl_m2"));
+    assert_eq!(legacy.account_id.as_deref(), Some("dev@example.com"));
+    assert_eq!(legacy.uid.as_deref(), Some("u2"));
 
     // 控制 Key 放在 access 字段时不得被误用为 runtime_key
     let bad_swap =

@@ -69,7 +69,7 @@ pub struct ZhipuEnvelope {
     pub msg: String,
 }
 
-/// 解析智谱/Z.ai 在 HTTP 200 响应体中返回的业务拒绝信封（见 `yetone/magpie` `zhipu_envelope.go`）。
+/// 解析智谱/Z.ai 在 HTTP 200 响应体中返回的业务拒绝信封。
 pub fn parse_zhipu_envelope(body: &[u8]) -> Option<ZhipuEnvelope> {
     let v: Value = serde_json::from_slice(body).ok()?;
     let obj = v.as_object()?;

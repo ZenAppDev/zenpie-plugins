@@ -27,6 +27,18 @@ async fn stage4_empty_config_has_no_providers_and_list_presets_has_no_builtins()
     assert_eq!(presets["ok"], true);
     assert_eq!(presets["builtins"], json!([]));
     assert_eq!(presets["protocols"].as_array().map(Vec::len), Some(4));
+    let preset_ids: Vec<&str> = presets["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    for expected in ["lmstudio", "llamacpp", "gpustack", "mlx-serve", "omlx"] {
+        assert!(
+            preset_ids.contains(&expected),
+            "list_presets missing `{expected}`"
+        );
+    }
 
     let err = empty
         .call(
@@ -405,4 +417,65 @@ async fn stage4_keyless_lan_quick_form_auth_override_and_models_404() {
         .await
         .expect("describe loopback");
     assert_eq!(lb_ui["status"]["tone"], "warn");
+}
+
+#[tokio::test]
+async fn stage4_keypool_exhausted_and_invalid_propagate_errors_instead_of_keyless_fallback() {
+    // 1. 402 quota-exhausted puts the sole configured key into cooldown -> next call MUST return
+    //    ErrorCode::QuotaExhausted without leaking an unauthenticated HTTP request upstream!
+    let exhausted = Fixture::with_settings(
+        &[("custom", "sk-cooldown-1")],
+        json!({ "api_base": "https://relay.example.com/v1" }),
+    );
+    exhausted.grant_hosts(&["relay.example.com"]);
+    exhausted.http.push(Reply::json(
+        402,
+        &json!({ "error": { "code": "insufficient_quota", "message": "quota exceeded" } }),
+    ));
+    let first = exhausted
+        .inference("custom", json!({}), "/v1/chat/completions", &[], br#"{}"#)
+        .await
+        .expect("first call returns upstream 402 and reports quota-exhausted");
+    assert_eq!(first.status, 402);
+    assert_eq!(exhausted.http.sent().len(), 1);
+
+    let second_err = exhausted
+        .inference("custom", json!({}), "/v1/chat/completions", &[], br#"{}"#)
+        .await
+        .expect_err("all keys in cooldown must return QuotaExhausted, not keyless fallback");
+    assert_eq!(second_err.code, ErrorCode::QuotaExhausted);
+    assert_eq!(
+        exhausted.http.sent().len(),
+        1,
+        "must NOT send an unauthenticated request when pool is exhausted"
+    );
+
+    // 2. 401 unauthorized marks the sole configured key invalid -> next call MUST return
+    //    ErrorCode::NeedsReauth without leaking an unauthenticated HTTP request upstream!
+    let invalid = Fixture::with_settings(
+        &[("custom", "sk-bad-1")],
+        json!({ "api_base": "https://relay.example.com/v1" }),
+    );
+    invalid.grant_hosts(&["relay.example.com"]);
+    invalid.http.push(Reply::json(
+        401,
+        &json!({ "error": { "message": "invalid api key" } }),
+    ));
+    let first_unauth = invalid
+        .inference("custom", json!({}), "/v1/chat/completions", &[], br#"{}"#)
+        .await
+        .expect("first call returns upstream 401 and marks key invalid");
+    assert_eq!(first_unauth.status, 401);
+    assert_eq!(invalid.http.sent().len(), 1);
+
+    let reauth_err = invalid
+        .inference("custom", json!({}), "/v1/chat/completions", &[], br#"{}"#)
+        .await
+        .expect_err("all keys invalid must return NeedsReauth, not keyless fallback");
+    assert_eq!(reauth_err.code, ErrorCode::NeedsReauth);
+    assert_eq!(
+        invalid.http.sent().len(),
+        1,
+        "must NOT send an unauthenticated request when all keys are invalid"
+    );
 }

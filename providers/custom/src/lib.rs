@@ -17,9 +17,6 @@ mod wasm;
 #[cfg(test)]
 mod tests;
 
-use serde_json::Value;
-use zenpie_plugin::{PluginError, result};
-
 pub use config::{
     AuthMode, CustomInstance, CustomTemplate, DEFAULT_QUICK_LABEL, DEFAULT_QUICK_PROVIDER_ID,
     SUPPORTED_PROTOCOLS, TEMPLATES, instance, instances, list_presets_payload, normalize_protocol,
@@ -27,54 +24,21 @@ pub use config::{
 };
 pub use ui::describe;
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", api_key_or_none_only);
-zenpie_plugin::export!("provider", "finish", api_key_or_none_only);
-zenpie_plugin::export!("provider", "refresh", api_key_or_none_only);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota_unsupported);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn api_key_or_none_only(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "自定义模型接口支持通过 API 密钥或局域网免密接入，不支持 OAuth 授权流程",
-    )))
-}
-
-fn quota_unsupported(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "自定义模型接口不提供统一的余额/配额查询接口",
-    )))
-}
-
 #[cfg(target_arch = "wasm32")]
-use wasm::{call, list_providers, models, ui_describe, ui_invoke_action};
-
+fn list_providers(args: serde_json::Value) -> Option<serde_json::Value> {
+    wasm::list_providers(args)
+}
 #[cfg(not(target_arch = "wasm32"))]
-fn list_providers(_: Value) -> Option<Value> {
+fn list_providers(_: serde_json::Value) -> Option<serde_json::Value> {
     None
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_describe(_: Value) -> Option<Value> {
-    None
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
-}
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    models: wasm::models,
+    call: wasm::call,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+    api_key_only_msg: "自定义模型接口支持通过 API 密钥或局域网免密接入，不支持 OAuth 授权流程",
+    quota_unsupported_msg: "自定义模型接口不提供统一的余额/配额查询接口",
+);

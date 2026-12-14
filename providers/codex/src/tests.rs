@@ -21,7 +21,7 @@ fn settings_and_ui_schema_validate() {
     );
     assert_eq!(
         d.models_url(),
-        "https://chatgpt.com/backend-api/codex/models?client_version=0.101.0"
+        "https://chatgpt.com/backend-api/codex/models?client_version=0.169.1"
     );
 
     let custom = Settings::from_value(&json!({
@@ -178,6 +178,7 @@ fn device_and_pkce_oauth_helpers() {
 
 #[test]
 fn normalize_responses_body_and_sse_aggregation() {
+    let long_call_id = "call_".to_string() + &"a".repeat(80);
     let raw = serde_json::to_vec(&json!({
         "model": "gpt-5.4",
         "stream": false,
@@ -185,31 +186,89 @@ fn normalize_responses_body_and_sse_aggregation() {
         "temperature": 0.7,
         "max_output_tokens": 2048,
         "previous_response_id": "resp_old",
+        "service_tier": "fast",
+        "prompt_cache_options": {"retention": "24h"},
+        "session_id": "legacy_s",
+        "conversation_id": "legacy_c",
         "input": [
             {"role": "system", "content": "Be concise."},
-            {"role": "user", "content": [{"type": "input_text", "text": "hi"}]}
+            {"type": "item_reference", "id": "ref_1"},
+            {"type": "message", "id": "msg_1", "status": "completed", "role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+            {"type": "function_call", "id": "fc_1", "call_id": long_call_id, "name": "ls", "arguments": "{}"},
+            {"type": "function_call_output", "id": "fco_1", "call_id": long_call_id, "output": "ok"},
+            {"type": "function_call_output", "call_id": "orphan_call_99", "output": "stale output"}
         ]
     }))
     .expect("json");
     let prep = normalize_responses_body(&raw).expect("normalize");
     assert!(!prep.client_wants_stream);
+    assert_eq!(prep.model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(prep.service_tier.as_deref(), Some("priority"));
+    let cache_key = prep.prompt_cache_key.as_deref().expect("cache key");
+    assert_eq!(cache_key.len(), 36);
     let out: serde_json::Value = serde_json::from_slice(&prep.body).expect("out json");
     assert_eq!(out["stream"], true);
     assert_eq!(out["store"], false);
     assert_eq!(out["instructions"], "Be concise.");
-    assert_eq!(out["input"].as_array().expect("arr").len(), 1);
+    assert_eq!(out["service_tier"], "priority");
+    assert_eq!(out["tool_choice"], "auto");
+    assert_eq!(out["prompt_cache_key"], cache_key);
     assert!(out.get("temperature").is_none());
     assert!(out.get("max_output_tokens").is_none());
     assert!(out.get("previous_response_id").is_none());
+    assert!(out.get("prompt_cache_options").is_none());
+    assert!(out.get("session_id").is_none());
+    assert!(out.get("conversation_id").is_none());
 
-    let headers = auth_headers(
+    let items = out["input"].as_array().expect("arr");
+    assert_eq!(items.len(), 4); // user msg + function_call + function_call_output + orphan->assistant msg
+    assert!(items[0].get("id").is_none());
+    assert!(items[0].get("status").is_none());
+    let hashed_cid = items[1]["call_id"].as_str().expect("hashed cid");
+    assert_eq!(hashed_cid.len(), 64);
+    assert_eq!(items[2]["call_id"].as_str(), Some(hashed_cid));
+    assert_eq!(items[3]["role"], "assistant");
+    assert!(
+        items[3]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("stale output")
+    );
+
+    // Remaining role == system converted to developer even when top-level instructions already exist
+    let with_instr = serde_json::to_vec(&json!({
+        "model": "gpt-5.4",
+        "instructions": "Custom client prompt",
+        "input": [
+            {"role": "system", "content": "Extra system note"},
+            {"role": "user", "content": "hello"}
+        ]
+    }))
+    .expect("json");
+    let prep2 =
+        normalize_responses_body_with_instructions(&with_instr, Some("Official base instructions"))
+            .expect("normalize with base");
+    let out2: serde_json::Value = serde_json::from_slice(&prep2.body).expect("out2");
+    assert_eq!(out2["instructions"], "Official base instructions");
+    let items2 = out2["input"].as_array().expect("items2");
+    assert_eq!(items2[0]["role"], "developer");
+    assert_eq!(items2[0]["content"][0]["text"], "Custom client prompt");
+    assert_eq!(items2[1]["role"], "developer");
+
+    let headers = auth_headers_with_context(
         &json!([
             header("authorization", "Bearer gw-secret"),
             header("x-custom", "1")
         ]),
-        "at_live",
-        Some("acct-1"),
-        true,
+        &CodexHeaderCtx {
+            access_token: "at_live",
+            account_id: Some("acct-1"),
+            client_version: DEFAULT_CLIENT_VERSION,
+            expect_sse: true,
+            prompt_cache_key: Some(cache_key),
+            model: Some("gpt-5.4"),
+            service_tier: Some("priority"),
+        },
     );
     let hval = serde_json::Value::Array(headers);
     assert_eq!(
@@ -224,11 +283,27 @@ fn normalize_responses_body_and_sse_aggregation() {
         header_value(&hval, "originator").as_deref(),
         Some("codex_cli_rs")
     );
+    assert!(
+        header_value(&hval, "user-agent")
+            .unwrap()
+            .starts_with("codex_cli_rs/0.169.1")
+    );
+    assert_eq!(header_value(&hval, "version").as_deref(), Some("0.169.1"));
+    assert_eq!(
+        header_value(&hval, "session-id").as_deref(),
+        Some(cache_key)
+    );
+    assert_eq!(header_value(&hval, "thread-id").as_deref(), Some(cache_key));
+    assert_eq!(
+        header_value(&hval, "x-codex-routing-hint").as_deref(),
+        Some("model=gpt-5.4;tier=priority")
+    );
     assert_eq!(header_value(&hval, "x-custom").as_deref(), Some("1"));
 
+    // SSE backfills empty completed.output from response.output_item.done
     let sse = concat!(
-        "event: response.output_text.delta\n",
-        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\n",
+        "event: response.output_item.done\n",
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}}\n\n",
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[]}}\n\n",
         "data: [DONE]\n\n"
@@ -236,6 +311,8 @@ fn normalize_responses_body_and_sse_aggregation() {
     let completed = extract_completed_response_from_sse(sse.as_bytes()).expect("completed");
     assert_eq!(completed["id"], "resp_1");
     assert_eq!(completed["status"], "completed");
+    assert_eq!(completed["output"].as_array().expect("backfilled").len(), 1);
+    assert_eq!(completed["output"][0]["content"][0]["text"], "Hello");
 }
 
 #[test]

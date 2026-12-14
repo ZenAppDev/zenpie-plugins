@@ -1,7 +1,6 @@
 //! Open Design 控制面（`amr-api.open-design.ai`）Design Plan 额度、钱包余额与重置卡视图归一化。
 //!
-//! 与 Magpie `@magpie-community/opencode-opendesign-auth` 的 `usage` 逻辑及 ZenPie 统一
-//! `provider.quota` JSON Schema 对齐：
+//! 对齐 Open Design 控制面用量契约及 ZenPie 统一 `provider.quota` JSON Schema：
 //! 1. `GET /api/v1/workspaces/current` → 获取 `activeWorkspaceId` 与 `personalMembershipTier`；
 //! 2. `GET /api/v1/workspaces/{id}/billing/preflight` → 获取 5 小时 / 7 天额度窗口与钱包余额；
 //! 3. `GET /api/v1/billing/summary`（可选降级）→ 获取套餐等级、订阅续费状态与周期结束时间；
@@ -9,13 +8,10 @@
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::quota::{format_currency_display, format_window_duration_zh};
 
 use crate::PROVIDER_ID;
 use crate::auth::{non_empty_str, said};
-
-const HOUR: u64 = 3_600;
-const DAY: u64 = 24 * HOUR;
-const WEEK: u64 = 7 * DAY;
 
 /// 已完结的重置卡状态（不可再使用）。
 const CARD_OVER: &[&str] = &[
@@ -101,7 +97,7 @@ pub fn parse_number(v: Option<&Value>) -> Option<f64> {
     zenpie_plugins_kit::parse_json_f64(v)
 }
 
-/// 将 credits 格式化为紧凑展示形式（与 Magpie `credits()` 一致）。
+/// 将 credits 格式化为紧凑展示形式。
 pub fn format_credits(v: f64) -> String {
     if !v.is_finite() {
         return String::new();
@@ -126,20 +122,7 @@ pub fn format_credits(v: f64) -> String {
 
 /// 将窗口秒数转为可读窗口名（与 ZenPie 桌面端中文窗口命名对齐，如 `"5 小时"` / `"7 天"`）。
 pub fn window_name(seconds: u64) -> String {
-    if seconds == 0 {
-        return "套餐额度".to_string();
-    }
-    if seconds.is_multiple_of(WEEK) {
-        return format!("{} 天", (seconds / WEEK) * 7);
-    }
-    if seconds.is_multiple_of(DAY) {
-        return format!("{} 天", seconds / DAY);
-    }
-    if seconds.is_multiple_of(HOUR) {
-        return format!("{} 小时", seconds / HOUR);
-    }
-    let mins = (seconds as f64 / 60.0).round() as u64;
-    format!("{mins} 分钟")
+    format_window_duration_zh(seconds, "套餐额度")
 }
 
 /// 格式化订阅展示名（如 `"go"` → `"Design Plan Go"`）。
@@ -156,11 +139,7 @@ pub fn format_plan_name(tier: Option<&str>) -> String {
 
 /// 格式化美元余额（如 `1.5` → `"$1.50"`）。
 pub fn format_usd(amount: f64) -> String {
-    if amount < 0.0 {
-        format!("-${:.2}", -amount)
-    } else {
-        format!("${amount:.2}")
-    }
+    format_currency_display("USD", amount)
 }
 
 /// 合并 `preflight`、`summary` 与可选 `reset_cards`，输出符合 ZenPie 统一规范的归一化额度视图：

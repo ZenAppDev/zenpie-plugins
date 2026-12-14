@@ -1,7 +1,6 @@
 //! Open Design 凭据解析、OAuth 设备码流程与敏感信息脱敏。
 //!
-//! Open Design Cloud（`open-design.ai`）采用双平面凭据模型（与 Magpie
-//! `@magpie-community/opencode-opendesign-auth` 对齐）：
+//! Open Design Cloud（`open-design.ai`）采用双平面凭据模型（遵循官方 CLI / 社区认证插件规范）：
 //! - **控制面**（`amr-api.open-design.ai`）：签发与消费 `vela_ctrl_…` 控制 Key，用于设备码授权、
 //!   工作区查询、Design Plan 额度与重置卡统计；
 //! - **模型面**（`amr-link.open-design.ai/v1`）：消费 `sk-amr-…` 运行时 Key，用于模型目录与推理请求。
@@ -19,7 +18,7 @@ use zenpie_plugin::PluginError;
 pub const DEFAULT_CONTROL_BASE: &str = "https://amr-api.open-design.ai";
 /// 模型面默认根地址（`/models`、`/chat/completions`、`/responses`、`/messages`）。
 pub const DEFAULT_API_BASE: &str = "https://amr-link.open-design.ai/v1";
-/// 设备授权上报的 CLI 版本（与 Open Design 官方 CLI / Magpie 插件一致）。
+/// 设备授权上报的 CLI 版本（与 Open Design 官方 CLI / 社区插件一致）。
 pub const CLI_VERSION: &str = "0.1.4";
 /// 设备授权上报的默认主机名（Wasm 沙箱无宿主机 hostname，可通过设置 `device_host` 覆盖）。
 pub const DEFAULT_DEVICE_HOST: &str = "zenpie";
@@ -30,7 +29,7 @@ pub const CONTROL_KEY_PREFIX: &str = "vela_ctrl_";
 /// 模型面运行时 Key 常见前缀（用于日志/错误信息脱敏）。
 pub const RUNTIME_KEY_PREFIX: &str = "sk-amr-";
 
-/// 业务错误码到可读中英文说明的映射（与 Magpie `SAID_CODES` 对齐）。
+/// 业务错误码到可读中英文说明的映射（对应服务端错误码表）。
 const SAID_CODES: &[(&str, &str, &str)] = &[
     (
         "subscription_inactive",
@@ -53,7 +52,7 @@ const SAID_CODES: &[(&str, &str, &str)] = &[
 const TERMINAL_DEVICE_STATUSES: &[&str] =
     &["expired", "canceled", "cancelled", "denied", "rejected"];
 
-/// 已解析的 Open Design 凭据（兼容 OAuth JSON、Magpie JSON 与裸 API Key）。
+/// 已解析的 Open Design 凭据（兼容 OAuth JSON、第三方 OAuth JSON 与裸 API Key）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credential {
     /// 模型面运行时 Key（如 `sk-amr-…`）；控制 Key 绝不会被当作运行时 Key。
@@ -116,13 +115,8 @@ impl Credential {
     }
 }
 
-/// 去除首尾空白；空白串返回 `None`。
-pub fn non_empty_str(v: Option<&Value>) -> Option<String> {
-    v.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
+/// 去除首尾空白；空白串返回 `None`（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::provider::oauth::non_empty_value_str as non_empty_str;
 
 /// 校验 HTTP 鉴权头中使用的 Key 不含空白或控制字符（防 CRLF / 头注入）。
 pub fn is_safe_header_token(key: &str) -> bool {
@@ -202,7 +196,7 @@ pub fn said(body: &Value, fallback: &str) -> String {
     }
 }
 
-/// 解析 KeyPool 中的凭据字符串（支持 OAuth JSON、Magpie JSON 与裸 API Key）。
+/// 解析 KeyPool 中的凭据字符串（支持 OAuth JSON、第三方 OAuth JSON 与裸 API Key）。
 pub fn parse_credential(secret: &str) -> Result<Credential, PluginError> {
     let trimmed = secret.trim();
     if trimmed.is_empty() {
@@ -239,7 +233,7 @@ pub fn parse_credential(secret: &str) -> Result<Credential, PluginError> {
     })
 }
 
-/// 解析 JSON 对象形态的凭据（支持本插件格式与 Magpie `access`/`control` 格式）。
+/// 解析 JSON 对象形态的凭据（支持本插件格式与第三方 `access`/`control` 格式）。
 pub fn parse_credential_json(v: &Value) -> Result<Credential, PluginError> {
     if !v.is_object() {
         return Err(PluginError::new(
@@ -321,18 +315,8 @@ pub fn validate_authorize_method(method: &str) -> Result<(), PluginError> {
     }
 }
 
-/// URL 路径段百分号编码（RFC 3986 非保留字符直接保留）。
-pub fn encode_path_segment(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
+/// URL 路径段百分号编码（复用 `zenpie-plugins-kit`）。
+pub use zenpie_plugins_kit::percent_encode as encode_path_segment;
 
 /// 控制面设备授权发起 URL。
 pub fn device_start_url(control_base: &str) -> String {
@@ -348,7 +332,7 @@ pub fn device_token_url(control_base: &str, device_id: &str) -> String {
     )
 }
 
-/// 设备授权启动请求体（与 `vela login` / Magpie 一致）。
+/// 设备授权启动请求体（与 `vela login` 官方 CLI 一致）。
 pub fn device_start_body(device_host: &str) -> Value {
     let host = device_host.trim();
     let host = if host.is_empty() {
@@ -363,24 +347,9 @@ pub fn device_start_body(device_host: &str) -> Value {
     })
 }
 
-/// 将 `device_id` 映射为符合宿主存储键规范（`[A-Za-z0-9._-]`、不以 `.` 开头、<= 128 字节）的隔离存储键。
-///
-/// 使用两路域分离 64 位 FNV-1a 拼接成 128 位十六进制摘要，零外部依赖且不在文件名暴露原始 `device_id`。
+/// 将 `device_id` 映射为符合宿主存储键规范的 SHA-256 隔离存储键。
 pub fn device_storage_key(device_id: &str) -> String {
-    fn fnv1a64(seed: u64, data: &[u8]) -> u64 {
-        let mut h = seed;
-        for &b in data {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01B3);
-        }
-        h
-    }
-    let h1 = fnv1a64(0xcbf2_9ce4_8422_2325, device_id.as_bytes());
-    let mut second = Vec::with_capacity(device_id.len() + 12);
-    second.extend_from_slice(b"opendesign:");
-    second.extend_from_slice(device_id.as_bytes());
-    let h2 = fnv1a64(0x8422_2325_cbf2_9ce4, &second);
-    format!("dev-{h1:016x}{h2:016x}")
+    format!("dev-{}", zenpie_plugins_kit::sha256_hex_prefix(device_id))
 }
 
 /// 设备授权发起的解析结果。

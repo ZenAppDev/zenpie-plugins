@@ -1,22 +1,17 @@
-# Skills Hub (`skills-hub`)
+# 技能库（`skills-hub`）
 
-`skills-hub` is ZenPie's exclusive skills plugin. It uses the `skills` slot with `cardinality = "exclusive"` and lazy activation, runs inside `zenpie-agent` on the desktop host, and appears in the desktop sidebar under 「工具与技能」. It lets you browse skills from local directories, Git repositories, and plugin bundles, review them, and choose which AI tools receive each skill.
+`skills-hub` 是 ZenPie 的独占技能管理插件（`skills` 槽位，`cardinality = "exclusive"`，lazy 启用），运行在桌面端 `zenpie-agent` 中，展示在侧边栏「工具与技能」下。它负责管理本机目录与远程 GitHub 仓库的 `SKILL.md` 技能、提供官方精选与 `skills.sh` 检索、按固定提交发现仓库内的候选技能，并按三维矩阵控制各款 AI 工具可见的技能清单。
 
-## How to use
+## 使用方式
 
-Open the skills page and turn individual skills on or off. For each skill, choose the target AI tools: all installed agent plugins, or a specific selection. The settings format is defined in [`src/lib.rs`](src/lib.rs).
+打开技能库页面即可搜索精选推荐或 `skills.sh` 目录、粘贴 GitHub 仓库链接 / 安装命令导入，并对每项技能设置启用状态、目标 AI 工具与加载方式（详见 [`src/lib.rs`](src/lib.rs)）：
 
-Each skill then loads in one of two ways:
+- **常驻加载（`static`）**：将完整 `SKILL.md` 与附属文件同步到目标 AI 工具目录，由宿主负责落盘。
+- **按需加载（`dynamic`）**：仅向 AI 工具暴露名称与一句话简介，命中后再懒读正文（L2）和附属资源（L3）。
 
-- **Static**: the full `SKILL.md` instructions and supporting files are synced to the selected AI tools. The host writes the files for you.
-- **Dynamic**: the AI tool first sees only the skill name and a one-line summary. The full instructions load when a request matches the skill, and supporting scripts or reference files load after that, when needed.
+未单独配置分配规则的技能默认对全部已安装 Agent 插件静态可见。空查询或 `source = "curated"` 时直接返回内置精选推荐（[`catalogs/skills-curated.json`](../../catalogs/skills-curated.json)），无需联网等待。
 
-A skill with no assignment entry is visible to every installed agent plugin in static mode. That is the default because an untoggled skill would otherwise be hard to notice.
+## 限制
 
-The curated recommendations shown on an empty search come from [`catalogs/skills-curated.json`](../../catalogs/skills-curated.json). Opening that file also shows which categories the recommendations use.
-
-## Limitations
-
-- The plugin reads only under `$ZENPIE_SKILLS/**`, and the host enforces that boundary. Writing files to an AI tool's directory is delegated to `zenpie-agent`, so a skill takes effect only after that sync runs.
-- Skill bodies and files are read when an AI tool asks for them, not when the page lists skills. Reviewing the raw files of a downloaded skill happens in `zenpie-agent`, outside this plugin.
-- The manifest deliberately does not allow `raw.githubusercontent.com`. Fetching and reviewing skill text from a repository is done by the host, not by this plugin.
+- 插件仅具备 `$ZENPIE_SKILLS/**` 的只读路径权限，向各 AI 工具目录写入文件统一由 `zenpie-agent` 宿主执行。
+- 刻意不声明 `raw.githubusercontent.com` 权限：原始 `SKILL.md` 正文与附属文件的下载及安全审阅全部由宿主按固定 `commit_sha` 直连完成。

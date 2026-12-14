@@ -110,7 +110,7 @@ pub fn describe() -> Value {
                 },
                 {
                     "label": "支持格式",
-                    "value": "OpenAI · Anthropic · Embeddings · Rerank · SystemOne",
+                    "value": "OpenAI · Anthropic · Embeddings · Rerank · SystemOne · Images (Wan/Qwen-Image) · Videos (Wan)",
                     "tone": "neutral",
                     "mono": false
                 }

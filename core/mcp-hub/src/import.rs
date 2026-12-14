@@ -16,7 +16,7 @@ use std::path::{Component, Path};
 
 use serde_json::Value;
 
-use crate::net::{clean_text, is_private_or_localhost_host, parse_http_url};
+use crate::net::{clean_text, parse_http_url, validate_user_http_url};
 use crate::registry::safe_header;
 use crate::{PEER_PREFIX, TOOL_PREFIX, cat2, cat3, cat4, is_valid_env_name, u_str};
 
@@ -78,46 +78,11 @@ impl ParsedServer {
 }
 
 /// 校验 MCP HTTP(S) 端点 URL：
-/// 仅允许公网 `https://` 或显式回环 IP `http://127.0.0.0/8` / `http://[::1]`；
-/// 拒绝 `localhost`（防 DNS rebinding）、非回环明文 HTTP、私有/链路本地/元数据地址、内联凭据、`#fragment` 与 `{...}` 占位符。
+/// 允许任意合法的 `http://` 与 `https://` 地址（含公网、企业内网域名、RFC1918、CGNAT/Tailscale、IPv6 ULA、`localhost` 与回环地址）；
+/// 拒绝 `0.0.0.0`、组播、链路本地/云元数据地址（`169.254.0.0/16`、`fe80::/10`）、内联凭据、`#fragment` 与 `{...}` 占位符。
 pub fn validate_mcp_endpoint_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_URL_BYTES {
-        return Err("MCPs 端点 URL 不能为空且长度不超过 2048".into());
-    }
-    if trimmed.contains(['{', '}']) {
-        return Err("MCPs 端点 URL 不能包含未替换的占位符 `{...}`".into());
-    }
-    let parsed = parse_http_url(trimmed).map_err(|e| cat2("MCPs 端点 URL 无效：", &e))?;
-    if !matches!(parsed.scheme.as_str(), "https" | "http") {
-        return Err("MCPs 端点仅支持 https:// 或回环 http:// 协议".into());
-    }
-    if parsed.fragment.is_some() {
-        return Err("MCPs 端点 URL 不能包含 `#` 片段".into());
-    }
-    if parsed.has_userinfo {
-        return Err("MCPs 端点 URL 不能包含内联用户名或密码，请使用加密请求头".into());
-    }
-    let host_no_dot = parsed.host_lower();
-    if host_no_dot.is_empty() {
-        return Err("MCPs 端点 URL 缺少主机名".into());
-    }
-    if host_no_dot == "localhost" || host_no_dot.ends_with(".localhost") {
-        return Err("localhost 端点请改用回环 IP：http://127.0.0.1 或 http://[::1]".into());
-    }
-    if parsed.scheme == "http" {
-        let is_loopback = host_no_dot
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-        if !is_loopback {
-            return Err(
-                "明文 HTTP 仅允许回环 IP（http://127.0.0.1 或 http://[::1]），公网服务请使用 https://"
-                    .into(),
-            );
-        }
-    } else if is_private_or_localhost_host(&host_no_dot) {
-        return Err("公网 HTTPS 端点不允许指向本机、私有网段或链路本地地址".into());
-    }
+    let _ = validate_user_http_url(trimmed, MAX_URL_BYTES, "MCPs 端点 URL")?;
     Ok(trimmed.to_string())
 }
 

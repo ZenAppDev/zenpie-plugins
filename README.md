@@ -52,7 +52,7 @@ Published plugin packages are on [GitHub Releases](https://github.com/ZenAppDev/
 | [`skills-hub`](core/skills-hub) | `skills` | `lazy` | `zenpie-agent` | Lets you review and manage reusable skill instructions, then send them to your AI tools. |
 
 > [!NOTE]
-> ZenPie itself provides basic request proxying, encrypted API keys, host allowlists, config sync, and a local skills store. Routing, format conversion, MCP aggregation, and skills management are separate plugins that can be updated on their own. The curated lists are in [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) and [`catalogs/skills-curated.json`](catalogs/skills-curated.json).
+> ZenPie itself provides basic request proxying, encrypted API keys, host allowlists, and a local skills store. Routing, format conversion, MCP aggregation, skills management, and Git config sync (`tools-git-sync`) are separate plugins that can be updated on their own. The curated lists are in [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) and [`catalogs/skills-curated.json`](catalogs/skills-curated.json).
 
 ### Model providers (`providers/`)
 
@@ -64,23 +64,35 @@ Published plugin packages are on [GitHub Releases](https://github.com/ZenAppDev/
 | [`provider-custom`](providers/custom) | `provider` | `lazy` | `zenpie` | Lets you connect any third-party relay or local server using OpenAI, Anthropic, or Gemini formats (replaces `provider-std`). |
 | [`provider-copilot`](providers/copilot) | `provider` | `lazy` | `zenpie` | Lets you use your GitHub Copilot subscription after signing in with a device code. |
 | [`provider-codex`](providers/codex) | `provider` | `lazy` | `zenpie` | Lets you use your ChatGPT subscription, with token refresh and quota lookup. |
-| [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | Lets you use ZenMux plans or pay-as-you-go keys, and check models, prices, and quota. |
-| [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | Lets you use MiniMax API keys and check Coding and Token Plan quota. |
-| [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | Lets you use Open Design Cloud with a browser sign-in or an API key. |
-| [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | Lets you use Zhipu BigModel and Z.ai models with an API key or browser sign-in. |
+| [`provider-zenmux`](providers/zenmux) | `provider` | `lazy` | `zenpie` | Lets you use ZenMux Builder Plan or pay-as-you-go keys for chat, images, and video, with model prices and quota lookup. |
+| [`provider-minimax`](providers/minimax) | `provider` | `lazy` | `zenpie` | Lets you use MiniMax CN/Global API keys for chat, images, video, embeddings, and rerank, and check Coding/Token Plan quota. |
+| [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | Lets you use Open Design Cloud with browser device-code sign-in or an API key for chat, passthrough, and media, plus Design Plan quota. |
+| [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | Lets you use Zhipu BigModel and Z.ai Coding Plan or pay-as-you-go models with an API key or browser sign-in, plus quota lookup. |
 | [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | Lets you use official DeepSeek models and check your account balance. |
 | [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | Lets you use many models from different providers with one OpenRouter key. |
-| [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | Lets you use a local Ollama server or Ollama Cloud, and finds installed models automatically. |
+| [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | Lets you use a local Ollama server or Ollama Cloud, finds installed models automatically, and supports Chat, Responses, and Embeddings. |
 | [`provider-mimo`](providers/mimo) | `provider` | `lazy` | `zenpie` | Lets you use Xiaomi MiMo plans and check quota and daily usage. |
 | [`provider-stepfun`](providers/stepfun) | `provider` | `lazy` | `zenpie` | Lets you use StepFun models and check quota windows and your balance. |
-| [`provider-kimi`](providers/kimi) | `provider` | `lazy` | `zenpie` | Lets you use Kimi Coding Plan or pay-as-you-go keys in China and globally. |
-| [`provider-qwen`](providers/qwen) | `provider` | `lazy` | `zenpie` | Lets you use Alibaba Cloud Bailian and Qwen Token Plan models. |
-| [`provider-volcengine`](providers/volcengine) | `provider` | `lazy` | `zenpie` | Lets you use Volcengine Ark Coding Plan, Agent Plan, or pay-as-you-go models. |
+| [`provider-kimi`](providers/kimi) | `provider` | `lazy` | `zenpie` | Lets you use Kimi Coding Plan (device-code OAuth or API key) or pay-as-you-go keys in China and globally, with quota lookup. |
+| [`provider-qwen`](providers/qwen) | `provider` | `lazy` | `zenpie` | Lets you use Alibaba Cloud Bailian and Qwen Token Plan models for chat, passthrough, and Wanxiang/Qwen-Image image and video generation. |
+| [`provider-volcengine`](providers/volcengine) | `provider` | `lazy` | `zenpie` | Lets you use Volcengine Ark Coding Plan, Agent Plan, or pay-as-you-go models for chat, Seedream images, and Seedance video. |
 | [`provider-siliconflow`](providers/siliconflow) | `provider` | `lazy` | `zenpie` | Lets you use SiliconFlow models for chat, embeddings, and reranking, and check your balance. |
-| [`provider-xai`](providers/xai) | `provider` | `lazy` | `zenpie` | Lets you use official xAI Grok models. |
+| [`provider-xai`](providers/xai) | `provider` | `lazy` | `zenpie` | Lets you use official xAI Grok models for chat, embeddings, and Grok Imagine image and video generation. |
 | [`provider-vercel`](providers/vercel) | `provider` | `lazy` | `zenpie` | Lets you use Vercel AI Gateway models and check Credits and Token Pass balance. |
 | [`provider-groq`](providers/groq) | `provider` | `lazy` | `zenpie` | Lets you use Groq fast inference models. |
 | [`provider-mistral`](providers/mistral) | `provider` | `lazy` | `zenpie` | Lets you use official Mistral AI models. |
+| [`provider-kiro`](providers/kiro) | `provider` | `lazy` | `zenpie` | Lets you use AWS Kiro (Builder ID device code, Kiro Desktop OAuth, or API key), translating AWS EventStream to Anthropic Messages with quota lookup. |
+| [`provider-baidu`](providers/baidu) | `provider` | `lazy` | `zenpie` | Lets you use Baidu Qianfan Personal/Enterprise Token Plans and v2 pay-as-you-go endpoints over OpenAI, Responses, and Anthropic formats. |
+| [`provider-tencent`](providers/tencent) | `provider` | `lazy` | `zenpie` | Lets you use Tencent Cloud TokenHub China/Global Token Plans and pay-as-you-go models over OpenAI, Responses, and Anthropic formats. |
+| [`provider-together`](providers/together) | `provider` | `lazy` | `zenpie` | Lets you use Together AI hosted models for chat, embeddings, and reranking. |
+| [`provider-fireworks`](providers/fireworks) | `provider` | `lazy` | `zenpie` | Lets you use Fireworks AI pay-as-you-go inference and Fireworks Nexus (`auto` router over Chat, Responses, and Anthropic formats). |
+| [`provider-nvidia`](providers/nvidia) | `provider` | `lazy` | `zenpie` | Lets you use NVIDIA NIM hosted models for chat and embeddings. |
+| [`provider-modelscope`](providers/modelscope) | `provider` | `lazy` | `zenpie` | Lets you use ModelScope API-Inference models for chat, Responses, and embeddings. |
+| [`provider-aihubmix`](providers/aihubmix) | `provider` | `lazy` | `zenpie` | Lets you use AIHubMix aggregated models over OpenAI Chat, Anthropic Messages, and embeddings. |
+| [`provider-302ai`](providers/302ai) | `provider` | `lazy` | `zenpie` | Lets you use 302.AI aggregated models over OpenAI Chat, Anthropic Messages, embeddings, and reranking. |
+| [`provider-voyage`](providers/voyage) | `provider` | `lazy` | `zenpie` | Lets you use Voyage AI dedicated embeddings and rerank models. |
+| [`provider-nebius`](providers/nebius) | `provider` | `lazy` | `zenpie` | Lets you use Nebius Token Factory models for chat and embeddings. |
+| [`provider-azure`](providers/azure) | `provider` | `lazy` | `zenpie` | Lets you connect your own Azure OpenAI / AI Foundry resource over `/openai/v1` with `api-key` auth and deployment discovery. |
 
 ### AI tool integrations (`agents/`)
 
@@ -94,7 +106,19 @@ AI tool plugins do not edit your files directly. They read your current settings
 | [`agent-pi`](agents/pi) | `agent` | `lazy` | `zenpie-agent` | Syncs models, native `mcp.json` tools, skills, and `AGENTS.md` rules to Pi, with a preview and backup first. |
 | [`agent-omp`](agents/omp) | `agent` | `lazy` | `zenpie-agent` | Syncs models, native `mcp.json` tools, skills, and `AGENTS.md` rules to Oh My Pi, with a preview and backup first. |
 | [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Syncs models, MCP tools, skills, and `AGENTS.md` rules to Dsh, with a preview and backup first. |
-| [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | Syncs models, MCP tools, skills, and rules to Zed, with a preview and backup first. |
+| [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | Syncs models, desktop keychain credentials, MCP tools, prompt templates, and rules to Zed Editor, with a preview and backup first. |
+| [`agent-gemini-cli`](agents/gemini-cli) | `agent` | `lazy` | `zenpie-agent` | Syncs gateway settings, MCP tools, skills, and `GEMINI.md` rules to Gemini CLI, with a preview and backup first. |
+| [`agent-cursor`](agents/cursor) | `agent` | `lazy` | `zenpie-agent` | Syncs MCP tools, skills, and `zenpie.mdc` rules to Cursor, with a preview and backup first. |
+| [`agent-cline`](agents/cline) | `agent` | `lazy` | `zenpie-agent` | Syncs provider settings, MCP tools, skills, and rules to Cline, with a preview and backup first. |
+| [`agent-roo`](agents/roo) | `agent` | `lazy` | `zenpie-agent` | Syncs provider settings, MCP tools, skills, and rules to Roo Code, with a preview and backup first. |
+| [`agent-goose`](agents/goose) | `agent` | `lazy` | `zenpie-agent` | Syncs custom provider config, MCP tools, skills, and `AGENTS.md` / `.goosehints` rules to Goose, with a preview and backup first. |
+| [`agent-aider`](agents/aider) | `agent` | `lazy` | `zenpie-agent` | Syncs `.aider.conf.yml` gateway settings and `CONVENTIONS.md` rules to Aider, with a preview and backup first. |
+| [`agent-copilot-cli`](agents/copilot-cli) | `agent` | `lazy` | `zenpie-agent` | Syncs config, MCP tools, skills, and `copilot-instructions.md` rules to GitHub Copilot CLI, with a preview and backup first. |
+| [`agent-crush`](agents/crush) | `agent` | `lazy` | `zenpie-agent` | Syncs `crush.json` provider/MCP settings, skills, and `CRUSH.md` rules to Crush, with a preview and backup first. |
+| [`agent-qwen-cli`](agents/qwen-cli) | `agent` | `lazy` | `zenpie-agent` | Syncs settings, MCP tools, skills, and `QWEN.md` rules to Qwen Code CLI, with a preview and backup first. |
+| [`agent-kimi-cli`](agents/kimi-cli) | `agent` | `lazy` | `zenpie-agent` | Syncs `config.toml` provider/MCP settings, skills, and `AGENTS.md` rules to Kimi CLI, with a preview and backup first. |
+| [`agent-trae`](agents/trae) | `agent` | `lazy` | `zenpie-agent` | Syncs MCP tools, skills, and rules to Trae, with a preview and backup first. |
+| [`agent-kiro-crew`](agents/kiro-crew) | `agent` | `lazy` | `zenpie-agent` | Syncs Kiro / Kiro Crew config, MCP tools, skills, and steering rules, with a preview and backup first. |
 
 ### Request processing, usage, and utility tools (`middleware/`, `observers/`, `tools/`)
 
@@ -102,6 +126,7 @@ AI tool plugins do not edit your files directly. They read your current settings
 | --- | --- | --- | --- | --- |
 | [`middleware-redact`](middleware/redact) | `middleware` | `lazy` | `zenpie` | Hides keys, emails, phone numbers, and other private details before a request is sent, then restores them in the reply. |
 | [`observer-budget`](observers/budget) | `observer` | `lazy` | `zenpie` | Shows token use and estimated cost, and warns you when a daily or monthly budget is reached. |
+| [`observer-usage`](observers/usage) | `observer` | `lazy` | `zenpie` | Records request usage, token/cost totals, and per-request context breakdowns (system prompt, tools, skills, memory, files, and chat) for the Usage view and Flow Canvas. |
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | Sends request timing and token use to a tracing service such as Grafana, Jaeger, or Langfuse. |
 | [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | Lets AI tools search the web and fetch pages through several search services. |
 | [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | Lets AI tools generate images and videos using provider keys you already added. |
@@ -170,6 +195,7 @@ cargo xtask new provider provider-example
 1. Run `cargo xtask new <slot> <plugin-id>`, or add your plugin under `core/`, `providers/`, `agents/`, `middleware/`, `observers/`, or `tools/` with `plugin.toml`, `icon.svg`, and `README.md`. Register the crate in [`Cargo.toml`](Cargo.toml).
 2. Set or increase `version` in `plugin.toml`. Do not edit [`registry.json`](registry.json) by hand.
 3. Open a pull request. [`.github/workflows/validate.yml`](.github/workflows/validate.yml) runs formatting, clippy, the Rust lint gate, unit and `wasmi` tests, Wasm builds, manifest and ABI checks, Wasm size budgets, deterministic packing, and registry verification.
+4. When a maintainer squash-merges the PR to `main` with `[release]` in the commit message (or triggers the release workflow manually), CI publishes the updated `.zenpie-plugin` archives to GitHub Releases and opens an automated `release/sync-registry-*` PR updating [`registry.json`](registry.json).
 
 ### Publish from a standalone GitHub repository
 

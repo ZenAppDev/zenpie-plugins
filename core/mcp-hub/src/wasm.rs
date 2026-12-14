@@ -7,7 +7,9 @@ use zenpie_decl::LoadMode;
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::{http, settings};
-use zenpie_plugins_kit::{header, header_value, key_outcome, retry_after_ms, str_of};
+use zenpie_plugins_kit::{
+    action_call, fnv1a_64, header, header_value, key_outcome, retry_after_ms, str_of,
+};
 
 use crate::{
     EnvVar, PEER_PREFIX, Server, ServerTransport, TOOL_PREFIX, build_stdio_request, cat2, cat3,
@@ -88,6 +90,26 @@ fn http_status_error(server_id: &str, stage: &str, status: u16) -> PluginError {
     )
 }
 
+fn session_cache_key(server_id: &str, url: &str) -> String {
+    let h = fnv1a_64(cat3(server_id, "\n", url).as_bytes());
+    format!("mem.mcp.sess.{h:016x}")
+}
+
+fn load_cached_session(key: &str) -> Option<String> {
+    let raw = host::storage_read(key).ok().flatten()?;
+    let sid = String::from_utf8(raw).ok()?;
+    let trimmed = sid.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn save_cached_session(key: &str, sid: &str) {
+    let _ = host::storage_write(key, sid.as_bytes());
+}
+
+fn clear_cached_session(key: &str) {
+    let _ = host::storage_delete(key);
+}
+
 fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<Value, PluginError> {
     let mut base = vec![
         header("content-type", "application/json"),
@@ -119,6 +141,44 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
             30_000,
         )
     };
+    let sess_key = session_cache_key(&server.id, url);
+    let rpc_body = jobj!("jsonrpc": "2.0", "id": 1, "method": method, "params": params);
+
+    // 优先复用易失内存中已握手的 mcp-session-id（单次 RTT）；会话失效（400/404/410）时自动清缓存并重握手
+    if let Some(cached_sid) = load_cached_session(&sess_key) {
+        let mut headers = base.clone();
+        headers.push(header("mcp-session-id", &cached_sid));
+        match send(headers, rpc_body.clone()) {
+            Ok((status, resp_h, raw)) if status < 400 => {
+                if let Some(new_sid) = header_value(&resp_h, "mcp-session-id")
+                    && new_sid != cached_sid
+                {
+                    save_cached_session(&sess_key, &new_sid);
+                }
+                report_leases(status, &resp_h);
+                let v = parse_rpc_body(&raw)
+                    .ok_or_else(|| PluginError::internal("上游响应不是 JSON-RPC"))?;
+                if let Some(msg) = rpc_error_message(&v) {
+                    return Err(PluginError::internal(cat3(&server.id, ": ", &msg)));
+                }
+                return Ok(v.get("result").cloned().unwrap_or(Value::Null));
+            }
+            Ok((400 | 404 | 410, _, _)) => {
+                clear_cached_session(&sess_key);
+            }
+            Ok((status, resp_h, _)) => {
+                report_leases(status, &resp_h);
+                return Err(http_status_error(&server.id, method, status));
+            }
+            Err(e) => {
+                if should_report_keypool_error(&e.code) {
+                    report_leases(503, &Value::Null);
+                }
+                return Err(e);
+            }
+        }
+    }
+
     let init = initialize_request();
     let (status, h, init_raw) = match send(base.clone(), init) {
         Ok(resp) => resp,
@@ -145,13 +205,11 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
     }
     let mut headers = base;
     if let Some(sid) = header_value(&h, "mcp-session-id") {
+        save_cached_session(&sess_key, &sid);
         headers.push(header("mcp-session-id", &sid));
     }
     let _ = send(headers.clone(), initialized_notification());
-    let (status, resp_h, raw) = match send(
-        headers,
-        jobj!("jsonrpc": "2.0", "id": 1, "method": method, "params": params),
-    ) {
+    let (status, resp_h, raw) = match send(headers, rpc_body) {
         Ok(resp) => resp,
         Err(e) => {
             if should_report_keypool_error(&e.code) {
@@ -301,8 +359,7 @@ pub fn ui_describe(_: Value) -> Option<Value> {
 }
 
 pub fn invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").filter(|v| v.is_object()).unwrap_or(&args);
-    let action = str_of(call, "action");
+    let (call, action) = action_call(&args);
     let input = call
         .get("input")
         .or_else(|| call.get("inputs"))

@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 
 use crate::{
-    CHAT_PATH, CN_ALT_HOST, CN_DEFAULT_HOST, CN_KEYS_URL, COUNT_TOKENS_PATH, GLOBAL_HOST,
-    GLOBAL_KEYS_URL, MESSAGES_PATH, RESPONSES_PATH, RegionMode, Settings,
+    CHAT_PATH, CN_ALT_HOST, CN_DEFAULT_HOST, CN_KEYS_URL, COUNT_TOKENS_PATH, EMBEDDINGS_PATH,
+    GLOBAL_HOST, GLOBAL_KEYS_URL, MESSAGES_PATH, RERANK_PATH, RESPONSES_PATH, RegionMode,
+    SYSTEMONE_PATH, Settings,
 };
 
 /// 设置页声明（`form_settings` 模板）：展示区域选择、生效主机、KeyPool、端点映射与控制台外链。
@@ -57,7 +58,12 @@ pub fn describe(settings_value: &Value) -> Value {
                     [CHAT_PATH, "openai", format!("https://{endpoint_host}/v1/chat/completions")],
                     [RESPONSES_PATH, "openai_responses", format!("https://{endpoint_host}/v1/responses")],
                     [MESSAGES_PATH, "anthropic", format!("https://{endpoint_host}/anthropic/v1/messages")],
-                    [COUNT_TOKENS_PATH, "anthropic", format!("https://{endpoint_host}/anthropic/v1/messages/count_tokens")]
+                    [COUNT_TOKENS_PATH, "anthropic", format!("https://{endpoint_host}/anthropic/v1/messages/count_tokens")],
+                    [EMBEDDINGS_PATH, "embeddings", format!("https://{endpoint_host}/v1/embeddings")],
+                    [RERANK_PATH, "rerank", format!("https://{endpoint_host}/v1/rerank")],
+                    [SYSTEMONE_PATH, "systemone", format!("https://{endpoint_host}/v1/systemone")],
+                    ["/v1/images/generations · /edits", "images", format!("https://{endpoint_host}/v1/image_generation")],
+                    ["/v1/videos · /{id} · /{id}/content", "videos", format!("https://{endpoint_host}/v1/video_generation")]
                 ]}
             ]},
             {"type": "section", "title": "API 密钥与编程套餐额度", "children": [
@@ -141,7 +147,7 @@ pub fn describe(settings_value: &Value) -> Value {
                 },
                 {
                     "label": "支持格式",
-                    "value": "OpenAI · Responses · Anthropic",
+                    "value": "OpenAI · Responses · Anthropic · Embeddings · Rerank · SystemOne · Images · Videos",
                     "tone": "neutral",
                     "mono": false
                 }

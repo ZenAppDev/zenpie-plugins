@@ -1,10 +1,12 @@
 //! Pure-Rust network, hashing, URL safety, redirect protection, and bounded LRU storage helpers
 //! shared by official MCP and tool plugins.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::without_headers;
-pub use crate::{percent_encode, sha256_hex};
+pub use crate::{percent_decode, percent_encode, sha256_hex};
 use serde_json::{Value, json};
 
 /// Maximum allowed length for any externally returned URL.
@@ -214,6 +216,70 @@ pub fn safe_result_url(url: &str) -> bool {
     }
 }
 
+/// True if `host` is a dangerous non-routable / cloud-metadata target:
+/// `0.0.0.0`, `::`, `169.254.0.0/16` (cloud metadata / IPv4 link-local), `fe80::/10` (IPv6 link-local),
+/// multicast, or broadcast (including IPv4-mapped IPv6 forms).
+/// Allows public hosts, corporate/intranet domains, `localhost`, loopback (`127.0.0.0/8`, `::1`),
+/// RFC1918 (`10/8`, `172.16/12`, `192.168/16`), CGNAT/Tailscale (`100.64/10`), and IPv6 ULA (`fc00::/7`).
+pub fn is_forbidden_endpoint_host(host: &str) -> bool {
+    let trimmed = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let forbidden_v4 = |ip: Ipv4Addr| {
+        ip.is_unspecified() || ip.is_link_local() || ip.is_multicast() || ip.is_broadcast()
+    };
+    match trimmed.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => forbidden_v4(v4),
+        Ok(IpAddr::V6(v6)) => {
+            let seg = v6.segments()[0];
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg & 0xFFC0) == 0xFE80
+                || v6.to_ipv4_mapped().is_some_and(forbidden_v4)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Validate a user-configured HTTP(S) endpoint URL (allows both `http://` and `https://`,
+/// including `localhost`, loopback, corporate domains, RFC1918, CGNAT/Tailscale, and IPv6 ULA;
+/// rejects `{...}` placeholders, `#fragment`, inline `user:pass@`, and non-routable/metadata IPs).
+pub fn validate_user_http_url(raw: &str, max_len: usize, label: &str) -> Result<ParsedUrl, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > max_len {
+        return Err(format!("{label}不能为空且长度不超过 {max_len}"));
+    }
+    if trimmed.contains(['{', '}']) {
+        return Err(format!("{label}不能包含未替换的占位符 `{{...}}`"));
+    }
+    let parsed = parse_http_url(trimmed).map_err(|e| format!("{label}无效：{e}"))?;
+    if !matches!(parsed.scheme.as_str(), "https" | "http") {
+        return Err(format!("{label}仅支持 http:// 或 https:// 协议"));
+    }
+    if parsed.fragment.is_some() {
+        return Err(format!("{label}不能包含 `#` 片段"));
+    }
+    if parsed.has_userinfo {
+        return Err(format!("{label}不能包含内联用户名或密码，请使用加密请求头"));
+    }
+    let host = parsed.host_lower();
+    if host.is_empty() {
+        return Err(format!("{label}缺少主机名"));
+    }
+    if is_forbidden_endpoint_host(&host) {
+        return Err(format!(
+            "{label}不允许指向 0.0.0.0、组播或链路本地/云元数据地址（169.254.0.0/16、fe80::/10）"
+        ));
+    }
+    Ok(parsed)
+}
+
 /// Validate a public HTTPS endpoint URL (no fragment, no userinfo, no localhost/private IP).
 pub fn validate_public_https_url(raw: &str, max_len: usize) -> Option<ParsedUrl> {
     let trimmed = raw.trim();
@@ -323,6 +389,41 @@ pub trait Store {
     fn delete(&self, key: &str);
 }
 
+/// In-memory [`Store`] implementation for native unit tests.
+#[derive(Default)]
+pub struct MemStore(RefCell<BTreeMap<String, Vec<u8>>>);
+
+impl MemStore {
+    /// Create an empty in-memory store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of stored keys (for test assertions).
+    pub fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    /// True if no keys are stored.
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+}
+
+impl Store for MemStore {
+    fn read(&self, key: &str) -> Option<Vec<u8>> {
+        self.0.borrow().get(key).cloned()
+    }
+
+    fn write(&self, key: &str, data: &[u8]) {
+        self.0.borrow_mut().insert(key.to_string(), data.to_vec());
+    }
+
+    fn delete(&self, key: &str) {
+        self.0.borrow_mut().remove(key);
+    }
+}
+
 /// Bounded LRU JSON cache backed by [`Store`] (strictly `[A-Za-z0-9._-]` keys <= 40 bytes).
 pub struct LruCache {
     index_key: &'static str,
@@ -380,11 +481,15 @@ impl LruCache {
         store.write(self.index_key, &bytes);
     }
 
-    /// Read a cached JSON value without mutating recency if absent.
-    pub fn get(&self, store: &dyn Store, raw_key: &str, now_unix_secs: u64) -> Option<Value> {
+    /// Read raw cached bytes without mutating recency if absent.
+    pub fn get_bytes(
+        &self,
+        store: &dyn Store,
+        raw_key: &str,
+        now_unix_secs: u64,
+    ) -> Option<Vec<u8>> {
         let key = self.storage_key(raw_key);
         let raw = store.read(&key)?;
-        let val = serde_json::from_slice::<Value>(&raw).ok()?;
         if now_unix_secs > 0 {
             let mut idx = self.load_index(store);
             if let Some(entry) = idx.iter_mut().find(|(k, _)| k == &key) {
@@ -397,14 +502,13 @@ impl LruCache {
                 self.evict_and_save(store, idx);
             }
         }
-        Some(val)
+        Some(raw)
     }
 
-    /// Store a JSON value and evict least-recently-used entries beyond `max_entries`.
-    pub fn put(&self, store: &dyn Store, raw_key: &str, val: &Value, now_unix_secs: u64) {
+    /// Store raw bytes and evict least-recently-used entries beyond `max_entries`.
+    pub fn put_bytes(&self, store: &dyn Store, raw_key: &str, data: &[u8], now_unix_secs: u64) {
         let key = self.storage_key(raw_key);
-        let bytes = serde_json::to_vec(val).unwrap_or_default();
-        store.write(&key, &bytes);
+        store.write(&key, data);
         let mut idx = self.load_index(store);
         if let Some(entry) = idx.iter_mut().find(|(k, _)| k == &key) {
             entry.1 = now_unix_secs;
@@ -412,6 +516,18 @@ impl LruCache {
             idx.push((key, now_unix_secs));
         }
         self.evict_and_save(store, idx);
+    }
+
+    /// Read a cached JSON value without mutating recency if absent.
+    pub fn get(&self, store: &dyn Store, raw_key: &str, now_unix_secs: u64) -> Option<Value> {
+        let raw = self.get_bytes(store, raw_key, now_unix_secs)?;
+        serde_json::from_slice::<Value>(&raw).ok()
+    }
+
+    /// Store a JSON value and evict least-recently-used entries beyond `max_entries`.
+    pub fn put(&self, store: &dyn Store, raw_key: &str, val: &Value, now_unix_secs: u64) {
+        let bytes = serde_json::to_vec(val).unwrap_or_default();
+        self.put_bytes(store, raw_key, &bytes, now_unix_secs);
     }
 
     fn evict_and_save(&self, store: &dyn Store, mut idx: Vec<(String, u64)>) {
@@ -424,6 +540,174 @@ impl LruCache {
             }
         }
         self.save_index(store, &idx);
+    }
+}
+
+/// Response returned by an upstream fetch callback for [`swr_cached_get_json`].
+#[derive(Debug, Clone)]
+pub enum SwrHttpReply {
+    /// HTTP 304 Not Modified (optionally carrying a refreshed ETag).
+    NotModified { etag: Option<String> },
+    /// HTTP 200 OK with parsed JSON body and optional ETag.
+    Ok { body: Value, etag: Option<String> },
+    /// Upstream HTTP or transport error (falls back to stale cache if present, else records cooldown).
+    Err { message: String },
+}
+
+/// Outcome of [`swr_cached_get_json`].
+#[derive(Debug, Clone)]
+pub struct SwrCacheResult {
+    /// Cached or freshly fetched JSON payload.
+    pub body: Value,
+    /// True if served from local cache without a fresh 200 body.
+    pub from_cache: bool,
+    /// True if served from expired cache due to upstream error / cooldown.
+    pub stale: bool,
+    /// Warning message if upstream refresh failed while stale data was returned.
+    pub warning: Option<String>,
+}
+
+/// Timing and refresh policy for [`swr_cached_get_json`].
+#[derive(Debug, Clone, Copy)]
+pub struct SwrPolicy {
+    pub now_unix_secs: u64,
+    pub ttl_secs: u64,
+    pub cooldown_secs: u64,
+    pub force_refresh: bool,
+}
+
+/// Stale-while-revalidate + ETag/304 + failure cooldown JSON cache backed by [`LruCache`].
+pub fn swr_cached_get_json(
+    cache: &LruCache,
+    store: &dyn Store,
+    cache_key: &str,
+    policy: SwrPolicy,
+    fetch: impl FnOnce(Option<&str>) -> SwrHttpReply,
+) -> Result<SwrCacheResult, String> {
+    let SwrPolicy {
+        now_unix_secs,
+        ttl_secs,
+        cooldown_secs,
+        force_refresh,
+    } = policy;
+    let existing = cache.get(store, cache_key, now_unix_secs);
+    let cached_at = existing
+        .as_ref()
+        .and_then(|v| v.get("cached_at"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cached_etag = existing
+        .as_ref()
+        .and_then(|v| v.get("etag"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let cached_body = existing.as_ref().and_then(|v| v.get("body")).cloned();
+    let failed_at = existing
+        .as_ref()
+        .and_then(|v| v.get("failed_at"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let last_err = existing
+        .as_ref()
+        .and_then(|v| v.get("last_error"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    if !force_refresh
+        && now_unix_secs > 0
+        && let Some(ref body) = cached_body
+        && cached_at > 0
+        && now_unix_secs.saturating_sub(cached_at) < ttl_secs
+    {
+        return Ok(SwrCacheResult {
+            body: body.clone(),
+            from_cache: true,
+            stale: false,
+            warning: None,
+        });
+    }
+
+    if !force_refresh
+        && now_unix_secs > 0
+        && failed_at > 0
+        && now_unix_secs.saturating_sub(failed_at) < cooldown_secs
+    {
+        if let Some(body) = cached_body {
+            return Ok(SwrCacheResult {
+                body,
+                from_cache: true,
+                stale: true,
+                warning: last_err,
+            });
+        }
+        return Err(last_err.unwrap_or_else(|| "上游请求处于失败冷却期".into()));
+    }
+
+    let send_etag = cached_body.as_ref().and(cached_etag.as_deref());
+    match fetch(send_etag) {
+        SwrHttpReply::NotModified { etag } => {
+            if let Some(body) = cached_body {
+                let next_etag = etag.or(cached_etag);
+                cache.put(
+                    store,
+                    cache_key,
+                    &json!({
+                        "cached_at": now_unix_secs,
+                        "etag": next_etag,
+                        "body": body,
+                    }),
+                    now_unix_secs,
+                );
+                Ok(SwrCacheResult {
+                    body,
+                    from_cache: true,
+                    stale: false,
+                    warning: None,
+                })
+            } else {
+                Err("上游返回 304 但本地无缓存内容".into())
+            }
+        }
+        SwrHttpReply::Ok { body, etag } => {
+            cache.put(
+                store,
+                cache_key,
+                &json!({
+                    "cached_at": now_unix_secs,
+                    "etag": etag,
+                    "body": body,
+                }),
+                now_unix_secs,
+            );
+            Ok(SwrCacheResult {
+                body,
+                from_cache: false,
+                stale: false,
+                warning: None,
+            })
+        }
+        SwrHttpReply::Err { message } => {
+            let mut rec = json!({
+                "cached_at": cached_at,
+                "etag": cached_etag,
+                "failed_at": now_unix_secs,
+                "last_error": message,
+            });
+            if let Some(ref body) = cached_body {
+                rec["body"] = body.clone();
+            }
+            cache.put(store, cache_key, &rec, now_unix_secs);
+            if let Some(body) = cached_body {
+                Ok(SwrCacheResult {
+                    body,
+                    from_cache: true,
+                    stale: true,
+                    warning: Some(message),
+                })
+            } else {
+                Err(message)
+            }
+        }
     }
 }
 
@@ -524,31 +808,34 @@ pub mod wasm {
     }
 }
 
+/// Host `DirStorage` optimistic CAS header (`\x00ZPCAS01` + 8-byte little-endian version).
+pub const CAS_MAGIC: &[u8; 8] = b"\x00ZPCAS01";
+
+/// Unpack optional CAS-framed storage bytes into `(version, payload)`.
+pub fn cas_unpack(raw: &[u8]) -> (u64, &[u8]) {
+    if raw.len() >= 16 && &raw[..8] == CAS_MAGIC {
+        let mut ver = [0u8; 8];
+        ver.copy_from_slice(&raw[8..16]);
+        (u64::from_le_bytes(ver), &raw[16..])
+    } else {
+        (0, raw)
+    }
+}
+
+/// Frame `payload` with the expected CAS `version` for `host::storage_write`.
+pub fn cas_pack(expected_version: u64, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + payload.len());
+    out.extend_from_slice(CAS_MAGIC);
+    out.extend_from_slice(&expected_version.to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::collections::BTreeMap;
-
     use crate::{header, header_value};
 
     use super::*;
-
-    #[derive(Default)]
-    struct MemStore(RefCell<BTreeMap<String, Vec<u8>>>);
-
-    impl Store for MemStore {
-        fn read(&self, key: &str) -> Option<Vec<u8>> {
-            self.0.borrow().get(key).cloned()
-        }
-
-        fn write(&self, key: &str, data: &[u8]) {
-            self.0.borrow_mut().insert(key.to_string(), data.to_vec());
-        }
-
-        fn delete(&self, key: &str) {
-            self.0.borrow_mut().remove(key);
-        }
-    }
 
     #[test]
     fn sha256_matches_nist_test_vectors() {
@@ -663,5 +950,43 @@ mod tests {
         assert_eq!(cache.get(&store, "k1", 401), Some(json!({"v": 1})));
         assert_eq!(cache.get(&store, "k2", 401), None, "k2 should be evicted");
         assert_eq!(cache.get(&store, "k3", 401), Some(json!({"v": 3})));
+    }
+
+    #[test]
+    fn user_http_url_allows_intranet_and_localhost_but_blocks_metadata_and_credentials() {
+        for ok in [
+            "http://localhost:8787/mcp",
+            "http://127.0.0.1:4318",
+            "http://[::1]:8080/mcp",
+            "http://192.168.1.10:8080/mcp",
+            "http://10.0.0.5:4318/v1/traces",
+            "http://172.16.2.4:9093/hook",
+            "http://100.64.0.12:8080/mcp",
+            "http://[fd00::1]:8080/mcp",
+            "http://mcp.corp.internal/mcp",
+            "https://hooks.example.com/budget",
+        ] {
+            assert!(
+                validate_user_http_url(ok, 2048, "端点").is_ok(),
+                "should allow: {ok}"
+            );
+        }
+        for bad in [
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::ffff:169.254.169.254]/latest",
+            "http://0.0.0.0:8080/mcp",
+            "http://[::]:8080/mcp",
+            "http://[fe80::1]/mcp",
+            "http://224.0.0.1/mcp",
+            "https://user:pass@mcp.example.com/mcp",
+            "http://mcp.example.com/mcp#frag",
+            "http://mcp.example.com/{tenant}/mcp",
+            "ftp://mcp.example.com/mcp",
+        ] {
+            assert!(
+                validate_user_http_url(bad, 2048, "端点").is_err(),
+                "should reject: {bad}"
+            );
+        }
     }
 }

@@ -1,10 +1,10 @@
 schema_version = 1
 id = "provider-zenmux"
 name = "ZenMux"
-version = "0.0.5"
+version = "0.0.6"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.1"
+min_host_version = "0.0.6"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -20,13 +20,11 @@ cardinality = "multi"
 nav_slot = "none"
 layout = "form_settings"
 label = "ZenMux"
+icon = "icon.svg"
 
 [capabilities]
-http_allow_hosts = ["zenmux.ai"]
-use_slots = []
-storage = false
-agent_paths = []
-probe_binaries = []
+http_allow_hosts = ["zenmux.ai", "zenmux.dev"]
+storage = true
 
 [limits]
 # 推理请求的流式响应可能持续很久，与网关给单次请求的预算（600 s）对齐；宿主按自己的硬上限钳制

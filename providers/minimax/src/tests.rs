@@ -423,7 +423,7 @@ fn catalog_enriches_known_models_filters_media_and_applies_allowlist() {
 }
 
 #[test]
-fn quota_view_matches_magpie_semantics_including_video_counts_and_exhausted() {
+fn quota_view_matches_plan_semantics_including_video_counts_and_exhausted() {
     let site = Settings::default().cn_site();
     let h: i64 = 3600 * 1000;
     let payload = json!({

@@ -624,8 +624,8 @@ fn content_to_part_vec(v: &Value) -> Option<Vec<Value>> {
     }
 }
 
-/// 修复 OpenAI Chat messages 中 `tool_calls` 与 `tool` 消息的严格配对约束（对齐 magpie `pairToolMessages`）。
-fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
+/// 修复 OpenAI Chat messages 中 `tool_calls` 与 `tool` 消息的严格配对约束。
+fn pair_tool_messages(mut msgs: Vec<Value>) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::with_capacity(msgs.len());
     let mut pending: Vec<String> = Vec::new();
     let mut order: BTreeMap<String, usize> = BTreeMap::new();
@@ -693,7 +693,7 @@ fn pair_tool_messages(msgs: Vec<Value>) -> Vec<Value> {
 
     let len = msgs.len();
     for i in 0..len {
-        let m = msgs[i].clone();
+        let m = std::mem::take(&mut msgs[i]);
         let role = m.get("role").and_then(Value::as_str).unwrap_or("");
         match role {
             "assistant" => {
@@ -851,7 +851,7 @@ fn encode_chat_file_part(src: &FileSource) -> Option<Value> {
 
 /// 在最终配对后的消息序列上为 DeepSeek / Kimi 工具循环注入单空格 `"reasoning_content": " "` 兜底：
 /// 仅命中携带 `tool_calls` 或紧跟 `role: "tool"` 之后且尚无 `reasoning_content` 的 `assistant` 消息，
-/// 普通无工具问答回合保持原貌（对齐 magpie `chatWantsReasoning` / `withReasoningOnToolTurns`）。
+/// 普通无工具问答回合保持原貌。
 fn fill_tool_loop_reasoning_fallback(msgs: &mut [Value]) {
     let mut after_tool = false;
     for msg in msgs.iter_mut() {

@@ -48,17 +48,24 @@ async fn stage4_accepts_manifest_lists_provider_and_serves_ui_decl() {
         .provider("list-providers", json!({}))
         .await
         .expect("list-providers");
+    let arr = listed.as_array().expect("providers array");
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], "opendesign");
+    assert_eq!(arr[0]["name"], "Open Design");
+    assert_eq!(arr[0]["kind"], "opendesign");
     assert_eq!(
-        listed,
-        json!([{
-            "id": "opendesign",
-            "name": "Open Design",
-            "kind": "opendesign",
-            "protocols": ["openai", "openai_responses", "anthropic"],
-            "auth": ["device_code", "api_key"],
-            "quota_supported": true,
-        }])
+        arr[0]["protocols"],
+        json!(["openai", "openai_responses", "anthropic"])
     );
+    assert_eq!(arr[0]["auth"], json!(["device_code", "api_key"]));
+    assert_eq!(arr[0]["quota_supported"], true);
+    assert_eq!(
+        arr[0]["default_base_url"],
+        "https://amr-link.open-design.ai/v1"
+    );
+    assert!(arr[0].get("endpoint").is_none());
+    assert_eq!(arr[0]["brand_label"], "Open Design");
+    assert_eq!(arr[0]["plan"], "design_plan");
 
     let described = fx
         .call("ui-decl", "describe", json!({}))

@@ -4,7 +4,7 @@ use crate::ir::{
     CanonicalCitation, CanonicalPart, CanonicalResponse, CanonicalSearchHit, CanonicalUsage,
     FinishReason, ImageSource, ProtocolKind, RequestMeta, SealedThinking, WarningSink,
     arguments_to_string, bound_call_id, ensure_id_prefix, get_non_empty_str_val,
-    parse_arguments_object,
+    parse_arguments_object, wrap_foreign_signature,
 };
 use crate::web_search::match_text_citations;
 use serde_json::{Value, json};
@@ -389,6 +389,25 @@ pub fn encode_response(
                     output.push(raw_out);
                     continue;
                 }
+                if let (Some(proto), Some(raw_sig)) = (
+                    *signature_protocol,
+                    signature.as_deref().filter(|s| !s.is_empty()),
+                ) && proto != ProtocolKind::OpenAiResponses
+                {
+                    let summary = if text.is_empty() {
+                        json!([])
+                    } else {
+                        json!([{"type": "summary_text", "text": text}])
+                    };
+                    output.push(json!({
+                        "id": format!("rs_{}", output.len()),
+                        "type": "reasoning",
+                        "status": "completed",
+                        "summary": summary,
+                        "encrypted_content": wrap_foreign_signature(proto, raw_sig),
+                    }));
+                    continue;
+                }
                 if signature.is_some() {
                     warnings.note("dropped:thinking.signature");
                 }
@@ -445,9 +464,18 @@ pub fn encode_response(
                 id,
                 name,
                 arguments,
-                ..
+                thought_signature,
             } => {
                 flush_text(&mut output, &mut text_parts, &mut msg_seq);
+                if let Some(gem_sig) = thought_signature.as_deref().filter(|s| !s.is_empty()) {
+                    output.push(json!({
+                        "id": format!("rs_{}", output.len()),
+                        "type": "reasoning",
+                        "status": "completed",
+                        "summary": [],
+                        "encrypted_content": wrap_foreign_signature(ProtocolKind::Gemini, gem_sig),
+                    }));
+                }
                 let bounded_id = bound_call_id(id);
                 if let Some(shape) = meta.responses_tools.get(name) {
                     if shape.is_custom {
@@ -536,109 +564,7 @@ pub fn encode_response(
 }
 
 pub(super) fn parse_usage(v: Option<&Value>) -> CanonicalUsage {
-    let Some(u) = v else {
-        return CanonicalUsage::default();
-    };
-    let input_tokens = crate::ir::get_u64_any(u, &["input_tokens", "prompt_tokens"]).unwrap_or(0);
-    let output_tokens =
-        crate::ir::get_u64_any(u, &["output_tokens", "completion_tokens"]).unwrap_or(0);
-    let total_tokens = u.get("total_tokens").and_then(Value::as_u64);
-    let cached_tokens = crate::ir::pick_u64_prefer_nonzero([
-        u.get("input_tokens_details").and_then(|d| {
-            crate::ir::get_u64_any_prefer_nonzero(
-                d,
-                &[
-                    "cached_tokens",
-                    "cache_read_tokens",
-                    "cache_read_input_tokens",
-                ],
-            )
-        }),
-        u.get("prompt_tokens_details").and_then(|d| {
-            crate::ir::get_u64_any_prefer_nonzero(
-                d,
-                &[
-                    "cached_tokens",
-                    "cache_read_tokens",
-                    "cache_read_input_tokens",
-                ],
-            )
-        }),
-        crate::ir::get_u64_any_prefer_nonzero(
-            u,
-            &[
-                "cache_read_input_tokens",
-                "cache_read_tokens",
-                "cached_tokens",
-                "prompt_cache_hit_tokens",
-                "num_cached_tokens",
-            ],
-        ),
-    ]);
-    let cache_write_tokens = crate::ir::pick_u64_prefer_nonzero([
-        u.get("input_tokens_details").and_then(|d| {
-            crate::ir::get_u64_any_prefer_nonzero(
-                d,
-                &[
-                    "cache_write_tokens",
-                    "cache_creation_tokens",
-                    "cache_creation_input_tokens",
-                ],
-            )
-        }),
-        u.get("prompt_tokens_details").and_then(|d| {
-            crate::ir::get_u64_any_prefer_nonzero(
-                d,
-                &[
-                    "cache_write_tokens",
-                    "cache_creation_tokens",
-                    "cache_creation_input_tokens",
-                ],
-            )
-        }),
-        crate::ir::get_u64_any_prefer_nonzero(
-            u,
-            &[
-                "cache_creation_input_tokens",
-                "cache_write_input_tokens",
-                "cache_write_tokens",
-                "cache_creation_tokens",
-            ],
-        ),
-        crate::ir::sum_cache_creation_object(u),
-    ]);
-    let reasoning_tokens = crate::ir::pick_u64_prefer_nonzero([
-        u.get("output_tokens_details")
-            .and_then(|d| d.get("reasoning_tokens"))
-            .and_then(Value::as_u64),
-        u.get("completion_tokens_details")
-            .and_then(|d| d.get("reasoning_tokens"))
-            .and_then(Value::as_u64),
-        u.get("reasoning_tokens").and_then(Value::as_u64),
-    ]);
-    let cache_sum = cached_tokens
-        .unwrap_or(0)
-        .saturating_add(cache_write_tokens.unwrap_or(0));
-    if input_tokens >= cache_sum {
-        CanonicalUsage::from_total_prompt(
-            input_tokens,
-            output_tokens,
-            total_tokens,
-            cached_tokens,
-            cache_write_tokens,
-            reasoning_tokens,
-        )
-    } else {
-        CanonicalUsage {
-            input_tokens,
-            output_tokens,
-            total_tokens,
-            cached_tokens,
-            cache_write_tokens,
-            reasoning_tokens,
-            web_search_requests: None,
-        }
-    }
+    crate::ir::parse_hybrid_usage(v, true)
 }
 
 pub(super) fn encode_usage(u: CanonicalUsage) -> Value {

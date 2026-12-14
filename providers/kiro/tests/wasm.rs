@@ -1,0 +1,158 @@
+//! `provider-kiro` 真实 `wasmi` 端到端测试（合入主插件仓后改名为 `tests/wasm.rs` 启用）。
+
+use serde_json::json;
+use zenpie_plugins_test_support::Reply;
+
+zenpie_plugins_test_support::define_fixture!();
+
+#[tokio::test]
+async fn stage4_kiro_device_oauth_models_quota_and_eventstream_call() {
+    let fx = Fixture::new(&[]);
+
+    let listed = fx
+        .provider("list-providers", json!({}))
+        .await
+        .expect("list-providers");
+    assert_eq!(listed[0]["id"], "kiro");
+    assert_eq!(listed[0]["protocols"], json!(["anthropic"]));
+
+    // 1. OIDC register + device_authorization + token poll
+    fx.http.push(Reply::json(
+        200,
+        &json!({ "clientId": "cid_wasm", "clientSecret": "csec_wasm" }),
+    ));
+    fx.http.push(Reply::json(
+        200,
+        &json!({
+            "deviceCode": "dc_wasm_1",
+            "userCode": "KIRO-2026",
+            "verificationUriComplete": "https://device.sso.us-east-1.amazonaws.com/?user_code=KIRO-2026",
+            "interval": 5,
+            "expiresIn": 600
+        }),
+    ));
+    let auth = fx
+        .provider(
+            "authorize",
+            json!({"provider-id": "kiro", "method": "device_code"}),
+        )
+        .await
+        .expect("authorize");
+    assert_eq!(auth["auth_id"], "dc_wasm_1");
+    assert_eq!(auth["user_code"], "KIRO-2026");
+
+    fx.http.push(Reply::json(
+        400,
+        &json!({ "error": "authorization_pending" }),
+    ));
+    let pending = fx
+        .provider(
+            "finish",
+            json!({"provider-id": "kiro", "auth-id": "dc_wasm_1", "input": ""}),
+        )
+        .await
+        .expect_err("pending");
+    assert_eq!(pending.code.as_wit(), "refused");
+
+    fx.http.push(Reply::json(
+        200,
+        &json!({ "accessToken": "at_kiro_1", "refreshToken": "rt_kiro_1" }),
+    ));
+    let cred = fx
+        .provider(
+            "finish",
+            json!({"provider-id": "kiro", "auth-id": "dc_wasm_1", "input": ""}),
+        )
+        .await
+        .expect("finish");
+    assert_eq!(cred["auth_type"], "sso_oidc");
+    assert_eq!(cred["access_token"], "at_kiro_1");
+
+    // 2. Live API-key fixture: models + quota + non-stream EventStream call
+    let fx2 = Fixture::new(&[("kiro", "ksk_test_key_1")]);
+    fx2.http.push(Reply::json(
+        200,
+        &json!({
+            "models": [
+                {
+                    "modelId": "claude-sonnet-4.5",
+                    "modelName": "Claude Sonnet 4.5",
+                    "tokenLimits": { "maxInputTokens": 200000, "maxOutputTokens": 64000 }
+                }
+            ]
+        }),
+    ));
+    let models = fx2
+        .provider("models", json!({"provider-id": "kiro", "cred": {}}))
+        .await
+        .expect("models");
+    assert_eq!(models[0]["id"], "claude-sonnet-4.5");
+
+    let mut frame_bytes = provider_kiro::encode_event_frame(
+        &[
+            (":message-type", "event"),
+            (":event-type", "assistantResponseEvent"),
+        ],
+        br#"{"content":"Hello from Kiro"}"#,
+    );
+    frame_bytes.extend_from_slice(&provider_kiro::encode_event_frame(
+        &[(":message-type", "event"), (":event-type", "metadataEvent")],
+        br#"{"stopReason":"end_turn","tokenUsage":{"inputTokens":12,"outputTokens":4}}"#,
+    ));
+    fx2.http.push(
+        Reply::raw(200, &[&frame_bytes])
+            .with_header("content-type", "application/vnd.amazon.eventstream"),
+    );
+
+    let req_body = serde_json::to_vec(&json!({
+        "model": "claude-sonnet-4.5",
+        "stream": false,
+        "messages": [{ "role": "user", "content": "hi" }]
+    }))
+    .expect("req");
+    let resp = fx2
+        .inference("kiro", json!({}), "/v1/messages", &[], &req_body)
+        .await
+        .expect("call");
+    assert_eq!(resp.status, 200);
+    let parsed: serde_json::Value = serde_json::from_slice(&resp.body).expect("json");
+    assert_eq!(parsed["content"][0]["text"], "Hello from Kiro");
+    assert_eq!(parsed["usage"]["input_tokens"], 12);
+
+    // Streaming truncated mid-frame emits SSE `event: error` instead of clean `message_stop`
+    let mut truncated_stream = provider_kiro::encode_event_frame(
+        &[
+            (":message-type", "event"),
+            (":event-type", "assistantResponseEvent"),
+        ],
+        br#"{"content":"Half"}"#,
+    );
+    truncated_stream.extend_from_slice(&frame_bytes[..10]);
+    fx2.http.push(
+        Reply::raw(200, &[&truncated_stream])
+            .with_header("content-type", "application/vnd.amazon.eventstream"),
+    );
+    let stream_req = serde_json::to_vec(&json!({
+        "model": "claude-sonnet-4.5",
+        "stream": true,
+        "messages": [{ "role": "user", "content": "hi" }]
+    }))
+    .expect("stream req");
+    let stream_resp = fx2
+        .inference("kiro", json!({}), "/v1/messages", &[], &stream_req)
+        .await
+        .expect("sse error stream");
+    let sse = String::from_utf8_lossy(&stream_resp.body);
+    assert!(
+        sse.contains("event: error"),
+        "expected SSE error, got: {sse}"
+    );
+    assert!(
+        sse.contains("truncated mid-frame"),
+        "expected truncated message, got: {sse}"
+    );
+    assert!(
+        !sse.contains("event: message_stop"),
+        "truncated stream must not emit message_stop"
+    );
+}

@@ -120,16 +120,30 @@ fn parse_mcp_import_supports_single_object_claude_cli_curl_and_loopback_urls() {
     .expect("curl");
     assert_eq!(curl["servers"][0]["url"], "https://mcp.context7.com/mcp");
     assert_eq!(curl["servers"][0]["secrets"][0]["value"], "sec-9");
+    // 5. Plain HTTP intranet, corporate hostname, Tailscale CGNAT, and localhost endpoints
+    for ok_url in [
+        "http://localhost:8787/mcp",
+        "http://192.168.1.10:8080/mcp",
+        "http://10.0.8.2:9000/mcp",
+        "http://100.64.0.5:8080/mcp",
+        "http://mcp.corp.internal:8080/mcp",
+        "http://mcp.example.com/mcp",
+        "https://127.0.0.1:8787/mcp",
+    ] {
+        let parsed = parse_mcp_import(&json!({"raw": ok_url}))
+            .unwrap_or_else(|e| panic!("should accept {ok_url}: {e}"));
+        assert_eq!(parsed["servers"][0]["transport"], "http");
+        assert_eq!(parsed["servers"][0]["url"], ok_url);
+    }
 }
 
 #[test]
 fn parse_mcp_import_rejects_unsafe_urls_commands_cwd_and_skill_repos() {
     for bad in [
-        "http://localhost:8787/mcp",
-        "http://192.168.1.10:8080/mcp",
         "http://169.254.169.254/latest/meta-data",
-        "http://mcp.example.com/mcp",
-        "https://127.0.0.1:8787/mcp",
+        "http://[::ffff:169.254.169.254]/mcp",
+        "http://0.0.0.0:8080/mcp",
+        "http://[fe80::1]/mcp",
         "https://user:pass@mcp.example.com/mcp",
         "https://mcp.example.com/mcp#frag",
         "https://mcp.example.com/{tenant}/mcp",

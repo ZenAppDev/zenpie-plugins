@@ -3,58 +3,24 @@
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{
-    days_from_civil, format_unix_secs_rfc3339, parse_json_f64 as parse_num, provider::non_empty_str,
+    parse_json_f64 as parse_num, parse_utc_datetime_to_rfc3339, provider::non_empty_str,
+    quota::format_currency_display_dp,
 };
 
 use crate::ProviderSpec;
 
 /// 将 UTC 时间字符串（`"YYYY-MM-DD HH:MM:SS"` 或 RFC3339）转为标准 RFC3339 UTC 字符串。
 pub fn parse_utc_timestamp(raw: &str) -> Option<String> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    if s.len() >= 20 && (s.ends_with('Z') || s.contains('+')) && s.as_bytes()[10] == b'T' {
-        return Some(s.to_string());
-    }
-    if s.len() < 19 || !matches!(s.as_bytes()[10], b' ' | b'T') {
-        return None;
-    }
-    let mut dp = s[..10].split('-');
-    let y: i64 = dp.next()?.parse().ok()?;
-    let m: i64 = dp.next()?.parse().ok()?;
-    let d: i64 = dp.next()?.parse().ok()?;
-    if dp.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let mut tp = s[11..19].split(':');
-    let hh: i64 = tp.next()?.parse().ok()?;
-    let mm: i64 = tp.next()?.parse().ok()?;
-    let ss: i64 = tp.next()?.parse().ok()?;
-    if tp.next().is_some()
-        || !(0..=23).contains(&hh)
-        || !(0..=59).contains(&mm)
-        || !(0..=59).contains(&ss)
-    {
-        return None;
-    }
-    let secs = days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss;
-    Some(format_unix_secs_rfc3339(secs))
+    parse_utc_datetime_to_rfc3339(raw)
 }
 
 fn format_money(amount: f64, currency: &str) -> String {
-    let sign = if amount < 0.0 { "-" } else { "" };
-    let abs = amount.abs();
-    if currency.eq_ignore_ascii_case("USD") || currency == "$" {
-        format!("{sign}${abs:.4}")
-    } else if currency.eq_ignore_ascii_case("CNY")
-        || currency.eq_ignore_ascii_case("RMB")
-        || currency == "¥"
-    {
-        format!("{sign}¥{abs:.2}")
+    let dp = if currency.eq_ignore_ascii_case("USD") || currency == "$" {
+        4
     } else {
-        format!("{sign}{abs:.2} {}", currency.to_uppercase())
-    }
+        2
+    };
+    format_currency_display_dp(currency, amount, dp)
 }
 
 /// 解析 MiMo Token Plan `/v1/platform/token_plan` 响应为 `ProviderQuotaSnapshot`。

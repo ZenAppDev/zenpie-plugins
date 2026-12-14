@@ -1,12 +1,14 @@
 use serde_json::{Value, json};
-use zenpie_plugin::guest::host;
+use zenpie_plugin::{guest::host, result};
 use zenpie_plugins_kit::{
     media::MAX_MEDIA_REQ_BYTES,
+    provider::{AuthMethodSpec, ProviderDescriptor},
     retry_after_ms, str_of,
     wasm::{
         acquire_key as acquire, acquire_valid_key as kit_acquire_valid_key,
-        bearer_json_headers as bearer, drop_req_body, http, http_status_error, json_response,
-        pool_of as kit_pool_of, read_req_json as kit_read_req_json, report_send_failure, settings,
+        bearer_json_headers as bearer, drop_req_body, forward_video_content_download, http,
+        http_status_error, json_response, pool_of as kit_pool_of,
+        read_req_json as kit_read_req_json, report_send_failure, run_test_connection, settings,
     },
 };
 
@@ -39,16 +41,27 @@ pub fn list_providers(_: Value) -> Option<Value> {
             cfg.active_sites()
                 .into_iter()
                 .map(|site| {
-                    json!({
-                        "id": site.id,
-                        "name": site.label,
-                        "kind": "minimax",
-                        "region": site.region.as_str(),
-                        "endpoint": format!("https://{}", site.host),
-                        "protocols": PROTOCOLS,
-                        "auth": ["api_key"],
-                        "quota_supported": true,
-                    })
+                    let console = match site.region {
+                        Region::Global => GLOBAL_KEYS_URL,
+                        Region::China => CN_KEYS_URL,
+                    };
+                    ProviderDescriptor::new(
+                        site.id,
+                        site.label,
+                        "minimax",
+                        &PROTOCOLS,
+                        &["api_key"],
+                        true,
+                    )
+                    .brand_label("MiniMax")
+                    .short_label("MiniMax")
+                    .aliases(&["minimaxi"])
+                    .region(site.region.as_str())
+                    .default_base_url(format!("https://{}", site.host))
+                    .key_prefixes(&["sk-cp-", "sk-api-"])
+                    .console_url(console)
+                    .auth_methods(&[AuthMethodSpec::api_key()])
+                    .into_value()
                 })
                 .collect(),
         ))
@@ -184,9 +197,8 @@ fn send_minimax_json(
             return Err(e);
         }
     };
-    let raw_bytes = serde_json::to_vec(&parsed).unwrap_or_default();
-    let base_code = base_resp_error(&raw_bytes).map(|(c, _)| c);
-    let err_ty = error_type(&raw_bytes);
+    let base_code = base_resp_error_val(&parsed).map(|(c, _)| c);
+    let err_ty = error_type_val(&parsed);
     let (outcome, retry) = key_outcome(
         status,
         base_code,
@@ -309,41 +321,42 @@ fn call_media(
             if !download_url.starts_with("https://") {
                 return Err(PluginError::internal("MiniMax 返回了非 HTTPS 视频地址"));
             }
-            let mut dl_headers = Vec::new();
-            if let Some(range) = zenpie_plugins_kit::header_value(&req["headers"], "range") {
-                dl_headers.push(zenpie_plugins_kit::header("range", &range));
-            }
-            if download_url.starts_with(&format!("https://{}/", site.host)) {
-                dl_headers.push(zenpie_plugins_kit::header(
-                    "authorization",
-                    &format!("Bearer {key}"),
-                ));
-            }
-            let resp = match host::http_send(&json!({
-                "method": "GET",
-                "url": download_url,
-                "headers": dl_headers,
-                "body": Value::Null,
-                "timeout-ms": timeout_ms,
-            })) {
-                Ok(r) => r,
-                Err(e) => {
-                    report_send_failure(pool, key_id, &e);
-                    return Err(e);
-                }
-            };
-            Ok(resp)
+            let bearer_val = format!("Bearer {key}");
+            let auth = download_url
+                .starts_with(&format!("https://{}/", site.host))
+                .then_some(("authorization", bearer_val.as_str()));
+            forward_video_content_download(
+                req,
+                &download_url,
+                auth,
+                pool,
+                Some(key_id),
+                CALL_TIMEOUT_MS,
+            )
         }
     }
 }
 
 pub fn call(args: Value) -> Option<Value> {
     result((|| {
-        let cfg = Settings::parse(&settings("default"))?;
-        let site = cfg.resolve_site(str_of(&args, "provider-id"))?;
         let req = &args["req"];
+        let cfg = match Settings::parse(&settings("default")) {
+            Ok(c) => c,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
+        let site = match cfg.resolve_site(str_of(&args, "provider-id")) {
+            Ok(s) => s,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         if !is_allowed_inference_method(method) {
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-minimax 推理接口只支持 POST / GET，收到 `{method}`"
             )));
@@ -351,21 +364,35 @@ pub fn call(args: Value) -> Option<Value> {
         let gateway_path = str_of(req, "url");
         if let Some(route) = parse_media_route(method, gateway_path) {
             let pool = pool_of(&args, &site);
-            let (key_id, key) = acquire_valid_key(&pool)?;
+            let (key_id, key) = match acquire_valid_key(&pool) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    drop_req_body(req);
+                    return Err(e);
+                }
+            };
             return call_media(&site, route, req, &pool, &key_id, &key);
         }
         if !method.eq_ignore_ascii_case("POST") {
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-minimax 对话接口 `{gateway_path}` 只支持 POST，收到 `{method}`"
             )));
         }
-        let url = site.upstream_url(gateway_path).ok_or_else(|| {
-            PluginError::invalid_input(format!(
+        let Some(url) = site.upstream_url(gateway_path) else {
+            drop_req_body(req);
+            return Err(PluginError::invalid_input(format!(
                 "provider-minimax 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{COUNT_TOKENS_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH} 与 {SYSTEMONE_PATH}）"
-            ))
-        })?;
+            )));
+        };
         let pool = pool_of(&args, &site);
-        let (key_id, key) = acquire_valid_key(&pool)?;
+        let (key_id, key) = match acquire_valid_key(&pool) {
+            Ok(pair) => pair,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
+            }
+        };
         let resp = match host::http_send(&json!({
             "method": "POST",
             "url": url,
@@ -509,32 +536,13 @@ pub fn ui_describe(_: Value) -> Option<Value> {
 }
 
 pub fn ui_invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    if str_of(call, "action") != "test_connection" {
-        return api_key_only(args);
-    }
     let cfg = Settings::parse(&settings("default")).unwrap_or_default();
-    let target_id = call
-        .get("provider_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(match cfg.region {
-            RegionMode::China => "minimax-cn",
-            RegionMode::Global | RegionMode::Both => "minimax",
-        });
-    let Some(reply) = models(json!({ "provider-id": target_id, "cred": {} })) else {
-        return result(Err(PluginError::internal("测试连接未返回结果")));
-    };
-    match zenpie_plugin::unwrap_result(reply) {
-        Ok(list) => {
-            let count = list.as_array().map_or(0, Vec::len);
-            result(Ok(json!({
-                "ok": true,
-                "provider_id": target_id,
-                "models_count": count,
-                "message": format!("已连接到 {target_id}（获取到 {count} 个可用模型）。"),
-            })))
-        }
-        Err(e) => result(Err(e)),
-    }
+    let active = cfg.active_sites();
+    let candidates: Vec<&str> = active.iter().map(|s| s.id).collect();
+    run_test_connection(
+        &args,
+        &candidates,
+        "provider-minimax 不支持该操作",
+        |pid| models(json!({ "provider-id": pid, "cred": {} })),
+    )
 }

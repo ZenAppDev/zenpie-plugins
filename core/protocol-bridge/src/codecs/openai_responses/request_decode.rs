@@ -3,8 +3,8 @@ use crate::ir::{
     CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalThinking,
     CanonicalTool, CanonicalToolChoice, CanonicalUserLocation, CanonicalWebSearch, FileSource,
     ImageSource, ProtocolKind, ResponsesToolShape, Role, SealedThinking, WarningSink,
-    WebSearchQuirks, arguments_to_string, get_non_empty_str_val, merge_consecutive_turns,
-    parse_arguments_object, parse_data_url,
+    WebSearchQuirks, arguments_to_string, get_non_empty_str_val, is_foreign_signature_envelope,
+    merge_consecutive_turns, parse_arguments_object, parse_data_url, unwrap_foreign_signature,
 };
 use crate::web_search::{is_responses_web_search_type, parse_string_list};
 use serde_json::{Value, json};
@@ -165,26 +165,35 @@ pub fn decode_request(
                             .get("content")
                             .and_then(Value::as_array)
                             .is_some_and(|a| !a.is_empty());
-                        // OpenAI 官方 `/v1/responses` 仅接受 `content` 为空的原生加密 reasoning 项；
-                        // 若第三方 Responses 端点写入了非空 `content` (`reasoning_text`)，不将其作为原样 Sealed 回放，防 OpenAI 400
-                        let sealed = (!has_plain_content)
-                            .then(|| {
-                                item.get("encrypted_content")
-                                    .and_then(Value::as_str)
-                                    .filter(|s| !s.is_empty())
-                                    .map(|_| SealedThinking {
+                        let enc = item
+                            .get("encrypted_content")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty());
+                        let (signature, signature_protocol, sealed) = match enc {
+                            Some(enc_str) => {
+                                if let Some((proto, decoded)) = unwrap_foreign_signature(enc_str) {
+                                    (Some(decoded), Some(proto), None)
+                                } else if is_foreign_signature_envelope(enc_str) {
+                                    (None, None, None)
+                                } else {
+                                    // OpenAI 官方 `/v1/responses` 仅接受 `content` 为空的原生加密 reasoning 项；
+                                    // 若第三方 Responses 端点写入了非空 `content` (`reasoning_text`)，不将其作为原样 Sealed 回放，防 OpenAI 400
+                                    let sealed = (!has_plain_content).then(|| SealedThinking {
                                         protocol: ProtocolKind::OpenAiResponses,
                                         raw: item.clone(),
-                                    })
-                            })
-                            .flatten();
-                        if !text.is_empty() || sealed.is_some() {
+                                    });
+                                    (None, None, sealed)
+                                }
+                            }
+                            None => (None, None, None),
+                        };
+                        if !text.is_empty() || signature.is_some() || sealed.is_some() {
                             messages.push(CanonicalMessage {
                                 role: Role::Assistant,
                                 parts: vec![CanonicalPart::Thinking {
                                     text,
-                                    signature: None,
-                                    signature_protocol: None,
+                                    signature,
+                                    signature_protocol,
                                     sealed,
                                 }],
                             });

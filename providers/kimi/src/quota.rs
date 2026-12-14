@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 use zenpie_plugin::PluginError;
-use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
+use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow, format_currency_display_dp};
 use zenpie_plugins_kit::{
     format_unix_secs_rfc3339, parse_json_f64 as parse_num, provider::non_empty_str,
 };
@@ -240,11 +240,9 @@ pub fn parse_moonshot_balance(spec: &ProviderSpec, body: &Value) -> Result<Value
     let bonus = parse_num(data.get("voucher_balance"));
 
     let (currency, display) = if spec.region == "cn" {
-        let sign = if balance < 0.0 { "-" } else { "" };
-        ("CNY", format!("{sign}¥{:.2}", balance.abs()))
+        ("CNY", format_currency_display_dp("CNY", balance, 2))
     } else {
-        let sign = if balance < 0.0 { "-" } else { "" };
-        ("USD", format!("{sign}${:.4}", balance.abs()))
+        ("USD", format_currency_display_dp("USD", balance, 4))
     };
     let healthy = balance >= 0.0;
     let warning = (!healthy).then(|| "Moonshot 账户余额已透支，请前往控制台充值".to_string());

@@ -1,5 +1,4 @@
-//! GLM Coding Plan 额度窗口与 PAYG 账户余额归一化
-//! （与 `magpie-community/plugins/packages/zcode/index.mjs` 及 `yetone/magpie` `balance.go` 对齐）。
+//! GLM Coding Plan 额度窗口与 PAYG 账户余额归一化（对齐 ZCode 接口与 ZenPie `provider.quota` Schema）。
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;

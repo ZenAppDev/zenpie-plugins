@@ -2,8 +2,10 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
-use zenpie_plugins_kit::media::collect_image_urls;
 pub use zenpie_plugins_kit::media::{MediaRoute, parse_media_route};
+use zenpie_plugins_kit::media::{
+    collect_image_urls, size_to_aspect_ratio, translate_openai_image_response,
+};
 
 use crate::ProviderSpec;
 
@@ -17,56 +19,6 @@ pub fn media_upstream_url(spec: &ProviderSpec, route: &MediaRoute) -> String {
         MediaRoute::VideoStatus(id) | MediaRoute::VideoContent(id) => {
             format!("{}/contents/generations/tasks/{id}", spec.openai_base)
         }
-    }
-}
-
-fn infer_mime_type(b64: Option<&str>, url: Option<&str>) -> &'static str {
-    if let Some(b) = b64 {
-        if b.starts_with("iVBOR") {
-            return "image/png";
-        }
-        if b.starts_with("UklGR") {
-            return "image/webp";
-        }
-        if b.starts_with("/9j/") {
-            return "image/jpeg";
-        }
-    }
-    url.map(zenpie_plugins_kit::media::guess_image_mime)
-        .unwrap_or("image/png")
-}
-
-fn size_to_ratio(size: &str) -> Option<&'static str> {
-    let s = size.trim().to_ascii_lowercase();
-    match s.as_str() {
-        "1:1" => return Some("1:1"),
-        "16:9" => return Some("16:9"),
-        "9:16" => return Some("9:16"),
-        "4:3" => return Some("4:3"),
-        "3:4" => return Some("3:4"),
-        "21:9" => return Some("21:9"),
-        _ => {}
-    }
-    let (w_s, h_s) = s.split_once('x').or_else(|| s.split_once('*'))?;
-    let w: u64 = w_s.trim().parse().ok()?;
-    let h: u64 = h_s.trim().parse().ok()?;
-    if w == 0 || h == 0 {
-        return None;
-    }
-    if w == h {
-        return Some("1:1");
-    }
-    let r = w as f64 / h as f64;
-    if r >= 2.0 {
-        Some("21:9")
-    } else if r >= 1.5 {
-        Some("16:9")
-    } else if r > 1.0 {
-        Some("4:3")
-    } else if r <= 0.65 {
-        Some("9:16")
-    } else {
-        Some("3:4")
     }
 }
 
@@ -142,47 +94,8 @@ pub fn translate_ark_image_response(fallback_model: &str, upstream: &Value) -> V
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_model);
-    let mut data = Vec::new();
-    if let Some(items) = upstream.get("data").and_then(Value::as_array) {
-        for item in items {
-            let b64 = item
-                .get("b64_json")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty());
-            let url = item
-                .get("url")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty());
-            if b64.is_none() && url.is_none() {
-                continue;
-            }
-            let mut out_item = Map::new();
-            if let Some(b) = b64 {
-                out_item.insert("b64_json".into(), json!(b));
-            }
-            if let Some(u) = url {
-                out_item.insert("url".into(), json!(u));
-            }
-            let mime = item
-                .get("mime_type")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| infer_mime_type(b64, url));
-            out_item.insert("mime_type".into(), json!(mime));
-            if let Some(rp) = item
-                .get("revised_prompt")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                out_item.insert("revised_prompt".into(), json!(rp));
-            }
-            data.push(Value::Object(out_item));
-        }
-    }
-    json!({
-        "model": model,
-        "data": data,
-    })
+    translate_openai_image_response(model, upstream, "")
+        .unwrap_or_else(|_| json!({ "model": model, "data": [] }))
 }
 
 /// 构造 Volcengine Ark Seedance 视频任务创建请求体（`POST /contents/generations/tasks`）。
@@ -220,7 +133,7 @@ pub fn build_ark_video_request(req: &Value) -> Result<Value, PluginError> {
     if let Some(ratio) = req
         .get("size")
         .and_then(Value::as_str)
-        .and_then(size_to_ratio)
+        .and_then(size_to_aspect_ratio)
     {
         out.insert("ratio".into(), json!(ratio));
     }

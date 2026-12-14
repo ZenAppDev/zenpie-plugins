@@ -49,8 +49,8 @@ pub fn describe_with_status(
             let cands = r
                 .get("candidates")
                 .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let chain = cands
                 .iter()
                 .map(describe_candidate)
@@ -102,9 +102,12 @@ pub fn describe_with_status(
         })
         .collect();
     let alias_rows: Vec<Value> = aliases(settings)
-        .iter()
-        .map(|(k, v)| json!([k, v.as_str().unwrap_or("—")]))
-        .collect();
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| json!([k, v.as_str().unwrap_or("—")]))
+                .collect()
+        })
+        .unwrap_or_default();
 
     let mut open_breakers = Vec::new();
     if let Some(groups) = runtime_status
@@ -113,7 +116,7 @@ pub fn describe_with_status(
     {
         for g in groups {
             if g.get("breaker_state").and_then(Value::as_str) == Some("open")
-                && let Some(name) = g.get("route").and_then(Value::as_str)
+                && let Some(name) = g.get("name").and_then(Value::as_str)
             {
                 open_breakers.push(name.to_string());
             }

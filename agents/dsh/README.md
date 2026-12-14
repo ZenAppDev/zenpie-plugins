@@ -1,17 +1,15 @@
-# Dsh Adapter (`agent-dsh`)
+# Dsh 适配器（`agent-dsh`）
 
-This is the official ZenPie `agent` plugin for Dsh. It runs in ZenPie Desktop's local `zenpie-agent` process (`slot = "agent"`, `cardinality = "multi"`, `activation = "lazy"`). It syncs your ZenPie profile into Dsh's own config files, so Dsh can use ZenPie's models and tools without you editing those files by hand.
+这是 ZenPie 官方的 Dsh 工具适配插件（`slot = "agent"`，`activation = "lazy"`，见 [`plugin.toml`](plugin.toml)），运行在本地 `zenpie-agent` 进程中，用于将 ZenPie 的模型路由、MCP 工具、技能库与规则同步给 Dsh。
 
-This plugin does not write files itself. It returns a sync plan, and `zenpie-agent` checks every path against [plugin.toml](plugin.toml), keeps a backup, and lets you preview the changes before anything is written. The host keeps your comments, formatting, and line endings when it writes. If you edited text inside a ZenPie-managed block, the sync stops instead of overwriting it.
+## 同步方式
 
-## What it syncs
+插件运行在 Wasm 沙箱中，不直接读写磁盘。它生成 Plan-Only TOML / Markdown 变更计划，由 ZenPie 展示 Diff 预览并自动备份原文件，确认后再写入。
 
-- **Models**: the `zenpie` provider, its endpoint, API key, and model entries in `$CONFIG_DIR/dsh/config.toml`.
-- **MCP**: the ZenPie entry in the same `config.toml`, pointing at the `/mcp` gateway.
-- **Skills**: static skills go into `$CONFIG_DIR/dsh/skills/`. Dynamic skills are packed into one router skill named `zenpie-skills`. Its `SKILL.md` lists each skill and points to the full text, which the agent reads only when a task matches. The router is built in [`kit/src/agent_skills.rs`](../../kit/src/agent_skills.rs).
-- **Rules**: instruction rules go into a ZenPie-managed block in `AGENTS.md` (`$CONFIG_DIR/dsh/AGENTS.md` globally, `$WORKSPACE/AGENTS.md` in a workspace). Text you wrote outside the block is left alone.
-- **Web search**: `web_search` and `fetch` come from the `tools-web-search` plugin and reach the agent through the `/mcp` gateway. They show up when that plugin is enabled for this agent in the MCP assignment table; there is no separate switch here.
+## 管理的路径与能力
 
-## Quirk
-
-This plugin only reads and writes under `$CONFIG_DIR/dsh/`. `~/.dsh/` is a leftover directory from an older version: it appears in the `agent_paths` whitelist in [plugin.toml](plugin.toml), but the plugin never writes to it and does not detect it.
+- **可执行探测**：`dsh`
+- **配置文件（TOML）**：`$CONFIG_DIR/dsh/config.toml`
+- **规则文件**：`$CONFIG_DIR/dsh/AGENTS.md`、`$WORKSPACE/AGENTS.md`
+- **技能目录**：`$CONFIG_DIR/dsh/skills/**`
+- **同步内容**：模型路由与网关地址、MCP 工具服务、技能库以及 `AGENTS.md` 托管规则块（完整实现见 [`src/lib.rs`](src/lib.rs)）。

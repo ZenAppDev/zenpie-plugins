@@ -1,8 +1,10 @@
+use serde_json::json;
 use zenpie_plugin::guest::host;
 use zenpie_plugins_kit::{
     header, retry_after_ms, str_of,
     wasm::{
-        acquire_key as acquire, http_json, load_json, report_send_failure, save_json, settings,
+        acquire_key as acquire, drop_req_body, http_json, load_json, report_send_failure,
+        run_test_connection, save_json, settings,
     },
 };
 
@@ -250,21 +252,27 @@ pub fn models(args: Value) -> Option<Value> {
 
 pub fn call(args: Value) -> Option<Value> {
     let prepared = (|| {
-        validate_provider_id(str_of(&args, "provider-id"))?;
         let req = &args["req"];
+        if let Err(e) = validate_provider_id(str_of(&args, "provider-id")) {
+            drop_req_body(req);
+            return Err(e);
+        }
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         if !is_allowed_inference_method(method) {
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-opendesign 推理接口只支持 POST / GET，收到 `{method}`"
             )));
         }
         let gateway_path = str_of(req, "url");
-        let endpoint = Endpoint::from_gateway_path(gateway_path).ok_or_else(|| {
-            PluginError::invalid_input(format!(
+        let Some(endpoint) = Endpoint::from_gateway_path(gateway_path) else {
+            drop_req_body(req);
+            return Err(PluginError::invalid_input(format!(
                 "provider-opendesign 不支持推理路径 `{gateway_path}`（支持 {CHAT_PATH}、{RESPONSES_PATH}、{MESSAGES_PATH}、{MESSAGES_COUNT_TOKENS_PATH}、{EMBEDDINGS_PATH}、{RERANK_PATH}、{SYSTEMONE_PATH} 与规范媒体路径 /v1/images/*、/v1/videos/*）"
-            ))
-        })?;
+            )));
+        };
         if !endpoint.is_allowed_method(method) {
+            drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
                 "provider-opendesign 路径 `{gateway_path}` 只支持 {}，收到 `{method}`",
                 endpoint.upstream_method()
@@ -272,11 +280,15 @@ pub fn call(args: Value) -> Option<Value> {
         }
         let cfg = Settings::from_value(&settings("default"));
         let pool = pool_of(&args);
-        let (key_id, runtime_key) = acquire_runtime_key(&pool)?;
-        let body = if endpoint.upstream_method() == "GET" {
-            if let Some(handle) = req.get("body").and_then(Value::as_u64) {
-                host::body_drop(handle as u32);
+        let (key_id, runtime_key) = match acquire_runtime_key(&pool) {
+            Ok(pair) => pair,
+            Err(e) => {
+                drop_req_body(req);
+                return Err(e);
             }
+        };
+        let body = if endpoint.upstream_method() == "GET" {
+            drop_req_body(req);
             Value::Null
         } else {
             req.get("body").cloned().unwrap_or(Value::Null)
@@ -491,26 +503,15 @@ pub fn quota(args: Value) -> Option<Value> {
     })())
 }
 
+pub fn ui_describe(_: Value) -> Option<Value> {
+    result(Ok(describe()))
+}
+
 pub fn ui_invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    if str_of(call, "action") != "test_connection" {
-        return result(Err(PluginError::unsupported(
-            "Open Design 设置页仅支持测试连接，账号登录请使用授权登录入口",
-        )));
-    }
-    let Some(reply) = models(json!({ "provider-id": PROVIDER_ID, "cred": {} })) else {
-        return result(Err(PluginError::internal("测试连接未返回结果")));
-    };
-    match zenpie_plugin::unwrap_result(reply) {
-        Ok(list) => {
-            let count = list.as_array().map_or(0, Vec::len);
-            result(Ok(json!({
-                "ok": true,
-                "provider_id": PROVIDER_ID,
-                "models_count": count,
-                "message": format!("已连接到 Open Design（获取到 {count} 个可用模型）。"),
-            })))
-        }
-        Err(e) => result(Err(e)),
-    }
+    run_test_connection(
+        &args,
+        &[PROVIDER_ID],
+        "Open Design 设置页仅支持测试连接，账号登录请使用授权登录入口",
+        |id| models(json!({ "provider-id": id, "cred": {} })),
+    )
 }

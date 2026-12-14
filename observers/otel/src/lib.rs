@@ -11,10 +11,12 @@ use zenpie_plugins_kit::{join_url, sha256_hex, str_of};
 mod ui;
 pub use ui::{actions, build_status_view, build_ui_describe, config_schema};
 
-/// 队列在插件存储中的键名。
-pub const QUEUE_STORAGE_KEY: &str = "otel-queue-v1.json";
-/// 统计信息在插件存储中的键名。
-pub const STATS_STORAGE_KEY: &str = "otel-stats-v1.json";
+/// 插件版本号（与 `plugin.toml` 同步，用于 OTLP SDK / Scope 元数据）。
+pub const PLUGIN_VERSION: &str = "0.0.4";
+/// 队列在宿主易失内存存储中的键名（避免每条事件频繁落盘）。
+pub const QUEUE_STORAGE_KEY: &str = "mem.otel.queue";
+/// 统计信息在宿主易失内存存储中的键名。
+pub const STATS_STORAGE_KEY: &str = "mem.otel.stats";
 /// 可选 OTLP 鉴权令牌所在的 KeyPool 名。
 pub const AUTH_SECRET_POOL: &str = "observer-otel-auth";
 /// 默认批大小。
@@ -23,6 +25,8 @@ pub const DEFAULT_BATCH_SIZE: usize = 20;
 pub const DEFAULT_MAX_QUEUE: usize = 256;
 /// 默认上报超时（毫秒）。
 pub const DEFAULT_TIMEOUT_MS: u32 = 5_000;
+/// 单次 HTTP 上报超时上限（traces + metrics 两次串行请求控制在 15 秒调用时限内）。
+pub const MAX_TIMEOUT_MS: u32 = 6_000;
 
 /// OTLP 导出设置（模块 `default`）。
 #[derive(Debug, Clone, PartialEq)]
@@ -104,7 +108,7 @@ impl OtelSettings {
             out.max_queue_size = (n as usize).clamp(16, 2048);
         }
         if let Some(n) = v.get("timeout_ms").and_then(Value::as_u64) {
-            out.timeout_ms = (n as u32).clamp(500, 30_000);
+            out.timeout_ms = (n as u32).clamp(500, MAX_TIMEOUT_MS);
         }
         if let Some(attrs) = v.get("resource_attributes").and_then(Value::as_object) {
             for (k, val) in attrs {
@@ -122,14 +126,12 @@ impl OtelSettings {
         out
     }
 
-    /// 校验 OTLP Collector 根地址（标准 observer 必须走 `https://`）。
+    /// 校验 OTLP Collector 根地址（支持 `http://` 与 `https://`，含自建内网与本机 `http://otel-collector:4318`）。
     pub fn valid_endpoint(&self) -> Result<Option<&str>, String> {
         let Some(ep) = self.endpoint.as_deref() else {
             return Ok(None);
         };
-        if !ep.starts_with("https://") || ep.len() <= "https://".len() {
-            return Err("接收端地址必须是以 https:// 开头的完整网址".into());
-        }
+        let _ = zenpie_plugins_kit::net::validate_user_http_url(ep, 2048, "接收端地址")?;
         Ok(Some(ep))
     }
 
@@ -274,11 +276,18 @@ fn otlp_attr_bool(key: &str, value: bool) -> Value {
     })
 }
 
+fn otlp_attr_double(key: &str, value: f64) -> Value {
+    json!({
+        "key": key,
+        "value": { "doubleValue": value }
+    })
+}
+
 fn resource_attrs(cfg: &OtelSettings) -> Vec<Value> {
     let mut attrs = vec![
         otlp_attr_str("service.name", &cfg.service_name),
         otlp_attr_str("telemetry.sdk.name", "zenpie-observer-otel"),
-        otlp_attr_str("telemetry.sdk.version", env!("CARGO_PKG_VERSION")),
+        otlp_attr_str("telemetry.sdk.version", PLUGIN_VERSION),
     ];
     for (k, v) in &cfg.resource_attributes {
         if k != "service.name" {
@@ -323,7 +332,7 @@ pub fn build_otlp_traces(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
             "scopeSpans": [{
                 "scope": {
                     "name": "zenpie.observer.otel",
-                    "version": env!("CARGO_PKG_VERSION"),
+                    "version": PLUGIN_VERSION,
                 },
                 "spans": spans,
             }]
@@ -376,6 +385,36 @@ fn event_to_span(ev: &QueuedEvent, idx: usize) -> Value {
         if let Some(outp) = usage.get("output_tokens").and_then(Value::as_i64) {
             attrs.push(otlp_attr_int("gen_ai.usage.output_tokens", outp));
         }
+        if let Some(cached) = usage
+            .get("cached_tokens")
+            .or_else(|| usage.get("cache_read_input_tokens"))
+            .and_then(Value::as_i64)
+            .filter(|n| *n > 0)
+        {
+            attrs.push(otlp_attr_int("gen_ai.usage.cache_read_tokens", cached));
+        }
+        if let Some(cache_w) = usage
+            .get("cache_write_tokens")
+            .or_else(|| usage.get("cache_creation_input_tokens"))
+            .and_then(Value::as_i64)
+            .filter(|n| *n > 0)
+        {
+            attrs.push(otlp_attr_int("gen_ai.usage.cache_creation_tokens", cache_w));
+        }
+        if let Some(reason) = usage
+            .get("reasoning_tokens")
+            .and_then(Value::as_i64)
+            .filter(|n| *n > 0)
+        {
+            attrs.push(otlp_attr_int("gen_ai.usage.reasoning_tokens", reason));
+        }
+    }
+    if let Some(cost) = p
+        .get("cost_usd")
+        .and_then(Value::as_f64)
+        .filter(|c| c.is_finite() && *c >= 0.0)
+    {
+        attrs.push(otlp_attr_double("gen_ai.usage.cost_usd", cost));
     }
 
     let is_error = ev.event_type == "request.failed"
@@ -430,6 +469,10 @@ pub fn build_otlp_metrics(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
     let mut failed = 0i64;
     let mut input_tokens = 0i64;
     let mut output_tokens = 0i64;
+    let mut cached_tokens = 0i64;
+    let mut cache_write_tokens = 0i64;
+    let mut reasoning_tokens = 0i64;
+    let mut cost_usd = 0.0f64;
     let mut latency_sum = 0i64;
     let mut latest_ts_ms = 0u64;
 
@@ -440,6 +483,13 @@ pub fn build_otlp_metrics(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
             "request.completed" => {
                 completed += 1;
                 latency_sum += p.get("latency_ms").and_then(Value::as_i64).unwrap_or(0);
+                if let Some(c) = p
+                    .get("cost_usd")
+                    .and_then(Value::as_f64)
+                    .filter(|c| c.is_finite() && *c >= 0.0)
+                {
+                    cost_usd += c;
+                }
                 if let Some(usage) = p.get("usage") {
                     input_tokens += usage
                         .get("input_tokens")
@@ -447,6 +497,20 @@ pub fn build_otlp_metrics(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
                         .unwrap_or(0);
                     output_tokens += usage
                         .get("output_tokens")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    cached_tokens += usage
+                        .get("cached_tokens")
+                        .or_else(|| usage.get("cache_read_input_tokens"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    cache_write_tokens += usage
+                        .get("cache_write_tokens")
+                        .or_else(|| usage.get("cache_creation_input_tokens"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    reasoning_tokens += usage
+                        .get("reasoning_tokens")
                         .and_then(Value::as_i64)
                         .unwrap_or(0);
                 }
@@ -474,6 +538,44 @@ pub fn build_otlp_metrics(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
             }
         })
     };
+    let mut metrics = vec![
+        sum_metric("zenpie.requests.completed", "{request}", completed),
+        sum_metric("zenpie.requests.failed", "{request}", failed),
+        sum_metric("zenpie.tokens.input", "{token}", input_tokens),
+        sum_metric("zenpie.tokens.output", "{token}", output_tokens),
+        sum_metric("zenpie.request.latency_ms", "ms", latency_sum),
+    ];
+    if cached_tokens > 0 {
+        metrics.push(sum_metric("zenpie.tokens.cached", "{token}", cached_tokens));
+    }
+    if cache_write_tokens > 0 {
+        metrics.push(sum_metric(
+            "zenpie.tokens.cache_write",
+            "{token}",
+            cache_write_tokens,
+        ));
+    }
+    if reasoning_tokens > 0 {
+        metrics.push(sum_metric(
+            "zenpie.tokens.reasoning",
+            "{token}",
+            reasoning_tokens,
+        ));
+    }
+    if cost_usd > 0.0 {
+        metrics.push(json!({
+            "name": "zenpie.cost.usd",
+            "unit": "USD",
+            "sum": {
+                "aggregationTemporality": 1,
+                "isMonotonic": true,
+                "dataPoints": [{
+                    "timeUnixNano": time_ns,
+                    "asDouble": cost_usd,
+                }]
+            }
+        }));
+    }
 
     json!({
         "resourceMetrics": [{
@@ -481,15 +583,9 @@ pub fn build_otlp_metrics(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
             "scopeMetrics": [{
                 "scope": {
                     "name": "zenpie.observer.otel",
-                    "version": env!("CARGO_PKG_VERSION"),
+                    "version": PLUGIN_VERSION,
                 },
-                "metrics": [
-                    sum_metric("zenpie.requests.completed", "{request}", completed),
-                    sum_metric("zenpie.requests.failed", "{request}", failed),
-                    sum_metric("zenpie.tokens.input", "{token}", input_tokens),
-                    sum_metric("zenpie.tokens.output", "{token}", output_tokens),
-                    sum_metric("zenpie.request.latency_ms", "ms", latency_sum),
-                ]
+                "metrics": metrics
             }]
         }]
     })
@@ -507,27 +603,65 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugin::{PluginError, result};
-    use zenpie_plugins_kit::header;
-    use zenpie_plugins_kit::wasm::{http_json, load_json, save_json, settings};
+    use zenpie_plugins_kit::net::{cas_pack, cas_unpack};
+    use zenpie_plugins_kit::wasm::{http_json, settings};
+    use zenpie_plugins_kit::{action_call, header, key_outcome, retry_after_ms};
+
+    const CAS_MAX_RETRIES: usize = 8;
 
     fn current_settings() -> OtelSettings {
         OtelSettings::from_json(&settings("default"))
     }
 
-    fn load_queue() -> Vec<QueuedEvent> {
-        decode_queue(&load_json(QUEUE_STORAGE_KEY))
+    fn read_queue_cas() -> (u64, Vec<QueuedEvent>) {
+        let Ok(Some(raw)) = host::storage_read(QUEUE_STORAGE_KEY) else {
+            return (0, Vec::new());
+        };
+        let (ver, body) = cas_unpack(&raw);
+        let q = serde_json::from_slice::<Value>(body)
+            .map(|v| decode_queue(&v))
+            .unwrap_or_default();
+        (ver, q)
     }
 
-    fn save_queue(queue: &[QueuedEvent]) -> Result<(), PluginError> {
-        save_json(QUEUE_STORAGE_KEY, &encode_queue(queue))
+    fn update_queue_cas<R>(
+        mut f: impl FnMut(&mut Vec<QueuedEvent>) -> R,
+    ) -> Result<R, PluginError> {
+        for attempt in 0..CAS_MAX_RETRIES {
+            let (ver, mut q) = read_queue_cas();
+            let out = f(&mut q);
+            let payload = serde_json::to_vec(&encode_queue(&q)).unwrap_or_default();
+            match host::storage_write(QUEUE_STORAGE_KEY, &cas_pack(ver, &payload)) {
+                Ok(()) => return Ok(out),
+                Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(PluginError::internal("监控队列并发更新冲突次数过多"))
     }
 
-    fn load_stats() -> ExportStats {
-        ExportStats::from_json(&load_json(STATS_STORAGE_KEY))
+    fn read_stats_cas() -> (u64, ExportStats) {
+        let Ok(Some(raw)) = host::storage_read(STATS_STORAGE_KEY) else {
+            return (0, ExportStats::default());
+        };
+        let (ver, body) = cas_unpack(&raw);
+        let st = serde_json::from_slice::<Value>(body)
+            .map(|v| ExportStats::from_json(&v))
+            .unwrap_or_default();
+        (ver, st)
     }
 
-    fn save_stats(stats: &ExportStats) {
-        let _ = save_json(STATS_STORAGE_KEY, &stats.to_json());
+    fn update_stats_cas(mut f: impl FnMut(&mut ExportStats)) {
+        for attempt in 0..CAS_MAX_RETRIES {
+            let (ver, mut st) = read_stats_cas();
+            f(&mut st);
+            let payload = serde_json::to_vec(&st.to_json()).unwrap_or_default();
+            match host::storage_write(STATS_STORAGE_KEY, &cas_pack(ver, &payload)) {
+                Ok(()) => return,
+                Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
+                Err(_) => return,
+            }
+        }
     }
 
     fn post_otlp(cfg: &OtelSettings, url: &str, payload: &Value) -> Result<u16, String> {
@@ -541,14 +675,9 @@ mod wasm {
             };
             headers.push(header(&cfg.auth_header, &val));
             match http_json("POST", url, headers, Some(payload), cfg.timeout_ms) {
-                Ok((status, _, _)) => {
-                    let outcome = match status {
-                        401 | 403 => "unauthorized",
-                        429 => "rate-limited",
-                        500..=599 => "transient-error",
-                        _ => "ok",
-                    };
-                    host::keypool_report(AUTH_SECRET_POOL, &key_id, outcome, None);
+                Ok((status, hdrs, _)) => {
+                    let (outcome, retry_ms) = key_outcome(status, retry_after_ms(&hdrs));
+                    host::keypool_report(AUTH_SECRET_POOL, &key_id, outcome, retry_ms);
                     if (200..300).contains(&status) {
                         Ok(status)
                     } else {
@@ -571,11 +700,7 @@ mod wasm {
         }
     }
 
-    fn export_batch(
-        cfg: &OtelSettings,
-        batch: &[QueuedEvent],
-        stats: &mut ExportStats,
-    ) -> Result<usize, String> {
+    fn export_batch_http(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Result<usize, String> {
         if batch.is_empty() {
             return Ok(0);
         }
@@ -594,37 +719,69 @@ mod wasm {
             let metrics = build_otlp_metrics(cfg, batch);
             post_otlp(cfg, &url, &metrics)?;
         }
-        stats.exported_spans = stats.exported_spans.saturating_add(batch.len() as u64);
-        stats.exported_batches = stats.exported_batches.saturating_add(1);
-        stats.last_export_status = format!("已上报 {} 条", batch.len());
-        stats.last_error = None;
         Ok(batch.len())
+    }
+
+    /// 导出失败时将未送达批次安全放回队列头部（受 `max_queue_size` 限制）。
+    fn requeue_failed_batch(batch: &[QueuedEvent], max_queue_size: usize) -> u64 {
+        let mut dropped_total = 0u64;
+        let _ = update_queue_cas(|q| {
+            let mut merged = Vec::with_capacity(batch.len() + q.len());
+            merged.extend_from_slice(batch);
+            merged.append(q);
+            if merged.len() > max_queue_size {
+                let excess = merged.len() - max_queue_size;
+                merged.drain(0..excess);
+                dropped_total = excess as u64;
+            }
+            *q = merged;
+        });
+        dropped_total
     }
 
     pub fn on_event(args: Value) -> Option<Value> {
         result((|| {
             let cfg = current_settings();
-            let mut queue = load_queue();
-            let mut stats = load_stats();
             let ev = QueuedEvent {
                 event_type: str_of(&args, "event-type").to_string(),
                 payload: args.get("payload").cloned().unwrap_or(Value::Null),
             };
-            let dropped = enqueue_bounded(&mut queue, ev, cfg.max_queue_size);
-            stats.dropped_events = stats.dropped_events.saturating_add(dropped);
-
-            if queue.len() >= cfg.batch_size && cfg.valid_endpoint().ok().flatten().is_some() {
-                match export_batch(&cfg, &queue, &mut stats) {
-                    Ok(_) => queue.clear(),
+            let endpoint_ready = cfg.valid_endpoint().ok().flatten().is_some();
+            // 阶段 1：CAS 入队并在达到批大小时原子取出待发送批次（闭包内不做网络 IO）。
+            let (dropped, batch_to_send) = update_queue_cas(|queue| {
+                let dropped = enqueue_bounded(queue, ev.clone(), cfg.max_queue_size);
+                let batch = if endpoint_ready && queue.len() >= cfg.batch_size {
+                    std::mem::take(queue)
+                } else {
+                    Vec::new()
+                };
+                (dropped, batch)
+            })?;
+            if dropped > 0 {
+                update_stats_cas(|st| {
+                    st.dropped_events = st.dropped_events.saturating_add(dropped);
+                });
+            }
+            // 阶段 2：在 CAS 之外执行 HTTP 上报，失败则放回队列并记录错误。
+            if !batch_to_send.is_empty() {
+                match export_batch_http(&cfg, &batch_to_send) {
+                    Ok(count) => update_stats_cas(|st| {
+                        st.exported_spans = st.exported_spans.saturating_add(count as u64);
+                        st.exported_batches = st.exported_batches.saturating_add(1);
+                        st.last_export_status = format!("已上报 {count} 条");
+                        st.last_error = None;
+                    }),
                     Err(err) => {
-                        stats.export_errors = stats.export_errors.saturating_add(1);
-                        stats.last_export_status = "上报失败".into();
-                        stats.last_error = Some(err);
+                        let extra_drop = requeue_failed_batch(&batch_to_send, cfg.max_queue_size);
+                        update_stats_cas(|st| {
+                            st.dropped_events = st.dropped_events.saturating_add(extra_drop);
+                            st.export_errors = st.export_errors.saturating_add(1);
+                            st.last_export_status = "上报失败".into();
+                            st.last_error = Some(err.clone());
+                        });
                     }
                 }
             }
-            save_queue(&queue)?;
-            save_stats(&stats);
             Ok(Value::Null)
         })())
     }
@@ -632,23 +789,28 @@ mod wasm {
     pub fn flush(_: Value) -> Option<Value> {
         result((|| {
             let cfg = current_settings();
-            let mut queue = load_queue();
-            if queue.is_empty() {
+            let batch = update_queue_cas(std::mem::take)?;
+            if batch.is_empty() {
                 return Ok(Value::Null);
             }
-            let mut stats = load_stats();
-            match export_batch(&cfg, &queue, &mut stats) {
-                Ok(_) => {
-                    queue.clear();
-                    save_queue(&queue)?;
-                    save_stats(&stats);
+            match export_batch_http(&cfg, &batch) {
+                Ok(count) => {
+                    update_stats_cas(|st| {
+                        st.exported_spans = st.exported_spans.saturating_add(count as u64);
+                        st.exported_batches = st.exported_batches.saturating_add(1);
+                        st.last_export_status = format!("已上报 {count} 条");
+                        st.last_error = None;
+                    });
                     Ok(Value::Null)
                 }
                 Err(err) => {
-                    stats.export_errors = stats.export_errors.saturating_add(1);
-                    stats.last_export_status = "上报失败".into();
-                    stats.last_error = Some(err.clone());
-                    save_stats(&stats);
+                    let extra_drop = requeue_failed_batch(&batch, cfg.max_queue_size);
+                    update_stats_cas(|st| {
+                        st.dropped_events = st.dropped_events.saturating_add(extra_drop);
+                        st.export_errors = st.export_errors.saturating_add(1);
+                        st.last_export_status = "上报失败".into();
+                        st.last_error = Some(err.clone());
+                    });
                     Err(PluginError::internal(format!("监控数据上报失败：{err}")))
                 }
             }
@@ -657,10 +819,10 @@ mod wasm {
 
     pub fn ui_describe(_: Value) -> Option<Value> {
         let cfg = current_settings();
-        let queue = load_queue();
-        let stats = load_stats();
+        let queue_len = read_queue_cas().1.len();
+        let stats = read_stats_cas().1;
         result(
-            serde_json::to_value(build_ui_describe(&cfg, queue.len(), &stats))
+            serde_json::to_value(build_ui_describe(&cfg, queue_len, &stats))
                 .map_err(|e| PluginError::internal(e.to_string())),
         )
     }
@@ -670,25 +832,26 @@ mod wasm {
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        let call = args.get("call").unwrap_or(&args);
-        let action = str_of(call, "action");
+        let (_call, action) = action_call(&args);
         result((|| match action {
             "flush_now" => {
                 let cfg = current_settings();
-                let mut queue = load_queue();
-                let mut stats = load_stats();
-                if queue.is_empty() {
+                let batch = update_queue_cas(std::mem::take)?;
+                if batch.is_empty() {
                     return Ok(json!({
                         "ok": true,
                         "exported": 0,
                         "message": "当前没有待上报的缓存事件。",
                     }));
                 }
-                match export_batch(&cfg, &queue, &mut stats) {
+                match export_batch_http(&cfg, &batch) {
                     Ok(count) => {
-                        queue.clear();
-                        save_queue(&queue)?;
-                        save_stats(&stats);
+                        update_stats_cas(|st| {
+                            st.exported_spans = st.exported_spans.saturating_add(count as u64);
+                            st.exported_batches = st.exported_batches.saturating_add(1);
+                            st.last_export_status = format!("已上报 {count} 条");
+                            st.last_error = None;
+                        });
                         Ok(json!({
                             "ok": true,
                             "exported": count,
@@ -696,17 +859,19 @@ mod wasm {
                         }))
                     }
                     Err(err) => {
-                        stats.export_errors = stats.export_errors.saturating_add(1);
-                        stats.last_export_status = "上报失败".into();
-                        stats.last_error = Some(err.clone());
-                        save_stats(&stats);
+                        let extra_drop = requeue_failed_batch(&batch, cfg.max_queue_size);
+                        update_stats_cas(|st| {
+                            st.dropped_events = st.dropped_events.saturating_add(extra_drop);
+                            st.export_errors = st.export_errors.saturating_add(1);
+                            st.last_export_status = "上报失败".into();
+                            st.last_error = Some(err.clone());
+                        });
                         Err(PluginError::internal(format!("监控数据上报失败：{err}")))
                     }
                 }
             }
             "test_export" => {
                 let cfg = current_settings();
-                let mut stats = load_stats();
                 let url = cfg.traces_url().ok_or_else(|| {
                     PluginError::invalid_input("请先填写合法的 HTTPS 监控接收端地址")
                 })?;
@@ -722,9 +887,10 @@ mod wasm {
                 let traces = build_otlp_traces(&cfg, &[sample]);
                 match post_otlp(&cfg, &url, &traces) {
                     Ok(status) => {
-                        stats.last_export_status = format!("测试数据已接收（HTTP {status}）");
-                        stats.last_error = None;
-                        save_stats(&stats);
+                        update_stats_cas(|st| {
+                            st.last_export_status = format!("测试数据已接收（HTTP {status}）");
+                            st.last_error = None;
+                        });
                         Ok(json!({
                             "ok": true,
                             "status": status,
@@ -732,10 +898,11 @@ mod wasm {
                         }))
                     }
                     Err(err) => {
-                        stats.export_errors = stats.export_errors.saturating_add(1);
-                        stats.last_export_status = "测试上报失败".into();
-                        stats.last_error = Some(err.clone());
-                        save_stats(&stats);
+                        update_stats_cas(|st| {
+                            st.export_errors = st.export_errors.saturating_add(1);
+                            st.last_export_status = "测试上报失败".into();
+                            st.last_error = Some(err.clone());
+                        });
                         Err(PluginError::internal(format!("测试上报失败：{err}")))
                     }
                 }
@@ -779,87 +946,4 @@ fn ui_invoke_action(_: Value) -> Option<Value> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use zenpie_decl::{
-        validate_actions, validate_config_schema, validate_layout, validate_status_view,
-    };
-
-    #[test]
-    fn otlp_traces_and_metrics_serialize_standard_envelopes() {
-        let cfg = OtelSettings::from_json(&json!({
-            "endpoint": "https://otlp.example.com",
-            "service_name": "my-zenpie",
-            "resource_attributes": { "deployment.environment": "dev" }
-        }));
-        let batch = vec![
-            QueuedEvent {
-                event_type: "request.completed".into(),
-                payload: json!({
-                    "request_id": "req_42",
-                    "surface": "inference",
-                    "agent_id": "claude",
-                    "model": "claude-sonnet-4-5",
-                    "status": 200,
-                    "latency_ms": 250,
-                    "timestamp_ms": 1_765_324_800_250u64,
-                    "usage": { "input_tokens": 1200, "output_tokens": 300 }
-                }),
-            },
-            QueuedEvent {
-                event_type: "request.failed".into(),
-                payload: json!({
-                    "request_id": "req_43",
-                    "surface": "inference",
-                    "agent_id": "codex",
-                    "error_code": "timeout",
-                    "latency_ms": 500,
-                    "timestamp_ms": 1_765_324_801_000u64,
-                }),
-            },
-        ];
-
-        let traces = build_otlp_traces(&cfg, &batch);
-        let spans = traces["resourceSpans"][0]["scopeSpans"][0]["spans"]
-            .as_array()
-            .expect("spans");
-        assert_eq!(spans.len(), 2);
-        assert_eq!(spans[0]["traceId"].as_str().unwrap().len(), 32);
-        assert_eq!(spans[0]["spanId"].as_str().unwrap().len(), 16);
-        assert_eq!(spans[0]["name"], "chat claude-sonnet-4-5");
-        assert_eq!(spans[0]["status"]["code"], 1);
-        assert_eq!(spans[1]["status"]["code"], 2);
-
-        let metrics = build_otlp_metrics(&cfg, &batch);
-        let list = metrics["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
-            .as_array()
-            .expect("metrics");
-        assert_eq!(list.len(), 5);
-        assert_eq!(list[2]["sum"]["dataPoints"][0]["asInt"], "1200");
-        assert_eq!(list[3]["sum"]["dataPoints"][0]["asInt"], "300");
-    }
-
-    #[test]
-    fn bounded_queue_drops_oldest_and_ui_decl_is_valid() {
-        let mut q = Vec::new();
-        for i in 0..20 {
-            let _ = enqueue_bounded(
-                &mut q,
-                QueuedEvent {
-                    event_type: "request.completed".into(),
-                    payload: json!({"seq": i}),
-                },
-                16,
-            );
-        }
-        assert_eq!(q.len(), 16);
-        assert_eq!(q[0].payload["seq"], 4);
-
-        let cfg = OtelSettings::default();
-        let desc = build_ui_describe(&cfg, q.len(), &ExportStats::default());
-        validate_layout(desc.layout.as_ref().expect("layout")).expect("layout");
-        validate_config_schema(desc.config_schema.as_ref().expect("schema")).expect("schema");
-        validate_actions(&desc.actions).expect("actions");
-        validate_status_view(desc.status.as_ref().expect("status")).expect("status");
-    }
-}
+mod tests;

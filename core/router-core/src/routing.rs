@@ -13,20 +13,16 @@ use crate::{
     same_protocol, str_field,
 };
 
-pub(crate) fn routes(settings: &Value) -> Vec<Value> {
+pub(crate) fn routes(settings: &Value) -> &[Value] {
     settings
         .get("routes")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
 }
 
-pub(crate) fn aliases(settings: &Value) -> serde_json::Map<String, Value> {
-    settings
-        .get("aliases")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default()
+pub(crate) fn aliases(settings: &Value) -> Option<&serde_json::Map<String, Value>> {
+    settings.get("aliases").and_then(Value::as_object)
 }
 
 fn find_route<'a>(all: &'a [Value], name: &str) -> Option<&'a Value> {
@@ -42,7 +38,10 @@ fn resolve_route_exact(settings: &Value, all: &[Value], model: &str) -> Option<V
     if let Some(r) = find_route(all, model) {
         return Some(r.clone());
     }
-    if let Some(target) = aliases(settings).get(model).and_then(Value::as_str) {
+    if let Some(target) = aliases(settings)
+        .and_then(|m| m.get(model))
+        .and_then(Value::as_str)
+    {
         if let Some(r) = find_route(all, target) {
             let mut r = r.clone();
             r["name"] = json!(model);
@@ -369,7 +368,7 @@ pub fn select_with_env<E: DecisionEnv>(
         Some("list-models") => {
             let mut items: Vec<Value> = Vec::new();
             let mut seen: Vec<String> = Vec::new();
-            for r in &all {
+            for r in all {
                 let Some(name) = r.get("name").and_then(Value::as_str) else {
                     continue;
                 };
@@ -385,49 +384,51 @@ pub fn select_with_env<E: DecisionEnv>(
                 }
                 items.push(item);
             }
-            for (alias, target_val) in aliases(settings) {
-                if seen.contains(&alias) {
-                    continue;
-                }
-                seen.push(alias.clone());
-                let mut allow_tx = true;
-                let protocols: Vec<String> = match target_val.as_str() {
-                    Some(target) => {
-                        if let Some(r) = find_route(&all, target) {
-                            let protos = route_protocols(r);
-                            let pure_passthrough = !protos.is_empty()
-                                && protos.iter().all(|p| is_passthrough_only_protocol(p));
-                            allow_tx = !pure_passthrough
-                                && r.get("allow_protocol_translation")
-                                    .and_then(Value::as_bool)
-                                    .unwrap_or(true);
-                            protos
-                        } else if let Some((peer, remote)) = target.split_once('/')
-                            && !peer.is_empty()
-                            && !remote.is_empty()
-                        {
-                            STANDARD_PROTOCOLS
-                                .iter()
-                                .map(|s| (*s).to_string())
-                                .collect()
-                        } else {
-                            Vec::new()
-                        }
+            if let Some(alias_map) = aliases(settings) {
+                for (alias, target_val) in alias_map {
+                    if seen.contains(alias) {
+                        continue;
                     }
-                    None => Vec::new(),
-                };
-                let mut item = json!({"id": alias, "protocols": protocols});
-                if !allow_tx {
-                    item["allow_protocol_translation"] = Value::Bool(false);
+                    seen.push(alias.clone());
+                    let mut allow_tx = true;
+                    let protocols: Vec<String> = match target_val.as_str() {
+                        Some(target) => {
+                            if let Some(r) = find_route(all, target) {
+                                let protos = route_protocols(r);
+                                let pure_passthrough = !protos.is_empty()
+                                    && protos.iter().all(|p| is_passthrough_only_protocol(p));
+                                allow_tx = !pure_passthrough
+                                    && r.get("allow_protocol_translation")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(true);
+                                protos
+                            } else if let Some((peer, remote)) = target.split_once('/')
+                                && !peer.is_empty()
+                                && !remote.is_empty()
+                            {
+                                STANDARD_PROTOCOLS
+                                    .iter()
+                                    .map(|s| (*s).to_string())
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            }
+                        }
+                        None => Vec::new(),
+                    };
+                    let mut item = json!({"id": alias, "protocols": protocols});
+                    if !allow_tx {
+                        item["allow_protocol_translation"] = Value::Bool(false);
+                    }
+                    items.push(item);
                 }
-                items.push(item);
             }
             return Value::Array(items);
         }
         Some("status") => {
             let now_ms = ctx.get("now_ms").and_then(Value::as_u64).unwrap_or(0);
             let mut groups = Vec::new();
-            for r in &all {
+            for r in all {
                 if let Some(cfg) = DecisionConfig::from_route(r, settings) {
                     let gname = r.get("name").and_then(Value::as_str).unwrap_or_default();
                     groups.push(breaker::group_status(env, gname, &cfg, now_ms).to_json());
@@ -483,11 +484,11 @@ pub fn select_with_env<E: DecisionEnv>(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let Some(route) = (if default_only {
-        resolve_default_route(settings, &all)
+        resolve_default_route(settings, all)
     } else if exact_only {
-        resolve_route_exact(settings, &all, model)
+        resolve_route_exact(settings, all, model)
     } else {
-        resolve_route(settings, &all, model)
+        resolve_route(settings, all, model)
     }) else {
         return empty_route_response();
     };
@@ -505,12 +506,12 @@ pub fn select_with_env<E: DecisionEnv>(
             .get("allow_protocol_translation")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-    let raw_cands: Vec<Value> = route
+    let raw_cands = route
         .get("candidates")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let all_resolved = resolve_candidates(&raw_cands);
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let all_resolved = resolve_candidates(raw_cands);
     let strategy = route
         .get("strategy")
         .and_then(Value::as_str)
@@ -609,7 +610,7 @@ pub fn record_with_env<E: StorageBackend>(
         return;
     };
     let all = routes(settings);
-    let Some(route) = resolve_route(settings, &all, route_model) else {
+    let Some(route) = resolve_route(settings, all, route_model) else {
         return;
     };
     let Some(dec_cfg) = DecisionConfig::from_route(&route, settings) else {
@@ -630,12 +631,12 @@ pub fn record_with_env<E: StorageBackend>(
         .unwrap_or(false);
 
     if ok && failover_rebind && target != "route" {
-        let raw_cands: Vec<Value> = route
+        let raw_cands = route
             .get("candidates")
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let resolved = resolve_candidates(&raw_cands);
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let resolved = resolve_candidates(raw_cands);
         let cand_id = str_field(outcome, "id")
             .map(str::to_string)
             .or_else(|| {

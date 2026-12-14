@@ -1,7 +1,7 @@
 //! StepFun 路径路由、鉴权头构建与 KeyPool 健康判定。
 
 use serde_json::Value;
-use zenpie_plugins_kit::provider::auth_headers_for_path;
+use zenpie_plugins_kit::provider::{auth_headers_for_path, key_outcome_with_default_retry};
 pub use zenpie_plugins_kit::provider::{
     is_anthropic_path, is_post_only as is_allowed_inference_method,
 };
@@ -32,14 +32,5 @@ pub fn auth_headers(client_headers: &Value, key: &str, gateway_path: &str) -> Ve
 
 /// 上游状态码 → KeyPool 回报 `(outcome, retry_after_ms)`。
 pub fn key_outcome(status: u16, retry_after_ms: Option<u64>) -> (&'static str, Option<u64>) {
-    match status {
-        401 | 403 => ("unauthorized", None),
-        402 => ("rate-limited", retry_after_ms),
-        429 => (
-            "rate-limited",
-            Some(retry_after_ms.unwrap_or(RATE_LIMIT_RETRY_MS)),
-        ),
-        500..=599 => ("transient-error", None),
-        _ => ("ok", None),
-    }
+    key_outcome_with_default_retry(status, retry_after_ms, RATE_LIMIT_RETRY_MS)
 }

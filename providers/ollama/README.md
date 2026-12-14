@@ -1,18 +1,18 @@
 # Ollama (`provider-ollama`)
 
-This is a ZenPie model provider plugin (`slot = "provider"`, `activation = "lazy"`; see [plugin.toml](plugin.toml)). It runs in ZenPie and connects to an Ollama server you run yourself, on your LAN or at `ollama.com`.
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`activation = "lazy"`，见 [`plugin.toml`](plugin.toml)）。它连接你在局域网自建的 Ollama 服务或官方 Ollama Cloud（`ollama.com`），并自动发现已拉取的模型。
 
-## Getting access
+## 怎么接入
 
-No key is needed for your own server. In the plugin settings, set the server address (`base_url`), for example `http://192.168.1.50:11434` for a machine on your network, or `https://ollama.com` for Ollama Cloud. Before a LAN address can be used, add its host under **Additional Allowed Hosts** (`allow_hosts`) in the settings.
+自建 Ollama 服务无需 API Key。在插件设置中填写服务地址（`base_url`），例如局域网地址 `http://192.168.1.50:11434` 或云端 `https://ollama.com`。访问局域网地址前，请先在设置的「额外放行主机（`allow_hosts`）」中添加对应主机名或 IP。
 
-A key is only needed when the server asks for one, such as Ollama Cloud or a reverse proxy that requires authentication. In that case, add the key to the Ollama KeyPool and the plugin sends it as a Bearer token.
+仅当目标服务需要鉴权（如 Ollama Cloud 或带鉴权的反向代理）时，才需要在 KeyPool 中填入 API Key，插件会自动以 Bearer 令牌发送。
 
-## Usage information
+## 用量信息
 
-This plugin provides no quota query. Ollama servers report the models they have pulled, and the plugin lists those as the available models; there is no account balance or usage window to show.
+本插件不提供用量或余额查询。Ollama 服务端仅返回已拉取模型列表，没有账户余额或时间窗口概念。
 
-## Limits and causes
+## 限制与原因
 
-- Loopback addresses such as `127.0.0.1` and `localhost` are blocked for security reasons, so Ollama on the same machine cannot be reached that way. Start it with `OLLAMA_HOST=0.0.0.0:11434` so it listens on your LAN interface, then use the machine's LAN address (for example `http://192.168.1.50:11434`) as the server address.
-- Gateway paths and upstream addresses are defined in [src/lib.rs](src/lib.rs).
+- 出于安全策略，回环地址（如 `127.0.0.1`、`localhost`、`::1`）会被拒绝；若 Ollama 运行在同机，请以 `OLLAMA_HOST=0.0.0.0:11434` 启动监听局域网网卡，再使用局域网 IP 访问。
+- 支持 OpenAI Chat Completions、OpenAI Responses 与 Embeddings 透传，网关路径与上游地址映射定义在 [`src/lib.rs`](src/lib.rs)。

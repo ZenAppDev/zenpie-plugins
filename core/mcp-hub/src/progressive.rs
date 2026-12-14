@@ -13,6 +13,8 @@ pub use tool_groups::{
     tool_plugin_id,
 };
 
+use std::sync::OnceLock;
+
 use serde_json::Value;
 use zenpie_decl::LoadMode;
 use zenpie_plugins_kit::str_of;
@@ -72,6 +74,7 @@ pub struct CatalogItem {
     pub plugin_id: Option<String>,
     pub peer_id: Option<String>,
     pub group_label: Option<String>,
+    pub keywords: Vec<String>,
 }
 
 impl CatalogItem {
@@ -117,6 +120,18 @@ impl CatalogItem {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let keywords = v
+            .get("keywords")
+            .and_then(Value::as_array)
+            .map(|ks| {
+                ks.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         Some(Self {
             id: resolved_id,
             name: resolved_name,
@@ -129,6 +144,7 @@ impl CatalogItem {
             plugin_id,
             peer_id,
             group_label,
+            keywords,
         })
     }
 
@@ -221,26 +237,30 @@ pub fn build_hub_summary_line(entries: &[CatalogItem], max_chars: usize) -> Stri
 
     let prefix = "ZenPie MCP tools: ";
     let mut line = String::from(prefix);
+    let mut line_chars = prefix.chars().count();
     let mut included = 0usize;
     for (idx, part) in parts.iter().enumerate() {
         let sep = if idx == 0 { "" } else { ", " };
+        let sep_chars = sep.len();
         let remaining_after = parts.len().saturating_sub(idx + 1);
         let tail_reserve = if remaining_after > 0 {
             11 + u_str(remaining_after).len()
         } else {
             0
         };
-        let next_len = line.chars().count() + sep.chars().count() + part.chars().count();
-        if next_len + tail_reserve <= max_chars {
+        let part_chars = part.chars().count();
+        if line_chars + sep_chars + part_chars + tail_reserve <= max_chars {
             line.push_str(sep);
             line.push_str(part);
+            line_chars += sep_chars + part_chars;
             included += 1;
         } else {
             let bare = &entries[idx].name;
-            let bare_len = line.chars().count() + sep.chars().count() + bare.chars().count();
-            if bare_len + tail_reserve <= max_chars {
+            let bare_chars = bare.chars().count();
+            if line_chars + sep_chars + bare_chars + tail_reserve <= max_chars {
                 line.push_str(sep);
                 line.push_str(bare);
+                line_chars += sep_chars + bare_chars;
                 included += 1;
             } else {
                 break;
@@ -272,13 +292,7 @@ fn build_catalog_details(entries: &[CatalogItem], max_chars: usize) -> String {
             groups.push((key, vec![entry]));
         }
     }
-    for i in 1..groups.len() {
-        let mut j = i;
-        while j > 0 && groups[j - 1].0 > groups[j].0 {
-            groups.swap(j - 1, j);
-            j -= 1;
-        }
-    }
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
     let mut lines: Vec<String> = Vec::new();
     for (group, items) in groups {
         let mut fragments = Vec::new();
@@ -307,15 +321,19 @@ fn build_catalog_details(entries: &[CatalogItem], max_chars: usize) -> String {
         lines.push(cat4("- ", &group, ": ", &fragments.join("; ")));
     }
     let mut out = String::new();
+    let mut out_chars = 0usize;
     for (idx, line) in lines.iter().enumerate() {
         let sep = if idx == 0 { "" } else { "\n" };
-        if out.chars().count() + sep.chars().count() + line.chars().count() <= max_chars {
+        let sep_chars = sep.len();
+        let line_chars = line.chars().count();
+        if out_chars + sep_chars + line_chars <= max_chars {
             out.push_str(sep);
             out.push_str(line);
+            out_chars += sep_chars + line_chars;
         } else {
             let rem = lines.len().saturating_sub(idx);
             let note = cat4(sep, "- ... and ", &u_str(rem), " more groups");
-            if out.chars().count() + note.chars().count() <= max_chars {
+            if out_chars + note.chars().count() <= max_chars {
                 out.push_str(&note);
             }
             break;
@@ -385,10 +403,15 @@ pub fn build_meta_tools(dynamic_entries: &[CatalogItem]) -> Vec<Value> {
         )
     };
 
-    let mut tools = crate::parse_static_json(META_TOOLS_TEMPLATE_JSON)
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    static TEMPLATE: OnceLock<Vec<Value>> = OnceLock::new();
+    let mut tools = TEMPLATE
+        .get_or_init(|| {
+            crate::parse_static_json(META_TOOLS_TEMPLATE_JSON)
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .clone();
     if let [t0, t1, ..] = tools.as_mut_slice() {
         set_field(t0, "description", Value::String(find_desc));
         set_field(t1, "description", Value::String(call_desc));
@@ -639,18 +662,16 @@ pub fn progressive_find_action(call: &Value) -> Value {
 
     let mut scored: Vec<(u32, &CatalogItem)> = dynamic_entries
         .iter()
-        .filter_map(|e| score_find_tools_query(q, &e.name, &e.description).map(|score| (score, e)))
+        .filter_map(|e| {
+            let desc_with_kw = if e.keywords.is_empty() {
+                std::borrow::Cow::Borrowed(e.description.as_str())
+            } else {
+                std::borrow::Cow::Owned(cat3(&e.description, " ", &e.keywords.join(" ")))
+            };
+            score_find_tools_query(q, &e.name, &desc_with_kw).map(|score| (score, e))
+        })
         .collect();
-    for i in 1..scored.len() {
-        let mut j = i;
-        while j > 0
-            && (scored[j - 1].0 < scored[j].0
-                || (scored[j - 1].0 == scored[j].0 && scored[j - 1].1.name > scored[j].1.name))
-        {
-            scored.swap(j - 1, j);
-            j -= 1;
-        }
-    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
 
     let mut hits = Vec::new();
     let mut overflow = Vec::new();

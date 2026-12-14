@@ -1,38 +1,65 @@
 //! `agent-claude`：Claude Code 接入（Plan-Only）。
 //!
-//! - `~/.claude.json` / `$WORKSPACE/.mcp.json`：`mcpServers.zenpie` 指向网关 `/mcp`（HTTP）；
-//! - `settings.json`：`env.ANTHROPIC_BASE_URL` 指向网关根地址（网关提供 `/v1/messages`），
-//!   `env.ANTHROPIC_AUTH_TOKEN` 为按 Agent 收窄的 API Key；
+//! - `~/.claude.json`：`mcpServers.zenpie` 指向网关 `/mcp`（HTTP），并在同步模型时写入
+//!   `hasCompletedOnboarding: true`（取消接管时不删除，避免回退登录引导）；
+//! - `$WORKSPACE/.mcp.json`：工作区级 `mcpServers.zenpie`；
+//! - `settings.json`：写入顶层 `model`（清理 `env.ANTHROPIC_MODEL` 以保证 `/model` 切换可用）、
+//!   `env.ANTHROPIC_BASE_URL`、`env.ANTHROPIC_AUTH_TOKEN`、各档位默认模型与子代理环境变量、
+//!   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"` 及思考强度（同步镜像 `modelSettings.<model>.effortLevel`）；
 //! - `CLAUDE.md`：受管区块；`skills/`：静态模式技能的受管副本。
 
 use serde_json::{Value, json};
-use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
+use zenpie_plugins_kit::agent::{
+    Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope, Structured, entry, http_mcp_server_entries,
+};
 
-fn mcp(gw: &Gateway) -> Vec<Entry> {
-    if !gw.sync_mcp {
-        return Vec::new();
-    }
-    let mut server = json!({"type": "http", "url": gw.mcp});
-    if let Some(b) = gw.bearer() {
-        server["headers"] = json!({"Authorization": b});
-    }
-    if gw.full_takeover {
-        vec![entry(&["mcpServers"], json!({"zenpie": server}))]
-    } else {
-        vec![entry(&["mcpServers", "zenpie"], server)]
-    }
+fn pick_tier_model<'a>(models: &'a [String], keyword: &str, fallback: &'a str) -> &'a str {
+    models
+        .iter()
+        .find(|m| m.to_ascii_lowercase().contains(keyword))
+        .map(String::as_str)
+        .unwrap_or(fallback)
 }
 
 fn settings(gw: &Gateway) -> Vec<Entry> {
     if !gw.sync_models {
         return Vec::new();
     }
-    let mut v = vec![entry(&["env", "ANTHROPIC_BASE_URL"], json!(gw.base))];
+    let mut v = vec![
+        entry(&["env", "ANTHROPIC_BASE_URL"], json!(gw.base)),
+        entry(
+            &["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
+            json!("1"),
+        ),
+        // 清理 env.ANTHROPIC_MODEL，改由顶层 "model" 写入，确保 Claude Code `/model` 切换生效
+        entry(&["env", "ANTHROPIC_MODEL"], Value::Null),
+    ];
     if let Some(k) = &gw.key {
         v.push(entry(&["env", "ANTHROPIC_AUTH_TOKEN"], json!(k)));
     }
-    if let Some(m) = gw.models.first() {
-        v.push(entry(&["env", "ANTHROPIC_MODEL"], json!(m)));
+    if gw.full_takeover {
+        v.push(entry(&["env", "ANTHROPIC_API_KEY"], Value::Null));
+        v.push(entry(&["env", "CLAUDE_CODE_USE_BEDROCK"], Value::Null));
+        v.push(entry(&["env", "CLAUDE_CODE_USE_VERTEX"], Value::Null));
+        v.push(entry(&["env", "CLAUDE_CODE_USE_FOUNDRY"], Value::Null));
+    }
+    let primary_model = gw.models.first().map(String::as_str);
+    if let Some(m) = primary_model {
+        let opus = pick_tier_model(&gw.models, "opus", m);
+        let sonnet = pick_tier_model(&gw.models, "sonnet", m);
+        let haiku = pick_tier_model(&gw.models, "haiku", m);
+        v.push(entry(&["model"], json!(m)));
+        v.push(entry(&["env", "ANTHROPIC_DEFAULT_OPUS_MODEL"], json!(opus)));
+        v.push(entry(
+            &["env", "ANTHROPIC_DEFAULT_SONNET_MODEL"],
+            json!(sonnet),
+        ));
+        v.push(entry(
+            &["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"],
+            json!(haiku),
+        ));
+        v.push(entry(&["env", "ANTHROPIC_SMALL_FAST_MODEL"], json!(haiku)));
+        v.push(entry(&["env", "CLAUDE_CODE_SUBAGENT_MODEL"], json!(sonnet)));
     }
     if let Some(effort) = &gw.reasoning_effort {
         let norm = effort.trim().to_ascii_lowercase();
@@ -42,28 +69,60 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
             v.push(entry(&["alwaysThinkingEnabled"], json!(false)));
             v.push(entry(&["effortLevel"], Value::Null));
             v.push(entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], Value::Null));
+            v.push(entry(&["modelSettings"], Value::Null));
         } else if norm == "max" {
-            // Claude Code `settings.json` rejects `effortLevel: "max"`, so `max` goes through env.
+            // Claude Code `settings.json` rejects `effortLevel: "max"`, so `max` goes through env + modelSettings.
             v.push(entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], json!("max")));
             v.push(entry(&["effortLevel"], Value::Null));
             v.push(entry(&["alwaysThinkingEnabled"], Value::Null));
+            if let Some(m) = primary_model {
+                v.push(entry(
+                    &["modelSettings"],
+                    json!({ m: { "effortLevel": "max" } }),
+                ));
+            }
         } else if !norm.is_empty() {
             v.push(entry(&["effortLevel"], json!(norm)));
             v.push(entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], Value::Null));
             v.push(entry(&["alwaysThinkingEnabled"], Value::Null));
+            if let Some(m) = primary_model {
+                v.push(entry(
+                    &["modelSettings"],
+                    json!({ m: { "effortLevel": norm } }),
+                ));
+            }
         }
     }
     v
 }
 
-const MCP_OWNED: &[&[&str]] = &[&["mcpServers", "zenpie"]];
+fn claude_global_json(gw: &Gateway) -> Vec<Entry> {
+    let mut v = http_mcp_server_entries(gw, None, None);
+    if gw.sync_models {
+        v.push(entry(&["hasCompletedOnboarding"], json!(true)));
+    }
+    v
+}
+
+fn workspace_mcp(gw: &Gateway) -> Vec<Entry> {
+    http_mcp_server_entries(gw, None, None)
+}
+
 const ENV_OWNED: &[&[&str]] = &[
+    &["model"],
     &["env", "ANTHROPIC_BASE_URL"],
     &["env", "ANTHROPIC_AUTH_TOKEN"],
     &["env", "ANTHROPIC_MODEL"],
+    &["env", "ANTHROPIC_DEFAULT_OPUS_MODEL"],
+    &["env", "ANTHROPIC_DEFAULT_SONNET_MODEL"],
+    &["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"],
+    &["env", "ANTHROPIC_SMALL_FAST_MODEL"],
+    &["env", "CLAUDE_CODE_SUBAGENT_MODEL"],
+    &["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
     &["env", "CLAUDE_CODE_EFFORT_LEVEL"],
     &["effortLevel"],
     &["alwaysThinkingEnabled"],
+    &["modelSettings"],
 ];
 
 /// Claude Code 接入描述。
@@ -79,8 +138,8 @@ pub static PROFILE: Profile = Profile {
             Structured {
                 path: "~/.claude.json",
                 format: "jsonc",
-                entries: mcp,
-                owned: MCP_OWNED,
+                entries: claude_global_json,
+                owned: MCP_SERVERS_OWNED,
             },
             Structured {
                 path: "~/.claude/settings.json",
@@ -97,8 +156,8 @@ pub static PROFILE: Profile = Profile {
             Structured {
                 path: "$WORKSPACE/.mcp.json",
                 format: "jsonc",
-                entries: mcp,
-                owned: MCP_OWNED,
+                entries: workspace_mcp,
+                owned: MCP_SERVERS_OWNED,
             },
             Structured {
                 path: "$WORKSPACE/.claude/settings.json",
@@ -110,6 +169,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/CLAUDE.md"),
         skills: Some("$WORKSPACE/.claude/skills"),
     }),
+    ..Profile::DEFAULTS
 };
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);
@@ -132,38 +192,62 @@ mod tests {
     }
 
     #[test]
-    fn syncs_effort_level_via_settings_or_env_for_max() {
-        // Without reasoning_effort: backward-compatible, omits effort keys.
-        let legacy = plan(
+    fn syncs_onboarding_top_level_model_tiers_and_effort_levels() {
+        let base = plan(
             &PROFILE,
             &json!({
                 "scope": "global",
                 "gateway": {
                     "base_url": "http://127.0.0.1:3625",
                     "api_key": "zpk_c",
-                    "models": ["claude-sonnet-4"]
+                    "models": ["gpt-5.4", "claude-haiku-4-5"]
                 }
             }),
             false,
         )
-        .expect("legacy claude plan");
-        let legacy_edits = legacy["operations"][1]["edits"].as_array().expect("edits");
+        .expect("base claude plan");
+        let global_json_edits = base["operations"][0]["edits"].as_array().expect("edits");
+        assert!(global_json_edits.contains(&json!({
+            "keys": ["hasCompletedOnboarding"],
+            "value": true
+        })));
+        let settings_edits = base["operations"][1]["edits"].as_array().expect("edits");
+        assert!(settings_edits.contains(&json!({"keys": ["model"], "value": "gpt-5.4"})));
         assert!(
-            !legacy_edits
+            settings_edits.contains(&json!({"keys": ["env", "ANTHROPIC_MODEL"], "value": null}))
+        );
+        assert!(settings_edits.contains(&json!({
+            "keys": ["env", "ANTHROPIC_DEFAULT_OPUS_MODEL"],
+            "value": "gpt-5.4"
+        })));
+        assert!(settings_edits.contains(&json!({
+            "keys": ["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"],
+            "value": "claude-haiku-4-5"
+        })));
+        assert!(settings_edits.contains(&json!({
+            "keys": ["env", "ANTHROPIC_SMALL_FAST_MODEL"],
+            "value": "claude-haiku-4-5"
+        })));
+        assert!(settings_edits.contains(&json!({
+            "keys": ["env", "CLAUDE_CODE_SUBAGENT_MODEL"],
+            "value": "gpt-5.4"
+        })));
+        assert!(settings_edits.contains(&json!({
+            "keys": ["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
+            "value": "1"
+        })));
+        assert!(
+            !settings_edits
                 .iter()
                 .any(|e| e["keys"] == json!(["effortLevel"]))
         );
-        assert!(
-            !legacy_edits
-                .iter()
-                .any(|e| e["keys"] == json!(["env", "CLAUDE_CODE_EFFORT_LEVEL"]))
-        );
 
-        // low / medium / high / xhigh -> top-level effortLevel
+        // low / medium / high / xhigh -> top-level effortLevel + modelSettings.<model>.effortLevel
         let high = plan(
             &PROFILE,
             &json!({
                 "scope": "global",
+                "mode": "full_takeover",
                 "gateway": {
                     "base_url": "http://127.0.0.1:3625",
                     "models": ["claude-sonnet-4"],
@@ -176,11 +260,16 @@ mod tests {
         let high_edits = high["operations"][1]["edits"].as_array().expect("edits");
         assert!(high_edits.contains(&json!({"keys": ["effortLevel"], "value": "high"})));
         assert!(high_edits.contains(&json!({
-            "keys": ["env", "CLAUDE_CODE_EFFORT_LEVEL"],
+            "keys": ["modelSettings"],
+            "value": { "claude-sonnet-4": { "effortLevel": "high" } }
+        })));
+        assert!(high_edits.contains(&json!({"keys": ["env", "ANTHROPIC_API_KEY"], "value": null})));
+        assert!(high_edits.contains(&json!({
+            "keys": ["env", "CLAUDE_CODE_USE_BEDROCK"],
             "value": null
         })));
 
-        // max -> env.CLAUDE_CODE_EFFORT_LEVEL
+        // max -> env.CLAUDE_CODE_EFFORT_LEVEL + modelSettings.<model>.effortLevel
         let max_plan = plan(
             &PROFILE,
             &json!({
@@ -201,10 +290,13 @@ mod tests {
             "keys": ["env", "CLAUDE_CODE_EFFORT_LEVEL"],
             "value": "max"
         })));
+        assert!(max_edits.contains(&json!({
+            "keys": ["modelSettings"],
+            "value": { "claude-opus-4": { "effortLevel": "max" } }
+        })));
         assert!(max_edits.contains(&json!({"keys": ["effortLevel"], "value": null})));
-        assert!(max_edits.contains(&json!({"keys": ["alwaysThinkingEnabled"], "value": null})));
 
-        // off / none -> alwaysThinkingEnabled: false and clears effortLevel/env
+        // off / none -> alwaysThinkingEnabled: false and clears effortLevel/env/modelSettings
         for disabled in ["off", "none"] {
             let off_plan = plan(
                 &PROFILE,
@@ -226,11 +318,19 @@ mod tests {
                 "keys": ["alwaysThinkingEnabled"],
                 "value": false
             })));
-            assert!(off_edits.contains(&json!({"keys": ["effortLevel"], "value": null})));
             assert!(off_edits.contains(&json!({
-                "keys": ["env", "CLAUDE_CODE_EFFORT_LEVEL"],
+                "keys": ["modelSettings"],
                 "value": null
             })));
         }
+
+        // unsync leaves hasCompletedOnboarding intact in ~/.claude.json
+        let unsync = plan(&PROFILE, &json!({"scope": "global"}), true).expect("unsync");
+        let unsync_global = unsync["operations"][0]["edits"].as_array().expect("edits");
+        assert!(
+            !unsync_global
+                .iter()
+                .any(|e| e["keys"] == json!(["hasCompletedOnboarding"]))
+        );
     }
 }

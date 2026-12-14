@@ -50,7 +50,14 @@ pub(super) fn is_fixed_reasoning_model(model: &str) -> bool {
 pub(super) fn is_adaptive_openai_reasoning_model(model: &str) -> bool {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
-    (bare.starts_with("gpt-5") || bare.starts_with("gpt-6"))
+    let gpt_major_ge_5 = bare
+        .strip_prefix("gpt-")
+        .and_then(|rest| {
+            let end = rest.bytes().take_while(u8::is_ascii_digit).count();
+            (end > 0).then(|| rest[..end].parse::<u32>().ok()).flatten()
+        })
+        .is_some_and(|major| major >= 5);
+    (bare.starts_with("gpt-5") || bare.starts_with("gpt-6") || gpt_major_ge_5)
         && !is_non_reasoning_openai_model(model)
         && !is_fixed_reasoning_model(model)
 }
@@ -208,7 +215,7 @@ pub(super) fn is_qwen_model(model: &str) -> bool {
         || lower.starts_with("qwen/")
 }
 
-/// 判断在多轮工具循环中历史 `assistant` 缺失思考内容时，是否必须注入 `"reasoning_content": " "` 兜底（对齐 magpie `chatWantsReasoning`）。
+/// 判断在多轮工具循环中历史 `assistant` 缺失思考内容时，是否必须注入 `"reasoning_content": " "` 兜底。
 pub(super) fn wants_tool_reasoning_fallback(
     model: &str,
     thinking: Option<&CanonicalThinking>,
@@ -365,7 +372,7 @@ pub(crate) fn is_known_effort_family(bare: &str) -> bool {
         || bare.starts_with("magistral-")
 }
 
-pub(super) fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
+pub(crate) fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
     let stripped_glm = bare.strip_prefix("zai-").unwrap_or(bare);

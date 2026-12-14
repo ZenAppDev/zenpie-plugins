@@ -31,6 +31,9 @@ use serde_json::{Map, Value, json};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 use zenpie_plugin::{PluginError, result};
 
+/// 插件自身版本（与 `plugin.toml` 的 `version` 保持同步）。
+pub const PLUGIN_VERSION: &str = "0.0.5";
+
 /// 只读技能库虚拟根（由 `zenpie-agent` 的 `FsLocalProbe` 映射至 `<data>/skills/`）。
 pub const SKILLS_VIRTUAL_ROOT: &str = "$ZENPIE_SKILLS";
 /// 单次读取单个技能文件的字节上限（4 MiB）。

@@ -1,0 +1,29 @@
+schema_version = 1
+id = "provider-fireworks"
+name = "Fireworks AI"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入 Fireworks AI（按量付费 OpenAI 推理）与 Fireworks Nexus（支持 Chat / Responses / Anthropic 及 auto 路由模型）。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "Fireworks AI"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["api.fireworks.ai"]
+
+[limits]
+call_timeout_ms = 600000

@@ -1,16 +1,16 @@
-# Web Search & Fetch (`tools-web-search`)
+# 联网搜索与正文抓取（`tools-web-search`）
 
-`tools-web-search` is a ZenPie `tools` slot plugin with `cardinality = "multi"` and lazy activation. It runs inside `zenpie` and registers two MCP tools through the `tools` slot contract: `web_search` for searching the web, and `fetch` for reading a page's main text.
+通过 `Slot::Tools` 导出 `web_search` 与 `fetch` 两个标准 MCP 工具，支持 AnySearch、Tavily、Exa、Brave 与自建 SearXNG 多源回退和混合融合，并提供工具目录所需的分类标签、插件描述与双语检索关键词。
 
-## How to use
+## 核心特点
 
-Pick one or more search sources in the settings page and add each source's key if it needs one. Supported sources are `anysearch`, `tavily`, `exa`, `brave`, and a self-hosted SearXNG instance you point at your own host. AnySearch can also run without a key. SearXNG works through a host you grant at runtime. Then any MCP client can call `web_search` with a query, and call `fetch` with a URL to get readable page text.
+- **多搜索源与混合融合**：支持按优先级依次回退或开启多源 `mix` 融合去重；支持 `allowed_domains` / `blocked_domains` 域名过滤与纵深校验。
+- **易失内存缓存与冷却**：搜索结果 LRU 缓存（`mem.search.idx` / `mem.search.c.*`）与无密钥源冷却表（`mem.search.cool`，通过乐观 CAS 并发保护）均存于宿主内存键，零热路径写盘；`web_search` 与 `fetch` 共享同一套无密钥源限流冷却逻辑。
+- **安全边界**：`fetch` 拒绝私网/回环地址与非 HTTP(S) 协议，重定向禁止 HTTPS 降级且跨主机剥离鉴权头，正文按上限截断并显式标记。
 
-When more than one source is enabled, `web_search` tries them in order and moves to the next when one fails. You can also ask it to mix results from several sources and remove duplicates, and to limit results to allowed domains or exclude blocked ones. A source that returns an auth failure, runs out of quota, or is rate limited cools down for a while, so later queries go straight to a healthy source. Repeat queries for the same search are served from a short-lived cache.
+## 清单与权限（`plugin.toml`）
 
-`fetch` only uses sources that can extract page text (`anysearch`, `tavily`, and `exa`). It checks the URL before fetching and refuses requests to private or metadata addresses, and it does not follow redirects to a different origin.
-
-## Limitations
-
-- Results depend on which sources you configured and their keys. With no source enabled, `web_search` has nothing to query. With only keyless sources, rate limits are looser but can still apply.
-- The settings page is rendered from the plugin's own schema, so the available sources and key fields always match what the plugin supports. Flat on/off switches in the page take precedence over older `sources` lists in saved settings.
+- 插件 ID：`tools-web-search`（版本 `0.0.5`，要求宿主 `>= 0.0.6`）
+- 槽位：`tools`（多例模块 `default`）
+- 最小权限：`http_allow_hosts`（AnySearch / Tavily / Exa / Brave 官方域名，自建 SearXNG 域名由用户在设置页放行）与 `storage = true`
+- 超时限制：`call_timeout_ms = 60000`

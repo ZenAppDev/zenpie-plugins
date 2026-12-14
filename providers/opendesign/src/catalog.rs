@@ -1,6 +1,6 @@
 //! Open Design 模型目录归一化、种子元数据、Design Plan 额度扣除倍率与输出上限修正。
 //!
-//! 与 Magpie `@magpie-community/opencode-opendesign-auth`（`models.mjs`、`rates.mjs`、`index.mjs`）对齐：
+//! 遵循 Open Design 社区认证与目录规范（模型种子表、扣除倍率与请求路由）：
 //! - `GET https://amr-link.open-design.ai/v1/models` 返回当前账号套餐可用的模型列表；
 //! - 合并内置种子表（展示名、实测思考档位 `efforts`、缺失时的上下限与输入模态并集，如 `deepseek-v4.1-flash-eco`
 //!   保留 `image` 输入模态）；
@@ -14,8 +14,10 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{
-    canonical_supported_api, extract_model_protocols_and_apis, is_passthrough_protocol,
-    provider::protocols_for_apis,
+    canonical_supported_api,
+    catalog::MediaKind,
+    extract_model_protocols_and_apis, is_passthrough_protocol,
+    provider::{is_valid_model_id, parse_scoped_allowlist, protocols_for_apis},
 };
 
 const DEFAULT_CONTEXT_LIMIT: u64 = 200_000;
@@ -23,7 +25,7 @@ const DEFAULT_OUTPUT_LIMIT: u64 = 32_000;
 const INPUT_MODALITIES: &[&str] = &["text", "image", "audio", "video", "file"];
 const SERVED_APIS: [&str; 3] = ["chat.completions", "responses", "messages"];
 
-/// 内置种子模型元数据（来自 Magpie `models.mjs`）。
+/// 内置种子模型元数据。
 #[derive(Debug, Clone, Copy)]
 pub struct SeedModel {
     /// 模型 ID。
@@ -47,7 +49,7 @@ pub struct SeedModel {
 const EFFORTS_LHM: &[&str] = &["low", "high", "max"];
 const EFFORTS_NONE: &[&str] = &[];
 
-/// Open Design 聊天模型种子表（与 Magpie `models.mjs` 对齐）。
+/// Open Design 聊天模型种子表。
 pub const SEED_MODELS: &[SeedModel] = &[
     SeedModel {
         id: "claude-haiku-5.5",
@@ -189,21 +191,15 @@ pub const RATES: &[(&str, f64)] = &[
     ("minimax-m3.1-flash", 1.0),
 ];
 
-/// 实测低于目录声明值的模型输出上限（Magpie #827）。
+/// 实测低于目录声明值的模型输出上限。
 pub const OUTPUT_CAPS: &[(&str, u64)] = &[("glm-5.3-flash", 131_072), ("gemini-3.8-flash", 65_536)];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MediaKind {
-    Image,
-    Video,
-}
 
 /// 按 ID 查种子模型。
 pub fn seed_model(id: &str) -> Option<&'static SeedModel> {
     SEED_MODELS.iter().find(|m| m.id == id)
 }
 
-/// 每个模型首选的 `amr-link` API（与 Magpie `MODEL_WIRE` 对齐；所有模型均同时支持全部三条 API）。
+/// 每个模型首选的 `amr-link` API（所有模型均同时支持全部三条 API）。
 pub fn preferred_api(model_id: &str) -> &'static str {
     match model_id {
         "claude-haiku-5.5" | "deepseek-v4-pro" => "responses",
@@ -254,39 +250,14 @@ pub fn output_cap(model_id: &str) -> Option<u64> {
 
 /// 从模块设置中解析可选模型白名单（`{"models": [...]}`）；未配置返回 `Ok(None)`。
 pub fn parse_allowlist(settings: &Value) -> Result<Option<Vec<String>>, PluginError> {
-    let Some(obj) = settings.as_object() else {
-        if settings.is_null() {
-            return Ok(None);
-        }
-        return Err(PluginError::invalid_input(
-            "provider-opendesign 设置必须是 JSON 对象",
-        ));
-    };
-    let Some(models_val) = obj.get("models") else {
-        return Ok(None);
-    };
-    if models_val.is_null() {
-        return Ok(None);
-    }
-    let Some(arr) = models_val.as_array() else {
-        return Err(PluginError::invalid_input(
-            "`models` 必须是模型 ID 字符串数组",
-        ));
-    };
-    let mut out = Vec::with_capacity(arr.len());
-    for entry in arr {
-        let Some(id) = entry
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.chars().any(char::is_whitespace))
-        else {
-            return Err(PluginError::invalid_input(
-                "`models` 中的每一项都必须是非空且不含空白的模型 ID",
-            ));
-        };
-        out.push(id.to_string());
-    }
-    Ok(Some(out))
+    parse_scoped_allowlist(
+        settings,
+        "provider-opendesign",
+        &[],
+        true,
+        is_valid_model_id,
+        "`models` 中的每一项都必须是非空且不含空白的模型 ID",
+    )
 }
 
 fn positive_u64(v: Option<&Value>) -> Option<u64> {
@@ -439,7 +410,7 @@ fn normalize_model(id: &str, item: Option<&Value>) -> Value {
         .map_or(raw_output, |cap| raw_output.min(cap))
         .min(context);
 
-    // 输入模态取种子与实时目录的并集（Magpie #829：实时目录漏报 image 时不抹掉种子已验证的模态）
+    // 输入模态取种子与实时目录的并集（实时目录漏报 image 时不抹掉种子已验证的模态）
     let mut extra_inputs = BTreeSet::new();
     if let Some(s) = seed {
         for &m in s.input {

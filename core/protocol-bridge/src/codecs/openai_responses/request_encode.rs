@@ -6,7 +6,7 @@ use super::{
 use crate::ir::{
     CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalToolChoice, FileSource,
     INTERRUPTED_TOOL_NOTE, ImageSource, ProtocolKind, Role, WarningSink, arguments_to_string,
-    bound_call_id, ensure_object_root_schema,
+    bound_call_id, ensure_object_root_schema, is_foreign_signature_envelope,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -83,6 +83,12 @@ pub fn encode_request(
                             // 绝不把跨厂商思考文本伪造成无 id / 无 encrypted_content 的 reasoning 项（OpenAI 400）。
                             if let Some(s) = sealed
                                 && s.protocol == ProtocolKind::OpenAiResponses
+                                && s.raw
+                                    .get("encrypted_content")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|e| {
+                                        !e.is_empty() && !is_foreign_signature_envelope(e)
+                                    })
                             {
                                 let mut clean = s.raw.clone();
                                 if let Some(m) = clean.as_object_mut() {
@@ -95,19 +101,34 @@ pub fn encode_request(
                             }
                             if *signature_protocol == Some(ProtocolKind::OpenAiResponses)
                                 && let Some(sig) = signature.as_deref()
-                                && let Ok(mut clean) = serde_json::from_str::<Value>(sig)
-                                && clean
-                                    .get("encrypted_content")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|e| !e.is_empty())
+                                && !is_foreign_signature_envelope(sig)
                             {
-                                if let Some(m) = clean.as_object_mut() {
-                                    m.remove("content");
-                                    m.remove("status");
+                                if let Ok(mut clean) = serde_json::from_str::<Value>(sig)
+                                    && clean
+                                        .get("encrypted_content")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|e| {
+                                            !e.is_empty() && !is_foreign_signature_envelope(e)
+                                        })
+                                {
+                                    if let Some(m) = clean.as_object_mut() {
+                                        m.remove("content");
+                                        m.remove("status");
+                                    }
+                                    sealed_reasoning.push(clean);
+                                    has_sealed_reasoning = true;
+                                    continue;
+                                } else if !sig.trim().is_empty()
+                                    && !sig.trim_start().starts_with('{')
+                                {
+                                    sealed_reasoning.push(json!({
+                                        "type": "reasoning",
+                                        "summary": [],
+                                        "encrypted_content": sig.trim(),
+                                    }));
+                                    has_sealed_reasoning = true;
+                                    continue;
                                 }
-                                sealed_reasoning.push(clean);
-                                has_sealed_reasoning = true;
-                                continue;
                             }
                             if signature.is_some() {
                                 warnings.note("dropped:thinking.signature");
@@ -475,7 +496,7 @@ fn item_contains_json_word(item: &Value) -> bool {
 /// - 孤立 `function_call_output`（之前无对应 call）降级为 `user` 消息；
 /// - 夹在调用与同批剩余输出之间的 `<system-reminder>` / 通知消息自动暂存至该批输出之后；
 /// - 未获得回答的 `function_call` 在当前调用段结束处补合成中断输出。
-fn pair_tool_items(items: Vec<Value>) -> Vec<Value> {
+fn pair_tool_items(mut items: Vec<Value>) -> Vec<Value> {
     let mut out = Vec::with_capacity(items.len());
     let mut pending: Vec<String> = Vec::new();
     let mut answered: BTreeSet<String> = BTreeSet::new();
@@ -500,7 +521,7 @@ fn pair_tool_items(items: Vec<Value>) -> Vec<Value> {
 
     let len = items.len();
     for i in 0..len {
-        let item = items[i].clone();
+        let item = std::mem::take(&mut items[i]);
         let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
         match ty {
             "function_call" | "custom_tool_call" => {

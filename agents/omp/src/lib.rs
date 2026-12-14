@@ -14,63 +14,12 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{
-    Entry, Gateway, Profile, Scope, Structured, clamp_thinking_level, clamp_token_limits, entry,
-    has_reasoning_effort,
+    Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope, Structured, active_thinking_efforts,
+    build_pi_family_model_base, clamp_agent_thinking_level, entry, http_mcp_server_entries,
 };
 
 /// 默认输出上限基准（上下文窗口小于该值且模型未显式声明输出上限时显式裁剪）。
 const OMP_DEFAULT_MAX_TOKENS: u64 = 16_384;
-
-/// OMP `models.yml` `EffortSchema` 接受的 6 个激活思考档位顺序（不含 `off`）。
-const OMP_ACTIVE_EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
-
-/// 将 ZenPie 规范思考强度归一化为 OMP `config.yml` 的 `defaultThinkingLevel`。
-///
-/// OMP 接受 `off | minimal | low | medium | high | xhigh | max | auto`，不接受 `"none"`，
-/// 因此将 `"none"` 映射为 `"off"`。
-fn normalize_omp_thinking_level(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "off" | "none" => Some("off"),
-        "minimal" => Some("minimal"),
-        "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" => Some("high"),
-        "xhigh" => Some("xhigh"),
-        "max" => Some("max"),
-        "auto" => Some("auto"),
-        _ => None,
-    }
-}
-
-/// 列出该模型在 OMP `models.yml` `thinking.efforts` 中合法的激活思考档位（有序去重）。
-fn active_omp_efforts(efforts: &[String]) -> Vec<&'static str> {
-    OMP_ACTIVE_EFFORTS
-        .iter()
-        .copied()
-        .filter(|lvl| has_reasoning_effort(efforts, lvl))
-        .collect()
-}
-
-/// 列出该模型在 `config.yml` `defaultThinkingLevel` 下支持的全部档位（含 `off`）。
-fn supported_omp_thinking_levels(efforts: &[String]) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if has_reasoning_effort(efforts, "none") || has_reasoning_effort(efforts, "off") {
-        out.push("off");
-    }
-    out.extend(active_omp_efforts(efforts));
-    out
-}
-
-/// 将目标思考强度按默认模型真实支持档位裁剪：
-/// `auto` 透传；其余优先精确匹配，否则向上取最近支持档位，再否则向下取最近支持档位。
-fn clamp_omp_thinking_level(raw: &str, efforts: &[String]) -> Option<&'static str> {
-    let desired = normalize_omp_thinking_level(raw)?;
-    if desired == "auto" || efforts.is_empty() {
-        return Some(desired);
-    }
-    let supported = supported_omp_thinking_levels(efforts);
-    clamp_thinking_level(desired, &supported)
-}
 
 fn models(gw: &Gateway) -> Vec<Entry> {
     if !gw.sync_models {
@@ -80,12 +29,8 @@ fn models(gw: &Gateway) -> Vec<Entry> {
         .unique_resolved_models()
         .into_iter()
         .map(|m| {
-            let mut obj = Map::new();
-            obj.insert("id".to_string(), json!(m.id));
-            if m.label != m.id {
-                obj.insert("name".to_string(), json!(m.label));
-            }
-            let active = active_omp_efforts(&m.reasoning_efforts);
+            let mut obj = build_pi_family_model_base(&m, OMP_DEFAULT_MAX_TOKENS);
+            let active = active_thinking_efforts(&m.reasoning_efforts);
             if !active.is_empty() {
                 obj.insert("reasoning".to_string(), json!(true));
                 obj.insert(
@@ -95,20 +40,6 @@ fn models(gw: &Gateway) -> Vec<Entry> {
                         "efforts": active,
                     }),
                 );
-            }
-            let input = if m.supports_images == Some(false) {
-                json!(["text"])
-            } else {
-                json!(["text", "image"])
-            };
-            obj.insert("input".to_string(), input);
-            let (ctx, out) =
-                clamp_token_limits(m.max_tokens, m.max_output_tokens, OMP_DEFAULT_MAX_TOKENS);
-            if let Some(ctx) = ctx {
-                obj.insert("contextWindow".to_string(), json!(ctx));
-            }
-            if let Some(out) = out {
-                obj.insert("maxTokens".to_string(), json!(out));
             }
             Value::Object(obj)
         })
@@ -169,7 +100,7 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         if let Some(effort) = gw
             .reasoning_effort
             .as_deref()
-            .and_then(|raw| clamp_omp_thinking_level(raw, &m.reasoning_efforts))
+            .and_then(|raw| clamp_agent_thinking_level(raw, &m.reasoning_efforts, true))
         {
             v.push(entry(&["defaultThinkingLevel"], json!(effort)));
         }
@@ -183,7 +114,7 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         if let Some(effort) = gw
             .reasoning_effort
             .as_deref()
-            .and_then(normalize_omp_thinking_level)
+            .and_then(|raw| clamp_agent_thinking_level(raw, &[], true))
         {
             v.push(entry(&["defaultThinkingLevel"], json!(effort)));
         }
@@ -192,26 +123,11 @@ fn config(gw: &Gateway) -> Vec<Entry> {
 }
 
 fn mcp(gw: &Gateway) -> Vec<Entry> {
-    if !gw.sync_mcp {
-        return Vec::new();
-    }
-    let mut server = json!({
-        "type": "http",
-        "url": gw.mcp,
-    });
-    if let Some(bearer) = gw.bearer() {
-        server["headers"] = json!({"Authorization": bearer});
-    }
-    if gw.full_takeover {
-        vec![entry(&["mcpServers"], json!({"zenpie": server}))]
-    } else {
-        vec![entry(&["mcpServers", "zenpie"], server)]
-    }
+    http_mcp_server_entries(gw, None, None)
 }
 
 const MODELS_OWNED: &[&[&str]] = &[&["providers", "zenpie"]];
 const CONFIG_OWNED: &[&[&str]] = &[&["modelRoles", "default"], &["defaultThinkingLevel"]];
-const MCP_OWNED: &[&[&str]] = &[&["mcpServers", "zenpie"]];
 
 /// Oh My Pi (`omp`) 接入描述。
 pub static PROFILE: Profile = Profile {
@@ -221,6 +137,11 @@ pub static PROFILE: Profile = Profile {
     short_label: Some("OMP"),
     aliases: &["oh-my-pi", "oh_my_pi"],
     binary: "omp",
+    probe_paths: &[
+        "~/.local/bin/omp",
+        "~/.bun/bin/omp",
+        "%LOCALAPPDATA%/omp/omp.exe",
+    ],
     global: Scope {
         structured: &[
             Structured {
@@ -239,7 +160,7 @@ pub static PROFILE: Profile = Profile {
                 path: "~/.omp/agent/mcp.json",
                 format: "jsonc",
                 entries: mcp,
-                owned: MCP_OWNED,
+                owned: MCP_SERVERS_OWNED,
             },
         ],
         rules: Some("~/.omp/agent/AGENTS.md"),
@@ -257,12 +178,13 @@ pub static PROFILE: Profile = Profile {
                 path: "$WORKSPACE/.omp/mcp.json",
                 format: "jsonc",
                 entries: mcp,
-                owned: MCP_OWNED,
+                owned: MCP_SERVERS_OWNED,
             },
         ],
         rules: Some("$WORKSPACE/AGENTS.md"),
         skills: Some("$WORKSPACE/.omp/skills"),
     }),
+    ..Profile::DEFAULTS
 };
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);

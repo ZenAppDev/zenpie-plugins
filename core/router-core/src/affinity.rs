@@ -80,12 +80,7 @@ where
 
 /// 确定性 64 位 FNV-1a 哈希（跨平台、跨实例 100% 稳定）。
 pub fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x00000100000001b3);
-    }
-    h
+    zenpie_plugins_kit::fnv1a_64(bytes)
 }
 
 /// 仅当配置容量严格小于 64 时退化为单分片精确 LRU；默认 10,000 维持 64 分片。
@@ -488,10 +483,17 @@ pub fn summarize_all_shards<S: StorageBackend>(
     let mut broken = 0u64;
     for idx in 0..SHARD_COUNT_LARGE {
         let key = format!("mem.aff.{idx:02}");
-        if storage.read(&key).ok().flatten().is_none() {
+        let Ok(Some(raw)) = storage.read(&key) else {
             continue;
-        }
-        let (_, shard) = read_cas_json::<S, AffinityShard>(storage, &key);
+        };
+        let payload = if raw.len() >= 16 && &raw[..8] == CAS_MAGIC {
+            &raw[16..]
+        } else {
+            &raw[..]
+        };
+        let shard = serde_json::from_slice::<Value>(payload)
+            .map(|v| AffinityShard::from_json(&v))
+            .unwrap_or_default();
         entries += shard
             .entries
             .iter()

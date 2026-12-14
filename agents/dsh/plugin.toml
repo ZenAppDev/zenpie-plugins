@@ -1,10 +1,10 @@
 schema_version = 1
 id = "agent-dsh"
 name = "Dsh"
-version = "0.0.4"
+version = "0.0.5"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.1"
+min_host_version = "0.0.6"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -24,21 +24,17 @@ label = "Dsh"
 icon = "icon.svg"
 
 [capabilities]
-http_allow_hosts = []
-use_slots = []
-storage = false
 agent_paths = [
   "$CONFIG_DIR/dsh/config.toml",
   "$CONFIG_DIR/dsh/AGENTS.md",
   "$CONFIG_DIR/dsh/skills/**",
-  "~/.dsh/**",
   "$WORKSPACE/AGENTS.md",
 ]
 probe_binaries = ["dsh"]
 
 # [sync] metadata (informational; all writes execute Plan-Only via host zenpie-edit):
 # formats = ["toml", "markdown"]
-# structured_configs = ["$CONFIG_DIR/dsh/config.toml", "~/.dsh/**"]
+# structured_configs = ["$CONFIG_DIR/dsh/config.toml"]
 # managed_markdown = ["$CONFIG_DIR/dsh/AGENTS.md", "$WORKSPACE/AGENTS.md"]
-# skills_dirs = ["$CONFIG_DIR/dsh/skills/**", "~/.dsh/**"]
+# skills_dirs = ["$CONFIG_DIR/dsh/skills/**"]
 # write_engine = "plan-only:zenpie-edit+managed-block"

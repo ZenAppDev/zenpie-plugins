@@ -3,6 +3,8 @@
 //! 直接从实现 `std::io::Read` 的分块读取器流式解析，跳过未知字段（`IgnoredAny`），
 //! 不构造整棵 `serde_json::Value` 树，防止 Wasm 沙箱 OOM；同时兼容上游字段类型漂移。
 
+mod storage_de;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Read;
@@ -66,32 +68,6 @@ impl ModelsDevReasoning {
             Self::BudgetOnly { toggle } => json!({"k": "b", "g": toggle}),
             Self::Levelless => json!({"k": "l"}),
             Self::Disabled => json!({"k": "d"}),
-        }
-    }
-
-    fn from_compact_json(v: &Value) -> Option<Self> {
-        let k = v.get("k").and_then(Value::as_str)?;
-        match k {
-            "e" => {
-                let values = v
-                    .get("v")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Some(Self::Effort { values })
-            }
-            "t" => Some(Self::ToggleOnly),
-            "b" => Some(Self::BudgetOnly {
-                toggle: v.get("g").and_then(Value::as_bool).unwrap_or(false),
-            }),
-            "l" => Some(Self::Levelless),
-            "d" => Some(Self::Disabled),
-            _ => None,
         }
     }
 }
@@ -180,7 +156,7 @@ pub struct CompactModelEntry {
 }
 
 impl CompactModelEntry {
-    fn is_useful(&self) -> bool {
+    pub(super) fn is_useful(&self) -> bool {
         self.reasoning.is_some()
             || self.limit.is_some()
             || self.modalities.is_some()
@@ -226,56 +202,6 @@ impl CompactModelEntry {
         }
         Value::Object(obj)
     }
-
-    fn from_compact_json(v: &Value) -> Option<Self> {
-        let obj = v.as_object()?;
-        let reasoning = obj.get("r").and_then(ModelsDevReasoning::from_compact_json);
-        let limit = obj.get("l").and_then(Value::as_array).and_then(|arr| {
-            let ctx = arr.first().and_then(Value::as_u64).filter(|&x| x > 0);
-            let raw_out = arr.get(1).and_then(Value::as_u64).filter(|&x| x > 0);
-            let out = raw_out.map(|o| ctx.map_or(o, |c| o.min(c)));
-            (ctx.is_some() || out.is_some()).then_some(ModelLimit {
-                context: ctx,
-                output: out,
-            })
-        });
-        let modalities = obj.get("m").and_then(Value::as_object).and_then(|m| {
-            let norm_list = |key: &str| -> Vec<String> {
-                m.get(key)
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(|s| s.trim().to_ascii_lowercase())
-                            .filter(|s| !s.is_empty())
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
-            let input = norm_list("i");
-            let output = norm_list("o");
-            (!input.is_empty() || !output.is_empty()).then_some(ModelModalities { input, output })
-        });
-        let pricing = obj.get("p").and_then(ModelPricing::from_json);
-        let release_date = obj
-            .get("d")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let tool_call = obj.get("tc").and_then(Value::as_bool);
-        let attachment = obj.get("at").and_then(Value::as_bool);
-        let entry = Self {
-            reasoning,
-            limit,
-            modalities,
-            pricing,
-            release_date,
-            tool_call,
-            attachment,
-        };
-        entry.is_useful().then_some(entry)
-    }
 }
 
 /// 紧凑解析后的 `models.dev` 目录索引。
@@ -317,29 +243,9 @@ impl ParsedCatalog {
         serde_json::to_vec(&json!({ "v": 1, "p": Value::Object(root) })).unwrap_or_default()
     }
 
-    /// 从持久化存储字节反序列化紧凑索引。
+    /// 从持久化存储字节零 DOM 流式反序列化紧凑索引（不构造中间 `serde_json::Value` 树）。
     pub fn decode_storage_bytes(raw: &[u8]) -> Option<Self> {
-        let val: Value = serde_json::from_slice(raw).ok()?;
-        if val.get("v").and_then(Value::as_u64) != Some(1) {
-            return None;
-        }
-        let p_obj = val.get("p")?.as_object()?;
-        let mut providers = BTreeMap::new();
-        for (prov_key, m_val) in p_obj {
-            let Some(m_obj) = m_val.as_object() else {
-                continue;
-            };
-            let mut models = BTreeMap::new();
-            for (model_key, entry_val) in m_obj {
-                if let Some(entry) = CompactModelEntry::from_compact_json(entry_val) {
-                    models.insert(model_key.clone(), entry);
-                }
-            }
-            if !models.is_empty() {
-                providers.insert(prov_key.clone(), models);
-            }
-        }
-        Some(Self { providers })
+        storage_de::decode_storage_stream(raw)
     }
 }
 
@@ -382,7 +288,7 @@ macro_rules! ignore_other_types {
     };
 }
 
-struct OptU64(Option<u64>);
+pub(super) struct OptU64(pub(super) Option<u64>);
 
 impl<'de> Deserialize<'de> for OptU64 {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -404,7 +310,7 @@ impl<'de> Deserialize<'de> for OptU64 {
     }
 }
 
-struct OptF64(Option<f64>);
+pub(super) struct OptF64(pub(super) Option<f64>);
 
 impl<'de> Deserialize<'de> for OptF64 {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -429,7 +335,7 @@ impl<'de> Deserialize<'de> for OptF64 {
     }
 }
 
-struct OptBool(Option<bool>);
+pub(super) struct OptBool(pub(super) Option<bool>);
 
 impl<'de> Deserialize<'de> for OptBool {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -448,7 +354,7 @@ impl<'de> Deserialize<'de> for OptBool {
     }
 }
 
-struct OptString(Option<String>);
+pub(super) struct OptString(pub(super) Option<String>);
 
 impl<'de> Deserialize<'de> for OptString {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -470,7 +376,7 @@ impl<'de> Deserialize<'de> for OptString {
     }
 }
 
-struct OptStringVec(Vec<String>);
+pub(super) struct OptStringVec(pub(super) Vec<String>);
 
 impl<'de> Deserialize<'de> for OptStringVec {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

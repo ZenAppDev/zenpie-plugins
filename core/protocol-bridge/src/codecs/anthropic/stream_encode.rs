@@ -4,7 +4,7 @@ use super::response::{
 use crate::codecs::format_sse;
 use crate::ir::{
     CanonicalCitation, CanonicalStreamEvent, CanonicalUsage, FinishReason, LineCiter, ProtocolKind,
-    RequestMeta, encode_safe_anthropic_id, ensure_id_prefix,
+    RequestMeta, encode_safe_anthropic_id, ensure_id_prefix, wrap_foreign_signature,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -302,18 +302,28 @@ impl StreamEncoder {
                 protocol,
                 signature,
             } => {
-                if protocol != ProtocolKind::Anthropic || signature.is_empty() {
+                if signature.is_empty() {
                     return out;
                 }
-                // 仅在 thinking 块已开启时追加 signature_delta，避免凭空开启空 thinking 块
-                if let Some(ActiveBlock::Thinking(idx)) = self.active_block {
-                    let delta = json!({
-                        "type": "content_block_delta",
-                        "index": idx,
-                        "delta": {"type": "signature_delta", "signature": signature},
-                    });
-                    out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
-                }
+                let (wire_sig, open_if_absent) = if protocol == ProtocolKind::Anthropic {
+                    (signature, false)
+                } else {
+                    (wrap_foreign_signature(protocol, &signature), true)
+                };
+                let idx = if let Some(ActiveBlock::Thinking(i)) = self.active_block {
+                    i
+                } else if open_if_absent {
+                    self.ensure_started(&mut out);
+                    self.ensure_thinking_block(&mut out)
+                } else {
+                    return out;
+                };
+                let delta = json!({
+                    "type": "content_block_delta",
+                    "index": idx,
+                    "delta": {"type": "signature_delta", "signature": wire_sig},
+                });
+                out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
             }
             CanonicalStreamEvent::TextDelta(t) => {
                 if t.is_empty() {
@@ -395,9 +405,26 @@ impl StreamEncoder {
                 self.pending_citations.push(cit);
             }
             CanonicalStreamEvent::ToolCallStart {
-                index, id, name, ..
+                index,
+                id,
+                name,
+                thought_signature,
             } => {
                 self.ensure_started(&mut out);
+                if let Some(gem_sig) = thought_signature.as_deref().filter(|s| !s.is_empty())
+                    && !matches!(self.active_block, Some(ActiveBlock::Tool { .. }))
+                {
+                    let tidx = self.ensure_thinking_block(&mut out);
+                    let delta = json!({
+                        "type": "content_block_delta",
+                        "index": tidx,
+                        "delta": {
+                            "type": "signature_delta",
+                            "signature": wrap_foreign_signature(ProtocolKind::Gemini, gem_sig),
+                        },
+                    });
+                    out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
+                }
                 self.had_tool = true;
                 let same_active_idx = matches!(
                     self.active_block,

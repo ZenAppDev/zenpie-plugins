@@ -28,6 +28,8 @@ pub use github::{
 };
 pub use ui::describe_ui;
 
+/// 插件版本号（与 `plugin.toml` 保持一致）。
+pub const PLUGIN_VERSION: &str = "0.0.4";
 /// GitHub REST API 默认地址。
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 /// 默认同步分支名。
@@ -303,17 +305,23 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     out
 }
 
-/// 声明远程同步后端元信息（供宿主动态发现，无需硬编码插件 ID）。
+/// 声明远程同步后端元信息（供宿主动态发现并渲染同步绑定表单，无需硬编码插件 ID 或 GitHub 文案）。
 pub fn backend_info_json() -> Value {
     json!({
         "capability": "remote-sync",
         "backend": "github-api",
         "label": "GitHub 私有仓库同步",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": PLUGIN_VERSION,
         "requires_token": true,
         "supports_owner_repo": true,
+        "allow_owner_repo_shorthand": true,
         "normalize_target": true,
         "plan_merge": true,
+        "dialog_title": "绑定 GitHub 私有同步仓库",
+        "target_label": "GitHub 私有仓库（用户名/仓库名）",
+        "target_placeholder": "例如：your-name/zenpie-sync",
+        "token_label": "GitHub Personal Access Token（需私有仓库 Contents 读写权限）",
+        "token_placeholder": "github_pat_... 或 ghp_...",
     })
 }
 
@@ -350,10 +358,8 @@ fn w_ui_describe(args: Value) -> Option<Value> {
     wasm::ui_describe(args)
 }
 #[cfg(target_arch = "wasm32")]
-fn w_ui_render(_args: Value) -> Option<Value> {
-    zenpie_plugin::result(Err(PluginError::unsupported(
-        "tools-git-sync 使用声明式配置表单渲染",
-    )))
+fn w_ui_render(args: Value) -> Option<Value> {
+    wasm::ui_describe(args)
 }
 #[cfg(target_arch = "wasm32")]
 fn w_ui_invoke(args: Value) -> Option<Value> {

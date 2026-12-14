@@ -274,6 +274,7 @@ impl BrowserRelay {
             .collect();
         json!({
             "ok": true,
+            "pid": std::process::id(),
             "server_version": env!("CARGO_PKG_VERSION"),
             "bundled_extension_version": bundled_version(),
             "extension_id": EXT_ID,
@@ -447,7 +448,10 @@ async fn handle_extension_socket(
                     registered_id = Some(conn.id.clone());
                 }
                 if !key_authenticated && is_older_version(&version, &bundled_version()) {
-                    refresh_installed_extension(&relay.gateway_ws_url, "");
+                    let ws_url = relay.gateway_ws_url.clone();
+                    drop(tokio::task::spawn_blocking(move || {
+                        refresh_installed_extension(&ws_url, "");
+                    }));
                 }
             }
             Some("ping") => {

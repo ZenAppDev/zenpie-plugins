@@ -5,18 +5,26 @@
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::{header, without_headers};
+use zenpie_plugins_kit::{
+    header,
+    provider::{
+        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor,
+        apply_pure_passthrough_metadata,
+    },
+    without_headers,
+};
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
+pub use zenpie_plugins_kit::provider::is_loopback_url;
 
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "ollama";
 /// 默认地址（可直接通过清单预置白名单访问；局域网用户可改为 `http://<LAN-IP>:11434` 并授权该主机）。
 pub const DEFAULT_BASE_URL: &str = "https://ollama.com";
 /// Anthropic 兼容接口默认版本头。
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub const ANTHROPIC_VERSION: &str = DEFAULT_ANTHROPIC_VERSION;
 /// 支持协议列表。
-pub const PROTOCOLS: [&str; 2] = ["openai", "anthropic"];
+pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 
 /// 规范化 Ollama 服务根地址（去掉末尾 `/` 与可选 `/v1`）。
 pub fn normalize_base_url(raw: &str) -> Result<String, PluginError> {
@@ -34,23 +42,11 @@ pub fn normalize_base_url(raw: &str) -> Result<String, PluginError> {
     Ok(stripped.to_string())
 }
 
-/// 检查地址是否指向回环接口（宿主 SSRF 防护始终拦截回环地址，界面需主动提示用户改用局域网 IP）。
-pub fn is_loopback_url(url: &str) -> bool {
-    let rest = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .unwrap_or(url);
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = if let Some(bracketed) = authority.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or("")
-    } else {
-        authority.split(':').next().unwrap_or("")
-    };
-    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
-}
-
 /// 网关路径 → Ollama 上游 URL。
 pub fn upstream_url(base_url: &str, gateway_path: &str) -> Option<String> {
+    if gateway_path.contains('#') {
+        return None;
+    }
     let path = gateway_path.split('?').next().unwrap_or(gateway_path);
     match path {
         "/v1/chat/completions" | "/v1/responses" | "/v1/messages" | "/v1/embeddings" => {
@@ -109,19 +105,27 @@ pub fn parse_tags_models(body: &Value, allowlist: Option<&[String]>) -> Option<V
             || lower.contains("gemma3");
         let is_embedding =
             lower.contains("embed") || lower.contains("bge") || lower.contains("nomic");
+        if is_embedding {
+            let mut map = serde_json::Map::new();
+            map.insert("id".into(), json!(id));
+            map.insert("name".into(), json!(id));
+            apply_pure_passthrough_metadata(
+                &mut map,
+                &["embeddings".to_string()],
+                &["embeddings".to_string()],
+            );
+            out.push(Value::Object(map));
+            continue;
+        }
         out.push(json!({
             "id": id,
             "name": id,
             "protocols": PROTOCOLS,
-            "supported_apis": if is_embedding {
-                json!(["embeddings"])
-            } else {
-                json!(["chat.completions", "responses", "messages"])
-            },
+            "supported_apis": ["chat.completions", "responses", "messages"],
             "capabilities": {
                 "reasoning": is_reasoning,
-                "vision": is_vision,
-                "tool_call": !is_embedding,
+                "supports_images": is_vision,
+                "tool_call": true,
             },
         }));
     }
@@ -245,39 +249,37 @@ pub fn describe(cfg: &Value) -> Value {
     })
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", no_oauth);
-zenpie_plugin::export!("provider", "finish", no_oauth);
-zenpie_plugin::export!("provider", "refresh", no_oauth);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", no_quota);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn no_oauth(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "provider-ollama 面向自建/云端 Ollama，不使用 OAuth 授权",
-    )))
-}
-
-fn no_quota(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "provider-ollama 不提供配额查询接口",
-    )))
-}
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    models: wasm::models,
+    call: wasm::call,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+    api_key_only_msg: "provider-ollama 面向自建/云端 Ollama，不使用 OAuth 授权",
+    quota_unsupported_msg: "provider-ollama 不提供配额查询接口",
+);
 
 fn list_providers(_: Value) -> Option<Value> {
-    result(Ok(json!([{
-        "id": PROVIDER_ID,
-        "name": "Ollama",
-        "kind": PROVIDER_ID,
-        "protocols": PROTOCOLS,
-        "auth": ["none", "api_key"],
-        "quota_supported": false,
-    }])))
+    result(Ok(Value::Array(vec![
+        ProviderDescriptor::new(
+            PROVIDER_ID,
+            "Ollama",
+            PROVIDER_ID,
+            &PROTOCOLS,
+            &["none", "api_key"],
+            false,
+        )
+        .brand_label("Ollama")
+        .short_label("Ollama")
+        .aliases(&["ollama-local"])
+        .default_base_url(DEFAULT_BASE_URL)
+        .console_url("https://ollama.com")
+        .auth_methods(&[
+            AuthMethodSpec::new("none", "免密钥（局域网/内网）", Some("none")),
+            AuthMethodSpec::api_key(),
+        ])
+        .into_value(),
+    ])))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -285,25 +287,20 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        key_outcome, retry_after_ms, str_of,
-        wasm::{acquire_key, http, report_send_failure, settings},
+        key_outcome,
+        provider::parse_simple_allowlist,
+        retry_after_ms, str_of,
+        wasm::{
+            ForwardCall, drop_req_body, forward_inference_call, http, optional_key,
+            pool_of as kit_pool_of, report_send_failure, run_test_connection, settings,
+        },
     };
 
     const METADATA_TIMEOUT_MS: u32 = 10_000;
     const CALL_TIMEOUT_MS: u64 = 600_000;
 
     fn pool_of(args: &Value) -> String {
-        zenpie_plugins_kit::wasm::pool_of(args, PROVIDER_ID)
-    }
-
-    fn optional_key(pool: &str) -> Option<(String, String)> {
-        let (key_id, secret) = acquire_key(pool).ok()?;
-        let trimmed = secret.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some((key_id, trimmed.to_string()))
-        }
+        kit_pool_of(args, PROVIDER_ID)
     }
 
     fn metadata_headers(api_key: Option<&str>) -> Vec<Value> {
@@ -317,26 +314,18 @@ mod wasm {
     fn configured_base_and_allowlist() -> Result<(String, Option<Vec<String>>), PluginError> {
         let cfg = settings("default");
         let base = normalize_base_url(str_of(&cfg, "base_url"))?;
-        let allowlist = cfg.get("models").and_then(Value::as_array).map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        });
-        Ok((base, allowlist))
+        Ok((base, parse_simple_allowlist(&cfg)))
     }
 
     pub fn ui_describe(_: Value) -> Option<Value> {
-        let cfg = settings("default");
-        result(Ok(describe(&cfg)))
+        result(Ok(describe(&settings("default"))))
     }
 
     pub fn models(args: Value) -> Option<Value> {
         result((|| {
             let (base, allowlist) = configured_base_and_allowlist()?;
             let pool = pool_of(&args);
-            let cred = optional_key(&pool);
+            let cred = optional_key(&pool)?;
             let key_ref = cred.as_ref().map(|(_, k)| k.as_str());
 
             let tags_url = format!("{base}/api/tags");
@@ -411,85 +400,58 @@ mod wasm {
             let req = &args["req"];
             let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
             if !method.eq_ignore_ascii_case("POST") {
+                drop_req_body(req);
                 return Err(PluginError::invalid_input(format!(
                     "provider-ollama 推理接口只支持 POST，收到 `{method}`"
                 )));
             }
-            let (base, _) = configured_base_and_allowlist()?;
-            let gateway_path = str_of(req, "url");
-            let url = upstream_url(&base, gateway_path).ok_or_else(|| {
-                PluginError::invalid_input(format!(
-                    "provider-ollama 不支持推理路径 `{gateway_path}`"
-                ))
-            })?;
-            let pool = pool_of(&args);
-            let cred = optional_key(&pool);
-            let key_ref = cred.as_ref().map(|(_, k)| k.as_str());
-            let resp = match host::http_send(&json!({
-                "method": "POST",
-                "url": url,
-                "headers": auth_headers(&req["headers"], key_ref, gateway_path),
-                "body": req.get("body").cloned().unwrap_or(Value::Null),
-                "timeout-ms": req.get("timeout-ms").and_then(Value::as_u64).unwrap_or(CALL_TIMEOUT_MS),
-            })) {
-                Ok(r) => r,
+            let (base, _) = match configured_base_and_allowlist() {
+                Ok(pair) => pair,
                 Err(e) => {
-                    if let Some((key_id, _)) = &cred {
-                        report_send_failure(&pool, key_id, &e);
-                    }
+                    drop_req_body(req);
                     return Err(e);
                 }
             };
-            if let Some((key_id, _)) = &cred {
-                let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-                let (outcome, retry) = key_outcome(status, retry_after_ms(&resp["headers"]));
-                host::keypool_report(&pool, key_id, outcome, retry);
-            }
-            Ok(resp)
+            let gateway_path = str_of(req, "url");
+            let Some(url) = upstream_url(&base, gateway_path) else {
+                drop_req_body(req);
+                return Err(PluginError::invalid_input(format!(
+                    "provider-ollama 不支持推理路径 `{gateway_path}`"
+                )));
+            };
+            let pool = pool_of(&args);
+            let cred = match optional_key(&pool) {
+                Ok(cred) => cred,
+                Err(e) => {
+                    drop_req_body(req);
+                    return Err(e);
+                }
+            };
+            let key_id = cred.as_ref().map(|(id, _)| id.as_str());
+            let key_ref = cred.as_ref().map(|(_, k)| k.as_str());
+            forward_inference_call(
+                ForwardCall {
+                    req,
+                    method: "POST",
+                    url: &url,
+                    headers: auth_headers(&req["headers"], key_ref, gateway_path),
+                    pool: &pool,
+                    key_id,
+                    default_timeout_ms: CALL_TIMEOUT_MS,
+                },
+                key_outcome,
+            )
         })())
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        let call = args.get("call").unwrap_or(&args);
-        if str_of(call, "action") != "test_connection" {
-            return no_oauth(args);
-        }
-        let Some(reply) = models(json!({ "provider-id": PROVIDER_ID, "cred": {} })) else {
-            return result(Err(PluginError::internal("测试连接未返回结果")));
-        };
-        match zenpie_plugin::unwrap_result(reply) {
-            Ok(list) => {
-                let count = list.as_array().map_or(0, Vec::len);
-                result(Ok(json!({
-                    "ok": true,
-                    "provider_id": PROVIDER_ID,
-                    "models_count": count,
-                    "message": format!("已连接到 Ollama（发现 {count} 个可用模型）。"),
-                })))
-            }
-            Err(e) => result(Err(e)),
-        }
+        run_test_connection(
+            &args,
+            &[PROVIDER_ID],
+            "provider-ollama 不支持该操作",
+            |pid| models(json!({ "provider-id": pid, "cred": {} })),
+        )
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{call, models, ui_describe, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_describe(_: Value) -> Option<Value> {
-    result(Ok(describe(&Value::Null)))
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
 }
 
 #[cfg(test)]

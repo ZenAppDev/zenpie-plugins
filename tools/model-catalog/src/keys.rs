@@ -31,44 +31,9 @@ pub const MAJOR_AGGREGATOR_CATALOGS: &[&str] = &[
     "nano-gpt",
 ];
 
-/// 判断模型标识是否属于 OpenAI `o` 系列推理模型（`o1`、`o3`、`o4-mini` 等）。
-pub fn is_openai_o_series(bare: &str) -> bool {
-    let bytes = bare.as_bytes();
-    if bytes.len() < 2 || bytes[0] != b'o' || !bytes[1].is_ascii_digit() {
-        return false;
-    }
-    bytes.len() == 2 || matches!(bytes[2], b'-' | b'.' | b'_')
-}
+pub use zenpie_plugins_kit::catalog::{bare_model_id, is_openai_o_series};
 
-/// 剥离中转渠道方括号前缀（`[vip]`）、路径前缀（`vendor/`）与 Bedrock 区域前缀。
-pub fn bare_model_id(model_id: &str) -> String {
-    let mut s = model_id.trim().to_ascii_lowercase();
-    if s.starts_with('[')
-        && let Some(end) = s.find(']')
-    {
-        let tail = s[end + 1..].trim();
-        if !tail.is_empty() {
-            s = tail.to_string();
-        }
-    }
-    let tail = s.rsplit_once('/').map_or(s.as_str(), |(_, t)| t).trim();
-    for bedrock_prefix in [
-        "us.anthropic.",
-        "eu.anthropic.",
-        "apac.anthropic.",
-        "global.anthropic.",
-        "anthropic.",
-    ] {
-        if let Some(rest) = tail.strip_prefix(bedrock_prefix)
-            && !rest.is_empty()
-        {
-            return rest.to_string();
-        }
-    }
-    tail.to_string()
-}
-
-/// 判断 `(plugin_id, provider_id)` 是否属于多厂商聚合器或通用中转适配器。
+/// 判断 `(plugin_id, provider_id)` 是否属于多厂商聚合器或通用中转适配器（仅当请求未显式传 `is_aggregator` 时作兜底）。
 pub fn is_catalog_aggregator(plugin_id: &str, provider_id: &str) -> bool {
     let plugin_lower = plugin_id.trim().to_ascii_lowercase();
     let provider_lower = provider_id.trim().to_ascii_lowercase();
@@ -77,9 +42,7 @@ pub fn is_catalog_aggregator(plugin_id: &str, provider_id: &str) -> bool {
         "provider-zenmux"
             | "provider-openrouter"
             | "provider-custom"
-            | "provider-std"
             | "provider-copilot"
-            | "provider-minimax"
             | "provider-vercel"
             | "provider-siliconflow"
     ) || AGGREGATOR_CATALOGS

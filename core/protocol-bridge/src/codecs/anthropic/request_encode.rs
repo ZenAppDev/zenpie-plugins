@@ -8,7 +8,7 @@ use super::{
 use crate::ir::{
     CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalTool, CanonicalToolChoice,
     FileSource, INTERRUPTED_TOOL_NOTE, ImageSource, ProtocolKind, Role, WarningSink,
-    encode_safe_anthropic_id, ensure_object_root_schema,
+    encode_safe_anthropic_id, ensure_object_root_schema, is_foreign_signature_envelope,
 };
 use crate::web_search::is_deepseek_flash_model;
 use serde_json::{Map, Value, json};
@@ -138,7 +138,9 @@ pub fn encode_request(
                         continue;
                     }
                     if *signature_protocol == Some(ProtocolKind::Anthropic)
-                        && let Some(sig) = signature.as_deref().filter(|s| !s.is_empty())
+                        && let Some(sig) = signature
+                            .as_deref()
+                            .filter(|s| !s.is_empty() && !is_foreign_signature_envelope(s))
                     {
                         rest.push(json!({
                             "type": "thinking",
@@ -239,9 +241,11 @@ pub fn encode_request(
         }
     }
 
+    let history_missing_thinking_sig = history_has_unsigned_tool_turn(&out_msgs);
+
     let mut body = Map::new();
     body.insert("model".into(), json!(req.model));
-    body.insert("messages".into(), Value::Array(out_msgs.clone()));
+    body.insert("messages".into(), Value::Array(out_msgs));
     body.insert("stream".into(), json!(req.stream));
 
     let mut merged_sys = req.merged_system(warnings);
@@ -305,7 +309,6 @@ pub fn encode_request(
     let glm_effort_messages = is_glm_effort_messages_model(&lower_model);
     let adaptive_minimax = is_adaptive_minimax_model(&lower_model);
     let uses_effort_mode = adaptive_claude || glm_effort_messages || adaptive_minimax;
-    let history_missing_thinking_sig = history_has_unsigned_tool_turn(&out_msgs);
     let want_thinking = req.thinking.as_ref().is_some_and(|th| th.enabled);
     let explicit_cap_too_small_for_budget =
         !uses_effort_mode && req.max_tokens.is_some_and(|m| m <= 1024);

@@ -404,11 +404,25 @@ pub fn tool_title(tool: &str) -> &'static str {
 pub fn tool_description(tool: &str) -> &'static str {
     match tool {
         WEB_SEARCH => {
-            "Search the web (web_search) and return ranked results (title, url, snippet, source). Supports optional allowed_domains and blocked_domains filtering."
+            "Search the web and return ranked results (title, url, snippet, source). Supports optional allowed_domains and blocked_domains filtering."
         }
         _ => {
-            "Fetch a web page (web_fetch / fetch) through an extract-capable search provider and return readable text."
+            "Fetch a web page through an extract-capable search provider and return readable text."
         }
+    }
+}
+
+/// 工具检索关键词（供 `mcp-hub` 渐进式发现与宿主工具目录检索使用）。
+pub fn tool_keywords(tool: &str) -> &'static [&'static str] {
+    match tool {
+        WEB_SEARCH => &[
+            "search", "web", "internet", "online", "query", "lookup", "news", "搜索", "联网",
+            "网页", "检索", "实时",
+        ],
+        _ => &[
+            "fetch", "url", "webpage", "read", "extract", "scrape", "article", "抓取", "网页",
+            "正文", "读取",
+        ],
     }
 }
 
@@ -467,37 +481,25 @@ pub fn tool_descriptor(tool: &str) -> Result<Value, PluginError> {
         "input_schema": tool_schema(tool),
         "annotations": tool_annotations(),
         "category": "search",
+        "category_label": "联网搜索",
+        "keywords": tool_keywords(tool),
     }))
 }
 
-/// `tools#discover-tools` 返回值：`{"tools": [...]}`。
+/// `tools#discover-tools` 返回值：`{"plugin_description": ..., "category_label": ..., "tools": [...]}`。
 pub fn discover_tools_response() -> Value {
     let tools: Vec<Value> = TOOLS
         .iter()
         .filter_map(|t| tool_descriptor(t).ok())
         .collect();
-    json!({ "tools": tools })
-}
-
-/// 将工具结果包装为标准 MCP `CallToolResult`。
-pub fn mcp_text_result(payload: &Value) -> Value {
-    let text = match payload {
-        Value::String(s) => s.clone(),
-        other => serde_json::to_string(other).unwrap_or_else(|_| other.to_string()),
-    };
     json!({
-        "content": [{"type": "text", "text": text}],
-        "isError": false,
+        "plugin_description": "联网搜索与网页正文抓取，支持 AnySearch、Tavily、Exa、Brave 与 SearXNG 多源回退和混合融合。",
+        "category_label": "联网搜索",
+        "tools": tools,
     })
 }
 
-/// 将工具级错误包装为标准 MCP `CallToolResult`（`isError: true`）。
-pub fn mcp_error_result(message: impl Into<String>) -> Value {
-    json!({
-        "content": [{"type": "text", "text": message.into()}],
-        "isError": true,
-    })
-}
+pub use zenpie_plugins_kit::{mcp_error_result, mcp_text_result};
 
 zenpie_plugin::abi_section!("tools-plugin");
 zenpie_plugin::export!("tools", "discover-tools", discover_tools);

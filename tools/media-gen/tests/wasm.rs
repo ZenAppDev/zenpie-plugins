@@ -18,7 +18,7 @@ async fn stage4_discover_load_schema_ui_decl_and_validation() {
         "available_media_models": [
             {
                 "id": "openai/gpt-image-1",
-                "provider_plugin_id": "provider-std",
+                "provider_plugin_id": "provider-openai",
                 "output_modalities": ["image"]
             },
             {

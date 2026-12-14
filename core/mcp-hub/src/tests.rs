@@ -143,6 +143,7 @@ fn plugin_tools_support_per_tool_per_plugin_legacy_and_collision_disambiguation(
         input_schema: Some(json!({"type": "object"})),
         annotations: None,
         category: Some("media".into()),
+        keywords: Vec::new(),
     });
 
     let claude = plugin_tool_entries(&s, Some("claude"), &tools);
@@ -679,6 +680,7 @@ fn build_stdio_request_and_prefix_disambiguation_match_contract() {
         input_schema: Some(json!({"type": "object"})),
         annotations: None,
         category: None,
+        keywords: Vec::new(),
     }];
     let entries = plugin_tool_entries(&s, Some("claude"), &tools);
     assert_eq!(entries[0]["name"], "tools-custom__localfs__read");

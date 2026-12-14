@@ -11,6 +11,20 @@ const BM_CODING: &str = "glm-bigmodel-coding";
 const BM_PAYG: &str = "glm-bigmodel";
 const ZAI_CODING: &str = "glm-zai-coding";
 
+fn flow_key(flow_id: &str) -> String {
+    format!(
+        "oauth-flow-{}",
+        zenpie_plugins_kit::sha256_hex_prefix(flow_id)
+    )
+}
+
+fn pat_key(pool: &str, key_id: &str) -> String {
+    format!(
+        "oauth-token-{}",
+        zenpie_plugins_kit::sha256_hex_prefix(&format!("{pool}\0{key_id}"))
+    )
+}
+
 #[tokio::test]
 async fn oauth_zai_personal_flow_end_to_end_into_inference() {
     let f = Fixture::new(&[]);
@@ -41,7 +55,7 @@ async fn oauth_zai_personal_flow_end_to_end_into_inference() {
     assert!(uri.starts_with("https://chat.z.ai/api/oauth/authorize?"));
     assert!(uri.contains("redirect_uri=https%3A%2F%2Fzcode.z.ai%2Fapp%2Foauth%2Flogin"));
     assert!(!uri.contains("old.example"));
-    assert!(f.storage.read_json("oauth-flow-flow_zai_1").is_some());
+    assert!(f.storage.read_json(&flow_key("flow_zai_1")).is_some());
 
     let init_req = &f.http.sent()[0];
     assert_eq!(init_req.url, "https://zcode.z.ai/api/v1/oauth/cli/init");
@@ -67,7 +81,7 @@ async fn oauth_zai_personal_flow_end_to_end_into_inference() {
         .expect_err("pending");
     assert_eq!(pending.code, ErrorCode::Refused);
     assert_eq!(pending.message, "authorization_pending");
-    assert!(f.storage.read_json("oauth-flow-flow_zai_1").is_some());
+    assert!(f.storage.read_json(&flow_key("flow_zai_1")).is_some());
 
     // 3. 再次 finish 轮询 ready → /api/auth/z/login → getCustomerInfo → api_keys 列表/创建/copy → subscription/list
     f.http.push(Reply::json(
@@ -126,7 +140,7 @@ async fn oauth_zai_personal_flow_end_to_end_into_inference() {
     assert_eq!(cred["account"], "dev@z.ai");
     assert_eq!(cred["plan"], "GLM Coding Pro");
     assert!(
-        f.storage.read_json("oauth-flow-flow_zai_1").is_none(),
+        f.storage.read_json(&flow_key("flow_zai_1")).is_none(),
         "完成后必须清理临时流程"
     );
 
@@ -273,7 +287,7 @@ async fn oauth_bigmodel_403_copy_refused_pat_cache_auto_refresh_and_explicit_ref
         Some("Bearer pat_1")
     );
     assert_eq!(
-        f.storage.read_json("pat-glm-bigmodel-coding-1").unwrap()["token"],
+        f.storage.read_json(&pat_key(BM_CODING, "1")).unwrap()["token"],
         "pat_1"
     );
 
@@ -336,7 +350,7 @@ async fn oauth_bigmodel_403_copy_refused_pat_cache_auto_refresh_and_explicit_ref
         .expect("refresh");
     assert_eq!(refreshed, json!({"refreshed": true, "mode": "oauth_pat"}));
     assert_eq!(
-        f.storage.read_json("pat-glm-bigmodel-coding-1").unwrap()["token"],
+        f.storage.read_json(&pat_key(BM_CODING, "1")).unwrap()["token"],
         "pat_3"
     );
 
@@ -530,7 +544,7 @@ async fn oauth_error_paths_and_cross_site_cred_isolation() {
         .await
         .expect_err("missing access_token");
     assert_eq!(err.code, ErrorCode::NeedsReauth);
-    assert!(f.storage.read_json("oauth-flow-f_notok").is_none());
+    assert!(f.storage.read_json(&flow_key("f_notok")).is_none());
 
     // failed / expired 分别返回 NeedsReauth / AuthExpired 且清理存储
     for (flow_id, status, expected_code) in [
@@ -556,11 +570,7 @@ async fn oauth_error_paths_and_cross_site_cred_isolation() {
             .await
             .expect_err(status);
         assert_eq!(e.code, expected_code);
-        assert!(
-            f.storage
-                .read_json(&format!("oauth-flow-{flow_id}"))
-                .is_none()
-        );
+        assert!(f.storage.read_json(&flow_key(flow_id)).is_none());
     }
 
     // 跨站点串用 OAuth 凭据（国内凭据放进国际池）在出站前被拒绝并标 Invalid

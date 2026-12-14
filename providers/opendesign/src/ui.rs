@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use crate::{
-    CHAT_PATH, DEFAULT_API_BASE, DEFAULT_CONTROL_BASE, MESSAGES_COUNT_TOKENS_PATH, MESSAGES_PATH,
-    PROVIDER_ID, RESPONSES_PATH,
+    CHAT_PATH, DEFAULT_API_BASE, DEFAULT_CONTROL_BASE, EMBEDDINGS_PATH, MESSAGES_COUNT_TOKENS_PATH,
+    MESSAGES_PATH, PROVIDER_ID, RERANK_PATH, RESPONSES_PATH, SYSTEMONE_PATH,
 };
 
 /// 声明式设置页（`form_settings` 1.0 视图 + `zenpie-decl 1.1` `config_schema`/`actions`/`status`）。
@@ -25,7 +25,11 @@ pub fn describe() -> Value {
                     [CHAT_PATH, "openai", "Authorization: Bearer", format!("{DEFAULT_API_BASE}/chat/completions")],
                     [RESPONSES_PATH, "openai_responses", "Authorization: Bearer", format!("{DEFAULT_API_BASE}/responses")],
                     [MESSAGES_PATH, "anthropic", "x-api-key", format!("{DEFAULT_API_BASE}/messages")],
-                    [MESSAGES_COUNT_TOKENS_PATH, "anthropic", "x-api-key", format!("{DEFAULT_API_BASE}/messages/count_tokens")]
+                    [MESSAGES_COUNT_TOKENS_PATH, "anthropic", "x-api-key", format!("{DEFAULT_API_BASE}/messages/count_tokens")],
+                    [EMBEDDINGS_PATH, "embeddings", "Authorization: Bearer", format!("{DEFAULT_API_BASE}/embeddings")],
+                    [RERANK_PATH, "rerank", "Authorization: Bearer", format!("{DEFAULT_API_BASE}/rerank")],
+                    [SYSTEMONE_PATH, "systemone", "Authorization: Bearer", format!("{DEFAULT_API_BASE}/systemone")],
+                    ["/v1/images/* · /v1/videos/*", "images / videos", "Authorization: Bearer", format!("{DEFAULT_API_BASE}/images|videos")]
                  ]}
             ]},
             {"type": "section", "title": "账号服务与可选设置", "children": [
@@ -62,6 +66,24 @@ pub fn describe() -> Value {
                     "group": "可选设置",
                     "kind": { "type": "string_list" },
                     "advanced": true
+                },
+                {
+                    "key": "api_base",
+                    "label": "对话接口地址",
+                    "description": "可选：覆盖默认模型面接口地址（amr-link）。",
+                    "group": "高级地址设置",
+                    "kind": { "type": "text" },
+                    "default": DEFAULT_API_BASE,
+                    "advanced": true
+                },
+                {
+                    "key": "control_base",
+                    "label": "账号服务地址",
+                    "description": "可选：覆盖默认控制面接口地址（amr-api）。",
+                    "group": "高级地址设置",
+                    "kind": { "type": "text" },
+                    "default": DEFAULT_CONTROL_BASE,
+                    "advanced": true
                 }
             ]
         },
@@ -74,7 +96,7 @@ pub fn describe() -> Value {
             }
         ],
         "status": {
-            "summary": "Open Design Cloud 已就绪 · 支持 OpenAI / Responses / Anthropic",
+            "summary": "Open Design Cloud 已就绪 · 支持 OpenAI / Responses / Anthropic / 透传与媒体生成",
             "tone": "ok",
             "items": [
                 {

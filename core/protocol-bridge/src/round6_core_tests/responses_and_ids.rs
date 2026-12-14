@@ -626,7 +626,8 @@ fn d4_and_v4_responses_encrypted_reasoning_include_stream_and_replay() {
             && v["item"]["summary"] == json!([])
     }));
 
-    // 4. 跨协议签名（如 Anthropic 空文本 signature）绝不在 Responses StreamEncoder 中伪造空 reasoning 项
+    // 4. 跨协议签名（如 Anthropic 空文本 signature）在 Responses StreamEncoder 中包装为 zp_sig:anthropic:<b64>
+    // 以便 Codex CLI 多轮工具调用回传给 Anthropic，且绝不作为原生 OpenAI encrypted_content 透传给真实 Responses 上游
     let mut foreign_enc = StreamEncoder::new(
         ProtocolKind::OpenAiResponses,
         RequestMeta {
@@ -653,10 +654,17 @@ fn d4_and_v4_responses_encrypted_reasoning_include_stream_and_replay() {
         foreign_raw.extend_from_slice(&chunk);
     }
     let foreign_events = parse_sse_json_events(&foreign_raw);
-    assert!(
-        !foreign_events
-            .iter()
-            .any(|(_, v)| v["item"]["type"] == "reasoning"),
-        "foreign signature must not fabricate empty reasoning item: {foreign_events:#?}"
+    let wrapped_enc = foreign_events
+        .iter()
+        .find_map(|(_, v)| {
+            (v["type"] == "response.output_item.done" && v["item"]["type"] == "reasoning")
+                .then(|| v["item"]["encrypted_content"].as_str().map(str::to_string))
+                .flatten()
+        })
+        .expect("foreign Anthropic signature must be carried inside zp_sig:anthropic envelope");
+    assert!(wrapped_enc.starts_with("zp_sig:anthropic:"));
+    assert_eq!(
+        crate::ir::unwrap_foreign_signature(&wrapped_enc),
+        Some((ProtocolKind::Anthropic, "anth_sig_only".into()))
     );
 }

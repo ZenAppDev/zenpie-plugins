@@ -392,17 +392,48 @@ pub fn round_1dp(v: f64) -> f64 {
 
 /// 按货币代码格式化金额展示字符串（2 位小数），如 `¥12.50`、`-$2.50`。
 pub fn format_currency_display(currency: &str, amount: f64) -> String {
-    let cur = currency.trim();
-    let sign = if amount < 0.0 { "-" } else { "" };
-    let abs = amount.abs();
-    if cur.eq_ignore_ascii_case("CNY") || cur.eq_ignore_ascii_case("RMB") {
-        format!("{sign}¥{abs:.2}")
-    } else if cur.eq_ignore_ascii_case("USD") {
-        format!("{sign}${abs:.2}")
-    } else if cur.is_empty() {
-        format!("{sign}{abs:.2}")
+    crate::format_money(amount, currency)
+}
+
+/// 按货币代码与自定义小数位格式化金额展示字符串（如 4 位小数的 `$12.3456`）。
+pub fn format_currency_display_dp(currency: &str, amount: f64, decimals: usize) -> String {
+    if !amount.is_finite() {
+        return String::new();
+    }
+    let abs_fmt = format!("{:.*}", decimals, amount.abs());
+    let zero_fmt = format!("{:.*}", decimals, 0.0f64);
+    let sign = if amount < 0.0 && abs_fmt != zero_fmt {
+        "-"
     } else {
-        format!("{sign}{abs:.2} {}", cur.to_ascii_uppercase())
+        ""
+    };
+    let sym = crate::currency_symbol(currency);
+    if !sym.is_empty() {
+        format!("{sign}{sym}{abs_fmt}")
+    } else {
+        let code = currency.trim().to_ascii_uppercase();
+        if code.is_empty() {
+            format!("{sign}{abs_fmt}")
+        } else {
+            format!("{sign}{abs_fmt} {code}")
+        }
+    }
+}
+
+/// 将额度窗口秒数格式化为标准中文周期名称（如 `"5 小时"`、`"7 天"`、`"30 分钟"`）。
+pub fn format_window_duration_zh(seconds: u64, fallback: &str) -> String {
+    if seconds == 0 {
+        return fallback.to_string();
+    }
+    if seconds.is_multiple_of(86_400) {
+        format!("{} 天", seconds / 86_400)
+    } else if seconds.is_multiple_of(3_600) {
+        format!("{} 小时", seconds / 3_600)
+    } else if seconds.is_multiple_of(60) {
+        format!("{} 分钟", (seconds / 60).max(1))
+    } else {
+        let mins = (seconds as f64 / 60.0).round().max(1.0) as u64;
+        format!("{mins} 分钟")
     }
 }
 

@@ -10,7 +10,10 @@
 
 pub mod catalog_ui;
 pub mod codecs;
+pub mod context_breakdown;
 pub mod ir;
+#[cfg(test)]
+mod matrix_tests;
 pub mod reasoning;
 #[cfg(test)]
 mod regression_tests;
@@ -27,7 +30,9 @@ pub use response_pipeline::{
     translate_response_non_stream_pure, translate_response_stream_pure,
 };
 
-use serde_json::{Value, json};
+use std::sync::OnceLock;
+
+use serde_json::{Map, Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{header, without_headers};
 
@@ -36,11 +41,52 @@ use crate::ir::{
 };
 
 const ENDPOINTS_JSON: &str = r#"[
-  {"id":"openai_chat","aliases":["openai","openai_chat","openai-chat","chat_completions","chat"],"method":"POST","path":"/v1/chat/completions","stream_path":null,"path_prefixes":[],"stream_action_suffix":null,"error_style":"openai","supports_native_web_search_with_function_tools":true},
-  {"id":"openai_responses","aliases":["responses","openai_responses","openai-responses"],"method":"POST","path":"/v1/responses","stream_path":null,"path_prefixes":[],"stream_action_suffix":null,"error_style":"openai","supports_native_web_search_with_function_tools":true},
-  {"id":"anthropic","aliases":["anthropic","claude","anthropic_messages","anthropic-messages","messages"],"method":"POST","path":"/v1/messages","stream_path":null,"path_prefixes":[],"stream_action_suffix":null,"error_style":"openai","supports_native_web_search_with_function_tools":true},
-  {"id":"gemini","aliases":["gemini","google","google_gemini"],"method":"POST","path":"/v1beta/models/{model}:generateContent","stream_path":"/v1beta/models/{model}:streamGenerateContent","path_prefixes":["/v1beta/models/","/v1/models/","/v1beta/publishers/","/v1/publishers/"],"stream_action_suffix":":streamGenerateContent","error_style":"google_rpc","supports_native_web_search_with_function_tools":false}
+  {"id":"openai_chat","label":"OpenAI Chat","aliases":["openai","openai_chat","openai-chat","chat_completions","chat"],"supported_api_aliases":["openai_chat","openai","chat_completions"],"method":"POST","path":"/v1/chat/completions","stream_path":null,"path_prefixes":[],"stream_action_suffix":null,"error_style":"openai","is_passthrough":false,"auth_headers":["authorization"],"allow_query_api_key":false,"supports_native_web_search_with_function_tools":true},
+  {"id":"openai_responses","label":"OpenAI Responses","aliases":["responses","openai_responses","openai-responses"],"supported_api_aliases":["openai_responses","responses"],"method":"POST","path":"/v1/responses","stream_path":null,"path_prefixes":[],"stream_action_suffix":null,"error_style":"openai","is_passthrough":false,"auth_headers":["authorization"],"allow_query_api_key":false,"supports_native_web_search_with_function_tools":true},
+  {"id":"anthropic","label":"Anthropic Claude","aliases":["anthropic","claude","anthropic_messages","anthropic-messages","messages"],"supported_api_aliases":["anthropic","anthropic_messages","messages"],"method":"POST","path":"/v1/messages","stream_path":null,"path_prefixes":[],"stream_action_suffix":null,"error_style":"openai","is_passthrough":false,"auth_headers":["x-api-key","authorization"],"allow_query_api_key":false,"supports_native_web_search_with_function_tools":true},
+  {"id":"gemini","label":"Google Gemini","aliases":["gemini","google","google_gemini"],"supported_api_aliases":["gemini","google","google_gemini"],"method":"POST","path":"/v1beta/models/{model}:generateContent","stream_path":"/v1beta/models/{model}:streamGenerateContent","path_prefixes":["/v1beta/models/","/v1/models/","/v1beta/publishers/","/v1/publishers/"],"stream_action_suffix":":streamGenerateContent","error_style":"google_rpc","is_passthrough":false,"auth_headers":["x-goog-api-key","authorization"],"allow_query_api_key":true,"supports_native_web_search_with_function_tools":false},
+  {"id":"embeddings","label":"Embeddings","aliases":["embeddings","embedding"],"supported_api_aliases":["embeddings"],"method":"POST","path":"/v1/embeddings","stream_path":null,"path_prefixes":[],"stream_action_suffix":null,"error_style":"openai","is_passthrough":true,"auth_headers":["authorization"],"allow_query_api_key":false,"supports_native_web_search_with_function_tools":false},
+  {"id":"rerank","label":"Rerank","aliases":["rerank","cohere_rerank"],"supported_api_aliases":["rerank","cohere_rerank"],"method":"POST","path":"/v1/rerank","stream_path":null,"path_prefixes":[],"stream_action_suffix":null,"error_style":"openai","is_passthrough":true,"auth_headers":["authorization"],"allow_query_api_key":false,"supports_native_web_search_with_function_tools":false},
+  {"id":"systemone","label":"SystemOne","aliases":["systemone","decisions","jev"],"supported_api_aliases":["systemone","decisions","jev"],"method":"POST","path":"/v1/systemone","stream_path":null,"path_prefixes":["/v1/decisions","/v1/jev"],"stream_action_suffix":null,"error_style":"openai","is_passthrough":true,"auth_headers":["authorization"],"allow_query_api_key":false,"supports_native_web_search_with_function_tools":false},
+  {"id":"images","label":"Images","aliases":["images","image_generations","image_edits"],"supported_api_aliases":["images"],"method":"POST","path":"/v1/images/generations","stream_path":"/v1/images/edits","path_prefixes":["/v1/images/"],"stream_action_suffix":null,"error_style":"openai","is_passthrough":true,"auth_headers":["authorization"],"allow_query_api_key":false,"supports_native_web_search_with_function_tools":false},
+  {"id":"videos","label":"Videos","aliases":["videos","video_generations"],"supported_api_aliases":["videos"],"method":"POST","path":"/v1/videos","stream_path":"/v1/videos/generations","path_prefixes":["/v1/videos"],"stream_action_suffix":null,"error_style":"openai","is_passthrough":true,"auth_headers":["authorization"],"allow_query_api_key":false,"supports_native_web_search_with_function_tools":false}
 ]"#;
+
+const QUOTA_EXHAUSTED_MARKERS: &[&str] = &[
+    "insufficient_quota",
+    "exceeded your current quota",
+    "quota exceeded",
+    "credit balance is too low",
+    "insufficient balance",
+    "insufficient_balance",
+    "billing_hard_limit_reached",
+    "usage_limit_reached",
+    "out of credits",
+    "余额不足",
+    "额度不足",
+    "配额已用完",
+];
+
+const WEB_SEARCH_MARKERS: &[&str] = &[
+    "web_search",
+    "google_search",
+    "googleSearch",
+    "web_search_options",
+    "web_search_call",
+    "server_tool_use",
+    "deepseek_web_search",
+];
+
+const REASONING_MARKERS: &[&str] = &[
+    "reasoning_effort",
+    "reasoning_content",
+    "thinkingConfig",
+    "thinking_config",
+    "budget_tokens",
+    "enable_thinking",
+    "thinking_budget",
+    "output_config",
+];
 
 const DESCRIBE_JSON: &str = r#"{
   "layout":"form_settings",
@@ -62,21 +108,28 @@ const DESCRIBE_JSON: &str = r#"{
   }
 }"#;
 
-/// 声明本插件支持的全部 4×4 跨协议转换对（12 条跨协议路径）、动态端点描述表、声明式遥测规格与 UI 目录。
+/// 声明本插件支持的全部 4×4 跨协议转换对（12 条跨协议路径）、动态端点描述表、协议标记、声明式遥测规格与 UI 目录。
 #[inline(never)]
 pub fn capabilities_json() -> Value {
-    let pairs = capabilities_pairs();
-    let endpoints: Value = serde_json::from_str(ENDPOINTS_JSON).unwrap_or(Value::Null);
-    json!({
-        "schema_version": 1,
-        "protocols": ProtocolKind::ALL.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
-        "pairs": pairs,
-        "endpoints": endpoints,
-        "supports_strict": true,
-        "telemetry_specs": telemetry_spec::telemetry_specs_json(),
-        "protocol_catalog": catalog_ui::protocol_catalog_items(None),
-        "snippets": catalog_ui::protocol_snippets_items(None),
+    static CAPS: OnceLock<Value> = OnceLock::new();
+    CAPS.get_or_init(|| {
+        let pairs = capabilities_pairs();
+        let endpoints: Value = serde_json::from_str(ENDPOINTS_JSON).unwrap_or(Value::Null);
+        json!({
+            "schema_version": 1,
+            "protocols": ProtocolKind::ALL.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+            "pairs": pairs,
+            "endpoints": endpoints,
+            "supports_strict": true,
+            "quota_exhausted_markers": QUOTA_EXHAUSTED_MARKERS,
+            "web_search_markers": WEB_SEARCH_MARKERS,
+            "reasoning_markers": REASONING_MARKERS,
+            "telemetry_specs": telemetry_spec::telemetry_specs_json(),
+            "protocol_catalog": catalog_ui::protocol_catalog_items(None),
+            "snippets": catalog_ui::protocol_snippets_items(None),
+        })
     })
+    .clone()
 }
 
 fn capabilities_pairs() -> Value {
@@ -203,12 +256,13 @@ pub fn translate_request_pure(
     if let Some(eff) = ir::get_non_empty_str_val(ctx, &["reasoning_effort"]) {
         if reasoning::should_skip_post_translation_effort(&warnings_vec, eff) {
             reasoning_skipped_by_safety = true;
-        } else if reasoning::inject_reasoning_effort(
+        } else if reasoning::inject_reasoning_effort_with_caps(
             &mut encoded,
             to,
             &effective_target_model,
             effective_output_cap,
             eff,
+            ctx.get("model_capabilities"),
         ) {
             applied_reasoning_effort = Some(eff.to_string());
             if effective_output_cap.is_some() {
@@ -290,7 +344,9 @@ pub fn translate_request_pure(
 /// 声明式设置页（兼容 1.0 `layout`/`nodes` + `zenpie-decl 1.1` `status`）。
 #[inline(never)]
 pub fn describe() -> Value {
-    serde_json::from_str(DESCRIBE_JSON).unwrap_or(Value::Null)
+    static DESC: OnceLock<Value> = OnceLock::new();
+    DESC.get_or_init(|| serde_json::from_str(DESCRIBE_JSON).unwrap_or(Value::Null))
+        .clone()
 }
 
 /// 判定响应管道的传输模式（严格以 `ctx.stream` 决定返回给客户端的形态，同时探测上游真实负载形态）。
@@ -351,6 +407,22 @@ pub fn dispatch_translate_request_pure(
                 warnings: Vec::new(),
             })
         }
+        "extract-prompt-texts" => {
+            let proto_raw = ir::get_non_empty_str_val(ctx, &["protocol", "from_protocol"])
+                .unwrap_or("openai_chat");
+            let proto = ProtocolKind::parse(proto_raw)?;
+            let body_json: Value = serde_json::from_slice(raw_body).map_err(|e| {
+                PluginError::invalid_input(format!("invalid JSON request body: {e}"))
+            })?;
+            let meta = routing_inspect::extract_prompt_texts(proto, &body_json);
+            Ok(PureRequestOut {
+                url: fallback_url.to_string(),
+                headers: req_headers.as_array().cloned().unwrap_or_default(),
+                body: Vec::new(),
+                meta,
+                warnings: Vec::new(),
+            })
+        }
         "prepare-same-protocol" => ws_emulate::same_proto::prepare_same_protocol_pure_with_url(
             ctx,
             req_headers,
@@ -396,10 +468,83 @@ pub fn dispatch_response_control_op(
         "ws-parse-emit-round" => Some(ws_emulate::handle_ws_parse_emit_round(raw_body)),
         "ws-emit-searches" => Some(ws_emulate::handle_ws_emit_searches(raw_body)),
         "ws-finish" => Some(ws_emulate::handle_ws_finish(raw_body)),
+        "format-models-catalog" => Some(format_models_catalog_pure(ctx, raw_body)),
         other => Some(Err(PluginError::invalid_input(format!(
             "unsupported protocol response op `{other}`"
         )))),
     }
+}
+
+/// 将宿主聚合后的模型目录 JSON 格式化为目标协议 `/v1beta/models`（Gemini）等线缆格式。
+#[inline(never)]
+pub fn format_models_catalog_pure(ctx: &Value, raw_body: &[u8]) -> Result<Vec<u8>, PluginError> {
+    let target_raw =
+        ir::get_non_empty_str_val(ctx, &["to_protocol", "protocol"]).unwrap_or("gemini");
+    let target = ProtocolKind::parse(target_raw)?;
+    let input: Value = serde_json::from_slice(raw_body)
+        .map_err(|e| PluginError::invalid_input(format!("invalid models catalog JSON: {e}")))?;
+    let items = input
+        .get("models")
+        .or_else(|| input.get("data"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let out = match target {
+        ProtocolKind::Gemini => {
+            let models: Vec<Value> = items
+                .iter()
+                .filter_map(|item| {
+                    let raw_id = ir::get_non_empty_str_val(item, &["id", "baseModelId", "name"])?;
+                    let bare_id = raw_id.strip_prefix("models/").unwrap_or(raw_id);
+                    let display_name =
+                        ir::get_non_empty_str_val(item, &["display_name", "displayName", "label"])
+                            .unwrap_or(bare_id);
+                    let mut entry = Map::new();
+                    entry.insert("name".into(), json!(format!("models/{bare_id}")));
+                    entry.insert("baseModelId".into(), json!(bare_id));
+                    entry.insert("displayName".into(), json!(display_name));
+                    entry.insert(
+                        "supportedGenerationMethods".into(),
+                        json!(["generateContent", "streamGenerateContent"]),
+                    );
+                    if let Some(desc) = ir::get_non_empty_str_val(item, &["description"]) {
+                        entry.insert("description".into(), json!(desc));
+                    }
+                    if let Some(ctx_len) =
+                        ir::get_u64_any(item, &["context_window", "inputTokenLimit"])
+                    {
+                        entry.insert("inputTokenLimit".into(), json!(ctx_len));
+                    }
+                    if let Some(max_out) =
+                        ir::get_u64_any(item, &["max_output_tokens", "outputTokenLimit"])
+                    {
+                        entry.insert("outputTokenLimit".into(), json!(max_out));
+                    }
+                    Some(Value::Object(entry))
+                })
+                .collect();
+            json!({ "models": models })
+        }
+        _ => {
+            let data: Vec<Value> = items
+                .iter()
+                .filter_map(|item| {
+                    let id = ir::get_non_empty_str_val(item, &["id", "baseModelId", "name"])?;
+                    let bare = id.strip_prefix("models/").unwrap_or(id);
+                    let owner = ir::get_non_empty_str_val(item, &["owned_by", "provider"])
+                        .unwrap_or("zenpie");
+                    Some(json!({
+                        "id": bare,
+                        "object": "model",
+                        "owned_by": owner,
+                    }))
+                })
+                .collect();
+            json!({ "object": "list", "data": data })
+        }
+    };
+    serde_json::to_vec(&out)
+        .map_err(|e| PluginError::internal(format!("serialize formatted models catalog: {e}")))
 }
 
 // ---------------------------------------------------------------- WIT 1.1 导出
@@ -667,14 +812,15 @@ fn wasm_translate_response(args: Value) -> Option<Value> {
     let mut decoder = StreamDecoder::new(from);
     let mut encoder = StreamEncoder::new(to, meta);
     let mut buf = vec![0u8; 8192];
+    let mut out_batch = Vec::with_capacity(4096);
 
-    let write_all = |frames: Vec<Vec<u8>>| -> bool {
-        for frame in frames {
-            if host::body_write_chunk(writer, &frame).is_err() {
-                return false;
-            }
+    let flush_batch = |batch: &mut Vec<u8>| -> bool {
+        if batch.is_empty() {
+            return true;
         }
-        true
+        let ok = host::body_write_chunk(writer, batch).is_ok();
+        batch.clear();
+        ok
     };
 
     loop {
@@ -682,12 +828,15 @@ fn wasm_translate_response(args: Value) -> Option<Value> {
             Ok(Some(n)) => {
                 for frame in parser.push(&buf[..n]) {
                     for ev in decoder.decode_frame(&frame) {
-                        if !write_all(encoder.encode_event(ev)) {
-                            host::body_drop(upstream_h);
-                            host::body_finish(writer, None);
-                            return None;
+                        for out_frame in encoder.encode_event(ev) {
+                            out_batch.extend_from_slice(&out_frame);
                         }
                     }
+                }
+                if !flush_batch(&mut out_batch) {
+                    host::body_drop(upstream_h);
+                    host::body_finish(writer, None);
+                    return None;
                 }
             }
             Ok(None) => break,
@@ -701,21 +850,20 @@ fn wasm_translate_response(args: Value) -> Option<Value> {
 
     for frame in parser.finish() {
         for ev in decoder.decode_frame(&frame) {
-            if !write_all(encoder.encode_event(ev)) {
-                host::body_drop(upstream_h);
-                host::body_finish(writer, None);
-                return None;
+            for out_frame in encoder.encode_event(ev) {
+                out_batch.extend_from_slice(&out_frame);
             }
         }
     }
     for ev in decoder.finish() {
-        if !write_all(encoder.encode_event(ev)) {
-            host::body_drop(upstream_h);
-            host::body_finish(writer, None);
-            return None;
+        for out_frame in encoder.encode_event(ev) {
+            out_batch.extend_from_slice(&out_frame);
         }
     }
-    let _ = write_all(encoder.finish());
+    for out_frame in encoder.finish() {
+        out_batch.extend_from_slice(&out_frame);
+    }
+    let _ = flush_batch(&mut out_batch);
     host::body_drop(upstream_h);
     host::body_finish(writer, None);
     None

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::{http_json, settings};
-use zenpie_plugins_kit::{b64_decode, b64_encode, str_of};
+use zenpie_plugins_kit::{action_call, b64_decode, b64_encode, str_of};
 
 use crate::{
     CommitPushParams, GitHubIo, GitHubTarget, backend_info_json, commit_and_push, describe_ui,
@@ -34,6 +34,10 @@ impl GitHubIo for WasmGitHubIo {
 
     fn storage_write(&self, key: &str, data: &[u8]) -> Result<(), PluginError> {
         host::storage_write(key, data)
+    }
+
+    fn storage_delete(&self, key: &str) {
+        let _ = host::storage_delete(key);
     }
 }
 
@@ -129,13 +133,12 @@ pub fn ui_describe(_args: Value) -> Option<Value> {
 }
 
 pub fn invoke_action(args: Value) -> Option<Value> {
-    let call = args.get("call").unwrap_or(&args);
-    let action = str_of(call, "action");
+    let (call, action) = action_call(&args);
     let mod_settings = settings("default");
     let io = WasmGitHubIo;
 
     match action {
-        "sync-backend-info" => result(Ok(backend_info_json())),
+        "sync-backend-info" | "remote-sync-info" => result(Ok(backend_info_json())),
         "sync-normalize-target" => result(crate::planner::normalize_target(call)),
         "sync-plan-merge" => result(crate::planner::plan_merge(call)),
         "sync-remote-check" | "test_connection" => {

@@ -3,7 +3,8 @@ use super::schema::normalize_gemini_schema;
 use crate::ir::{
     CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalThinking,
     CanonicalTool, CanonicalToolChoice, CanonicalWebSearch, FileSource, ImageSource, ProtocolKind,
-    Role, WarningSink, WebSearchQuirks, get_non_empty_str_val, parse_arguments_object,
+    Role, WarningSink, WebSearchQuirks, get_non_empty_str_val, is_foreign_signature_envelope,
+    parse_arguments_object, unwrap_foreign_signature,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -84,12 +85,23 @@ pub fn decode_request(
             if let Some(arr) = c.get("parts").and_then(Value::as_array) {
                 for p in arr {
                     let is_thought = p.get("thought").and_then(Value::as_bool).unwrap_or(false);
-                    let part_sig = p
+                    let raw_sig = p
                         .get("thoughtSignature")
                         .or_else(|| p.get("thought_signature"))
                         .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
+                        .filter(|s| !s.is_empty());
+                    let (sig_proto, decoded_sig) = match raw_sig {
+                        Some(sig) => {
+                            if let Some((proto, decoded)) = unwrap_foreign_signature(sig) {
+                                (Some(proto), Some(decoded))
+                            } else if is_foreign_signature_envelope(sig) {
+                                (None, None)
+                            } else {
+                                (Some(ProtocolKind::Gemini), Some(sig.to_string()))
+                            }
+                        }
+                        None => (None, None),
+                    };
 
                     if let Some(fr) = p
                         .get("functionResponse")
@@ -157,11 +169,24 @@ pub fn decode_request(
                             .push_back(id.clone());
                         let arguments =
                             parse_arguments_object(fc.get("args").unwrap_or(&Value::Null));
+                        let fc_thought_sig = if sig_proto == Some(ProtocolKind::Gemini) {
+                            decoded_sig
+                        } else {
+                            if let (Some(proto), Some(sig)) = (sig_proto, decoded_sig) {
+                                cur_parts.push(CanonicalPart::Thinking {
+                                    text: String::new(),
+                                    signature_protocol: Some(proto),
+                                    signature: Some(sig),
+                                    sealed: None,
+                                });
+                            }
+                            None
+                        };
                         cur_parts.push(CanonicalPart::ToolCall {
                             id,
                             name,
                             arguments,
-                            thought_signature: part_sig,
+                            thought_signature: fc_thought_sig,
                         });
                     } else {
                         let target_role = if in_response_turn {
@@ -175,30 +200,30 @@ pub fn decode_request(
                             if is_thought {
                                 cur_parts.push(CanonicalPart::Thinking {
                                     text: text.to_string(),
-                                    signature_protocol: part_sig
-                                        .as_ref()
-                                        .map(|_| ProtocolKind::Gemini),
-                                    signature: part_sig,
+                                    signature_protocol: sig_proto,
+                                    signature: decoded_sig,
                                     sealed: None,
                                 });
                             } else {
                                 if !text.is_empty() {
                                     cur_parts.push(CanonicalPart::Text(text.to_string()));
                                 }
-                                if let Some(sig) = part_sig {
+                                if let (Some(proto), Some(sig)) = (sig_proto, decoded_sig) {
                                     cur_parts.push(CanonicalPart::Thinking {
                                         text: String::new(),
                                         signature: Some(sig),
-                                        signature_protocol: Some(ProtocolKind::Gemini),
+                                        signature_protocol: Some(proto),
                                         sealed: None,
                                     });
                                 }
                             }
-                        } else if is_thought && part_sig.is_some() {
+                        } else if is_thought
+                            && let (Some(proto), Some(sig)) = (sig_proto, decoded_sig)
+                        {
                             cur_parts.push(CanonicalPart::Thinking {
                                 text: String::new(),
-                                signature: part_sig,
-                                signature_protocol: Some(ProtocolKind::Gemini),
+                                signature: Some(sig),
+                                signature_protocol: Some(proto),
                                 sealed: None,
                             });
                         } else if let Some(inline) =

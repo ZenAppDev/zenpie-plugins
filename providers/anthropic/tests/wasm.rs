@@ -14,18 +14,19 @@ async fn stage4_list_providers_unsupported_and_ui_describe() {
         .provider("list-providers", json!({}))
         .await
         .expect("list-providers");
-    assert_eq!(
-        listed,
-        json!([{
-            "id": "anthropic",
-            "name": "Anthropic",
-            "kind": "anthropic",
-            "protocols": ["anthropic"],
-            "auth": ["api_key"],
-            "quota_supported": false,
-            "default_base_url": "https://api.anthropic.com",
-        }])
-    );
+    let arr = listed.as_array().expect("providers array");
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], "anthropic");
+    assert_eq!(arr[0]["name"], "Anthropic");
+    assert_eq!(arr[0]["kind"], "anthropic");
+    assert_eq!(arr[0]["protocols"], json!(["anthropic"]));
+    assert_eq!(arr[0]["auth"], json!(["api_key"]));
+    assert_eq!(arr[0]["quota_supported"], false);
+    assert_eq!(arr[0]["default_base_url"], "https://api.anthropic.com");
+    assert!(arr[0].get("endpoint").is_none());
+    assert_eq!(arr[0]["brand_label"], "Anthropic");
+    assert_eq!(arr[0]["short_label"], "Claude");
+    assert_eq!(arr[0]["key_prefixes"], json!(["sk-ant-"]));
 
     for func in ["authorize", "finish", "refresh", "quota"] {
         let err = fx

@@ -1,7 +1,7 @@
 schema_version = 1
 id = "mcp-hub"
 name = "MCP 工具中心"
-version = "0.0.5"
+version = "0.0.6"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.6"
@@ -33,7 +33,4 @@ http_allow_hosts = [
 allow_local_http = true
 # 允许经宿主受控派生本机 stdio MCP 子进程执行 JSON-RPC 调用；升级时由宿主向用户重新确认
 mcp_stdio = true
-use_slots = []
 storage = true
-agent_paths = []
-probe_binaries = []

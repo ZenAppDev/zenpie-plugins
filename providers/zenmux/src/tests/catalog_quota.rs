@@ -4,7 +4,7 @@ use zenpie_plugins_kit::{header, header_value};
 use crate::*;
 
 #[test]
-fn family_protocol_preferences_follow_magpie_zenmux_rules() {
+fn family_protocol_preferences_follow_zenmux_rules() {
     assert_eq!(family_preferred_api("google/gemini-2.5-pro"), "gemini");
     assert_eq!(family_preferred_api("google/gemini-4-neon"), "gemini");
     assert_eq!(

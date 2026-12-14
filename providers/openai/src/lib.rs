@@ -12,7 +12,7 @@ use zenpie_plugins_kit::{
     catalog::parse_openai_compatible_models,
     check_non_blank_key, header, header_value,
     media::{IMAGES_EDITS_PATH, IMAGES_GENERATIONS_PATH, VIDEOS_PATH, valid_media_segment_id},
-    provider::parse_simple_allowlist,
+    provider::{AuthMethodSpec, ProviderDescriptor, parse_simple_allowlist},
     without_headers,
 };
 
@@ -307,51 +307,45 @@ pub fn describe(settings_val: &Value) -> Value {
     })
 }
 
-zenpie_plugin::abi_section!("provider-plugin");
-zenpie_plugin::export!("provider", "list-providers", list_providers);
-zenpie_plugin::export!("provider", "authorize", api_key_only);
-zenpie_plugin::export!("provider", "finish", api_key_only);
-zenpie_plugin::export!("provider", "refresh", api_key_only);
-zenpie_plugin::export!("provider", "models", models);
-zenpie_plugin::export!("provider", "call", call);
-zenpie_plugin::export!("provider", "quota", quota_unsupported);
-zenpie_plugin::export!("ui-decl", "describe", ui_describe);
-zenpie_plugin::export!("ui-decl", "render-view", ui_describe);
-zenpie_plugin::export!("ui-decl", "invoke-action", ui_invoke_action);
-
-fn api_key_only(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "OpenAI 仅支持通过 API 密钥接入，请在设置页中配置密钥",
-    )))
-}
-
-fn quota_unsupported(_: Value) -> Option<Value> {
-    result(Err(PluginError::unsupported(
-        "OpenAI 暂不支持通过 API 查询账户配额，请前往 platform.openai.com 查看用量与账单",
-    )))
-}
+zenpie_plugins_kit::export_provider_plugin!(
+    list_providers: list_providers,
+    models: wasm::models,
+    call: wasm::call,
+    ui_describe: wasm::ui_describe,
+    ui_invoke_action: wasm::ui_invoke_action,
+    api_key_only_msg: "OpenAI 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+    quota_unsupported_msg: "OpenAI 暂不支持通过 API 查询账户配额，请前往 platform.openai.com 查看用量与账单",
+);
 
 fn list_providers(_: Value) -> Option<Value> {
-    result(Ok(json!([{
-        "id": PROVIDER_ID,
-        "name": "OpenAI",
-        "kind": PROVIDER_ID,
-        "protocols": PROTOCOLS,
-        "auth": ["api_key"],
-        "quota_supported": false,
-        "default_base_url": API_BASE,
-    }])))
+    result(Ok(Value::Array(vec![
+        ProviderDescriptor::new(
+            PROVIDER_ID,
+            "OpenAI",
+            PROVIDER_ID,
+            &PROTOCOLS,
+            &["api_key"],
+            false,
+        )
+        .brand_label("OpenAI")
+        .short_label("OpenAI")
+        .aliases(&["openai-api"])
+        .default_base_url(API_BASE)
+        .key_prefixes(&["sk-proj-", "sk-"])
+        .console_url(API_KEYS_URL)
+        .auth_methods(&[AuthMethodSpec::api_key()])
+        .into_value(),
+    ])))
 }
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
-    use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        key_outcome, key_outcome_for_response, retry_after_ms, str_of,
+        key_outcome, str_of,
         wasm::{
-            acquire_valid_key, drop_req_body, http, http_status_error, pool_of as kit_pool_of,
-            report_send_failure, settings,
+            ForwardCall, KeyedJsonReq, acquire_valid_key, drop_req_body, fetch_json_with_keypool,
+            forward_inference_call, pool_of as kit_pool_of, run_test_connection, settings,
         },
     };
 
@@ -384,31 +378,16 @@ mod wasm {
             let cfg = settings("default");
             let allowlist = parse_allowlist(&cfg);
             let (key_id, key) = acquire_valid_key(&pool, check_key)?;
-            let (status, headers, body) = match http(
-                "GET",
-                MODELS_URL,
-                models_headers(&key, &cfg),
-                None,
-                METADATA_TIMEOUT_MS,
-            ) {
-                Ok(r) => r,
-                Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
-                    return Err(e);
-                }
-            };
-            let parsed = serde_json::from_slice::<Value>(&body).ok();
-            let (outcome, retry) =
-                key_outcome_for_response(status, retry_after_ms(&headers), parsed.as_ref());
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            if status >= 400 {
-                return Err(http_status_error(
-                    outcome,
-                    retry,
-                    format!("获取 OpenAI 模型列表失败：HTTP {status}"),
-                ));
-            }
-            let v = parsed.ok_or_else(|| PluginError::internal("OpenAI 模型列表不是合法 JSON"))?;
+            let v = fetch_json_with_keypool(KeyedJsonReq {
+                method: "GET",
+                url: MODELS_URL,
+                headers: models_headers(&key, &cfg),
+                body: None,
+                timeout_ms: METADATA_TIMEOUT_MS,
+                pool: &pool,
+                key_id: &key_id,
+                error_prefix: "获取 OpenAI 模型列表失败",
+            })?;
             Ok(Value::Array(parse_models(&v, allowlist.as_deref())?))
         })())
     }
@@ -443,79 +422,30 @@ mod wasm {
                 }
             };
             let cfg = settings("default");
-            let body = if endpoint.upstream_method() == "GET" {
-                drop_req_body(req);
-                Value::Null
-            } else {
-                req.get("body").cloned().unwrap_or(Value::Null)
-            };
-            let resp = match host::http_send(&json!({
-                "method": endpoint.upstream_method(),
-                "url": endpoint.upstream_url(),
-                "headers": auth_headers(&req["headers"], &key, &cfg),
-                "body": body,
-                "timeout-ms": req
-                    .get("timeout-ms")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(CALL_TIMEOUT_MS),
-            })) {
-                Ok(r) => r,
-                Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
-                    return Err(e);
-                }
-            };
-            let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&resp["headers"]));
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            Ok(resp)
+            let url = endpoint.upstream_url();
+            forward_inference_call(
+                ForwardCall {
+                    req,
+                    method: endpoint.upstream_method(),
+                    url: &url,
+                    headers: auth_headers(&req["headers"], &key, &cfg),
+                    pool: &pool,
+                    key_id: Some(&key_id),
+                    default_timeout_ms: CALL_TIMEOUT_MS,
+                },
+                key_outcome,
+            )
         })())
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        let call = args.get("call").unwrap_or(&args);
-        let action = str_of(call, "action");
-        if action != "test_connection" {
-            return result(Err(PluginError::unsupported(format!(
-                "provider-openai 不支持动作 `{action}`"
-            ))));
-        }
-        let Some(reply) = models(json!({ "provider-id": PROVIDER_ID, "cred": {} })) else {
-            return result(Err(PluginError::internal("测试连接未返回结果")));
-        };
-        match zenpie_plugin::unwrap_result(reply) {
-            Ok(list) => {
-                let count = list.as_array().map_or(0, Vec::len);
-                result(Ok(json!({
-                    "ok": true,
-                    "provider_id": PROVIDER_ID,
-                    "models_count": count,
-                    "message": format!("已连接到 OpenAI（获取到 {count} 个可用模型）。"),
-                })))
-            }
-            Err(e) => result(Err(e)),
-        }
+        run_test_connection(
+            &args,
+            &[PROVIDER_ID],
+            "provider-openai 不支持该操作",
+            |pid| models(json!({ "provider-id": pid, "cred": {} })),
+        )
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-use wasm::{call, models, ui_describe, ui_invoke_action};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn models(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn call(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_describe(_: Value) -> Option<Value> {
-    None
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn ui_invoke_action(_: Value) -> Option<Value> {
-    None
 }
 
 #[cfg(test)]

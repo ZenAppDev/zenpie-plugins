@@ -71,6 +71,32 @@ pub fn ensure_id_prefix(id: &str, prefix: &str, fallback: &str) -> String {
 }
 
 const ANTHROPIC_ID_MARK: &str = "zp_";
+const FOREIGN_SIG_PREFIX: &str = "zp_sig:";
+
+/// 将非目标原生协议的思维签名（如 OpenAI Responses 加密 `reasoning` JSON、Anthropic `signature`、Gemini `thoughtSignature`）
+/// 包装为无状态可逆信封 `zp_sig:<proto>:<b64url>`，供客户端在多轮工具循环中原样回传。
+pub fn wrap_foreign_signature(protocol: super::ProtocolKind, raw: &str) -> String {
+    let b64 = zenpie_plugins_kit::b64url_encode(raw.as_bytes());
+    format!("{FOREIGN_SIG_PREFIX}{}:{b64}", protocol.as_str())
+}
+
+/// 解析由 [`wrap_foreign_signature`] 生成的信封；非 `zp_sig:` 前缀或内容损坏时返回 `None`。
+pub fn unwrap_foreign_signature(s: &str) -> Option<(super::ProtocolKind, String)> {
+    let rest = s.strip_prefix(FOREIGN_SIG_PREFIX)?;
+    let (proto_str, b64) = rest.split_once(':')?;
+    if b64.is_empty() {
+        return None;
+    }
+    let proto = super::ProtocolKind::parse(proto_str).ok()?;
+    let bytes = zenpie_plugins_kit::b64url_decode(b64)?;
+    let raw = String::from_utf8(bytes).ok()?;
+    (!raw.is_empty()).then_some((proto, raw))
+}
+
+/// 判断字符串是否带有 `zp_sig:` 跨协议签名信封前缀（绝不得原样透传给原生上游）。
+pub fn is_foreign_signature_envelope(s: &str) -> bool {
+    s.starts_with(FOREIGN_SIG_PREFIX)
+}
 
 fn is_safe_anthropic_id(s: &str) -> bool {
     !s.is_empty()
@@ -92,11 +118,7 @@ pub fn encode_safe_anthropic_id(id: &str) -> String {
         }
         return bound_call_id_max(id, 64);
     }
-    let b64 = zenpie_plugins_kit::b64_encode(id.as_bytes())
-        .replace('+', "-")
-        .replace('/', "_")
-        .trim_end_matches('=')
-        .to_string();
+    let b64 = zenpie_plugins_kit::b64url_encode(id.as_bytes());
     let encoded = format!("{ANTHROPIC_ID_MARK}{b64}");
     if encoded.len() <= 64 {
         return encoded;
@@ -116,11 +138,7 @@ pub fn decode_safe_anthropic_id(id: &str) -> String {
     if !is_safe_anthropic_id(rest) || rest.len() % 4 == 1 {
         return id.to_string();
     }
-    let mut std_b64 = rest.replace('-', "+").replace('_', "/");
-    while !std_b64.len().is_multiple_of(4) {
-        std_b64.push('=');
-    }
-    let Some(raw) = zenpie_plugins_kit::b64_decode(&std_b64) else {
+    let Some(raw) = zenpie_plugins_kit::b64url_decode(rest) else {
         return id.to_string();
     };
     let Ok(decoded) = String::from_utf8(raw) else {
@@ -147,12 +165,7 @@ pub fn bound_call_id_max(id: &str, max_len: usize) -> String {
 
 /// 将任意 ID 清洗为 `[A-Za-z0-9_-]` 字符集并附带 64-bit FNV-1a 摘要，总长度不超过 `max_len`。
 fn hash_call_id(id: &str, max_len: usize) -> String {
-    // 64-bit FNV-1a 确定性摘要（纯 Rust 零外部依赖）
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in id.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
+    let hash = zenpie_plugins_kit::fnv1a_64(id.as_bytes());
     if max_len <= 17 {
         let hex = format!("{hash:016x}");
         return hex[..max_len.min(hex.len())].to_string();
@@ -228,6 +241,153 @@ pub fn sum_cache_creation_object(u: &Value) -> Option<u64> {
         return None;
     }
     Some(t5.unwrap_or(0).saturating_add(t1h.unwrap_or(0)))
+}
+
+/// OpenAI Chat 与 OpenAI Responses 共享的混合缓存用量原始字段快照。
+pub struct RawHybridUsage {
+    pub prompt_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub total_prompt_includes_cache: bool,
+}
+
+const CACHE_READ_DETAIL_KEYS: &[&str] = &[
+    "cached_tokens",
+    "cache_read_tokens",
+    "cache_read_input_tokens",
+];
+const CACHE_WRITE_DETAIL_KEYS: &[&str] = &[
+    "cache_write_tokens",
+    "cache_creation_tokens",
+    "cache_creation_input_tokens",
+];
+const CACHE_WRITE_TOP_KEYS: &[&str] = &[
+    "cache_creation_input_tokens",
+    "cache_write_input_tokens",
+    "cache_write_tokens",
+    "cache_creation_tokens",
+];
+
+/// 解析兼容 OpenAI Chat / Responses / Anthropic 风格缓存别名的用量对象。
+pub fn parse_hybrid_usage_raw(v: Option<&Value>, prefer_responses: bool) -> Option<RawHybridUsage> {
+    let u = v?;
+    let (prompt_keys, output_keys, detail_a, detail_b, top_read_keys) = if prefer_responses {
+        (
+            &["input_tokens", "prompt_tokens"][..],
+            &["output_tokens", "completion_tokens"][..],
+            "input_tokens_details",
+            "prompt_tokens_details",
+            &[
+                "cache_read_input_tokens",
+                "cache_read_tokens",
+                "cached_tokens",
+                "prompt_cache_hit_tokens",
+                "num_cached_tokens",
+            ][..],
+        )
+    } else {
+        (
+            &["prompt_tokens", "input_tokens"][..],
+            &["completion_tokens", "output_tokens"][..],
+            "prompt_tokens_details",
+            "input_tokens_details",
+            &[
+                "prompt_cache_hit_tokens",
+                "cache_read_input_tokens",
+                "cache_read_tokens",
+                "cached_tokens",
+                "num_cached_tokens",
+            ][..],
+        )
+    };
+    let prompt_tokens = get_u64_any(u, prompt_keys).unwrap_or(0);
+    let output_tokens = get_u64_any(u, output_keys).unwrap_or(0);
+    let total_tokens = u.get("total_tokens").and_then(Value::as_u64);
+    let cached_tokens = pick_u64_prefer_nonzero([
+        u.get(detail_a)
+            .and_then(|d| get_u64_any_prefer_nonzero(d, CACHE_READ_DETAIL_KEYS)),
+        u.get(detail_b)
+            .and_then(|d| get_u64_any_prefer_nonzero(d, CACHE_READ_DETAIL_KEYS)),
+        get_u64_any_prefer_nonzero(u, top_read_keys),
+    ]);
+    let cache_write_tokens = pick_u64_prefer_nonzero([
+        u.get(detail_a)
+            .and_then(|d| get_u64_any_prefer_nonzero(d, CACHE_WRITE_DETAIL_KEYS)),
+        u.get(detail_b)
+            .and_then(|d| get_u64_any_prefer_nonzero(d, CACHE_WRITE_DETAIL_KEYS)),
+        get_u64_any_prefer_nonzero(u, CACHE_WRITE_TOP_KEYS),
+        sum_cache_creation_object(u),
+    ]);
+    let total_prompt_includes_cache = if cached_tokens.is_some() || cache_write_tokens.is_some() {
+        prompt_tokens
+            >= cached_tokens
+                .unwrap_or(0)
+                .saturating_add(cache_write_tokens.unwrap_or(0))
+    } else {
+        true
+    };
+    let (out_detail_a, out_detail_b) = if prefer_responses {
+        ("output_tokens_details", "completion_tokens_details")
+    } else {
+        ("completion_tokens_details", "output_tokens_details")
+    };
+    let reasoning_tokens = pick_u64_prefer_nonzero([
+        u.get(out_detail_a)
+            .and_then(|d| d.get("reasoning_tokens"))
+            .and_then(Value::as_u64),
+        u.get(out_detail_b)
+            .and_then(|d| d.get("reasoning_tokens"))
+            .and_then(Value::as_u64),
+        u.get("reasoning_tokens").and_then(Value::as_u64),
+    ]);
+    if prompt_tokens == 0
+        && output_tokens == 0
+        && total_tokens.is_none()
+        && cached_tokens.is_none()
+        && cache_write_tokens.is_none()
+        && reasoning_tokens.is_none()
+    {
+        return None;
+    }
+    Some(RawHybridUsage {
+        prompt_tokens,
+        output_tokens,
+        total_tokens,
+        cached_tokens,
+        cache_write_tokens,
+        reasoning_tokens,
+        total_prompt_includes_cache,
+    })
+}
+
+/// 将 OpenAI Chat / Responses 风格用量对象解析为规范化 `CanonicalUsage`。
+pub fn parse_hybrid_usage(v: Option<&Value>, prefer_responses: bool) -> super::CanonicalUsage {
+    let Some(raw) = parse_hybrid_usage_raw(v, prefer_responses) else {
+        return super::CanonicalUsage::default();
+    };
+    if raw.total_prompt_includes_cache {
+        super::CanonicalUsage::from_total_prompt(
+            raw.prompt_tokens,
+            raw.output_tokens,
+            raw.total_tokens,
+            raw.cached_tokens,
+            raw.cache_write_tokens,
+            raw.reasoning_tokens,
+        )
+    } else {
+        super::CanonicalUsage {
+            input_tokens: raw.prompt_tokens,
+            output_tokens: raw.output_tokens,
+            total_tokens: raw.total_tokens,
+            cached_tokens: raw.cached_tokens,
+            cache_write_tokens: raw.cache_write_tokens,
+            reasoning_tokens: raw.reasoning_tokens,
+            web_search_requests: None,
+        }
+    }
 }
 
 /// 依次尝试多个候选键，返回首个合法 `i64`（避免 JSON `null` 短路）。
