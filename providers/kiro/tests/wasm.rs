@@ -76,7 +76,8 @@ async fn stage4_kiro_device_oauth_models_quota_and_eventstream_call() {
         .expect("finish");
     assert_eq!(cred["auth_type"], "sso_oidc");
     assert_eq!(cred["access_token"], "at_kiro_1");
-    assert_eq!(cred["expires_at"], 4_600);
+    // 新版宿主会用真实时钟覆盖 `now-unix-secs`，所以只断言下界：夹具时钟 + expiresIn。
+    assert!(cred["expires_at"].as_i64().is_some_and(|at| at >= 4_600));
 
     // 2. Live API-key fixture: models + quota + non-stream EventStream call
     let fx2 = Fixture::new(&[("kiro", "ksk_test_key_1")]);
@@ -480,7 +481,11 @@ async fn stage4_kiro_local_import_and_browser_pkce_flows() {
     assert_eq!(pkce_cred["auth_type"], "social");
     assert_eq!(pkce_cred["access_token"], "pkce_at");
     assert_eq!(pkce_cred["account_label"], "bob@gmail.com (Google)");
-    assert_eq!(pkce_cred["expires_at"], 4_600);
+    assert!(
+        pkce_cred["expires_at"]
+            .as_i64()
+            .is_some_and(|at| at >= 4_600)
+    );
 
     // 4. External IdP import refreshes through its own form endpoint, not AWS OIDC.
     let ext_auth = fx
