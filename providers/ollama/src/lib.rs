@@ -1,7 +1,8 @@
 //! `provider-ollama`：自建局域网/内网与云端 Ollama 模型供应商（`provider` 多例槽位）。
 //!
-//! 支持免密连接局域网/Docker/内网 RFC1918 与 IPv6 ULA Ollama 服务，亦支持 `https://ollama.com` 或带认证反向代理；
-//! 通过 `/api/tags`（回退 `/v1/models`）发现模型，并以零拷贝句柄直通 OpenAI 与 Anthropic 兼容推理端点。
+//! 支持免密连接本机回环（`127.0.0.1` / `localhost` / `::1`）、局域网/Docker/内网 RFC1918、CGNAT 与 IPv6 ULA Ollama 服务，
+//! 亦支持 `https://ollama.com` 或带认证反向代理；通过 `/api/tags`（回退 `/v1/models`）发现模型，
+//! 并以零拷贝句柄直通 OpenAI 与 Anthropic 兼容推理端点。
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
@@ -161,13 +162,6 @@ pub fn parse_openai_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Va
 pub fn describe(cfg: &Value) -> Value {
     let raw_base = cfg.get("base_url").and_then(Value::as_str).unwrap_or("");
     let (base_display, tone, notices) = match normalize_base_url(raw_base) {
-        Ok(url) if is_loopback_url(&url) => (
-            url,
-            "warn",
-            vec![
-                "出于安全限制，插件无法直接访问本机回环地址（127.0.0.1 / localhost）。请以 OLLAMA_HOST=0.0.0.0:11434 启动 Ollama，把服务地址改为局域网 IP（如 http://192.168.1.50:11434），并在下方「允许访问的局域网地址」里添加该 IP。".to_string(),
-            ],
-        ),
         Ok(url) => (url, "ok", Vec::<String>::new()),
         Err(err) => (
             DEFAULT_BASE_URL.to_string(),
@@ -189,23 +183,23 @@ pub fn describe(cfg: &Value) -> Value {
             ]}
         ],
         "config_schema": {
-            "title": "Ollama 连接与局域网设置",
-            "description": "连接局域网/内网自建的 Ollama（免密钥）或 Ollama Cloud。连局域网服务时，请把对应 IP 或内网域名加入下方白名单。",
+            "title": "Ollama 连接设置",
+            "description": "连接本机或局域网自建的 Ollama（免密钥）或 Ollama Cloud。连本机或局域网服务时，请把对应主机（如 127.0.0.1、localhost 或局域网 IP）加入下方白名单。",
             "module": "default",
             "fields": [
                 {
                     "key": "base_url",
                     "label": "Ollama 服务地址",
-                    "description": "填写局域网 Ollama 地址（如 http://192.168.1.50:11434）或云端地址（https://ollama.com）。",
+                    "description": "填写本机/局域网 Ollama 地址（如 http://127.0.0.1:11434、http://192.168.1.50:11434）或云端地址（https://ollama.com）。",
                     "group": "连接设置",
                     "kind": { "type": "text" },
                     "default": DEFAULT_BASE_URL,
-                    "placeholder": "http://192.168.1.50:11434"
+                    "placeholder": "http://127.0.0.1:11434"
                 },
                 {
                     "key": "granted_hosts",
-                    "label": "允许访问的局域网地址",
-                    "description": "放行局域网 IP 或内网域名（如 192.168.1.50、ollama.lan），用于连接自建 Ollama。",
+                    "label": "允许访问的主机地址",
+                    "description": "放行本机回环、局域网 IP 或内网域名（如 127.0.0.1、localhost、192.168.1.50、ollama.lan），用于连接自建 Ollama。",
                     "group": "连接设置",
                     "kind": { "type": "allow_hosts" }
                 },
@@ -241,7 +235,7 @@ pub fn describe(cfg: &Value) -> Value {
             "tone": tone,
             "items": [
                 { "label": "服务地址", "value": base_display, "tone": tone, "mono": true },
-                { "label": "局域网访问", "value": "已允许（支持局域网 / 内网地址）", "tone": "ok", "mono": false },
+                { "label": "本机与内网访问", "value": "已允许（支持本机回环与局域网地址）", "tone": "ok", "mono": false },
                 { "label": "登录方式", "value": "免密钥（可按需填写密钥）", "tone": "neutral", "mono": false }
             ],
             "notices": notices
@@ -489,9 +483,16 @@ mod tests {
 
         let loopback_ui: PluginUiDescribe =
             serde_json::from_value(describe(&json!({"base_url": "http://127.0.0.1:11434"})))
-                .expect("loopback warn");
+                .expect("loopback ok");
         let status = loopback_ui.status.as_ref().expect("status");
-        validate_status_view(status).expect("warn status");
-        assert!(!status.notices.is_empty());
+        validate_status_view(status).expect("ok status");
+        assert!(status.notices.is_empty());
+
+        let invalid_ui: PluginUiDescribe =
+            serde_json::from_value(describe(&json!({"base_url": "ftp://127.0.0.1:11434"})))
+                .expect("invalid warn");
+        let invalid_status = invalid_ui.status.as_ref().expect("status");
+        validate_status_view(invalid_status).expect("warn status");
+        assert!(!invalid_status.notices.is_empty());
     }
 }

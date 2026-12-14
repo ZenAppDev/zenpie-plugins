@@ -8,7 +8,7 @@
 
 在插件设置里填写服务地址 `api_base`（或通过 `instances` 添加多个自定义实例）并选择协议模式（`openai`、`openai_responses`、`anthropic`、`gemini`）。需要鉴权的服务把 API Key 加进对应实例的 KeyPool 即可；局域网免密服务（如自建 vLLM、Ollama、LM Studio、llama.cpp、GPUStack、MLX-Serve 或 oMLX）可以不填 Key，或将 `auth_mode` 设为 `none`。设置页内置 `list_presets` 快捷模板，覆盖 `lmstudio`、`llamacpp`、`gpustack`、`mlx-serve`、`omlx`、`vllm-lan`、`ollama-lan`、`new-api` 与 `litellm`。
 
-插件不预放行任何外网域名（`http_allow_hosts = []`）。填写自定义地址前，需要先在宿主的允许主机列表（`granted_hosts`）里放行对应域名或局域网 IP。
+插件不预放行任何外网域名（`http_allow_hosts = []`）。填写自定义地址前，需要先在宿主的允许主机列表（`granted_hosts`）里放行对应域名、本机回环地址（如 `localhost`、`127.0.0.1`）或局域网 IP。
 
 ## 用量信息
 
@@ -16,7 +16,7 @@
 
 ## 限制与原因
 
-- 为了支持局域网内的 vLLM、Ollama、LiteLLM 等服务，清单声明了 `allow_private_network = true`，安装或更新时 ZenPie 会要求你明确确认。
-- 出于安全原因，宿主始终拦截 `127.0.0.1`、`localhost` 和 `::1` 等回环地址。本机运行的服务请监听局域网网卡，并填写本机的局域网 IP。
+- 为了支持本机与局域网内的 vLLM、Ollama、LM Studio、LiteLLM 等服务，清单声明了 `allow_private_network = true`，安装或更新时 ZenPie 会要求你明确确认。
+- 出于安全原因，宿主始终拦截云元数据（`169.254.0.0/16`）、链路本地（`fe80::/10`）、多播与 `0.0.0.0` / `::` 等危险地址。
 - 当 `api_base` 已经以 `/v1` 结尾时，拼接 `/v1/...` 路径会自动去重，不会拼出 `/v1/v1/...`；上游不支持 `/models`（返回 `404` 或 `405`）时模型列表会回退为空数组。
 - 配置字段、鉴权模式、预设示例模板与路径拼接规则定义在 [src/config.rs](src/config.rs) 和 [src/routing.rs](src/routing.rs)。

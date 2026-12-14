@@ -75,17 +75,40 @@ async fn stage4_zero_auth_lan_cloud_and_loopback_guard_work() {
         Some("2023-06-01")
     );
 
-    // 3. 验证宿主 SSRF 防护仍阻止 127.0.0.1 回环，且 ui-decl#describe 主动给出告警提示
+    // 3. 显式授权后的 127.0.0.1 回环可正常免密访问，未授权时拒绝；云元数据危险地址即使授权仍被宿主 SSRF 拦截
     let loopback = Fixture::with_settings(&[], json!({ "base_url": "http://127.0.0.1:11434" }));
-    loopback.grant_hosts(&["127.0.0.1"]);
-    let err = loopback
+    let ungranted = loopback
         .inference("ollama", json!({}), "/v1/chat/completions", &[], br#"{}"#)
         .await
-        .expect_err("loopback must be denied by host SSRF guard");
-    assert_eq!(err.code, ErrorCode::CapabilityDenied);
+        .expect_err("ungranted loopback must be denied");
+    assert_eq!(ungranted.code, ErrorCode::CapabilityDenied);
+
+    loopback.grant_hosts(&["127.0.0.1"]);
+    loopback.http.push(Reply::json(
+        200,
+        &json!({"choices": [{"message": {"content": "loopback hi"}}]}),
+    ));
+    let lb_resp = loopback
+        .inference("ollama", json!({}), "/v1/chat/completions", &[], br#"{}"#)
+        .await
+        .expect("granted loopback should succeed");
+    assert_eq!(lb_resp.status, 200);
+    assert_eq!(
+        loopback.http.sent()[0].url,
+        "http://127.0.0.1:11434/v1/chat/completions"
+    );
     let ui = loopback
         .call("ui-decl", "describe", json!({}))
         .await
         .expect("describe");
-    assert_eq!(ui["status"]["tone"], "warn");
+    assert_eq!(ui["status"]["tone"], "ok");
+
+    let metadata =
+        Fixture::with_settings(&[], json!({ "base_url": "http://169.254.169.254:11434" }));
+    metadata.grant_hosts(&["169.254.169.254"]);
+    let err = metadata
+        .inference("ollama", json!({}), "/v1/chat/completions", &[], br#"{}"#)
+        .await
+        .expect_err("cloud metadata address must be denied by host SSRF guard");
+    assert_eq!(err.code, ErrorCode::CapabilityDenied);
 }

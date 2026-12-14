@@ -448,7 +448,7 @@ fn list_presets_has_empty_builtins_four_protocols_and_valid_decl() {
 }
 
 #[test]
-fn ui_describe_validates_with_zenpie_decl_and_warns_on_loopback() {
+fn ui_describe_validates_with_zenpie_decl_for_remote_and_loopback() {
     for cfg in [
         json!({}),
         json!({
@@ -487,9 +487,9 @@ fn ui_describe_validates_with_zenpie_decl_and_warns_on_loopback() {
         "api_base": "http://localhost:8000/v1",
         "protocol": "openai"
     }));
-    assert_eq!(loopback_ui["status"]["tone"], "warn");
+    assert_eq!(loopback_ui["status"]["tone"], "ok");
     assert!(
-        !loopback_ui["status"]["notices"]
+        loopback_ui["status"]["notices"]
             .as_array()
             .expect("notices")
             .is_empty()

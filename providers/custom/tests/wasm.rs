@@ -404,19 +404,40 @@ async fn stage4_keyless_lan_quick_form_auth_override_and_models_404() {
     assert_eq!(ov_sent[0].header("x-api-key"), None);
     assert_eq!(ov_sent[0].header("anthropic-version"), Some("2023-06-01"));
 
-    // 回环地址仍被宿主 SSRF 拦截，且 ui-decl#describe 给出 warn 提示
+    // 显式授权后的回环地址可正常免密访问，未授权时拒绝；云元数据危险地址即使授权仍被宿主 SSRF 拦截
     let loopback = Fixture::with_settings(&[], json!({ "api_base": "http://127.0.0.1:8000/v1" }));
-    loopback.grant_hosts(&["127.0.0.1"]);
-    let lb_err = loopback
+    let ungranted_lb = loopback
         .inference("custom", json!({}), "/v1/chat/completions", &[], br#"{}"#)
         .await
-        .expect_err("loopback must be denied by host SSRF guard");
-    assert_eq!(lb_err.code, ErrorCode::CapabilityDenied);
+        .expect_err("ungranted loopback must be denied");
+    assert_eq!(ungranted_lb.code, ErrorCode::CapabilityDenied);
+
+    loopback.grant_hosts(&["127.0.0.1"]);
+    loopback
+        .http
+        .push(Reply::json(200, &json!({"id": "chatcmpl-loopback"})));
+    let lb_resp = loopback
+        .inference("custom", json!({}), "/v1/chat/completions", &[], br#"{}"#)
+        .await
+        .expect("granted loopback should succeed");
+    assert_eq!(lb_resp.status, 200);
+    assert_eq!(
+        loopback.http.sent()[0].url,
+        "http://127.0.0.1:8000/v1/chat/completions"
+    );
     let lb_ui = loopback
         .call("ui-decl", "describe", json!({}))
         .await
         .expect("describe loopback");
-    assert_eq!(lb_ui["status"]["tone"], "warn");
+    assert_eq!(lb_ui["status"]["tone"], "ok");
+
+    let metadata = Fixture::with_settings(&[], json!({ "api_base": "http://169.254.169.254/v1" }));
+    metadata.grant_hosts(&["169.254.169.254"]);
+    let meta_err = metadata
+        .inference("custom", json!({}), "/v1/chat/completions", &[], br#"{}"#)
+        .await
+        .expect_err("cloud metadata address must be denied by host SSRF guard");
+    assert_eq!(meta_err.code, ErrorCode::CapabilityDenied);
 }
 
 #[tokio::test]
