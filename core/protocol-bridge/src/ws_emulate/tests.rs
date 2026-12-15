@@ -8,6 +8,7 @@ fn inspect_inbound_extracts_effort_and_web_search_all_four_protocols() {
     let anth = serde_json::to_vec(&json!({
         "model": "claude-sonnet-4-6",
         "max_tokens": 2048,
+        "thinking": {"type": "adaptive"},
         "output_config": {"effort": "high"},
         "messages": [{"role": "user", "content": "hi"}],
         "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 2, "allowed_domains": ["rust-lang.org"]}]

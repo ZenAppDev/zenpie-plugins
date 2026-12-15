@@ -4,7 +4,7 @@ use super::{
     claude_refuses_sampling, claude_thinking_off_rule, decode_utf8_base64,
     enforce_anthropic_json_schema, is_adaptive_claude_model, is_adaptive_minimax_model,
     is_always_thinking_non_claude, is_claude_4_6, is_claude_family_model,
-    is_glm_effort_messages_model, is_kimi_locked_sampling_model,
+    is_glm_effort_messages_model, is_kimi_locked_sampling_model, is_minimax_m3_base_model,
     schema_has_map_additional_properties,
 };
 use crate::ir::{
@@ -448,7 +448,9 @@ pub fn encode_request(
     let adaptive_claude = is_adaptive_claude_model(&req.model);
     let glm_effort_messages = is_glm_effort_messages_model(&lower_model);
     let adaptive_minimax = is_adaptive_minimax_model(&lower_model);
-    let uses_effort_mode = adaptive_claude || glm_effort_messages || adaptive_minimax;
+    let minimax_m3_base = is_minimax_m3_base_model(&lower_model);
+    let uses_effort_mode =
+        adaptive_claude || glm_effort_messages || adaptive_minimax || minimax_m3_base;
     let want_thinking = req.thinking.as_ref().is_some_and(|th| th.enabled);
     let explicit_cap_too_small_for_budget =
         !uses_effort_mode && req.max_tokens.is_some_and(|m| m <= 1024);
@@ -483,12 +485,19 @@ pub fn encode_request(
                     "thinking".into(),
                     json!({"type": "adaptive", "display": "summarized"}),
                 );
-                let effort = match th.effective_effort() {
-                    "minimal" => "low",
-                    "xhigh" if is_claude_4_6(&req.model) => "high",
-                    other => other,
-                };
-                output_config.insert("effort".into(), json!(effort));
+                // 未指定强度（如 adaptive 无 effort）时不发 effort，交由厂商默认；
+                // Claude 4.6 支持 max 但不支持 xhigh，xhigh 上调为 max（对齐 magpie）
+                if let Some(eff) = th.explicit_effort() {
+                    let effort = match eff {
+                        "minimal" => "low",
+                        "xhigh" if is_claude_4_6(&req.model) => "max",
+                        other => other,
+                    };
+                    output_config.insert("effort".into(), json!(effort));
+                }
+            } else if minimax_m3_base {
+                // MiniMax-M3 基础版仅可开关思考、无档位：只发送 adaptive，不带 effort / budget
+                body.insert("thinking".into(), json!({"type": "adaptive"}));
             } else if glm_effort_messages {
                 body.insert("thinking".into(), json!({"type": "enabled"}));
                 let is_glm_5_2 = lower_model.contains("glm-5.2") || lower_model.contains("glm-5-2");

@@ -3,8 +3,10 @@
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::catalog::{effort_rank, parse_two_part_version};
 
+use crate::codecs::anthropic::is_minimax_m3_base_model;
 use crate::codecs::openai_chat::models::{
     is_gemini_4_xhigh_model, is_glm_always_thinking_model, is_glm_effort_model,
+    is_kimi_effort_model,
 };
 use crate::ir::ProtocolKind;
 
@@ -199,15 +201,24 @@ fn snap_effort_to_model_caps(eff: &str, model_caps: Option<&Value>) -> String {
     let Some(target_rank) = effort_rank(eff) else {
         return eff.to_string();
     };
-    // 优先选择不超过目标强度的最高档，若所有支持档位均高于目标则取最低支持档
+    // 取档位距离最近的支持档，距离相同时取更高档（对齐 magpie NearestEffort），开启请求绝不落到 off / none
     enabled_levels
         .iter()
         .filter_map(|&lvl| effort_rank(lvl).map(|r| (r, lvl)))
-        .filter(|(r, _)| *r <= target_rank)
-        .max_by_key(|(r, _)| *r)
-        .map(|(_, lvl)| lvl.to_string())
-        .or_else(|| enabled_levels.first().map(|s| (*s).to_string()))
-        .unwrap_or_else(|| eff.to_string())
+        .min_by_key(|&(r, _)| (r.abs_diff(target_rank), std::cmp::Reverse(r)))
+        .map_or_else(|| eff.to_string(), |(_, lvl)| lvl.to_string())
+}
+
+/// 宿主富化的 `model_capabilities.reasoning_efforts` 是否显式声明支持 `none`（可用 `none` 关闭思考）。
+fn caps_declare_none(model_caps: Option<&Value>) -> bool {
+    model_caps
+        .and_then(|c| c.get("reasoning_efforts"))
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|s| s.trim().eq_ignore_ascii_case("none"))
+        })
 }
 
 fn is_responses_none_capable(model_id: &str) -> bool {
@@ -269,7 +280,13 @@ pub fn extract_inbound_reasoning_effort(protocol: ProtocolKind, req: &Value) -> 
     let extract_thinking_obj = |thinking: &Value| -> Option<String> {
         let obj = thinking.as_object()?;
         match obj.get("type").and_then(Value::as_str).map(str::trim) {
-            Some(ty) if ty.eq_ignore_ascii_case("disabled") => Some("off".to_string()),
+            // `between_tools` 为 Sonnet 5.5 的关思考写法，与 `disabled` 等价
+            Some(ty)
+                if ty.eq_ignore_ascii_case("disabled")
+                    || ty.eq_ignore_ascii_case("between_tools") =>
+            {
+                Some("off".to_string())
+            }
             Some(ty) if ty.eq_ignore_ascii_case("adaptive") => {
                 clean(obj.get("effort")).or_else(|| Some("auto".to_string()))
             }
@@ -386,8 +403,31 @@ pub fn extract_inbound_reasoning_effort(protocol: ProtocolKind, req: &Value) -> 
         ProtocolKind::OpenAiResponses => {
             clean(req.pointer("/reasoning/effort")).or_else(|| clean(req.get("reasoning_effort")))
         }
-        ProtocolKind::Anthropic => clean(req.pointer("/output_config/effort"))
-            .or_else(|| req.get("thinking").and_then(extract_thinking_obj)),
+        ProtocolKind::Anthropic => {
+            // `output_config.effort` 仅在显式开启思考（enabled / adaptive）时代表思考强度：
+            // Claude Code 标题/旁路请求只带 effort 不带 thinking，不得视为推理强度
+            let thinking = req.get("thinking")?;
+            let thinking_on = thinking
+                .get("type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|ty| {
+                    ty.eq_ignore_ascii_case("enabled") || ty.eq_ignore_ascii_case("adaptive")
+                });
+            if !thinking_on {
+                return extract_thinking_obj(thinking);
+            }
+            // 顶层缺省时回退到最后一条消息自带的 `output_config.effort`（Claude Code 按轮次切换强度）
+            clean(req.pointer("/output_config/effort"))
+                .or_else(|| {
+                    req.get("messages")
+                        .and_then(Value::as_array)?
+                        .iter()
+                        .rev()
+                        .find_map(|m| clean(m.pointer("/output_config/effort")))
+                })
+                .or_else(|| extract_thinking_obj(thinking))
+        }
         ProtocolKind::Gemini => req
             .pointer("/generationConfig/thinkingConfig")
             .or_else(|| req.pointer("/generationConfig/thinking_config"))
@@ -551,6 +591,37 @@ fn build_gemini_thinking_config(
     }
 }
 
+/// Kimi K2.7+（K3 以前）是否吃 `reasoning_effort` 取决于上游：opendesign 的 `kimi-k2.7-code` 列出档位，
+/// 直连 Moonshot 的 `kimi-k2.7` 是常开思考、不列档位。宿主给了模型能力却没有可用档位时去掉 `reasoning_effort`。
+pub fn drop_unlisted_kimi_k2_effort(
+    body: &mut Value,
+    target_protocol: ProtocolKind,
+    model_id: &str,
+    model_capabilities: Option<&Value>,
+) {
+    if target_protocol != ProtocolKind::OpenAiChat {
+        return;
+    }
+    let bare = bare_model_lower_for_inject(model_id);
+    if !bare.starts_with("kimi-k2") || !is_kimi_effort_model(&bare) {
+        return;
+    }
+    let Some(caps) = model_capabilities.filter(|c| c.is_object()) else {
+        return;
+    };
+    let listed = caps
+        .get("reasoning_efforts")
+        .and_then(Value::as_array)
+        .is_some_and(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .any(|s| !matches!(s, "off" | "none"))
+        });
+    if !listed && let Some(obj) = body.as_object_mut() {
+        obj.remove("reasoning_effort");
+    }
+}
+
 /// 将规范化的 `effort` 按目标协议与具体模型家族规则注入请求体（若被安全规则跳过或无实际改写则返回 `false`）。
 #[inline(never)]
 pub fn inject_reasoning_effort(
@@ -587,13 +658,15 @@ pub fn inject_reasoning_effort_with_caps(
         snap_effort_to_model_caps(&eff_raw, model_capabilities)
     };
     let bare = bare_model_lower_for_inject(model_id);
+    let caps_none = caps_declare_none(model_capabilities);
     match target_protocol {
         ProtocolKind::OpenAiChat => {
-            inject_openai_chat(obj, &bare, model_id, &eff, is_off);
+            inject_openai_chat(obj, &bare, model_id, &eff, is_off, caps_none);
+            drop_unlisted_kimi_k2_effort(body, target_protocol, model_id, model_capabilities);
             true
         }
         ProtocolKind::OpenAiResponses => {
-            inject_openai_responses(obj, model_id, &eff, is_off);
+            inject_openai_responses(obj, model_id, &eff, is_off, caps_none);
             true
         }
         ProtocolKind::Anthropic => inject_anthropic(obj, model_id, max_output, &eff, is_off),
@@ -623,6 +696,7 @@ fn inject_openai_chat(
     model_id: &str,
     eff: &str,
     is_off: bool,
+    caps_none: bool,
 ) {
     if bare.starts_with("glm-") {
         if is_off {
@@ -685,17 +759,20 @@ fn inject_openai_chat(
             || bare.starts_with("kimi-k2.6")
             || bare.starts_with("kimi-k2-6")
             || bare.starts_with("kimi-for-coding");
-        let is_k3 = bare.starts_with("kimi-k3");
         if is_toggle {
             obj.remove("reasoning_effort");
             obj.insert(
                 "thinking".into(),
                 json!({"type": if is_off { "disabled" } else { "enabled" }}),
             );
-        } else if is_k3 {
+        } else if is_kimi_effort_model(bare) {
+            // Kimi K2.7+ 与 K3+ 直接接受 `reasoning_effort` 档位
             if is_off {
                 obj.remove("reasoning_effort");
-                obj.insert("thinking".into(), json!({"type": "disabled"}));
+                // K2.7 在部分端点上是常开思考模型（`kimi-k2-thinking`），不能传 disabled
+                if !bare.starts_with("kimi-k2") {
+                    obj.insert("thinking".into(), json!({"type": "disabled"}));
+                }
             } else {
                 obj.remove("thinking");
                 obj.insert("reasoning_effort".into(), json!(eff));
@@ -704,7 +781,7 @@ fn inject_openai_chat(
             obj.remove("reasoning_effort");
         }
     } else if is_off {
-        if is_openai_adaptive_none_model(model_id) {
+        if caps_none || is_openai_adaptive_none_model(model_id) {
             obj.insert("reasoning_effort".into(), json!("none"));
         } else {
             obj.remove("reasoning_effort");
@@ -715,9 +792,15 @@ fn inject_openai_chat(
 }
 
 #[inline(never)]
-fn inject_openai_responses(obj: &mut Map<String, Value>, model_id: &str, eff: &str, is_off: bool) {
+fn inject_openai_responses(
+    obj: &mut Map<String, Value>,
+    model_id: &str,
+    eff: &str,
+    is_off: bool,
+    caps_none: bool,
+) {
     if is_off {
-        if is_responses_none_capable(model_id) {
+        if caps_none || is_responses_none_capable(model_id) {
             let r_obj = ensure_nested_object(obj, "reasoning");
             r_obj.insert("effort".into(), json!("none"));
         } else {
@@ -769,8 +852,11 @@ fn inject_anthropic(
 
     let adaptive = is_anthropic_adaptive_model(model_id);
     let glm_effort = is_glm_effort_model(model_id);
+    // MiniMax-M3 基础版（可开关、无档位）：开启时仅发送 `thinking: {type: "adaptive"}`，不带 effort 与 budget
+    let minimax_m3_base = is_minimax_m3_base_model(&strip_relay_and_bedrock_prefix(model_id));
     let max_tokens_too_small = !adaptive
         && !glm_effort
+        && !minimax_m3_base
         && obj
             .get("max_tokens")
             .filter(|v| !v.is_null())
@@ -798,13 +884,19 @@ fn inject_anthropic(
             "thinking".into(),
             json!({"type": "adaptive", "display": display}),
         );
+        // Claude 4.6 支持 max 但不支持 xhigh：上调到 max（对齐 magpie），而非降为 high
         let effective_eff = if eff == "xhigh" && is_claude_4_6_model(model_id) {
-            "high"
+            "max"
         } else {
             eff
         };
         let oc_obj = ensure_nested_object(obj, "output_config");
         oc_obj.insert("effort".into(), json!(effective_eff));
+    } else if minimax_m3_base {
+        obj.insert("thinking".into(), json!({"type": "adaptive"}));
+        if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
+            oc.remove("effort");
+        }
     } else if glm_effort {
         obj.insert("thinking".into(), json!({"type": "enabled"}));
         let lower_id = model_id.to_ascii_lowercase();

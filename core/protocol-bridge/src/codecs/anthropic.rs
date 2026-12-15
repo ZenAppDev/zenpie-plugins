@@ -211,6 +211,12 @@ fn is_adaptive_minimax_model(lower_model: &str) -> bool {
         || bare.starts_with("minimax-m5")
 }
 
+/// 识别基础版 `MiniMax-M3`（可开关思考、无强度档位，开启时仅接受 `thinking: {type: "adaptive"}`）。
+pub(crate) fn is_minimax_m3_base_model(lower_model: &str) -> bool {
+    let bare = lower_model.rsplit('/').next().unwrap_or(lower_model);
+    bare == "minimax-m3" || (bare.starts_with("minimax-m3-") && !bare.starts_with("minimax-m3-1"))
+}
+
 /// 识别 Moonshot / Kimi 锁死采样参数的模型家族（传非官方固定 `temperature` / `top_p` 会直接返回 HTTP 400）。
 fn is_kimi_locked_sampling_model(lower_model: &str) -> bool {
     lower_model.contains("kimi-k2.5")
