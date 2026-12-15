@@ -813,7 +813,7 @@ fn catalog_web_search_media_classification_and_model_parsers() {
     // OpenAI-compatible parser (data[] + dedup + media + passthrough + allowlist + strip prefix)
     let oai_body = json!({
         "data": [
-            {"id": "models/gpt-5.4", "name": "gpt-5.4", "display_name": "GPT 5.4"},
+            {"id": "models/gpt-5.4", "name": "gpt-5.4-slug", "display_name": "GPT 5.4"},
             {"id": "models/gpt-5.4"},
             {"id": "models/dall-e-3"},
             {"id": "models/text-embedding-3-large"},
