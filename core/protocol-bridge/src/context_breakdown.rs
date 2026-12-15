@@ -4,6 +4,7 @@
 //! 供宿主注入观察者事件并交由 `observer-usage` 校准与展示，保证宿主零协议 AST 硬编码。
 
 mod helpers;
+mod preview_budget;
 mod protocols;
 
 use std::collections::BTreeMap;
@@ -17,6 +18,7 @@ use helpers::{
     is_read_tool, memory_tag, parse_codex_agents_header, parse_contents_of_line,
     parse_instructions_from_line, parse_pi_instruction_line, pi_file_end,
 };
+use preview_budget::{PreviewCollector, RenderedPartKeys};
 
 /// 8 大标准分区展示顺序（不含由观察者校准阶段按需追加的 `upstream`）。
 const INPUT_PART_ORDER: &[&str] = &[
@@ -27,10 +29,10 @@ const INPUT_PART_ORDER: &[&str] = &[
 const MAX_PART_ITEMS: usize = 24;
 /// 单张内联图片的默认估算 Token（参考 Anthropic 1092×1092 标准）。
 pub(super) const IMAGE_TOKENS: u64 = 1_600;
-/// 单个预览片段最大字符数。
-const MAX_PREVIEW_PIECE_CHARS: usize = 8_000;
-/// 单次请求全部预览片段总字节预算（远低于宿主 1 MiB 易失存储单键上限）。
-const MAX_TOTAL_PREVIEW_BYTES: usize = 256 * 1024;
+
+pub(super) fn format_truncation_suffix(total_bytes: u64) -> String {
+    format!("\n…[已截断，原长 {total_bytes} 字节]")
+}
 
 const SKILLS_LIST_HEADER: &str = "The following skills are available for use with the Skill tool:";
 const PI_CONTEXT_HEADER: &str = "# Project Context";
@@ -88,8 +90,7 @@ pub(super) struct BreakdownBuilder {
     turn: u32,
     pub(super) held: bool,
     include_preview: bool,
-    preview_bytes: usize,
-    pieces: BTreeMap<(&'static str, String, String), Vec<PieceAcc>>,
+    previews: PreviewCollector,
 }
 
 impl BreakdownBuilder {
@@ -100,8 +101,7 @@ impl BreakdownBuilder {
             turn: 0,
             held: false,
             include_preview,
-            preview_bytes: 0,
-            pieces: BTreeMap::new(),
+            previews: PreviewCollector::new(include_preview),
         }
     }
 
@@ -136,27 +136,8 @@ impl BreakdownBuilder {
         entry.n = entry.n.saturating_add(1);
         entry.tokens = entry.tokens.saturating_add(tokens);
 
-        if self.include_preview
-            && let Some(mut pc) = piece
-            && self.preview_bytes < MAX_TOTAL_PREVIEW_BYTES
-        {
-            if pc.role != "sealed" && !pc.text.is_empty() {
-                pc.text = helpers::scrub_preview_secrets(&pc.text);
-            }
-            if pc.text.chars().count() > MAX_PREVIEW_PIECE_CHARS {
-                let total_bytes = pc.text.len() as u64;
-                let truncated: String = pc.text.chars().take(MAX_PREVIEW_PIECE_CHARS).collect();
-                pc.text = format!("{truncated}\n…[已截断，原长 {total_bytes} 字节]");
-                pc.size = pc.size.max(total_bytes);
-            }
-            let added = pc.text.len() + pc.name.len() + pc.role.len() + 32;
-            if self.preview_bytes.saturating_add(added) <= MAX_TOTAL_PREVIEW_BYTES {
-                self.preview_bytes += added;
-                self.pieces
-                    .entry((kind, key.0, key.1))
-                    .or_default()
-                    .push(pc);
-            }
+        if let Some(pc) = piece {
+            self.previews.push(kind, key.0, key.1, pc);
         }
     }
 
@@ -444,6 +425,7 @@ impl BreakdownBuilder {
     fn finish(self) -> Value {
         let mut total_tokens: u64 = 0;
         let mut parts_json = Vec::new();
+        let mut rendered_parts: BTreeMap<&'static str, RenderedPartKeys> = BTreeMap::new();
         for &kind in INPUT_PART_ORDER {
             let Some(map) = self.parts.get(kind) else {
                 continue;
@@ -464,6 +446,7 @@ impl BreakdownBuilder {
                 })
                 .collect();
 
+            let mut folded_key: Option<(String, String)> = None;
             if kind == "chat" {
                 items.sort_by(|a, b| {
                     let xa = a.name.parse::<u64>().ok();
@@ -488,6 +471,7 @@ impl BreakdownBuilder {
                     folded.push(earlier);
                     folded.extend(items.drain(cut..));
                     items = folded;
+                    folded_key = Some(("turns".into(), "earlier".into()));
                 }
             } else {
                 items.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
@@ -501,7 +485,27 @@ impl BreakdownBuilder {
                         n: rest_n,
                         tokens: sum,
                     });
+                    folded_key = Some(("more".into(), "other".into()));
                 }
+            }
+
+            if self.include_preview {
+                let visible = items
+                    .iter()
+                    .filter(|it| {
+                        folded_key
+                            .as_ref()
+                            .is_none_or(|(ft, fn_)| ft != &it.tag || fn_ != &it.name)
+                    })
+                    .map(|it| (it.tag.clone(), it.name.clone()))
+                    .collect();
+                rendered_parts.insert(
+                    kind,
+                    RenderedPartKeys {
+                        visible,
+                        folded_key,
+                    },
+                );
             }
 
             let items_json: Vec<Value> = items
@@ -536,32 +540,7 @@ impl BreakdownBuilder {
             "parts": parts_json,
         });
 
-        let preview_sections: Vec<Value> = if self.include_preview {
-            self.pieces
-                .into_iter()
-                .map(|((kind, tag, item_name), pcs)| {
-                    let pcs_json: Vec<Value> = pcs
-                        .into_iter()
-                        .map(|pc| {
-                            json!({
-                                "role": pc.role,
-                                "name": pc.name,
-                                "text": pc.text,
-                                "size": pc.size,
-                            })
-                        })
-                        .collect();
-                    json!({
-                        "kind": kind,
-                        "item_name": item_name,
-                        "tag": tag,
-                        "pieces": pcs_json,
-                    })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let preview_sections = self.previews.finish(&rendered_parts);
 
         json!({
             "context_breakdown": breakdown,
