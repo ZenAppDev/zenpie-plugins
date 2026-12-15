@@ -28,29 +28,29 @@
     },
     {
       "abi_version": "1.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.8",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.9",
       "decl_version": "1.0",
       "description": "在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.8/protocol-bridge-0.0.8.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.9/protocol-bridge-0.0.9.zenpie-plugin",
       "id": "protocol-bridge",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "接口格式转换",
       "path": "core/protocol-bridge",
-      "published_at": "2026-12-14T16:02:18Z",
-      "sha256": "500dcf6899b4ea1439c8e6ef03800295d7ba81292ca002e67c241322e74ab051",
+      "published_at": "2026-12-15T02:38:04Z",
+      "sha256": "8605e58800492e9527f3eb11b76d86d43c13d1ba6302a967c8b3e0cbb5316d3a",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "protocol"
         }
       ],
-      "tag": "protocol-bridge-v0.0.8",
+      "tag": "protocol-bridge-v0.0.9",
       "targets": [
         "*"
       ],
-      "version": "0.0.8"
+      "version": "0.0.9"
     },
     {
       "abi_version": "1.0",
@@ -1591,29 +1591,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.0.3",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.0.4",
       "decl_version": "1.0",
       "description": "在本地记录请求历史、Token 与费用汇总、缓存命中率及上下文构成拆解（系统提示词、工具定义、文件与对话占比），并与实时流转图和托盘小窗口联动。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.0.3/observer-usage-0.0.3.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.0.4/observer-usage-0.0.4.zenpie-plugin",
       "id": "observer-usage",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "用量记录与上下文分析",
       "path": "observers/usage",
-      "published_at": "2026-12-14T16:02:18Z",
-      "sha256": "f067d5fd8caafa8d415cd9b05931fbadc2f7c5330d5c97f7dd027eb3f4ee22ea",
+      "published_at": "2026-12-15T02:38:04Z",
+      "sha256": "5a054807e7732c5c5f30a69b863998e68b8b3f4c491f275d71b4a83cbaef497e",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "observer"
         }
       ],
-      "tag": "observer-usage-v0.0.3",
+      "tag": "observer-usage-v0.0.4",
       "targets": [
         "*"
       ],
-      "version": "0.0.3"
+      "version": "0.0.4"
     },
     {
       "abi_version": "1.0",
@@ -1721,7 +1721,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 16,
+  "revision": 17,
   "schema_version": 1,
-  "updated_at": "2026-12-14T16:02:18Z"
+  "updated_at": "2026-12-15T02:38:04Z"
 }
