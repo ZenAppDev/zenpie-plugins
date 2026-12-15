@@ -253,7 +253,10 @@ impl UserTurn {
 #[derive(Default)]
 struct AssistantTurn {
     text_parts: Vec<String>,
-    thinking_parts: Vec<String>,
+    /// 最近一个可回放的 `reasoningContent`：带签名的 `reasoningText` 或 `redactedContent`。
+    /// Kiro 后端会把它重建为 Anthropic `thinking` 块，缺签名会被拒
+    /// （`messages.N.content.0.thinking.signature: Field required`），因此无签名的思考整段丢弃。
+    reasoning: Option<Value>,
     tool_uses: Vec<Value>,
 }
 
@@ -277,10 +280,27 @@ impl AssistantTurn {
                             }
                         }
                         "thinking" => {
-                            if let Some(t) = b.get("thinking").and_then(Value::as_str)
-                                && !t.is_empty()
+                            let signature = b
+                                .get("signature")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty());
+                            if let Some(signature) = signature {
+                                let text = b
+                                    .get("thinking")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
+                                self.reasoning = Some(json!({
+                                    "reasoningText": { "text": text, "signature": signature }
+                                }));
+                            }
+                        }
+                        "redacted_thinking" => {
+                            if let Some(data) = b
+                                .get("data")
+                                .and_then(Value::as_str)
+                                .filter(|d| !d.is_empty())
                             {
-                                self.thinking_parts.push(t.to_string());
+                                self.reasoning = Some(json!({ "redactedContent": data }));
                             }
                         }
                         "tool_use" => {
@@ -321,13 +341,8 @@ impl AssistantTurn {
         if !self.tool_uses.is_empty() {
             msg.insert("toolUses".into(), Value::Array(self.tool_uses));
         }
-        if !self.thinking_parts.is_empty() {
-            msg.insert(
-                "reasoningContent".into(),
-                json!({
-                    "reasoningText": { "text": self.thinking_parts.join("\n") }
-                }),
-            );
+        if let Some(reasoning) = self.reasoning {
+            msg.insert("reasoningContent".into(), reasoning);
         }
         json!({ "assistantResponseMessage": Value::Object(msg) })
     }
