@@ -1,5 +1,7 @@
 //! `tools-model-catalog` 目录缓存刷新、状态查询与批量能力富化引擎。
 
+mod names;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
@@ -29,6 +31,7 @@ type ProviderSiblingMap = HashMap<String, SiblingBucket>;
 #[derive(Debug, Clone, Default)]
 pub struct IndexedCatalog {
     pub catalog: ParsedCatalog,
+    pub(crate) names: names::NameIndex,
     /// `model_key -> [(prov_key, is_maker)]`（支持跨目录 O(1) 裸键命中）
     by_exact_key: HashMap<String, Vec<(String, bool)>>,
     /// 主流聚合器 `<vendor>/<tail>` 按 `tail` 倒排索引：`tail -> [(agg_prov, vendor, full_key)]`
@@ -42,6 +45,7 @@ pub struct IndexedCatalog {
 impl IndexedCatalog {
     /// 加载后一次性构建全部倒排索引。
     pub fn new(catalog: ParsedCatalog) -> Self {
+        let mut names = names::NameIndex::default();
         let mut by_exact_key: HashMap<String, Vec<(String, bool)>> = HashMap::new();
         let mut agg_by_tail: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
         let mut kin_by_provider: HashMap<String, ProviderSiblingMap> = HashMap::new();
@@ -54,6 +58,12 @@ impl IndexedCatalog {
             let mut base_map: ProviderSiblingMap = HashMap::new();
 
             for (model_key, entry) in models {
+                if let Some(name) = &entry.name {
+                    names.insert(prov_key, model_key, name);
+                }
+                if !entry.has_metadata() {
+                    continue;
+                }
                 by_exact_key
                     .entry(model_key.clone())
                     .or_default()
@@ -103,6 +113,7 @@ impl IndexedCatalog {
 
         Self {
             catalog,
+            names,
             by_exact_key,
             agg_by_tail,
             kin_by_provider,
@@ -126,7 +137,7 @@ pub const FETCH_TIMEOUT_MS: u32 = 25_000;
 
 const META_STORAGE_KEY: &str = "catalog_meta_v1";
 const INDEX_STORAGE_KEY: &str = "catalog_index_v1";
-const META_SCHEMA_VERSION: u32 = 1;
+const META_SCHEMA_VERSION: u32 = 2;
 
 /// `models.dev` 流式拉取结果。
 #[derive(Debug, Clone)]
@@ -216,21 +227,29 @@ impl CatalogMeta {
 
     fn from_json(v: &Value) -> Option<Self> {
         let obj = v.as_object()?;
-        if obj.get("schema_version").and_then(Value::as_u64) != Some(u64::from(META_SCHEMA_VERSION))
-        {
+        let version = obj.get("schema_version")?.as_u64()?;
+        if version != 1 && version != u64::from(META_SCHEMA_VERSION) {
             return None;
         }
+        // 旧索引没有名称。保留离线能力数据，但下次刷新不发送旧 ETag，避免 304 永久跳过迁移。
+        let current = version == u64::from(META_SCHEMA_VERSION);
         Some(Self {
             schema_version: META_SCHEMA_VERSION,
-            fetched_at: obj.get("fetched_at").and_then(Value::as_u64).unwrap_or(0),
+            fetched_at: obj
+                .get("fetched_at")
+                .filter(|_| current)
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             etag: obj
                 .get("etag")
+                .filter(|_| current)
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             last_attempt_at: obj
                 .get("last_attempt_at")
+                .filter(|_| current)
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
             last_error: obj
@@ -785,6 +804,7 @@ fn conservative_sibling_metadata(entry: &CompactModelEntry) -> Option<CompactMod
         valid_chat.then(|| m.clone())
     });
     let out = CompactModelEntry {
+        name: None,
         reasoning: None,
         limit: entry.limit.clone(),
         modalities,
@@ -911,6 +931,9 @@ pub(crate) fn lookup_sibling_metadata(
 }
 
 fn merge_catalog_entry(acc: &mut Option<CompactModelEntry>, entry: &CompactModelEntry) {
+    if !entry.has_metadata() {
+        return;
+    }
     match acc {
         Some(dst) => {
             if dst.limit.is_none() {
