@@ -2,29 +2,29 @@
   "plugins": [
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v0.0.7",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/mcp-hub-v0.0.8",
       "decl_version": "1.0",
-      "description": "连接远程与本机（回环 HTTP / stdio）MCP 工具服务、聚合 Slot::Tools 插件反射工具与联邦对等节点，并按 AI 工具三维矩阵分配可用权限。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v0.0.7/mcp-hub-0.0.7.zenpie-plugin",
+      "description": "连接远程与本机（HTTP / 命令行 stdio）MCP 工具服务、聚合已安装工具插件与远程服务器工具，并按 AI 工具矩阵分配权限。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v0.0.8/mcp-hub-0.0.8.zenpie-plugin",
       "id": "mcp-hub",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.8",
       "name": "MCP 工具中心",
       "path": "core/mcp-hub",
-      "published_at": "2026-12-14T16:02:18Z",
-      "sha256": "e3f6e6f6a173fd21119a9c3d7e81cfef20876520b9419f054887dab9e8f66458",
+      "published_at": "2026-12-15T13:30:49Z",
+      "sha256": "0935cccf361552d6157f56b7ad82b09a2d4fc80f2083910c66e0f9124e544ea2",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "mcp"
         }
       ],
-      "tag": "mcp-hub-v0.0.7",
+      "tag": "mcp-hub-v0.0.8",
       "targets": [
         "*"
       ],
-      "version": "0.0.7"
+      "version": "0.0.8"
     },
     {
       "abi_version": "1.1",
@@ -54,29 +54,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.0.6",
       "decl_version": "1.0",
-      "description": "独占模型路由插件：管理多供应商备用路线、故障自动切换、模型别名、动态决策选路、会话亲和与熔断器（停用或卸载后仅保留直接 provider/model 调用）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.0.5/router-core-0.0.5.zenpie-plugin",
+      "description": "可选的模型路由增强插件：管理多供应商备用线路、故障自动切换、模型别名、智能选路与连续会话保持（不安装时仍可直接按 供应商/模型 调用并同步 AI 工具）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.0.6/router-core-0.0.6.zenpie-plugin",
       "id": "router-core",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "模型路由",
       "path": "core/router-core",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "689c2d6750d473300948cf6fd3e2a6774a66429322f87e839162f31ed20c5ff8",
+      "published_at": "2026-12-15T13:30:49Z",
+      "sha256": "8c300a89d6bee1b9844517a635f9997ff0ada3bdf1d7309f2747d372a718b974",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "router"
         }
       ],
-      "tag": "router-core-v0.0.5",
+      "tag": "router-core-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -288,32 +288,32 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-custom-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-custom-v0.0.6",
       "decl_version": "1.0",
       "description": "接入任意自定义 api_base 与协议模式（OpenAI Chat / Responses / Anthropic Messages / Google Gemini）的第三方中转或局域网模型服务。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-custom-v0.0.5/provider-custom-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-custom-v0.0.6/provider-custom-0.0.6.zenpie-plugin",
       "id": "provider-custom",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "自定义模型接口",
       "path": "providers/custom",
-      "published_at": "2026-12-15T07:23:33Z",
+      "published_at": "2026-12-15T13:30:49Z",
       "replaces": [
         "provider-std"
       ],
-      "sha256": "b8d4ab7b0ea48db04c9842eede9c94fbb5003c523712ae8a489814062c226b5c",
+      "sha256": "79d8896b54a58dcc7c2913e3c59d44b58824bb29aceefa923560b91a12ca4527",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-custom-v0.0.5",
+      "tag": "provider-custom-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -1513,29 +1513,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v0.0.7",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v0.0.8",
       "decl_version": "1.0",
       "description": "发送请求前自动将密钥、邮箱、手机号、身份证号、IP、用户名与自定义敏感词替换为占位符，并在模型回复中自动还原。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v0.0.7/middleware-redact-0.0.7.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v0.0.8/middleware-redact-0.0.8.zenpie-plugin",
       "id": "middleware-redact",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "隐私信息脱敏",
       "path": "middleware/redact",
-      "published_at": "2026-12-14T09:03:29Z",
-      "sha256": "628753f3c3e750467330f31bf737bfcfc5f218d018019f1f19979524f9beec97",
+      "published_at": "2026-12-15T13:30:49Z",
+      "sha256": "a0593355ea7c33e1a10a5183387c0db22c8499288ef30accf6521390553ce05a",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "middleware"
         }
       ],
-      "tag": "middleware-redact-v0.0.7",
+      "tag": "middleware-redact-v0.0.8",
       "targets": [
         "*"
       ],
-      "version": "0.0.7"
+      "version": "0.0.8"
     },
     {
       "abi_version": "1.0",
@@ -1591,81 +1591,81 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.0.4",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.0.5",
       "decl_version": "1.0",
       "description": "在本地记录请求历史、Token 与费用汇总、缓存命中率及上下文构成拆解（系统提示词、工具定义、文件与对话占比），并与实时流转图和托盘小窗口联动。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.0.4/observer-usage-0.0.4.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.0.5/observer-usage-0.0.5.zenpie-plugin",
       "id": "observer-usage",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "用量记录与上下文分析",
       "path": "observers/usage",
-      "published_at": "2026-12-15T02:38:04Z",
-      "sha256": "5a054807e7732c5c5f30a69b863998e68b8b3f4c491f275d71b4a83cbaef497e",
+      "published_at": "2026-12-15T13:30:49Z",
+      "sha256": "72a6ec413c52c14ae958d5455e123d4bbbf2da6fe59369804f3cf6760df40bba",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "observer"
         }
       ],
-      "tag": "observer-usage-v0.0.4",
+      "tag": "observer-usage-v0.0.5",
       "targets": [
         "*"
       ],
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-git-sync-v0.0.4",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-git-sync-v0.0.5",
       "decl_version": "1.0",
-      "description": "通过纯 HTTPS GitHub REST API 将 ZenPie 配置、规则与端到端加密密钥同步到个人私有仓库，零系统 Git / MSYS2 依赖。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-git-sync-v0.0.4/tools-git-sync-0.0.4.zenpie-plugin",
+      "description": "通过 HTTPS 将 ZenPie 配置、规则与加密密钥同步到你的 GitHub 私有仓库，无需安装本机 Git。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-git-sync-v0.0.5/tools-git-sync-0.0.5.zenpie-plugin",
       "id": "tools-git-sync",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "GitHub 私有仓库同步",
       "path": "tools/git-sync",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "f3ed26aa0a91525a04a1270f9fc5579e164c81555152cc88ea4fdf3547dd3e6b",
+      "published_at": "2026-12-15T13:30:49Z",
+      "sha256": "da37b886c18a85285694f6ea9b461de692b03cddf0ffaa130082672f48572049",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-git-sync-v0.0.4",
+      "tag": "tools-git-sync-v0.0.5",
       "targets": [
         "*"
       ],
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-media-gen-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-media-gen-v0.0.6",
       "decl_version": "1.0",
-      "description": "通过 Slot::Tools 反射 generate_image、generate_video 与 generation_result 为标准 MCP 工具，复用已配置的供应商密钥池，不重复存密钥。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-media-gen-v0.0.5/tools-media-gen-0.0.5.zenpie-plugin",
+      "description": "提供生图（generate_image）、生视频（generate_video）与结果查询 MCP 工具，直接复用已配置模型供应商密钥，无需重复填写。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-media-gen-v0.0.6/tools-media-gen-0.0.6.zenpie-plugin",
       "id": "tools-media-gen",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "生图与生视频工具",
       "path": "tools/media-gen",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "48b95ebd047650a14e464ce5ba4e47af71a0e133703a5887487b6d020977a629",
+      "published_at": "2026-12-15T13:30:49Z",
+      "sha256": "354f45a8b1551ac740ab23dd8a5bde1ac14e326d4b82b3857976bbb41ff46dd9",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-media-gen-v0.0.5",
+      "tag": "tools-media-gen-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -1695,33 +1695,33 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-web-search-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-web-search-v0.0.6",
       "decl_version": "1.0",
-      "description": "通过 Slot::Tools 反射 web_search 与 fetch 为标准 MCP 工具，支持 AnySearch、Tavily、Exa、Brave 与自建 SearXNG 多源回退及混合融合。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-web-search-v0.0.5/tools-web-search-0.0.5.zenpie-plugin",
+      "description": "提供联网搜索（web_search）与网页正文抓取（fetch）MCP 工具，支持 AnySearch、Tavily、Exa、Brave 与自建 SearXNG 按顺序自动切换或混合融合。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-web-search-v0.0.6/tools-web-search-0.0.6.zenpie-plugin",
       "id": "tools-web-search",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "联网搜索与正文抓取",
       "path": "tools/web-search",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "5bea292e86208f53ff7becd2c7551cfcec0a35f0d3977cd3de73be919816882d",
+      "published_at": "2026-12-15T13:30:49Z",
+      "sha256": "71b4189bbdf24b007fdef33f3c43e0f3d73e120eb68f9faac5fb67d5a70bf375",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-web-search-v0.0.5",
+      "tag": "tools-web-search-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 21,
+  "revision": 22,
   "schema_version": 1,
-  "updated_at": "2026-12-15T07:33:09Z"
+  "updated_at": "2026-12-15T13:30:49Z"
 }
