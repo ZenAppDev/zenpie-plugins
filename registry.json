@@ -1487,29 +1487,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-zed-v0.0.4",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-zed-v0.0.5",
       "decl_version": "1.0",
       "description": "为 Zed 编辑器同步模型、系统钥匙串密钥、MCP 工具、Prompt 模板与规则文件（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-zed-v0.0.4/agent-zed-0.0.4.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-zed-v0.0.5/agent-zed-0.0.5.zenpie-plugin",
       "id": "agent-zed",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Zed",
       "path": "agents/zed",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "e33dc3c17a17196b2e0d00e09a291f99786e7e737d92c1899cb859cdab7e516e",
+      "published_at": "2026-12-15T07:33:09Z",
+      "sha256": "3deb91e36e1ff2b52380e24235b66ace2022e8726a50a7ce4f6a472906eda2bc",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-zed-v0.0.4",
+      "tag": "agent-zed-v0.0.5",
       "targets": [
         "*"
       ],
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
@@ -1721,7 +1721,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 20,
+  "revision": 21,
   "schema_version": 1,
-  "updated_at": "2026-12-15T07:23:33Z"
+  "updated_at": "2026-12-15T07:33:09Z"
 }
