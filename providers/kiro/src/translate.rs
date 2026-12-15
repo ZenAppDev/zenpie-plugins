@@ -4,9 +4,11 @@
 //!   （剥离 `x-anthropic-billing-header` 保护前缀缓存、将 `system` 折入首轮对话、
 //!   合并同角色相邻消息、校验 `toolUse`/`toolResult` 配对、映射 `tools` 与 `images`）；
 //! - 响应侧：增量消费 [`EventFrame`]，实时生成标准 Anthropic SSE（或非流式聚合 JSON），
-//!   完整覆盖正文、思考过程（`thinking` / `signature` / `redacted_thinking`）、增量 `tool_use` 与用量元数据。
+//!   完整覆盖正文、思考过程（`thinking` / `signature` / `redacted_thinking`）、增量 `tool_use` 与用量元数据；
+//! - 思考强度：见 [`thinking`]。
 
 mod response;
+pub mod thinking;
 
 use std::collections::BTreeSet;
 
@@ -20,6 +22,7 @@ use crate::oauth::AuthKind;
 pub use response::{
     AnthropicStreamConverter, TRUNCATED_SSE_ERROR, aggregate_eventstream_to_anthropic_json,
 };
+pub use thinking::NativeEffort;
 
 /// 转换完成待发往 Kiro Runtime 的请求快照。
 #[derive(Debug, Clone)]
@@ -30,6 +33,8 @@ pub struct PreparedKiroRequest {
     pub client_wants_stream: bool,
     /// 请求模型 ID（用于生成 Anthropic 响应头 `message_start`）。
     pub model: String,
+    /// 是否以提示词预算开启思考：回复开头的 `<thinking>…</thinking>` 需拆回 `thinking` 块。
+    pub think_tags: bool,
 }
 
 /// 仅允许 `POST` 推理调用。
@@ -390,10 +395,13 @@ fn convert_tools(req: &Value) -> Vec<Value> {
 }
 
 /// 将标准 Anthropic `/v1/messages` JSON 请求转换为 Kiro `generateAssistantResponse` 载荷。
+///
+/// `natives` 为上次 `ListAvailableModels` 记下的各模型原生思考字段（[`NativeEffort::to_json`]，按模型 ID）。
 pub fn build_kiro_request(
     raw_body: &[u8],
     profile_arn: Option<&str>,
     conversation_id: &str,
+    natives: &Map<String, Value>,
 ) -> Result<PreparedKiroRequest, PluginError> {
     let req: Value = serde_json::from_slice(raw_body)
         .map_err(|_| PluginError::invalid_input("Anthropic /v1/messages 请求体不是合法 JSON"))?;
@@ -406,8 +414,24 @@ pub fn build_kiro_request(
         .to_string();
     let client_wants_stream = req.get("stream").and_then(Value::as_bool).unwrap_or(false);
 
+    let native = natives.get(&model).and_then(NativeEffort::from_json);
+    let budget = thinking::thinking_budget(&req, &model);
+    let fields = thinking::native_fields(&req, native.as_ref());
+    // 原生字段已承载的档位不再叠加提示词预算
+    let think_tags = budget > 0 && fields.is_none();
+    let system = extract_system_prompt(&req);
+    let system = if think_tags {
+        let tags = thinking::budget_prompt(budget);
+        Some(match system {
+            Some(s) => format!("{tags}\n{s}"),
+            None => tags,
+        })
+    } else {
+        system
+    };
+
     let mut turns: Vec<Turn> = Vec::new();
-    if let Some(sys) = extract_system_prompt(&req) {
+    if let Some(sys) = system {
         let mut sys_user = UserTurn::default();
         sys_user.text_parts.push(sys);
         turns.push(Turn::User(sys_user));
@@ -521,11 +545,8 @@ pub fn build_kiro_request(
     if let Some(arn) = profile_arn.map(str::trim).filter(|s| !s.is_empty()) {
         payload.insert("profileArn".into(), json!(arn));
     }
-    if let Some(thinking) = req.get("thinking").filter(|v| v.is_object()) {
-        payload.insert(
-            "additionalModelRequestFields".into(),
-            json!({ "thinking": thinking }),
-        );
+    if let Some(fields) = fields {
+        payload.insert("additionalModelRequestFields".into(), fields);
     }
 
     let body = serde_json::to_vec(&Value::Object(payload))
@@ -535,5 +556,6 @@ pub fn build_kiro_request(
         body,
         client_wants_stream,
         model,
+        think_tags,
     })
 }

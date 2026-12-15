@@ -6,6 +6,8 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::provider::{is_valid_model_id, parse_scoped_allowlist, positive_u64};
 
+use crate::translate::{NativeEffort, thinking};
+
 const DEFAULT_CONTEXT_LIMIT: u64 = 200_000;
 const DEFAULT_OUTPUT_LIMIT: u64 = 64_000;
 
@@ -16,8 +18,6 @@ struct SeedModel {
     context: u64,
     output: u64,
     supports_images: bool,
-    reasoning: bool,
-    efforts: &'static [&'static str],
 }
 
 const KIRO_SEED_MODELS: &[SeedModel] = &[
@@ -27,8 +27,6 @@ const KIRO_SEED_MODELS: &[SeedModel] = &[
         context: 200_000,
         output: 64_000,
         supports_images: true,
-        reasoning: true,
-        efforts: &["low", "medium", "high"],
     },
     SeedModel {
         id: "claude-opus-4.5",
@@ -36,8 +34,6 @@ const KIRO_SEED_MODELS: &[SeedModel] = &[
         context: 200_000,
         output: 64_000,
         supports_images: true,
-        reasoning: true,
-        efforts: &["low", "medium", "high", "max"],
     },
     SeedModel {
         id: "claude-sonnet-4",
@@ -45,8 +41,6 @@ const KIRO_SEED_MODELS: &[SeedModel] = &[
         context: 200_000,
         output: 64_000,
         supports_images: true,
-        reasoning: true,
-        efforts: &["low", "medium", "high"],
     },
     SeedModel {
         id: "claude-haiku-4.5",
@@ -54,8 +48,6 @@ const KIRO_SEED_MODELS: &[SeedModel] = &[
         context: 200_000,
         output: 64_000,
         supports_images: true,
-        reasoning: true,
-        efforts: &["low", "medium", "high"],
     },
     SeedModel {
         id: "claude-3.7-sonnet",
@@ -63,8 +55,6 @@ const KIRO_SEED_MODELS: &[SeedModel] = &[
         context: 200_000,
         output: 64_000,
         supports_images: true,
-        reasoning: true,
-        efforts: &["low", "medium", "high"],
     },
 ];
 
@@ -129,15 +119,9 @@ fn build_model_entry(id: &str, raw: Option<&Map<String, Value>>) -> Value {
         || seed.is_none_or(|s| s.supports_images),
         |o| supports_image_input(o, seed),
     );
-    let is_claude = id.to_ascii_lowercase().contains("claude");
-    let reasoning = seed.map_or(is_claude, |s| s.reasoning);
-    let efforts: Vec<&str> = seed.map(|s| s.efforts.to_vec()).unwrap_or_else(|| {
-        if reasoning {
-            vec!["low", "medium", "high"]
-        } else {
-            Vec::new()
-        }
-    });
+    let native = raw.and_then(native_effort_of);
+    let efforts = thinking::catalog_efforts(id, native.as_ref());
+    let reasoning = !efforts.is_empty();
 
     let mut entry = Map::new();
     entry.insert("id".into(), json!(id));
@@ -165,6 +149,9 @@ fn build_model_entry(id: &str, raw: Option<&Map<String, Value>>) -> Value {
     );
     if !efforts.is_empty() {
         entry.insert("reasoning_efforts".into(), json!(efforts));
+    }
+    if let Some(default) = native.as_ref().and_then(|n| n.default.as_deref()) {
+        entry.insert("default_reasoning_effort".into(), json!(default));
     }
     if let Some(rate) = raw
         .and_then(|o| o.get("rateMultiplier"))
@@ -236,4 +223,24 @@ pub fn catalog_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> 
         }
     }
     out
+}
+
+fn native_effort_of(obj: &Map<String, Value>) -> Option<NativeEffort> {
+    NativeEffort::from_schema(obj.get("additionalModelRequestFieldsSchema"))
+}
+
+/// 从 `ListAvailableModels` 响应提取各模型的原生思考字段（`{modelId: NativeEffort::to_json}`），
+/// 供推理时 [`crate::build_kiro_request`] 选择 `additionalModelRequestFields`。
+pub fn native_efforts(body: &Value) -> Map<String, Value> {
+    body.get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let id = obj.get("modelId").and_then(Value::as_str)?.trim();
+            let native = native_effort_of(obj)?;
+            Some((id.to_string(), native.to_json()))
+        })
+        .collect()
 }

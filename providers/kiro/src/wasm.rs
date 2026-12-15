@@ -1,6 +1,6 @@
 //! `provider-kiro` Wasm 端宿主能力集成（`wasm32-unknown-unknown`）。
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::oauth::{
@@ -30,6 +30,11 @@ const ENTROPY_SEED: &str = "zenpie-provider-kiro-initial-seed";
 
 fn pool_of(args: &Value) -> String {
     kit_pool_of(args, PROVIDER_ID)
+}
+
+/// 各模型原生思考字段（`ListAvailableModels` 的 schema）的存储键，按 KeyPool 区分账号。
+fn natives_key(pool: &str) -> String {
+    format!("kiro:native-efforts:{pool}")
 }
 
 fn next_hex_id(prefix: &str, extra: &str) -> String {
@@ -707,6 +712,8 @@ pub fn models(args: Value) -> Option<Value> {
             }
             let v: Value = serde_json::from_slice(&raw)
                 .map_err(|_| PluginError::internal("Kiro 模型列表不是合法 JSON"))?;
+            // 推理时按模型选择原生思考字段；写失败只会退回提示词预算，不影响列表
+            let _ = save_json(&natives_key(&pool), &Value::Object(native_efforts(&v)));
             let list = catalog_models(&v, allowlist.as_deref());
             if list.is_empty() {
                 return Ok(Value::Array(seed_models(allowlist.as_deref())));
@@ -770,7 +777,11 @@ pub fn call(args: Value) -> Option<Value> {
     };
     let profile_arn = cfg.effective_profile_arn(&active);
     let conv_id = next_hex_id("kiro", &pool);
-    let prepared = match build_kiro_request(&raw_body, profile_arn.as_deref(), &conv_id) {
+    let natives = match load_json(&natives_key(&pool)) {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    let prepared = match build_kiro_request(&raw_body, profile_arn.as_deref(), &conv_id, &natives) {
         Ok(p) => p,
         Err(e) => return result(Err(e)),
     };
@@ -839,8 +850,13 @@ pub fn call(args: Value) -> Option<Value> {
                 Err(e) => return result(Err(e)),
             };
             return result(
-                aggregate_eventstream_to_anthropic_json(&bytes, &msg_id, &prepared.model)
-                    .map(|v| json_response(status, &v)),
+                aggregate_eventstream_to_anthropic_json(
+                    &bytes,
+                    &msg_id,
+                    &prepared.model,
+                    prepared.think_tags,
+                )
+                .map(|v| json_response(status, &v)),
             );
         }
 
@@ -858,7 +874,8 @@ pub fn call(args: Value) -> Option<Value> {
         }));
 
         let mut decoder = EventStreamDecoder::new();
-        let mut conv = AnthropicStreamConverter::new(msg_id, &prepared.model);
+        let mut conv = AnthropicStreamConverter::new(msg_id, &prepared.model)
+            .with_think_tags(prepared.think_tags);
         let mut buf = [0u8; READ_CHUNK_BYTES];
         let mut stream_err: Option<PluginError> = None;
 
