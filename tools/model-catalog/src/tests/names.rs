@@ -6,7 +6,9 @@ fn names_round_trip_and_match_across_catalogs_without_inheriting_other_versions(
     let source = json!({
         "anthropic": {"models": {
             "claude-sonnet-5-5": {"name":"Claude Sonnet 5.5", "limit":{"context":1000000}},
-            "claude-haiku-4": {"name":42}
+            "claude-haiku-4": {"name":42},
+            "claude-opus-4-5": {"name":"Claude Opus 4.5 (latest)"},
+            "mistral-large-latest": {"name":"Mistral Large (latest)"}
         }},
         "kiro": {"models": {
             "claude-sonnet-5.5":{"name":"Sonnet 5.5"},
@@ -33,7 +35,9 @@ fn names_round_trip_and_match_across_catalogs_without_inheriting_other_versions(
             {"id":"MYVENDOR/NEW-MODEL-3-2"},
             {"id":"inhouse"},
             {"id":"other"},
-            {"id":"claude-haiku-4"}
+            {"id":"claude-haiku-4"},
+            {"id":"claude-opus-4.5"},
+            {"id":"mistral-large-latest"}
         ]
     });
     let reply = enrich_catalog(&io, &req).expect("enrich");
@@ -50,6 +54,11 @@ fn names_round_trip_and_match_across_catalogs_without_inheriting_other_versions(
     assert_eq!(models[4]["capabilities"]["catalog_name"], "Kiro Internal");
     assert_eq!(models[5]["capabilities"]["catalog_name"], "Common Name");
     assert!(models[6]["capabilities"]["catalog_name"].is_null());
+    assert_eq!(models[7]["capabilities"]["catalog_name"], "Claude Opus 4.5");
+    assert_eq!(
+        models[8]["capabilities"]["catalog_name"],
+        "Mistral Large (latest)"
+    );
     let offline = enrich_catalog(&MemoryIo::default(), &req).expect("offline");
     assert!(offline["results"][0]["models"][0]["capabilities"]["catalog_name"].is_null());
 }

@@ -29,6 +29,11 @@ impl NameIndex {
             .split_once(": ")
             .filter(|(head, tail)| !head.is_empty() && head.len() <= 24 && !tail.trim().is_empty())
             .map_or(name, |(_, tail)| tail.trim());
+        // models.dev 给别名加 “(latest)”；ID 自己没写 latest 时它不是名称的一部分。
+        let name = name
+            .strip_suffix("(latest)")
+            .filter(|_| !bare.contains("latest"))
+            .map_or(name, str::trim_end);
         if name.is_empty() || name == bare || name == id {
             return;
         }
