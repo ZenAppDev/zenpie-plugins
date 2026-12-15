@@ -146,6 +146,7 @@ impl ModelPricing {
 /// 单条紧凑 `models.dev` 模型记录。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CompactModelEntry {
+    pub name: Option<String>,
     pub reasoning: Option<ModelsDevReasoning>,
     pub limit: Option<ModelLimit>,
     pub modalities: Option<ModelModalities>,
@@ -157,6 +158,10 @@ pub struct CompactModelEntry {
 
 impl CompactModelEntry {
     pub(crate) fn is_useful(&self) -> bool {
+        self.name.is_some() || self.has_metadata()
+    }
+
+    pub(crate) fn has_metadata(&self) -> bool {
         self.reasoning.is_some()
             || self.limit.is_some()
             || self.modalities.is_some()
@@ -168,6 +173,9 @@ impl CompactModelEntry {
 
     fn to_compact_json(&self) -> Value {
         let mut obj = Map::new();
+        if let Some(name) = &self.name {
+            obj.insert("n".into(), json!(name));
+        }
         if let Some(r) = &self.reasoning {
             obj.insert("r".into(), r.to_compact_json());
         }
@@ -605,6 +613,7 @@ impl<'de> Deserialize<'de> for OptReasoningOptions {
 
 #[derive(Default)]
 struct StreamedModelEntry {
+    name: Option<String>,
     id: Option<String>,
     limit: Option<ModelLimit>,
     reasoning: Option<bool>,
@@ -629,6 +638,7 @@ impl<'de> Deserialize<'de> for StreamedModelEntry {
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "id" => out.id = map.next_value::<OptString>()?.0,
+                        "name" => out.name = map.next_value::<OptString>()?.0,
                         "limit" => out.limit = map.next_value::<ParsedLimitField>()?.0,
                         "reasoning" => out.reasoning = map.next_value::<OptBool>()?.0,
                         "reasoning_options" => {
@@ -727,6 +737,10 @@ impl<'de> Deserialize<'de> for StreamedProviderModels {
                         .reasoning
                         .map(|r| classify_reasoning(r, model.reasoning_options));
                     let entry = CompactModelEntry {
+                        name: model
+                            .name
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty() && !s.contains(char::is_control)),
                         reasoning,
                         limit: model.limit,
                         modalities: model.modalities,

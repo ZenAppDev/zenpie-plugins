@@ -226,6 +226,7 @@ impl<'de> Deserialize<'de> for StorageEntryDe {
                 let mut entry = CompactModelEntry::default();
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
+                        "n" => entry.name = map.next_value::<OptString>()?.0,
                         "r" => entry.reasoning = map.next_value::<StorageReasoningDe>()?.0,
                         "l" => entry.limit = map.next_value::<StorageLimitDe>()?.0,
                         "m" => entry.modalities = map.next_value::<StorageModalityDe>()?.0,

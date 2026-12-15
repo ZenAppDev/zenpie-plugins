@@ -539,6 +539,14 @@ fn enrich_single_model(
         Some(Value::Object(m)) => m,
         _ => Map::new(),
     };
+    // 名称与供应商原名分开，重新富化时可替换旧目录名，且不把它当成供应商自定义名。
+    if let Some((cat, keys)) = catalog.zip(keys.as_ref()) {
+        if let Some(name) = cat.names.lookup(provider_id, keys) {
+            cap_map.insert("catalog_name".into(), json!(name));
+        } else if cap_map.contains_key("catalog_name") {
+            cap_map.insert("catalog_name".into(), Value::Null);
+        }
+    }
     if !cap_map.contains_key("reasoning") && supports_reasoning {
         cap_map.insert("reasoning".into(), Value::Bool(true));
     }

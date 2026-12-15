@@ -2,6 +2,7 @@
 //! 全家桶离线推理档位矩阵与能力分类标签校验。
 
 mod family_heuristics;
+mod names;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

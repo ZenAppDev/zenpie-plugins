@@ -294,7 +294,7 @@ pub fn normalize_provider_catalog_key(provider_id: &str) -> Vec<String> {
     keys
 }
 
-fn swap_version_sep(s: &str, from: u8, to: u8) -> Option<String> {
+pub(crate) fn swap_version_sep(s: &str, from: u8, to: u8) -> Option<String> {
     let bytes = s.as_bytes();
     let mut out = bytes.to_vec();
     let mut changed = false;

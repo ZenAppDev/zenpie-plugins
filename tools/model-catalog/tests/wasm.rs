@@ -100,6 +100,7 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
             "models": {
                 "gemini-4-neon": {
                     "id": "gemini-4-neon",
+                    "name": "Gemini 4 Neon",
                     "limit": {"context": 1000000, "output": 65536},
                     "modalities": {"input": ["text", "image"], "output": ["text"]},
                     "reasoning": true,
@@ -216,6 +217,10 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
         .expect("enrich");
     assert_eq!(enriched["catalog_populated"], true);
     assert_eq!(enriched["has_catalog_misses"], true);
+    assert_eq!(
+        enriched["results"][0]["models"][1]["capabilities"]["catalog_name"],
+        "Gemini 4 Neon"
+    );
     let gpt = &enriched["results"][0]["models"][0];
     assert_eq!(gpt["limit"], json!({"context": 200_000, "output": 100_000}));
     assert_eq!(gpt["pricing"], json!({"input": 5.0, "output": 15.0}));
