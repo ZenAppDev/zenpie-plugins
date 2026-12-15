@@ -473,29 +473,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kiro-v0.1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kiro-v0.1.1",
       "decl_version": "1.0",
       "description": "接入 AWS Kiro，支持经权限确认导入本机 Kiro CLI / IDE 凭据、AWS 设备码、浏览器 PKCE、企业 External IdP 与 ksk_ API Key。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kiro-v0.1.0/provider-kiro-0.1.0.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kiro-v0.1.1/provider-kiro-0.1.1.zenpie-plugin",
       "id": "provider-kiro",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.7",
       "name": "Kiro (AWS)",
       "path": "providers/kiro",
-      "published_at": "2026-12-14T11:53:20Z",
-      "sha256": "4984807259fdcba356500ca967c9097158826f0da1b8ad1ebbfa6cce1b300698",
+      "published_at": "2026-12-15T03:13:51Z",
+      "sha256": "9cf22c29c5fd0990439c9ed4ce9d2f009b0ce0a7b94dc3117a61fb8f22f4a630",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-kiro-v0.1.0",
+      "tag": "provider-kiro-v0.1.1",
       "targets": [
         "*"
       ],
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     {
       "abi_version": "1.0",
@@ -1721,7 +1721,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 17,
+  "revision": 18,
   "schema_version": 1,
-  "updated_at": "2026-12-15T02:38:04Z"
+  "updated_at": "2026-12-15T03:13:51Z"
 }
