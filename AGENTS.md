@@ -25,7 +25,7 @@
 
 以下没有自动检查，要靠自己守。
 
-1. **不要手改 `registry.json`，也不要自己发版。** 它由 [.github/workflows/release.yml](.github/workflows/release.yml) 自动重建。提交信息（含正文）任意位置出现 `[release]`，CI 就给尚未打标签的版本建 Release，所以不要 push 这类提交，提交信息里也别写 `[release]`，发不发由维护者定。
+1. **不要手改 `registry.json`，也不要自己发版。** 它由 [.github/workflows/release.yml](.github/workflows/release.yml) 自动重建。每次合入 `main` 时，CI 会自动检测并增量发布 `plugin.toml` 中尚未建 Release 的 `<id>-v<version>` 版本（未递增版本号时跳过构建），再提 `release/sync-registry-*` PR 同步 `registry.json`。不想立刻发版时不要提前递增 `plugin.toml` 的 `version`，发不发由维护者合并时定。
 2. **有些标准库函数编译能过、运行时会坏。** `std::fs`、`std::net`、`std::thread` 在 `wasm32-unknown-unknown` 上运行必报错，`std::time::SystemTime::now()` 会 panic。清单里漏声明的能力也一样：检查全绿，运行时被拒。唯一例外是 `mcp_stdio`：没声明时 Stage 4 以 `AbiImportUnknown` 拦下 `mcp-stdio-call`。文件、网络、休眠、持久化都要走宿主能力。
 3. **不要引入需要 C 编译的依赖，也不要用 WASI 或 `wasm-bindgen`。** 不要加依赖 `cc`、`cmake` 或原生 C 库的 crate，比如 `ring`、`openssl-sys`、`aws-lc-sys` 和其他以 `-sys` 结尾的 crate。也不要给 `getrandom`、`chrono` 打开 `js` 或 `wasmbind` 特性。
 4. **ABI `1.0` 和 `1.1` 要分开写。** `1.0` 用 `abi_section!`、`export!`、`guest::host`；`1.1`（如 `protocol`）用 `abi_section_1_1!`、`export_1_1!`、`guest::v1_1::host`。不要用 Cargo feature 切换版本。

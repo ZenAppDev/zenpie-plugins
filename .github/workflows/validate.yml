@@ -80,6 +80,68 @@ jobs:
             cargo xtask affected --github-env "$GITHUB_ENV"
           fi
 
+      - name: Remind version bump for modified plugins
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, tomllib
+
+          base = os.environ["BASE_SHA"]
+          out = subprocess.check_output(
+              ["git", "diff", "--name-only", f"{base}..HEAD"],
+              text=True,
+          )
+          changed = [line.strip() for line in out.splitlines() if line.strip()]
+
+          reg_versions = {}
+          if os.path.isfile("registry.json"):
+              with open("registry.json", encoding="utf-8") as f:
+                  for item in json.load(f).get("plugins", []):
+                      if "id" in item and "version" in item:
+                          reg_versions[item["id"]] = item["version"]
+
+          unbumped = []
+          for cat in ["core", "providers", "agents", "middleware", "observers", "tools"]:
+              if not os.path.isdir(cat):
+                  continue
+              for slug in sorted(os.listdir(cat)):
+                  pdir = f"{cat}/{slug}"
+                  ptoml = f"{pdir}/plugin.toml"
+                  if not os.path.isfile(ptoml):
+                      continue
+                  prefix = f"{pdir}/"
+                  touched = [
+                      p for p in changed
+                      if p.startswith(prefix) and not p.endswith(".md")
+                  ]
+                  if not touched:
+                      continue
+                  prev = subprocess.run(
+                      ["git", "show", f"{base}:{ptoml}"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if prev.returncode != 0:
+                      continue
+                  old_ver = tomllib.loads(prev.stdout).get("version")
+                  with open(ptoml, "rb") as f:
+                      cur = tomllib.load(f)
+                  pid, cur_ver = cur["id"], cur.get("version")
+                  if old_ver and cur_ver == old_ver and reg_versions.get(pid) == cur_ver:
+                      unbumped.append((ptoml, pid, cur_ver))
+
+          for ptoml, pid, ver in unbumped:
+              print(
+                  f"::notice file={ptoml}::{pid} 代码或清单有变动但 version 仍为 {ver}。"
+                  "合并到 main 后 CI 仅增量发布版本号已递增的插件；若计划随本次 PR 发版，请先递增 plugin.toml 中的 version。"
+              )
+          if not unbumped:
+              print("所有改动的已发布插件均已递增版本号（或本次无既有插件代码变动）。")
+          PY
+
       - name: Rust lint gate & curated catalog validation
         run: cargo xtask lint-gate
 

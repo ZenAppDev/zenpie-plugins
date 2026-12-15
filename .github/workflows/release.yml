@@ -1,12 +1,15 @@
 name: Release Plugins
 
-# main 上提交主题含 [release]（或手动触发）时，仅编译并打包「<id>-v<version> 尚未发布」的插件，
-# 已发布的版本直接复用 GitHub Release 产物；随后重建 registry.json，
-# 断言每个 download_url 可达且内容哈希一致，再写回 main（受保护分支自动提同步 PR）。
+# 合并到 main（或手动触发）时自动执行增量发布：
+# 先轻量检测是否存在「<id>-v<version> 尚未发布」的插件；无新版本时跳过构建，
+# 有新版本时仅编译并打包未发布插件，已发布的版本直接复用 GitHub Release 产物；
+# 随后重建 registry.json，断言每个 download_url 可达且内容哈希一致，再写回 main（受保护分支自动提同步 PR）。
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'registry.json'
   workflow_dispatch:
     inputs:
       zenpie_ref:
@@ -14,8 +17,7 @@ on:
         required: false
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: release-plugins
@@ -26,10 +28,60 @@ env:
   ZENPIE_REF: ${{ inputs.zenpie_ref || 'main' }}
 
 jobs:
+  detect:
+    if: github.event_name == 'workflow_dispatch' || github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    outputs:
+      has_unpublished: ${{ steps.plan.outputs.has_unpublished }}
+      new_plugin_ids: ${{ steps.plan.outputs.new_plugin_ids }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect unpublished plugin versions
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[].tag_name' > /tmp/released-tags.txt
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, sys, tomllib
+          released = set()
+          with open("/tmp/released-tags.txt") as f:
+              for line in f:
+                  t = line.strip()
+                  if t:
+                      released.add(t)
+          to_build = []
+          for cat in ["core", "providers", "agents", "middleware", "observers", "tools"]:
+              if not os.path.isdir(cat):
+                  continue
+              for slug in sorted(os.listdir(cat)):
+                  pdir = os.path.join(cat, slug)
+                  ptoml = os.path.join(pdir, "plugin.toml")
+                  ctoml = os.path.join(pdir, "Cargo.toml")
+                  if not os.path.isfile(ptoml):
+                      continue
+                  with open(ptoml, "rb") as f:
+                      m = tomllib.load(f)
+                  if m.get("kind", "wasm") == "wasm" and not os.path.isfile(ctoml):
+                      continue
+                  pid, ver = m["id"], m["version"]
+                  if f"{pid}-v{ver}" not in released:
+                      to_build.append(pid)
+          print(f"unpublished plugins ({len(to_build)}): {', '.join(to_build) or '(none)'}", file=sys.stderr)
+          print(f"new_plugin_ids={','.join(to_build)}")
+          print(f"has_unpublished={'true' if to_build else 'false'}")
+          PY
+
   release:
+    needs: detect
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.actor != 'github-actions[bot]' && contains(github.event.head_commit.message, '[release]'))
+      needs.detect.outputs.has_unpublished == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
