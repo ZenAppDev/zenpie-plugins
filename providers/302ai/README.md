@@ -1,6 +1,6 @@
 # `provider-302ai`（302.AI）
 
-这是 ZenPie 的模型供应商插件（`slot = "provider"`，`version = "0.0.2"`，`activation = "lazy"`，见 [plugin.toml](plugin.toml)），用于接入 302.AI 聚合网关（`api.302.ai`）。
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`version = "0.0.3"`，`activation = "lazy"`，见 [plugin.toml](plugin.toml)），用于接入 302.AI 聚合网关（`api.302.ai`）。
 
 ## 怎么配置与拿 Key
 
