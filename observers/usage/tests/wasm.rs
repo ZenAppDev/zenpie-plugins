@@ -115,6 +115,80 @@ async fn records_calibrated_usage_traces_volatile_preview_and_clears_cleanly() {
 }
 
 #[tokio::test]
+async fn preview_index_keeps_newest_requests_and_returns_all_sections_when_unfiltered() {
+    let fx = Fixture::with_settings(
+        &[],
+        json!({
+            "capture_prompt_preview": true,
+            "max_preview_entries": 2,
+            "max_traces": 50
+        }),
+    );
+    let now_ms = 1_765_325_000_000u64;
+
+    for (idx, req_id) in ["req_p1", "req_p2", "req_p3"].into_iter().enumerate() {
+        fx.observer(
+            "on-event",
+            json!({
+                "event-type": "request.completed",
+                "payload": {
+                    "schema_version": 1,
+                    "request_id": req_id,
+                    "instance_id": "inst_local",
+                    "started_at_ms": now_ms + (idx as u64) * 1_000,
+                    "surface": "inference",
+                    "agent_id": "claude",
+                    "model": "claude-sonnet-4",
+                    "provider": "anthropic",
+                    "status": 200,
+                    "latency_ms": 500,
+                    "preview_sections": [
+                        {
+                            "kind": "chat",
+                            "item_name": "1",
+                            "tag": "turn",
+                            "pieces": [{ "role": "user", "text": format!("turn 1 of {req_id}") }]
+                        },
+                        {
+                            "kind": "chat",
+                            "item_name": "2",
+                            "tag": "turn",
+                            "pieces": [{ "role": "user", "text": format!("turn 2 of {req_id}") }]
+                        }
+                    ]
+                }
+            }),
+        )
+        .await
+        .expect("on-event");
+    }
+
+    // max_preview_entries = 2：最旧 req_p1 已被淘汰，最新 req_p2 / req_p3 完整保留全部 section
+    let old_reply = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({ "call": { "action": "usage-get-prompt-text", "request_id": "req_p1" } }),
+        )
+        .await
+        .expect("old preview");
+    assert_eq!(old_reply["available"], false);
+    assert_eq!(old_reply["reason"], "evicted");
+
+    let newest_reply = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({ "call": { "action": "usage-get-prompt-text", "request_id": "req_p3" } }),
+        )
+        .await
+        .expect("newest preview");
+    assert_eq!(newest_reply["available"], true);
+    assert_eq!(newest_reply["sections"].as_array().unwrap().len(), 2);
+    assert_eq!(newest_reply["pieces"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn ignores_mcp_handshake_merges_real_tool_calls_and_filters_legacy_storage() {
     let fx = Fixture::with_settings(&[], json!({ "max_traces": 50 }));
     let now_ms = 1_765_500_000_000u64;

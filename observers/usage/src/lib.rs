@@ -26,7 +26,7 @@ pub use ledger::{
     PREVIEW_INDEX_KEY, PREVIEW_KEY_PREFIX, PreviewIndex, TRACES_STORAGE_KEY, TraceRing,
     TraceToolCall, UsageBucket, UsageLedger, UsageSettings, UsageTraceRecord,
     extract_preview_sections, ingest_observer_event, is_legacy_mcp_noise_trace,
-    is_mcp_control_method, is_mcp_noise_target, preview_storage_key,
+    is_mcp_control_method, is_mcp_noise_target, preview_storage_key, store_preview_with_eviction,
 };
 pub use queries::{
     build_recorder_info, query_flow_metrics, query_list_traces, query_summary, query_trace_detail,
@@ -76,20 +76,6 @@ pub fn build_prompt_text_reply(
             .collect();
     }
 
-    let pieces: Vec<PromptPiece> = matched_sections
-        .iter()
-        .flat_map(|s| s.pieces.iter())
-        .map(|p| PromptPiece {
-            role: p.role.clone(),
-            name: p.name.clone(),
-            text: if p.role == "sealed" {
-                p.text.clone()
-            } else {
-                scrub::scrub_preview_secrets(&p.text)
-            },
-            size: p.size,
-        })
-        .collect();
     let scrubbed_sections: Vec<ContextPreviewSection> = matched_sections
         .iter()
         .map(|sec| ContextPreviewSection {
@@ -111,6 +97,10 @@ pub fn build_prompt_text_reply(
                 })
                 .collect(),
         })
+        .collect();
+    let pieces: Vec<PromptPiece> = scrubbed_sections
+        .iter()
+        .flat_map(|s| s.pieces.iter().cloned())
         .collect();
     json!({
         "available": true,
@@ -258,17 +248,23 @@ mod wasm {
                     sections,
                 };
                 if let Ok(bytes) = serde_json::to_vec(&preview) {
-                    let _ = host::storage_write(&preview_storage_key(&req_id), &bytes);
-                    let evicted = update_cas(
-                        PREVIEW_INDEX_KEY,
-                        PreviewIndex::from_json,
-                        PreviewIndex::to_json,
-                        |idx| idx.push(&req_id, cfg.max_preview_entries),
-                    )
-                    .unwrap_or_default();
-                    for old_id in evicted {
-                        let _ = host::storage_delete(&preview_storage_key(&old_id));
-                    }
+                    store_preview_with_eviction(
+                        &req_id,
+                        &bytes,
+                        cfg.max_preview_entries,
+                        host::storage_write,
+                        |key| {
+                            let _ = host::storage_delete(key);
+                        },
+                        |mutate| {
+                            update_cas(
+                                PREVIEW_INDEX_KEY,
+                                PreviewIndex::from_json,
+                                PreviewIndex::to_json,
+                                mutate,
+                            )
+                        },
+                    );
                 }
             }
             Ok(Value::Null)

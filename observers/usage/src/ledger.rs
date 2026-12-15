@@ -847,6 +847,71 @@ impl PreviewIndex {
         }
         evicted
     }
+
+    /// 弹出最早写入且不等于 `exclude_id` 的预览 ID（用于易失配额触顶时腾挪空间给最新请求）。
+    pub fn pop_oldest_excluding(&mut self, exclude_id: &str) -> Option<String> {
+        let pos = self.ids.iter().position(|id| id != exclude_id)?;
+        Some(self.ids.remove(pos))
+    }
+
+    /// 移除指定请求的索引项（写入失败时避免残留虚假 `has_preview = true`）。
+    pub fn remove(&mut self, request_id: &str) -> bool {
+        let before = self.ids.len();
+        self.ids.retain(|id| id != request_id);
+        self.ids.len() != before
+    }
+}
+
+/// 将单条请求预览写入易失存储并维护 FIFO 索引：
+/// - 若写入因易失存储配额不足失败，逐条淘汰最旧预览键腾挪空间后重试，保障最新请求优先保留；
+/// - 仅当写入真正成功时才登记进 [`PreviewIndex`]；彻底失败时清理过期键与索引，绝不虚报 `has_preview`。
+pub fn store_preview_with_eviction<W, D, M, E>(
+    req_id: &str,
+    bytes: &[u8],
+    max_entries: usize,
+    mut write_entry: W,
+    mut delete_entry: D,
+    mut mutate_index: M,
+) -> bool
+where
+    W: FnMut(&str, &[u8]) -> Result<(), E>,
+    D: FnMut(&str),
+    M: FnMut(&mut dyn FnMut(&mut PreviewIndex) -> Vec<String>) -> Result<Vec<String>, E>,
+{
+    let key = preview_storage_key(req_id);
+    let mut wrote = write_entry(&key, bytes).is_ok();
+    if !wrote {
+        for _ in 0..MAX_PREVIEWS_CAP {
+            let evicted =
+                mutate_index(&mut |idx| idx.pop_oldest_excluding(req_id).into_iter().collect())
+                    .unwrap_or_default();
+            if evicted.is_empty() {
+                break;
+            }
+            for old_id in evicted {
+                delete_entry(&preview_storage_key(&old_id));
+            }
+            if write_entry(&key, bytes).is_ok() {
+                wrote = true;
+                break;
+            }
+        }
+    }
+    if wrote {
+        if let Ok(evicted) = mutate_index(&mut |idx| idx.push(req_id, max_entries)) {
+            for old_id in evicted {
+                delete_entry(&preview_storage_key(&old_id));
+            }
+        }
+        true
+    } else {
+        let _ = mutate_index(&mut |idx| {
+            idx.remove(req_id);
+            Vec::new()
+        });
+        delete_entry(&key);
+        false
+    }
 }
 
 /// 将任意 `request_id` 转为符合宿主键名规则（`[A-Za-z0-9._-]`，`<= 128` 字节）的易失预览键。
