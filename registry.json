@@ -106,77 +106,103 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-302ai-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-302ai-v0.0.3",
       "decl_version": "1.0",
       "description": "接入 302.AI 多模型聚合平台（api.302.ai），支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 原生协议、Embeddings 与 Rerank。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-302ai-v0.0.2/provider-302ai-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-302ai-v0.0.3/provider-302ai-0.0.3.zenpie-plugin",
       "id": "provider-302ai",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "302.AI",
       "path": "providers/302ai",
-      "published_at": "2026-12-14T09:03:29Z",
-      "sha256": "40f1a261439a3b558eb260e309d45bf3ebe2dabb2765bc4ed7cfff9e82dd5768",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "ce038e96b1b309c246165ebf69c4bac0ae3be80c65249b572cebf863eb737a85",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-302ai-v0.0.2",
+      "tag": "provider-302ai-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-aihubmix-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-aihubmix-v0.0.3",
       "decl_version": "1.0",
       "description": "接入 AIHubMix 多模型聚合网关（aihubmix.com），支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 原生协议与 Embeddings。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-aihubmix-v0.0.2/provider-aihubmix-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-aihubmix-v0.0.3/provider-aihubmix-0.0.3.zenpie-plugin",
       "id": "provider-aihubmix",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "AIHubMix",
       "path": "providers/aihubmix",
-      "published_at": "2026-12-14T09:03:29Z",
-      "sha256": "6184731b425c8b5f16a3a7925cbeaa718f3a8382a182465028c4d2c462473962",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "9be4c4cca67d77dc5cbff25498de60706b2173c465d67acb4f9078f9a4618965",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-aihubmix-v0.0.2",
+      "tag": "provider-aihubmix-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-anthropic-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-anthropic-v0.0.3",
       "decl_version": "1.0",
       "description": "接入 Anthropic 官方 Claude 模型，支持 Messages 与 count_tokens 零拷贝直通、实时模型目录及原生联网搜索能力声明。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-anthropic-v0.0.2/provider-anthropic-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-anthropic-v0.0.3/provider-anthropic-0.0.3.zenpie-plugin",
       "id": "provider-anthropic",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Anthropic",
       "path": "providers/anthropic",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "8536208dffda967cf84d037797d997facac0989ad05838a62ff5ba041a67f3dd",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "d662952da6d40ca79cfe99b840a2a03a257aa89a23e0fcba28c664ba2160b1d9",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-anthropic-v0.0.2",
+      "tag": "provider-anthropic-v0.0.3",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.3"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-azure-v0.0.2",
+      "decl_version": "1.0",
+      "description": "接入 Azure OpenAI / Azure AI Foundry 私有资源端点（/openai/v1），使用 api-key 鉴权并支持 OpenAI Chat、Responses 与 Embeddings。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-azure-v0.0.2/provider-azure-0.0.2.zenpie-plugin",
+      "id": "provider-azure",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.6",
+      "name": "Azure OpenAI",
+      "path": "providers/azure",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "8658f2261d9d281bf22f20bac79b875b03daa92f5979fc63308aeaaa28d633a1",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "provider"
+        }
+      ],
+      "tag": "provider-azure-v0.0.2",
       "targets": [
         "*"
       ],
@@ -184,55 +210,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-azure-v0.0.1",
-      "decl_version": "1.0",
-      "description": "接入 Azure OpenAI / Azure AI Foundry 私有资源端点（/openai/v1），使用 api-key 鉴权并支持 OpenAI Chat、Responses 与 Embeddings。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-azure-v0.0.1/provider-azure-0.0.1.zenpie-plugin",
-      "id": "provider-azure",
-      "kind": "wasm",
-      "license": "MIT",
-      "min_host_version": "0.0.6",
-      "name": "Azure OpenAI",
-      "path": "providers/azure",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "376e5b95e1793a0649b6c773a92c9eb6dacd423e818082125cf284d43987557b",
-      "slots": [
-        {
-          "cardinality": "multi",
-          "slot": "provider"
-        }
-      ],
-      "tag": "provider-azure-v0.0.1",
-      "targets": [
-        "*"
-      ],
-      "version": "0.0.1"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-baidu-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-baidu-v0.0.2",
       "decl_version": "1.0",
       "description": "接入百度千帆（Baidu Qianfan）Token Plan 个人/企业套餐及 v2 按量付费接口，支持 OpenAI Chat、Responses 与 Anthropic Messages 零拷贝直通。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-baidu-v0.0.1/provider-baidu-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-baidu-v0.0.2/provider-baidu-0.0.2.zenpie-plugin",
       "id": "provider-baidu",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "百度千帆",
       "path": "providers/baidu",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "661f682a68b70b003b1e222eedf920352fa0ef5fcb6c2739f78b305b7b7cad94",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "d7aab3d93231e296bcb75a38ddae5d83e83182c1699cda40c34b4bd350e3731c",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-baidu-v0.0.1",
+      "tag": "provider-baidu-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -288,32 +288,32 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-custom-v0.0.4",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-custom-v0.0.5",
       "decl_version": "1.0",
       "description": "接入任意自定义 api_base 与协议模式（OpenAI Chat / Responses / Anthropic Messages / Google Gemini）的第三方中转或局域网模型服务。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-custom-v0.0.4/provider-custom-0.0.4.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-custom-v0.0.5/provider-custom-0.0.5.zenpie-plugin",
       "id": "provider-custom",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "自定义模型接口",
       "path": "providers/custom",
-      "published_at": "2026-12-14T09:03:29Z",
+      "published_at": "2026-12-15T07:23:33Z",
       "replaces": [
         "provider-std"
       ],
-      "sha256": "aa2adfb6e1f71fb0c3caea7738bc2a17fdf6df8d164a2ad545d708328fd5ed6f",
+      "sha256": "b8d4ab7b0ea48db04c9842eede9c94fbb5003c523712ae8a489814062c226b5c",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-custom-v0.0.4",
+      "tag": "provider-custom-v0.0.5",
       "targets": [
         "*"
       ],
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
@@ -343,55 +343,55 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-fireworks-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-fireworks-v0.0.2",
       "decl_version": "1.0",
       "description": "接入 Fireworks AI（按量付费 OpenAI 推理）与 Fireworks Nexus（支持 Chat / Responses / Anthropic 及 auto 路由模型）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-fireworks-v0.0.1/provider-fireworks-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-fireworks-v0.0.2/provider-fireworks-0.0.2.zenpie-plugin",
       "id": "provider-fireworks",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Fireworks AI",
       "path": "providers/fireworks",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "12c241cbf7f853040e2d9a1b17035987c53a8988c62b350ea7bc232a71d59853",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "c0a03d152250b98d48cc7d4a4f5fdbea8397c22ec6b5dbb93ef060e395f2b3fb",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-fireworks-v0.0.1",
+      "tag": "provider-fireworks-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-gemini-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-gemini-v0.0.3",
       "decl_version": "1.0",
       "description": "接入 Google Gemini 官方模型，支持 Gemini 原生协议、OpenAI 兼容接口、Imagen / Nano Banana 生图与 Veo 视频生成。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-gemini-v0.0.2/provider-gemini-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-gemini-v0.0.3/provider-gemini-0.0.3.zenpie-plugin",
       "id": "provider-gemini",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Google Gemini",
       "path": "providers/gemini",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "5f1dff16b76c2d376bf44e3a187276272b6f652e88a4ef616ac9f715ad310c07",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "ffc2bde152f8d1c17ee691ac4d20ba7f39b573b3e42834dc170b31c32bb3cbce",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-gemini-v0.0.2",
+      "tag": "provider-gemini-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
@@ -577,81 +577,81 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-modelscope-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-modelscope-v0.0.2",
       "decl_version": "1.0",
       "description": "接入魔搭社区 ModelScope API-Inference（api-inference.modelscope.cn），支持 OpenAI Chat Completions 与 Responses。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-modelscope-v0.0.1/provider-modelscope-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-modelscope-v0.0.2/provider-modelscope-0.0.2.zenpie-plugin",
       "id": "provider-modelscope",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "魔搭 ModelScope",
       "path": "providers/modelscope",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "8e68e973c789573136319a3783c9e863cae2b7ae6ee993719f2147bf2df46a7c",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "d85730c46f670049f68d700e4b0889c2a2919b2d16f7fd5590d17876e87b6dd0",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-modelscope-v0.0.1",
+      "tag": "provider-modelscope-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-nebius-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-nebius-v0.0.2",
       "decl_version": "1.0",
       "description": "接入 Nebius Token Factory（原 Nebius AI Studio，api.tokenfactory.nebius.com），支持 OpenAI Chat Completions 与 Embeddings。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-nebius-v0.0.1/provider-nebius-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-nebius-v0.0.2/provider-nebius-0.0.2.zenpie-plugin",
       "id": "provider-nebius",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Nebius Token Factory",
       "path": "providers/nebius",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "831252d161288412a4262ccdd42db2996e85060aa7755c2c0b5c078b6f480df9",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "dc8e4be5d95c5c576e92de4f6eb8431803b55f3785f4ade778abeb9088116a7b",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-nebius-v0.0.1",
+      "tag": "provider-nebius-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-nvidia-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-nvidia-v0.0.2",
       "decl_version": "1.0",
       "description": "接入 NVIDIA NIM 托管推理接口（integrate.api.nvidia.com），支持 OpenAI Chat Completions 与 Embeddings。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-nvidia-v0.0.1/provider-nvidia-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-nvidia-v0.0.2/provider-nvidia-0.0.2.zenpie-plugin",
       "id": "provider-nvidia",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "NVIDIA NIM",
       "path": "providers/nvidia",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "ae8e6ab4a186ec982f3bc7e2d20b018b16d73adbd2237c0fbf2c6ca92bd4c71e",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "2e544f5e651759e4fefd8f0338f2f508bf1d513b5f750ff9b95fc8e09ee5dd32",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-nvidia-v0.0.1",
+      "tag": "provider-nvidia-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -681,29 +681,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-openai-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-openai-v0.0.3",
       "decl_version": "1.0",
       "description": "接入 OpenAI 官方模型（GPT、o 系列、DALL-E、GPT Image、Sora、Embeddings），支持 Chat Completions、Responses 与规范媒体接口零拷贝直通。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-openai-v0.0.2/provider-openai-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-openai-v0.0.3/provider-openai-0.0.3.zenpie-plugin",
       "id": "provider-openai",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "OpenAI",
       "path": "providers/openai",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "459f2b185444d1073f074083e64bae20addeaa357dbfb54c0c28e5d524c33b3f",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "b60e9ebab8f7ad9d363b6d033a50b72c415d3cd9c7c5cdab7e8e3c0376c1509c",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-openai-v0.0.2",
+      "tag": "provider-openai-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
@@ -837,55 +837,55 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-tencent-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-tencent-v0.0.2",
       "decl_version": "1.0",
       "description": "接入腾讯云 TokenHub（国内广州与国际新加坡）Token Plan 套餐及按量付费接口，支持混元、DeepSeek、GLM、Kimi 等模型。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-tencent-v0.0.1/provider-tencent-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-tencent-v0.0.2/provider-tencent-0.0.2.zenpie-plugin",
       "id": "provider-tencent",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "腾讯云 TokenHub",
       "path": "providers/tencent",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "4e5b3712f3152f630d17bcd396f1a81ba5e14879757e216ad3e37e50658b2e5f",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "afefc22e96e969f5565dc30ba4c542f624031f88c43166dc88e4ddf2c833df01",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-tencent-v0.0.1",
+      "tag": "provider-tencent-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-together-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-together-v0.0.2",
       "decl_version": "1.0",
       "description": "接入 Together AI 托管的开源与前沿模型（OpenAI Chat Completions、Embeddings 与 Rerank）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-together-v0.0.1/provider-together-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-together-v0.0.2/provider-together-0.0.2.zenpie-plugin",
       "id": "provider-together",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Together AI",
       "path": "providers/together",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "344656ee9a03f2b9ae2ecb2551fadd014f7c9d6a8515f6ded8d8d160d7ae2cac",
+      "published_at": "2026-12-15T07:23:33Z",
+      "sha256": "a6d22aa30719a7a46c80441880efcf9be6cbefb25d99ac0ba925739c6a8ab3cc",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-together-v0.0.1",
+      "tag": "provider-together-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -1721,7 +1721,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 19,
+  "revision": 20,
   "schema_version": 1,
-  "updated_at": "2026-12-15T07:04:43Z"
+  "updated_at": "2026-12-15T07:23:33Z"
 }
