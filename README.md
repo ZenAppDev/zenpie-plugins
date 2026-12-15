@@ -147,8 +147,8 @@ ZenPie divides plugins into two categories:
 
 | Category | How it works | Slots | Where it appears |
 | --- | --- | --- | --- |
-| **Core components (`exclusive`)** | You can install several options, but only one is active at a time. When you switch, the new one takes over. | `router`, `protocol`, `mcp`, `skills` | `router` and `protocol` are set under **Routing**; `mcp` and `skills` each add a sidebar section once enabled. |
-| **Extensions (`multi`)** | Zero or more plugins can run at the same time. | `provider`, `agent`, `middleware`, `observer`, `tools` | Grouped under **Providers** (`provider`), **AI Tools** (`agent`), and the sidebar sections 「实用工具」 (utilities, `tools`), 「请求处理」 (request processing, `middleware`), and 「用量统计」 (usage tracking, `observer`). All of them are also listed under **Plugins → Installed**. |
+| **Core components (`exclusive`)** | You can install several options, but only one is active at a time. When you switch, the new one takes over. | `router`, `protocol`, `mcp`, `skills` | `router` is set under **Routing** and `protocol` under **Service & Keys → Quick Start**; `mcp` and `skills` appear under **Tools & Skills** in the sidebar once enabled. |
+| **Extensions (`multi`)** | Zero or more plugins can run at the same time. | `provider`, `agent`, `middleware`, `observer`, `tools` | Managed under **Providers** (`provider`), **AI Tools** (`agent`), **Service & Keys → Middleware & Observers** (`middleware`, `observer`), **Usage & Quota** (`observer`), and **MCPs** / **Settings** (`tools`), plus **Plugins → Installed** (they do not add top-level sidebar items). |
 
 Plugins are separated from each other and from your system. A plugin can only make cross-plugin calls or network requests through ZenPie, after you approve the permissions in its `plugin.toml`.
 

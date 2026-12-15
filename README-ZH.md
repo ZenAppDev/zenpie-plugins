@@ -147,8 +147,8 @@ ZenPie 把插件分成两类：
 
 | 类型 | 运行方式 | 对应分类 | 桌面端入口 |
 | --- | --- | --- | --- |
-| **核心组件（`exclusive`）** | 可以安装多个选项，但同时只启用 1 个。切换时，新的一个接管。 | `router`、`protocol`、`mcp`、`skills` | `router` 与 `protocol` 在「路由与转发」中设置；`mcp` 与 `skills` 启用后会在左侧栏各加一个入口。 |
-| **扩展插件（`multi`）** | 同一时间可以运行 0 个或多个插件。 | `provider`、`agent`、`middleware`、`observer`、`tools` | 分在「模型供应商」「AI 工具」「实用工具」（`tools`）、「请求处理」（`middleware`）、「用量统计」（`observer`）和「插件管理 → 已安装」中。 |
+| **核心组件（`exclusive`）** | 可以安装多个选项，但同时只启用 1 个。切换时，新的一个接管。 | `router`、`protocol`、`mcp`、`skills` | `router` 在「路由与转发」中设置，`protocol` 在「服务与密钥 → 快速接入代码」中设置；`mcp` 与 `skills` 启用后展示在左侧栏「工具与技能」分组下。 |
+| **扩展插件（`multi`）** | 同一时间可以运行 0 个或多个插件。 | `provider`、`agent`、`middleware`、`observer`、`tools` | 分别归入「模型供应商」（`provider`）、「AI 工具」（`agent`）、「服务与密钥 → 中间件与观察器」（`middleware`、`observer`）、「用量与额度」（`observer`）、「MCPs」/「设置」（`tools`）以及「插件管理 → 已安装」的对应分类下（均不新增一级侧栏项）。 |
 
 插件彼此隔离，也和你的系统隔离。插件进行跨插件调用或网络请求时，只能经 ZenPie 转发，并先由你确认 `plugin.toml` 里声明的权限。
 
