@@ -8,7 +8,7 @@ use zenpie_decl::DeclNode;
 use crate::{FieldCache, Key, Protocol, Restore, Settings, kind_label, redact_body, restore_json};
 
 const DRY_RUN_PREVIEW_CHARS: usize = 120;
-const DRY_RUN_NOTE: &str = "（本地模拟试跑，不计入路由真实流量处理次数）";
+const DRY_RUN_NOTE: &str = "（本地模拟测试，不计入真实流量处理次数）";
 pub(crate) const DEFAULT_DRY_RUN_SAMPLE: &str = "Authorization: Bearer sk-demo1234567890abcdef1234567890\n联系邮箱 alice@example.com，手机 13800138000，内网 IP 192.168.1.25";
 
 fn replacement_kind_label(placeholder: &str) -> &'static str {
@@ -104,7 +104,7 @@ fn build_dry_run_decl(
         });
     }
     DeclNode::Section {
-        title: "脱敏试跑结果".into(),
+        title: "脱敏测试结果".into(),
         children,
     }
 }
@@ -115,7 +115,7 @@ pub fn dry_run_text(sample_text: &str, key: &Key, cfg: &Settings, known_users: &
         return json!({
             "ok": false,
             "error": format!("{e}"),
-            "message": format!("自定义正则有误，无法试跑：{e}"),
+            "message": format!("自定义正则有误，无法测试：{e}"),
         });
     }
     let req_body = serde_json::to_vec(&json!({

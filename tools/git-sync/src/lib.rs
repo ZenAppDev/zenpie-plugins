@@ -29,7 +29,7 @@ pub use github::{
 pub use ui::describe_ui;
 
 /// 插件版本号（与 `plugin.toml` 保持一致）。
-pub const PLUGIN_VERSION: &str = "0.0.4";
+pub const PLUGIN_VERSION: &str = "0.0.5";
 /// GitHub REST API 默认地址。
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 /// 默认同步分支名。
@@ -190,7 +190,7 @@ pub fn resolve_github_target(
     let url = remote_url.trim();
     if url.is_empty() {
         return Err(PluginError::invalid_input(
-            "尚未配置 GitHub 用户名与私有仓库名",
+            "尚未配置 GitHub 用户名与私有仓库名，请前往「设置 → 备份与同步 → 连接设置」填写并测试连接",
         ));
     }
     let Some((po, pr)) = parse_owner_repo_str(url) else {
@@ -318,10 +318,15 @@ pub fn backend_info_json() -> Value {
         "normalize_target": true,
         "plan_merge": true,
         "dialog_title": "绑定 GitHub 私有同步仓库",
+        "dialog_description": "填写你的 GitHub 用户名、私有仓库名与访问令牌（PAT）即可直连同步，无需安装本机 Git，网络自动跟随代理设置。",
+        "owner_label": "GitHub 用户名",
+        "owner_placeholder": "例如 MCapricorns",
+        "repo_label": "私有仓库名",
+        "repo_placeholder": "例如 config-zenpie",
         "target_label": "GitHub 私有仓库（用户名/仓库名）",
         "target_placeholder": "例如：your-name/zenpie-sync",
-        "token_label": "GitHub Personal Access Token（需私有仓库 Contents 读写权限）",
-        "token_placeholder": "github_pat_... 或 ghp_...",
+        "token_label": "GitHub 访问令牌（PAT）",
+        "token_placeholder": "github_pat_... 或 ghp_...（需私有仓库 Contents 读写权限）",
     })
 }
 

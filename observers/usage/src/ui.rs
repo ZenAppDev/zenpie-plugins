@@ -17,7 +17,7 @@ pub fn config_schema() -> ConfigSchema {
     ConfigSchema {
         title: Some("用量记录与上下文分析".into()),
         description: Some(
-            "本地保存请求历史、Token 细分与 8 分区上下文占比（绝不落盘提示词原文）。".into(),
+            "本地保存请求历史、Token 细分与 8 分区上下文占比（绝不保存提示词原文到磁盘）。".into(),
         ),
         module: Some("default".into()),
         fields: vec![
@@ -74,7 +74,7 @@ pub fn config_schema() -> ConfigSchema {
             FieldSpec {
                 key: "default_input_per_1m".into(),
                 label: "缺省输入单价（美元 / 百万 Token）".into(),
-                description: Some("当模型目录未提供费率时的兜底估算单价，填 0 表示不估算。".into()),
+                description: Some("当模型目录未提供费率时的默认估算单价，填 0 表示不估算。".into()),
                 group: Some("费用估算".into()),
                 kind: FieldKind::Number {
                     min: Some(0.0),
@@ -87,7 +87,7 @@ pub fn config_schema() -> ConfigSchema {
             FieldSpec {
                 key: "default_output_per_1m".into(),
                 label: "缺省输出单价（美元 / 百万 Token）".into(),
-                description: Some("当模型目录未提供费率时的兜底估算单价，填 0 表示不估算。".into()),
+                description: Some("当模型目录未提供费率时的默认估算单价，填 0 表示不估算。".into()),
                 group: Some("费用估算".into()),
                 kind: FieldKind::Number {
                     min: Some(0.0),

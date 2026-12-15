@@ -1,7 +1,7 @@
 schema_version = 1
 id = "middleware-redact"
 name = "隐私信息脱敏"
-version = "0.0.7"
+version = "0.0.8"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.6"
@@ -17,7 +17,7 @@ name = "default"
 cardinality = "multi"
 
 [ui]
-# 多例插件：归入「模型与路由」的请求管线子区，不挂侧边栏
+# 多例插件：归入「服务与密钥 → 请求处理与统计」页签，不挂侧边栏
 nav_slot = "none"
 layout = "form_settings"
 label = "隐私脱敏"

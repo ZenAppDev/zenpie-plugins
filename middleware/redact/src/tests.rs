@@ -231,7 +231,7 @@ fn describe_lists_switches_fixed_values_and_recent_replacements() {
     assert!(msg.contains("自定义词 1"), "{msg}");
     assert!(msg.contains("还原校验通过"), "{msg}");
     assert!(
-        msg.contains("（本地模拟试跑，不计入路由真实流量处理次数）"),
+        msg.contains("（本地模拟测试，不计入真实流量处理次数）"),
         "{msg}"
     );
 }
@@ -253,7 +253,7 @@ fn dry_run_message_covers_no_hit_and_long_preview_truncation() {
     zenpie_decl::validate_tree(&no_hit_decl).expect("valid no-hit decl");
     assert_eq!(
         no_hit["message"],
-        "未命中任何脱敏规则，文本保持原样（本地模拟试跑，不计入路由真实流量处理次数）"
+        "未命中任何脱敏规则，文本保持原样（本地模拟测试，不计入真实流量处理次数）"
     );
 
     let default_sample = dry_run_text(DEFAULT_DRY_RUN_SAMPLE, &KEY, &cfg, &[]);
@@ -277,7 +277,7 @@ fn dry_run_message_covers_no_hit_and_long_preview_truncation() {
     assert!(msg.contains("脱敏预览："), "{msg}");
     assert!(msg.contains('…'), "expected truncated preview: {msg}");
     assert!(
-        msg.contains("（本地模拟试跑，不计入路由真实流量处理次数）"),
+        msg.contains("（本地模拟测试，不计入真实流量处理次数）"),
         "{msg}"
     );
 
@@ -286,7 +286,7 @@ fn dry_run_message_covers_no_hit_and_long_preview_truncation() {
     assert_eq!(err["ok"], false);
     assert!(err["error"].as_str().is_some_and(|s| !s.is_empty()));
     let err_msg = err["message"].as_str().expect("error message");
-    assert!(err_msg.contains("自定义正则有误，无法试跑："), "{err_msg}");
+    assert!(err_msg.contains("自定义正则有误，无法测试："), "{err_msg}");
 }
 
 #[test]

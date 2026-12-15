@@ -74,7 +74,7 @@ pub mod ui;
 pub use ui::describe;
 
 /// 插件自身版本（与 `plugin.toml` 的 `version` 保持同步）。
-pub const PLUGIN_VERSION: &str = "0.0.7";
+pub const PLUGIN_VERSION: &str = "0.0.8";
 
 /// MCP 协议版本（HTTP 与 stdio 统一复用）。
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
