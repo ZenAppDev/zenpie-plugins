@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{
     canonical_supported_api,
-    catalog::MediaKind,
+    catalog::{MediaKind, upstream_model_name},
     extract_model_protocols_and_apis, is_passthrough_protocol,
     provider::{is_valid_model_id, parse_scoped_allowlist, protocols_for_apis},
 };
@@ -470,7 +470,12 @@ fn normalize_model(id: &str, item: Option<&Value>) -> Value {
     let pure_passthrough =
         !extracted_protos.is_empty() && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
 
-    let display_name = seed.map_or(id, |s| s.name);
+    let display_name = item
+        .and_then(Value::as_object)
+        .map(|obj| upstream_model_name(obj, id))
+        .filter(|name| *name != id)
+        .or(seed.map(|s| s.name))
+        .unwrap_or(id);
     let attachment = input_map["image"].as_bool().unwrap_or(false)
         || input_map["file"].as_bool().unwrap_or(false);
 

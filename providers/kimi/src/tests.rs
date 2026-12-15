@@ -202,10 +202,12 @@ fn models_and_quota_parsing() {
         json!({"protocols": [], "with_function_tools": false, "quirks": []})
     );
     let models = catalog_models(
-        &json!({"data": [{"id": "kimi-for-coding"}, {"id": "kimi-k2.5"}]}),
+        &json!({"data": [{"id": "kimi-for-coding", "display_name": "K2.8 Preview"}, {"id": "kimi-k2.5", "name": " "}]}),
         None,
     );
     assert_eq!(models.len(), 2);
+    assert_eq!(models[0]["name"], "K2.8 Preview");
+    assert_eq!(models[1]["name"], "kimi-k2.5");
     assert_eq!(models[0]["reasoning_efforts"], json!(["none", "high"]));
     assert_eq!(
         models[0]["web_search"],

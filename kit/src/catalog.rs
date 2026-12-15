@@ -492,6 +492,16 @@ fn matches_allowlist(id: &str, strip_models_prefix: bool, allowlist: Option<&[St
     })
 }
 
+/// 上游模型条目的展示名：`display_name`、`displayName`、`name` 中第一个非空且不等于 ID 的值，都没有时用 ID。
+/// 顺序与 magpie 一致：有的供应商把 `name` 写成 ID 或 slug、把可读名放在 `display_name`（Kimi 的 `k3` / `K3`）。
+pub fn upstream_model_name<'a>(obj: &'a Map<String, Value>, id: &'a str) -> &'a str {
+    ["display_name", "displayName", "name"]
+        .into_iter()
+        .filter_map(|key| obj.get(key)?.as_str().map(str::trim))
+        .find(|name| !name.is_empty() && *name != id)
+        .unwrap_or(id)
+}
+
 /// 解析 OpenAI / Anthropic 兼容模型目录（`{"data": [...]}` 或顶层数组）并归一化元数据。
 pub fn parse_openai_compatible_models(
     body: &Value,
@@ -536,16 +546,7 @@ pub fn parse_openai_compatible_models(
         }
         let mut entry = obj.clone();
         entry.insert("id".into(), json!(id));
-        if !entry.get("name").is_some_and(Value::is_string) {
-            let name = obj
-                .get("display_name")
-                .or_else(|| obj.get("displayName"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(id);
-            entry.insert("name".into(), json!(name));
-        }
+        entry.insert("name".into(), json!(upstream_model_name(obj, id)));
         entry.entry("object").or_insert_with(|| json!("model"));
         let (extracted_protos, extracted_apis) = extract_model_protocols_and_apis(id, obj);
         let pure_passthrough = !extracted_protos.is_empty()

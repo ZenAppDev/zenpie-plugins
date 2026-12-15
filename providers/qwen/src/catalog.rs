@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{
-    catalog::{MediaKind, apply_media_metadata},
+    catalog::{MediaKind, apply_media_metadata, upstream_model_name},
     extract_model_protocols_and_apis, is_passthrough_protocol,
     provider::{apply_pure_passthrough_metadata, parse_scoped_allowlist, positive_u64},
 };
@@ -232,13 +232,8 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    if obj
-        .get("name")
-        .and_then(Value::as_str)
-        .is_none_or(|s| s.trim().is_empty())
-    {
-        obj.insert("name".into(), json!(id));
-    }
+    let name = json!(upstream_model_name(&obj, &id));
+    obj.insert("name".into(), name);
 
     let (extracted_protos, extracted_apis) = extract_model_protocols_and_apis(&id, &obj);
     let pure_passthrough =
