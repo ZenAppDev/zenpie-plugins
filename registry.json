@@ -28,29 +28,29 @@
     },
     {
       "abi_version": "1.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.9",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.10",
       "decl_version": "1.0",
       "description": "在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.9/protocol-bridge-0.0.9.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.10/protocol-bridge-0.0.10.zenpie-plugin",
       "id": "protocol-bridge",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "接口格式转换",
       "path": "core/protocol-bridge",
-      "published_at": "2026-12-15T02:38:04Z",
-      "sha256": "8605e58800492e9527f3eb11b76d86d43c13d1ba6302a967c8b3e0cbb5316d3a",
+      "published_at": "2026-12-15T07:04:43Z",
+      "sha256": "ff6761a5f222a22d4e758514e36084f30cfab1205b2f6dde3f031d8e250f563f",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "protocol"
         }
       ],
-      "tag": "protocol-bridge-v0.0.9",
+      "tag": "protocol-bridge-v0.0.10",
       "targets": [
         "*"
       ],
-      "version": "0.0.9"
+      "version": "0.0.10"
     },
     {
       "abi_version": "1.0",
@@ -447,81 +447,81 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kimi-v0.0.6",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kimi-v0.0.7",
       "decl_version": "1.0",
       "description": "接入 Moonshot Kimi 开放平台与 Kimi Coding Plan（国内与国际站），支持 Kimi Code OAuth 设备码登录与 API 密钥，提供多窗口配额与账户余额查询。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kimi-v0.0.6/provider-kimi-0.0.6.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kimi-v0.0.7/provider-kimi-0.0.7.zenpie-plugin",
       "id": "provider-kimi",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Moonshot Kimi",
       "path": "providers/kimi",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "5b07143c893af0cff886503e3f1785680e8d7d0fa7e8741d38765013ebd571b0",
+      "published_at": "2026-12-15T07:04:43Z",
+      "sha256": "a97b85aa9eefcb0de89c7148f0dfbef3b90372f2b455e202c3400bc33e4390b7",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-kimi-v0.0.6",
+      "tag": "provider-kimi-v0.0.7",
       "targets": [
         "*"
       ],
-      "version": "0.0.6"
+      "version": "0.0.7"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kiro-v0.1.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kiro-v0.1.2",
       "decl_version": "1.0",
       "description": "接入 AWS Kiro，支持经权限确认导入本机 Kiro CLI / IDE 凭据、AWS 设备码、浏览器 PKCE、企业 External IdP 与 ksk_ API Key。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kiro-v0.1.1/provider-kiro-0.1.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kiro-v0.1.2/provider-kiro-0.1.2.zenpie-plugin",
       "id": "provider-kiro",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.7",
       "name": "Kiro (AWS)",
       "path": "providers/kiro",
-      "published_at": "2026-12-15T03:13:51Z",
-      "sha256": "9cf22c29c5fd0990439c9ed4ce9d2f009b0ce0a7b94dc3117a61fb8f22f4a630",
+      "published_at": "2026-12-15T07:04:43Z",
+      "sha256": "2ef29c6af83f691da1d557a4d8611666d4cd965d5ceec0e3b42d9f416f0c8aec",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-kiro-v0.1.1",
+      "tag": "provider-kiro-v0.1.2",
       "targets": [
         "*"
       ],
-      "version": "0.1.1"
+      "version": "0.1.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-mimo-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-mimo-v0.0.6",
       "decl_version": "1.0",
       "description": "接入小米 MiMo 模型（Token Plan CN/SGP/AMS 套餐与按量付费），支持额度与每日用量查询。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-mimo-v0.0.5/provider-mimo-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-mimo-v0.0.6/provider-mimo-0.0.6.zenpie-plugin",
       "id": "provider-mimo",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Xiaomi MiMo",
       "path": "providers/mimo",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "6f9cfc2b1348efc2a0911b62cdacd82086cd5eb8ab7a7256eeec2d4458c58a37",
+      "published_at": "2026-12-15T07:04:43Z",
+      "sha256": "77556cc4ebcfd074e026c4cb671b905a8005ece62271b48bb61598812e82d098",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-mimo-v0.0.5",
+      "tag": "provider-mimo-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -707,29 +707,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-opendesign-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-opendesign-v0.0.6",
       "decl_version": "1.0",
       "description": "接入 Open Design Cloud（Design Plan），支持浏览器设备码登录或 API 密钥，提供 OpenAI / Responses / Anthropic、透传与媒体生成及套餐余额/窗口额度查询。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-opendesign-v0.0.5/provider-opendesign-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-opendesign-v0.0.6/provider-opendesign-0.0.6.zenpie-plugin",
       "id": "provider-opendesign",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Open Design",
       "path": "providers/opendesign",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "e675363d7c1963a922ff7f9ed642039d9371bf1985bb04bd43a1d3a2375af2f9",
+      "published_at": "2026-12-15T07:04:43Z",
+      "sha256": "251a468ebf8f3e4e39788f9b4ea4a586bf4123b478653f201dd6083627d8a33c",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-opendesign-v0.0.5",
+      "tag": "provider-opendesign-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -759,29 +759,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-qwen-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-qwen-v0.0.6",
       "decl_version": "1.0",
       "description": "接入阿里云百炼 DashScope 与 Qwen Token Plan 五套渠道，支持 OpenAI、Anthropic、Embeddings、Rerank、SystemOne 以及通义万相/Qwen-Image 图像与视频生成。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-qwen-v0.0.5/provider-qwen-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-qwen-v0.0.6/provider-qwen-0.0.6.zenpie-plugin",
       "id": "provider-qwen",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Alibaba Qwen",
       "path": "providers/qwen",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "17ee3e1c893810505875560113274c9d55bf9ac4ea589a9edc49a640d81a1946",
+      "published_at": "2026-12-15T07:04:43Z",
+      "sha256": "4cb0bf14f1eeafd906de578a7077550a126497a85ca24b3222629b48f2902cb5",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-qwen-v0.0.5",
+      "tag": "provider-qwen-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -811,29 +811,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-stepfun-v0.0.4",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-stepfun-v0.0.5",
       "decl_version": "1.0",
       "description": "接入阶跃星辰 StepFun 国内与国际站（Step Plan 套餐及按量付费），支持配额窗口与账户余额查询。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-stepfun-v0.0.4/provider-stepfun-0.0.4.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-stepfun-v0.0.5/provider-stepfun-0.0.5.zenpie-plugin",
       "id": "provider-stepfun",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "StepFun",
       "path": "providers/stepfun",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "1aad4d12f2c57b10d0083ea57eab66c81edd366e090f95f55ca71ddbc571d123",
+      "published_at": "2026-12-15T07:04:43Z",
+      "sha256": "a4ca5eac46534445ce81d0b14597a24a952890efeca301d0633fc4bd48cfaef3",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-stepfun-v0.0.4",
+      "tag": "provider-stepfun-v0.0.5",
       "targets": [
         "*"
       ],
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
@@ -915,29 +915,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-volcengine-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-volcengine-v0.0.6",
       "decl_version": "1.0",
       "description": "接入火山引擎方舟 Volcengine Ark（Coding Plan、Agent Plan 与按量付费），支持 Responses 原生搜索、Seedream 图像生成与 Seedance 视频生成。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-volcengine-v0.0.5/provider-volcengine-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-volcengine-v0.0.6/provider-volcengine-0.0.6.zenpie-plugin",
       "id": "provider-volcengine",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Volcengine Ark",
       "path": "providers/volcengine",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "52fad3305555a0e31a255116184ecb31e0095dbea9e9340b957887a126bf2637",
+      "published_at": "2026-12-15T07:04:43Z",
+      "sha256": "593916a769bb4d385a19ca0330bc513167291e8a45abc4f2ada1fbc6cacc7835",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-volcengine-v0.0.5",
+      "tag": "provider-volcengine-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -1669,29 +1669,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-model-catalog-v0.0.4",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-model-catalog-v0.0.5",
       "decl_version": "1.0",
       "description": "流式同步 models.dev 模型目录，为各供应商模型补齐厂商映射、上下文/输出上限、模态、定价、发布日期、同家族启发式推理档位矩阵与最新代推荐标记。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-model-catalog-v0.0.4/tools-model-catalog-0.0.4.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-model-catalog-v0.0.5/tools-model-catalog-0.0.5.zenpie-plugin",
       "id": "tools-model-catalog",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "模型目录与能力元数据",
       "path": "tools/model-catalog",
-      "published_at": "2026-12-14T16:02:18Z",
-      "sha256": "45f33207274f165a20a1967ec6db1ab2bd63cc5478b488c4844f656fb3c06542",
+      "published_at": "2026-12-15T07:04:43Z",
+      "sha256": "a7c2b3915262221ef231ab21e49264134110be91cdd86ab5e07503764646393e",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-model-catalog-v0.0.4",
+      "tag": "tools-model-catalog-v0.0.5",
       "targets": [
         "*"
       ],
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
@@ -1721,7 +1721,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 18,
+  "revision": 19,
   "schema_version": 1,
-  "updated_at": "2026-12-15T03:13:51Z"
+  "updated_at": "2026-12-15T07:04:43Z"
 }
