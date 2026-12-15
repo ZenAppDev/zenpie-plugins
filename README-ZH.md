@@ -195,7 +195,7 @@ cargo xtask new provider provider-example
 1. 运行 `cargo xtask new <slot> <plugin-id>`，或把插件放进 `core/`、`providers/`、`agents/`、`middleware/`、`observers/` 或 `tools/`，包含 `plugin.toml`、`icon.svg` 和 `README.md`。在根 [`Cargo.toml`](Cargo.toml) 注册这个 crate。
 2. 在 `plugin.toml` 里设置或调高 `version`。不要手工改 [`registry.json`](registry.json)。
 3. 提交 Pull Request。[`.github/workflows/validate.yml`](.github/workflows/validate.yml) 会运行格式检查、Clippy、Rust 检查、测试、Wasm 编译、清单与接口校验、Wasm 体积预算、打包和注册表校验。
-4. 维护者将 PR 合并到 `main`（或手动触发发布工作流）后，CI 会自动检测尚未发布的 `<id>-v<version>` 插件版本，增量打包上传这些 `.zenpie-plugin` 到 GitHub Releases，并自动发起 `release/sync-registry-*` PR 更新 [`registry.json`](registry.json)。
+4. 维护者将 PR 合并到 `main`（或手动触发发布工作流）后，CI 会自动检测尚未发布的 `<id>-v<version>` 插件版本，增量打包上传这些 `.zenpie-plugin` 到 GitHub Releases，并自动将更新后的 [`registry.json`](registry.json) 同步回 `main`（受保护分支自动创建并 Squash 合并 `release/sync-registry-*` PR）。
 
 ### 通过独立 GitHub 仓库分发
 

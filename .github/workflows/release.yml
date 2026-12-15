@@ -3,7 +3,7 @@ name: Release Plugins
 # 合并到 main（或手动触发）时自动执行增量发布：
 # 先轻量检测是否存在「<id>-v<version> 尚未发布」的插件；无新版本时跳过构建，
 # 有新版本时仅编译并打包未发布插件，已发布的版本直接复用 GitHub Release 产物；
-# 随后重建 registry.json，断言每个 download_url 可达且内容哈希一致，再写回 main（受保护分支自动提同步 PR）。
+# 随后重建 registry.json，断言每个 download_url 可达且内容哈希一致，再写回 main（受保护分支自动提同步 PR 并自动 Squash 合并）。
 
 on:
   push:
@@ -207,7 +207,7 @@ jobs:
               print("ok", p["id"], p["version"], actual)
           PY
 
-      - name: Commit registry.json back to main (or sync PR when protected)
+      - name: Commit registry.json back to main (or auto-merge sync PR when protected)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -231,10 +231,37 @@ jobs:
             if echo "$out" | grep -qiE "protected branch|GH006|GH013|rule violations|Changes must be made through a pull request"; then
               sync_branch="release/sync-registry-${GITHUB_RUN_ID}"
               git push origin "HEAD:refs/heads/${sync_branch}"
-              if ! gh pr create --base main --head "${sync_branch}" \
+              if ! pr_url=$(gh pr create --base main --head "${sync_branch}" \
                 --title "chore(registry): 🔧 Sync registry.json" \
-                --body "Automated plugin release updated \`registry.json\`. Merge this PR to publish the refreshed index on \`main\`."; then
+                --body "Automated plugin release updated \`registry.json\`."); then
                 echo "::warning::Branch protection blocked direct push and auto-PR creation failed; pushed ${sync_branch} for manual PR."
+                exit 0
+              fi
+              echo "Created sync PR: ${pr_url}"
+              merge_state="failed"
+              for m in 1 2 3 4 5; do
+                sleep $((m * 3))
+                if gh pr merge "$pr_url" --squash \
+                  --subject "chore(registry): 🔧 Update registry.json" \
+                  --body ""; then
+                  merge_state="merged"
+                  break
+                fi
+              done
+              if [ "$merge_state" != "merged" ]; then
+                if gh pr merge "$pr_url" --auto --squash \
+                  --subject "chore(registry): 🔧 Update registry.json" \
+                  --body "" 2>/dev/null; then
+                  merge_state="auto"
+                fi
+              fi
+              if [ "$merge_state" = "merged" ]; then
+                echo "Auto-merged sync PR: ${pr_url}"
+                git push origin --delete "${sync_branch}" || true
+              elif [ "$merge_state" = "auto" ]; then
+                echo "Enabled auto-merge for sync PR: ${pr_url}"
+              else
+                echo "::warning::Created ${pr_url} but auto-merge failed; please merge manually."
               fi
               exit 0
             fi
