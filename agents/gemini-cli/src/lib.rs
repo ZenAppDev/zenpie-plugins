@@ -42,7 +42,7 @@ pub static PROFILE: Profile = Profile {
     auth_delivery: Some(AuthDeliverySpec {
         kind: "env_vars",
         agent_key_id: "gemini-cli",
-        keychain_account_template: None,
+        keychain: None,
         notice: "启动 Gemini CLI 时请设置 GOOGLE_GEMINI_BASE_URL（ZenPie 网关地址）与 GEMINI_API_KEY（ZenPie 密钥）以接管模型推理。",
     }),
     global: Scope {

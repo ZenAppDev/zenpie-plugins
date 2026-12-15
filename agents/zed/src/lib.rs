@@ -2,13 +2,15 @@
 //!
 //! - `settings.json`：`language_models.openai_compatible.ZenPie` 指向网关 `/v1`（含完整模型能力声明），
 //!   `agent.default_model` 指向 `ZenPie` 默认模型，`context_servers.zenpie` 指向网关 `/mcp`；
-//!   Zed 的 API Key 由桌面端在应用同步时写入平台系统钥匙串（`zed:url=<api_url>` / macOS Keychain / Linux Secret Service），不落明文进设置文件；
+//!   Zed 的 API Key 不落明文进设置文件：同步模型时生成 `keychain` 操作（server = `api_url`、账号 `Bearer`、
+//!   信任 Zed / Zed Preview），由宿主写入系统钥匙串，Zed 按 `api_url` 直接读取；
 //! - 全局规则写进 `$CONFIG_DIR/zed/AGENTS.md`（Windows `%APPDATA%\Zed\AGENTS.md`、macOS/Linux `~/.config/zed/AGENTS.md`）受管区块；
 //! - 全局技能同步为 `prompts/` 下的受管副本；项目规则写进 `.rules` 的受管区块。
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{
-    AuthDeliverySpec, Entry, Gateway, Profile, Scope, Structured, clamp_token_limits, entry,
+    AuthDeliverySpec, Entry, Gateway, KeychainSpec, Profile, Scope, Structured, clamp_token_limits,
+    entry,
 };
 
 const ZED_DEFAULT_MAX_TOKENS: u64 = 16_384;
@@ -110,8 +112,11 @@ pub static PROFILE: Profile = Profile {
     auth_delivery: Some(AuthDeliverySpec {
         kind: "desktop_key_store",
         agent_key_id: "zed",
-        keychain_account_template: Some("zed:url={api_url}"),
-        notice: "API Key 保存在 .zenpie/data/desktop-agent-keys.json（0600 文件），如 Zed 提示认证请粘贴填入。",
+        keychain: Some(KeychainSpec {
+            account: "Bearer",
+            trusted_apps: &["dev.zed.Zed", "dev.zed.Zed-Preview"],
+        }),
+        notice: "macOS 上同步时 API Key 会写入系统钥匙串，Zed 直接读取，无需手动填入；其他系统请从 .zenpie/data/desktop-agent-keys.json 复制后粘贴到 Zed。",
     }),
     ..Profile::DEFAULTS
 };
@@ -135,9 +140,47 @@ mod tests {
         assert_eq!(agents[0]["skills_dir"], "$CONFIG_DIR/zed/prompts");
         assert_eq!(agents[0]["auth_delivery"]["kind"], "desktop_key_store");
         assert_eq!(agents[0]["auth_delivery"]["agent_key_id"], "zed");
+    }
+
+    #[test]
+    fn sync_plan_writes_gateway_key_to_keychain_only_with_models() {
+        let input = |sync_models: bool| {
+            json!({
+                "scope": "global",
+                "sync_models": sync_models,
+                "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "zpk_zed", "models": ["m"]},
+            })
+        };
+        let keychain_ops = |plan: serde_json::Value| -> Vec<serde_json::Value> {
+            plan["operations"]
+                .as_array()
+                .expect("ops")
+                .iter()
+                .filter(|op| op["kind"] == "keychain")
+                .cloned()
+                .collect()
+        };
+        let sync = plan(&PROFILE, &input(true), false).expect("plan");
+        let ops = keychain_ops(sync.clone());
         assert_eq!(
-            agents[0]["auth_delivery"]["keychain_account_template"],
-            "zed:url={api_url}"
+            ops,
+            vec![json!({
+                "kind": "keychain",
+                "service": "http://127.0.0.1:3625/v1",
+                "account": "Bearer",
+                "value": "zpk_zed",
+                "trusted_apps": ["dev.zed.Zed", "dev.zed.Zed-Preview"],
+            })]
+        );
+        // service 必须和 settings.json 里的 api_url 一致，Zed 才找得到
+        assert_eq!(
+            sync["operations"][0]["edits"][0]["value"]["api_url"],
+            ops[0]["service"]
+        );
+        assert!(keychain_ops(plan(&PROFILE, &input(false), false).expect("plan")).is_empty());
+        assert!(
+            keychain_ops(plan(&PROFILE, &json!({"scope": "global"}), true).expect("plan"))
+                .is_empty()
         );
     }
 

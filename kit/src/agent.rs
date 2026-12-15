@@ -305,6 +305,17 @@ pub struct Scope {
     pub skills: Option<&'static str>,
 }
 
+/// Agent 从系统钥匙串读取网关 API Key 的条目声明：同步模型时生成 `keychain` 操作，
+/// service 固定为网关 `/v1` 地址，由宿主写入（macOS 为 Internet Password，server = service）。
+/// 不再同步模型或解绑时，宿主按自己的写入记录删除条目，插件不用声明。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeychainSpec {
+    /// 条目账号（Zed 为 `"Bearer"`）。
+    pub account: &'static str,
+    /// 免授权读取条目的 App bundle id（macOS 钥匙串 ACL）。
+    pub trusted_apps: &'static [&'static str],
+}
+
 /// Agent 专用 API Key 交付与提示元数据（供桌面端去硬编码，如 Zed 独立密钥库交付）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthDeliverySpec {
@@ -312,8 +323,8 @@ pub struct AuthDeliverySpec {
     pub kind: &'static str,
     /// 分配给该 Agent 的密钥命名标识（如 `"zed"`）。
     pub agent_key_id: &'static str,
-    /// 可选的系统钥匙串条目模板（如 `"zed:url={api_url}"`）。
-    pub keychain_account_template: Option<&'static str>,
+    /// 可选的系统钥匙串条目（同步时由宿主写入 API Key）。
+    pub keychain: Option<KeychainSpec>,
     /// 同步完成或详情页展示给用户的简短提示文本。
     pub notice: &'static str,
 }
@@ -321,14 +332,11 @@ pub struct AuthDeliverySpec {
 impl AuthDeliverySpec {
     /// 转为规范 JSON 对象。
     pub fn to_json(&self) -> Value {
-        let mut obj = Map::new();
-        obj.insert("kind".into(), json!(self.kind));
-        obj.insert("agent_key_id".into(), json!(self.agent_key_id));
-        if let Some(tpl) = self.keychain_account_template {
-            obj.insert("keychain_account_template".into(), json!(tpl));
-        }
-        obj.insert("notice".into(), json!(self.notice));
-        Value::Object(obj)
+        json!({
+            "kind": self.kind,
+            "agent_key_id": self.agent_key_id,
+            "notice": self.notice,
+        })
     }
 }
 
@@ -616,6 +624,18 @@ pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginErr
             ops.push(json!({"kind": "edit_structured", "path": s.path, "format": s.format, "edits": edits}));
         }
     }
+    if let (Some(gw), Some(kc)) = (&gw, p.auth_delivery.and_then(|a| a.keychain))
+        && gw.sync_models
+        && let Some(key) = &gw.key
+    {
+        ops.push(json!({
+            "kind": "keychain",
+            "service": gw.v1,
+            "account": kc.account,
+            "value": key,
+            "trusted_apps": kc.trusted_apps,
+        }));
+    }
     if let Some(path) = scope.rules {
         match (unsync, input.get("rules")) {
             (true, _) | (false, Some(Value::Null)) => {
@@ -865,6 +885,7 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
                         op["target"].as_str().unwrap_or_default(),
                         op["name"].as_str().unwrap_or_default()
                     ),
+                    Some("keychain") => continue,
                     _ => op["path"].as_str().unwrap_or_default().to_string(),
                 };
                 if !path_allowed(&path, &entries) {
