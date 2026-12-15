@@ -195,7 +195,7 @@ cargo xtask new provider provider-example
 1. Run `cargo xtask new <slot> <plugin-id>`, or add your plugin under `core/`, `providers/`, `agents/`, `middleware/`, `observers/`, or `tools/` with `plugin.toml`, `icon.svg`, and `README.md`. Register the crate in [`Cargo.toml`](Cargo.toml).
 2. Set or increase `version` in `plugin.toml`. Do not edit [`registry.json`](registry.json) by hand.
 3. Open a pull request. [`.github/workflows/validate.yml`](.github/workflows/validate.yml) runs formatting, clippy, the Rust lint gate, unit and `wasmi` tests, Wasm builds, manifest and ABI checks, Wasm size budgets, deterministic packing, and registry verification.
-4. When a maintainer merges the PR to `main` (or triggers the release workflow manually), CI automatically detects unpublished `<id>-v<version>` plugin versions, publishes only those updated `.zenpie-plugin` archives to GitHub Releases, and opens an automated `release/sync-registry-*` PR updating [`registry.json`](registry.json).
+4. When a maintainer merges the PR to `main` (or triggers the release workflow manually), CI automatically detects unpublished `<id>-v<version>` plugin versions, publishes only those updated `.zenpie-plugin` archives to GitHub Releases, and automatically updates [`registry.json`](registry.json) on `main` (creating and auto-merging a `release/sync-registry-*` PR when branch protection requires PRs).
 
 ### Publish from a standalone GitHub repository
 
