@@ -3,6 +3,7 @@
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
+use super::thinking::{Piece, ThinkParser};
 use crate::eventstream::{EventFrame, EventStreamDecoder};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +54,8 @@ pub struct AnthropicStreamConverter {
     cache_read_tokens: u64,
     cache_write_tokens: u64,
     recorded: Vec<RecordedBlock>,
+    /// 提示词预算开启思考时，拆分正文开头 `<thinking>…</thinking>` 的解析器。
+    think_tags: Option<ThinkParser>,
 }
 
 impl AnthropicStreamConverter {
@@ -72,6 +75,55 @@ impl AnthropicStreamConverter {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             recorded: Vec::new(),
+            think_tags: None,
+        }
+    }
+
+    /// 把正文开头的 `<thinking>…</thinking>` 拆成 `thinking` 块（请求以提示词预算开启思考时）。
+    #[must_use]
+    pub fn with_think_tags(mut self, enabled: bool) -> Self {
+        self.think_tags = enabled.then(ThinkParser::default);
+        self
+    }
+
+    fn push_text(&mut self, out: &mut Vec<u8>, text: &str) {
+        self.ensure_started(out);
+        let idx = self.open_text(out);
+        if let Some(RecordedBlock::Text(buf)) = self.recorded.last_mut() {
+            buf.push_str(text);
+        }
+        Self::emit_sse(
+            out,
+            "content_block_delta",
+            &json!({
+                "type": "content_block_delta",
+                "index": idx,
+                "delta": { "type": "text_delta", "text": text },
+            }),
+        );
+    }
+
+    fn push_thinking(&mut self, out: &mut Vec<u8>, text: &str) {
+        self.ensure_started(out);
+        let idx = self.open_thinking(out);
+        if let Some(RecordedBlock::Thinking { text: buf, .. }) = self.recorded.last_mut() {
+            buf.push_str(text);
+        }
+        Self::emit_sse(
+            out,
+            "content_block_delta",
+            &json!({
+                "type": "content_block_delta",
+                "index": idx,
+                "delta": { "type": "thinking_delta", "thinking": text },
+            }),
+        );
+    }
+
+    fn push_piece(&mut self, out: &mut Vec<u8>, piece: Piece) {
+        match piece {
+            Piece::Think(t) => self.push_thinking(out, &t),
+            Piece::Text(t) => self.push_text(out, &t),
         }
     }
 
@@ -244,20 +296,14 @@ impl AnthropicStreamConverter {
                 if let Some(text) = payload.get("content").and_then(Value::as_str)
                     && !text.is_empty()
                 {
-                    self.ensure_started(&mut out);
-                    let idx = self.open_text(&mut out);
-                    if let Some(RecordedBlock::Text(buf)) = self.recorded.last_mut() {
-                        buf.push_str(text);
+                    match self.think_tags.as_mut().map(|p| p.feed(text)) {
+                        Some(pieces) => {
+                            for piece in pieces {
+                                self.push_piece(&mut out, piece);
+                            }
+                        }
+                        None => self.push_text(&mut out, text),
                     }
-                    Self::emit_sse(
-                        &mut out,
-                        "content_block_delta",
-                        &json!({
-                            "type": "content_block_delta",
-                            "index": idx,
-                            "delta": { "type": "text_delta", "text": text },
-                        }),
-                    );
                 }
             }
             "reasoningContentEvent" => {
@@ -290,21 +336,7 @@ impl AnthropicStreamConverter {
                 if let Some(text) = payload.get("text").and_then(Value::as_str)
                     && !text.is_empty()
                 {
-                    let idx = self.open_thinking(&mut out);
-                    if let Some(RecordedBlock::Thinking { text: buf, .. }) =
-                        self.recorded.last_mut()
-                    {
-                        buf.push_str(text);
-                    }
-                    Self::emit_sse(
-                        &mut out,
-                        "content_block_delta",
-                        &json!({
-                            "type": "content_block_delta",
-                            "index": idx,
-                            "delta": { "type": "thinking_delta", "thinking": text },
-                        }),
-                    );
+                    self.push_thinking(&mut out, text);
                 }
                 if let Some(sig) = payload.get("signature").and_then(Value::as_str)
                     && !sig.is_empty()
@@ -411,6 +443,9 @@ impl AnthropicStreamConverter {
             return out;
         }
         self.finished = true;
+        if let Some(piece) = self.think_tags.as_mut().and_then(ThinkParser::end) {
+            self.push_piece(&mut out, piece);
+        }
         self.ensure_started(&mut out);
         self.close_active_block(&mut out);
         let stop_reason = self.effective_stop_reason();
@@ -517,13 +552,16 @@ fn map_stop_reason(raw: &str) -> &'static str {
 pub const TRUNCATED_SSE_ERROR: &[u8] = b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Kiro EventStream stream truncated mid-frame\"}}\n\n";
 
 /// 一次性将完整的 AWS EventStream 响应字节聚合为非流式 Anthropic JSON。
+///
+/// `think_tags` 见 [`AnthropicStreamConverter::with_think_tags`]。
 pub fn aggregate_eventstream_to_anthropic_json(
     bytes: &[u8],
     message_id: &str,
     model: &str,
+    think_tags: bool,
 ) -> Result<Value, PluginError> {
     let mut decoder = EventStreamDecoder::new();
-    let mut conv = AnthropicStreamConverter::new(message_id, model);
+    let mut conv = AnthropicStreamConverter::new(message_id, model).with_think_tags(think_tags);
     for frame in decoder.push(bytes)? {
         let _ = conv.push_frame(&frame)?;
     }

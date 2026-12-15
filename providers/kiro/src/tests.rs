@@ -1,6 +1,6 @@
 //! `provider-kiro` 单元测试：认证解析、模型目录、配额、AWS EventStream 二进制帧与 Anthropic 协议转译。
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::translate::{
     AnthropicStreamConverter, aggregate_eventstream_to_anthropic_json, build_kiro_request,
@@ -232,6 +232,7 @@ fn strips_billing_header_and_builds_kiro_conversation_state() {
         &serde_json::to_vec(&req).unwrap(),
         Some(BUILDER_ID_PROFILE_ARN),
         "conv_1",
+        &Map::new(),
     )
     .expect("build kiro req");
     assert!(prepared.client_wants_stream);
@@ -266,8 +267,13 @@ fn kiro_assistant_history(assistant_content: Value) -> Value {
             { "role": "user", "content": "continue" }
         ]
     });
-    let prepared = build_kiro_request(&serde_json::to_vec(&req).unwrap(), None, "conv_reasoning")
-        .expect("build kiro req");
+    let prepared = build_kiro_request(
+        &serde_json::to_vec(&req).unwrap(),
+        None,
+        "conv_reasoning",
+        &Map::new(),
+    )
+    .expect("build kiro req");
     let body: Value = serde_json::from_slice(&prepared.body).unwrap();
     body["conversationState"]["history"][1]["assistantResponseMessage"].clone()
 }
@@ -395,8 +401,9 @@ fn decodes_chunked_binary_eventstream_to_anthropic_sse_and_json() {
     assert!(sse_text.contains("event: message_stop"));
 
     // Verify non-streaming JSON aggregation
-    let msg = aggregate_eventstream_to_anthropic_json(&stream_bytes, "msg_2", "claude-sonnet-4.5")
-        .expect("aggregate");
+    let msg =
+        aggregate_eventstream_to_anthropic_json(&stream_bytes, "msg_2", "claude-sonnet-4.5", false)
+            .expect("aggregate");
     assert_eq!(msg["id"], "msg_2");
     assert_eq!(msg["stop_reason"], "tool_use");
     assert_eq!(msg["usage"]["input_tokens"], 120);
@@ -435,8 +442,13 @@ fn rejects_headers_len_overflow_and_truncated_trailing_eventstream() {
     );
     let mut truncated = valid.clone();
     truncated.extend_from_slice(&valid[..valid.len() - 3]);
-    let err = aggregate_eventstream_to_anthropic_json(&truncated, "msg_trunc", "claude-sonnet-4.5")
-        .expect_err("truncated trailing bytes must fail");
+    let err = aggregate_eventstream_to_anthropic_json(
+        &truncated,
+        "msg_trunc",
+        "claude-sonnet-4.5",
+        false,
+    )
+    .expect_err("truncated trailing bytes must fail");
     assert!(err.message.contains("截断"));
 }
 

@@ -20,12 +20,14 @@ mod wasm;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod thinking_tests;
 
 use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
 
-pub use catalog::{catalog_models, parse_allowlist, seed_models};
+pub use catalog::{catalog_models, native_efforts, parse_allowlist, seed_models};
 pub use eventstream::{EventFrame, EventStreamDecoder, encode_event_frame};
 pub use oauth::{
     AuthKind, DevicePollOutcome, DeviceStart, KIRO_PKCE_PORT, KiroCredential, KiroPkceSession,
