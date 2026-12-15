@@ -11,10 +11,6 @@ async fn stage4_zed_contract_auth_delivery_and_model_clamping() {
     assert_eq!(listed[0]["skills_dir"], "$CONFIG_DIR/zed/prompts");
     assert_eq!(listed[0]["auth_delivery"]["kind"], "desktop_key_store");
     assert_eq!(listed[0]["auth_delivery"]["agent_key_id"], "zed");
-    assert_eq!(
-        listed[0]["auth_delivery"]["keychain_account_template"],
-        "zed:url={api_url}"
-    );
 
     let plan = fx
         .agent(

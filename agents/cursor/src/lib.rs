@@ -20,7 +20,7 @@ pub static PROFILE: Profile = Profile {
     auth_delivery: Some(AuthDeliverySpec {
         kind: "manual_override",
         agent_key_id: "cursor",
-        keychain_account_template: None,
+        keychain: None,
         notice: "MCP、规则与技能已自动同步；如需走 ZenPie 模型路由，请在 Cursor Settings -> Models -> Override OpenAI Base URL 填入 ZenPie 网关 `/v1` 与专属密钥。",
     }),
     global: Scope {
