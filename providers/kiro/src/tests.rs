@@ -256,6 +256,73 @@ fn strips_billing_header_and_builds_kiro_conversation_state() {
     );
 }
 
+/// 构造带一个 assistant 历史回合的请求，返回该回合发往 Kiro 的 `assistantResponseMessage`。
+fn kiro_assistant_history(assistant_content: Value) -> Value {
+    let req = json!({
+        "model": "claude-opus-5.5",
+        "messages": [
+            { "role": "user", "content": "Weather in Tokyo?" },
+            { "role": "assistant", "content": assistant_content },
+            { "role": "user", "content": "continue" }
+        ]
+    });
+    let prepared = build_kiro_request(&serde_json::to_vec(&req).unwrap(), None, "conv_reasoning")
+        .expect("build kiro req");
+    let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+    body["conversationState"]["history"][1]["assistantResponseMessage"].clone()
+}
+
+#[test]
+fn replays_signed_thinking_with_its_signature() {
+    let msg = kiro_assistant_history(json!([
+        { "type": "thinking", "thinking": "Need tool", "signature": "sig_abc" },
+        { "type": "text", "text": "ready" }
+    ]));
+    assert_eq!(
+        msg["reasoningContent"],
+        json!({ "reasoningText": { "text": "Need tool", "signature": "sig_abc" } })
+    );
+    assert_eq!(msg["content"], "ready");
+}
+
+#[test]
+fn keeps_signature_only_thinking_block() {
+    let msg = kiro_assistant_history(json!([
+        { "type": "thinking", "thinking": "", "signature": "sig_abc" },
+        { "type": "text", "text": "ready" }
+    ]));
+    assert_eq!(
+        msg["reasoningContent"]["reasoningText"]["signature"],
+        "sig_abc"
+    );
+}
+
+#[test]
+fn drops_unsigned_thinking_from_kiro_history() {
+    for content in [
+        json!([{ "type": "thinking", "thinking": "Need tool" }]),
+        json!([{ "type": "thinking", "thinking": "Need tool", "signature": "" }]),
+    ] {
+        let msg = kiro_assistant_history(json!([
+            content[0].clone(),
+            { "type": "text", "text": "ready" }
+        ]));
+        assert_eq!(msg, json!({ "content": "ready" }), "content={content}");
+    }
+}
+
+#[test]
+fn replays_redacted_thinking_as_redacted_content() {
+    let msg = kiro_assistant_history(json!([
+        { "type": "redacted_thinking", "data": "sealed_blob" },
+        { "type": "text", "text": "ready" }
+    ]));
+    assert_eq!(
+        msg["reasoningContent"],
+        json!({ "redactedContent": "sealed_blob" })
+    );
+}
+
 #[test]
 fn decodes_chunked_binary_eventstream_to_anthropic_sse_and_json() {
     let mut stream_bytes = Vec::new();
