@@ -1,6 +1,6 @@
 # 自定义模型接口（`provider-custom`）
 
-这是 ZenPie 的模型供应商插件（`slot = "provider"`，`version = "0.0.4"`，`activation = "lazy"`，见 [plugin.toml](plugin.toml)）。它用来连接你自己指定的第三方中转站或局域网自建模型服务，并声明了 `replaces = ["provider-std"]` 接管原 `provider-std` 的自定义接口能力。
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`version = "0.0.5"`，`activation = "lazy"`，见 [plugin.toml](plugin.toml)）。它用来连接你自己指定的第三方中转站或局域网自建模型服务，并声明了 `replaces = ["provider-std"]` 接管原 `provider-std` 的自定义接口能力。
 
 ## 怎么配置与拿 Key
 
