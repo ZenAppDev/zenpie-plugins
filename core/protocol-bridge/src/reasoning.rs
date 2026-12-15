@@ -591,6 +591,37 @@ fn build_gemini_thinking_config(
     }
 }
 
+/// Kimi K2.7+（K3 以前）是否吃 `reasoning_effort` 取决于上游：opendesign 的 `kimi-k2.7-code` 列出档位，
+/// 直连 Moonshot 的 `kimi-k2.7` 是常开思考、不列档位。宿主给了模型能力却没有可用档位时去掉 `reasoning_effort`。
+pub fn drop_unlisted_kimi_k2_effort(
+    body: &mut Value,
+    target_protocol: ProtocolKind,
+    model_id: &str,
+    model_capabilities: Option<&Value>,
+) {
+    if target_protocol != ProtocolKind::OpenAiChat {
+        return;
+    }
+    let bare = bare_model_lower_for_inject(model_id);
+    if !bare.starts_with("kimi-k2") || !is_kimi_effort_model(&bare) {
+        return;
+    }
+    let Some(caps) = model_capabilities.filter(|c| c.is_object()) else {
+        return;
+    };
+    let listed = caps
+        .get("reasoning_efforts")
+        .and_then(Value::as_array)
+        .is_some_and(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .any(|s| !matches!(s, "off" | "none"))
+        });
+    if !listed && let Some(obj) = body.as_object_mut() {
+        obj.remove("reasoning_effort");
+    }
+}
+
 /// 将规范化的 `effort` 按目标协议与具体模型家族规则注入请求体（若被安全规则跳过或无实际改写则返回 `false`）。
 #[inline(never)]
 pub fn inject_reasoning_effort(
@@ -631,6 +662,7 @@ pub fn inject_reasoning_effort_with_caps(
     match target_protocol {
         ProtocolKind::OpenAiChat => {
             inject_openai_chat(obj, &bare, model_id, &eff, is_off, caps_none);
+            drop_unlisted_kimi_k2_effort(body, target_protocol, model_id, model_capabilities);
             true
         }
         ProtocolKind::OpenAiResponses => {

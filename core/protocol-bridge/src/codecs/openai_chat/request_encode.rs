@@ -485,7 +485,8 @@ pub fn encode_request(
                         json!(clamp_chat_effort(&req.model, eff)),
                     );
                 }
-            } else {
+            } else if !bare_model_lower(&req.model).starts_with("kimi-k2") {
+                // K2.7 在部分端点上是常开思考模型（`kimi-k2-thinking`），不能传 disabled
                 body.insert("thinking".into(), json!({"type": "disabled"}));
             }
         }

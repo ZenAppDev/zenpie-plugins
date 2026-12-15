@@ -234,6 +234,12 @@ pub fn translate_request_pure(
     canonical.model = effective_target_model.clone();
 
     let mut encoded = codecs::encode_request(to, &canonical, &mut warnings)?;
+    reasoning::drop_unlisted_kimi_k2_effort(
+        &mut encoded,
+        to,
+        &effective_target_model,
+        ctx.get("model_capabilities"),
+    );
     let warnings_vec = warnings.into_vec();
     let model_max_output = ctx.get("model_max_output").and_then(Value::as_u64);
     let effective_context_cap = ctx.get("effective_context_cap").and_then(Value::as_u64);

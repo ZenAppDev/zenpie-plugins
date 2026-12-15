@@ -90,11 +90,13 @@ fn v11_kimi_locked_sampling_thinking_switch_and_moonshot_schema_sanitizer() {
             }),
             ..Default::default()
         });
-        assert_eq!(
-            out_off["thinking"],
-            json!({"type": "disabled"}),
-            "model={model}"
-        );
+        // K2.7 在部分端点上是常开思考模型，关闭时不传 disabled；K3 传
+        let expected_off = if model.starts_with("kimi-k2") {
+            json!(null)
+        } else {
+            json!({"type": "disabled"})
+        };
+        assert_eq!(out_off["thinking"], expected_off, "model={model}");
         assert!(out_off.get("reasoning_effort").is_none(), "model={model}");
     }
 

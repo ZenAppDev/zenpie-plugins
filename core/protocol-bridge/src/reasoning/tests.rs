@@ -290,6 +290,50 @@ fn kimi_k2_7_and_newer_keep_reasoning_effort_older_k2_drop_it() {
 }
 
 #[test]
+fn kimi_k2_7_effort_follows_host_caps_and_off_never_disables() {
+    let listed = json!({"reasoning_efforts": ["low", "high", "max"]});
+    let unlisted = json!({"reasoning": true});
+    for (caps, kept) in [
+        (Some(&listed), true),
+        (Some(&unlisted), false),
+        (None, true),
+    ] {
+        let mut body = json!({"model": "kimi-k2.7", "messages": []});
+        inject_reasoning_effort_with_caps(
+            &mut body,
+            ProtocolKind::OpenAiChat,
+            "kimi-k2.7",
+            None,
+            "high",
+            caps,
+        );
+        assert_eq!(
+            body.get("reasoning_effort").is_some(),
+            kept,
+            "caps {caps:?}"
+        );
+    }
+    // K3 不受宿主档位影响
+    let mut k3 = json!({"model": "kimi-k3", "messages": []});
+    inject_reasoning_effort_with_caps(
+        &mut k3,
+        ProtocolKind::OpenAiChat,
+        "kimi-k3",
+        None,
+        "high",
+        Some(&unlisted),
+    );
+    assert_eq!(k3["reasoning_effort"], "high");
+    // 关闭：K2.7 不传 disabled，K3 传
+    let mut off = json!({"model": "kimi-k2.7", "messages": [], "reasoning_effort": "high"});
+    inject_reasoning_effort(&mut off, ProtocolKind::OpenAiChat, "kimi-k2.7", None, "off");
+    assert!(off.get("reasoning_effort").is_none() && off.get("thinking").is_none());
+    let mut off3 = json!({"model": "kimi-k3", "messages": []});
+    inject_reasoning_effort(&mut off3, ProtocolKind::OpenAiChat, "kimi-k3", None, "off");
+    assert_eq!(off3["thinking"]["type"], "disabled");
+}
+
+#[test]
 fn off_sends_none_when_host_caps_declare_none() {
     let caps = json!({"reasoning_efforts": ["none", "low", "high"]});
     let mut chat = json!({"model": "acme-reasoner", "messages": []});
