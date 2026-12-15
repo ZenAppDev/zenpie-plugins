@@ -179,21 +179,36 @@ pub(super) fn is_kimi_locked_sampling_model(model: &str) -> bool {
 }
 
 /// Kimi K2.5 / K2.6 / For Coding 仅支持开关式 `"thinking": {"type": "enabled" | "disabled"}`；
-/// Kimi K3+（`kimi-k3*`）支持显式 `reasoning_effort`（`low`/`high`/`max`，K3.1 还支持 `medium`）。
-pub(super) fn is_kimi_k3_or_newer(model: &str) -> bool {
+/// Kimi K2.7+ 与 K3+ 支持显式 `reasoning_effort`（`low`/`high`/`max`，K3.1 还支持 `medium`）。
+pub(crate) fn is_kimi_effort_model(model: &str) -> bool {
     let bare = bare_model_lower(model);
-    if let Some(rest) = bare.strip_prefix("kimi-k") {
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(major) = digits.parse::<u32>() {
-            return major >= 3;
-        }
+    let Some(rest) = bare.strip_prefix("kimi-k") else {
+        return false;
+    };
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let Ok(major) = digits.parse::<u32>() else {
+        return false;
+    };
+    if major >= 3 {
+        return true;
     }
-    false
+    // 次版本号限 1~2 位，避免把 `kimi-k2-0905` 这类日期后缀误判为 K2.905
+    major == 2
+        && rest[digits.len()..]
+            .strip_prefix(['.', '-', 'p'])
+            .map(|r| {
+                r.chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+            })
+            .filter(|m| (1..=2).contains(&m.len()))
+            .and_then(|m| m.parse::<u32>().ok())
+            .is_some_and(|minor| minor >= 7)
 }
 
 pub(super) fn is_kimi_thinking_switch_model(model: &str) -> bool {
     let bare = bare_model_lower(model);
-    is_kimi_modern_k_series(&bare) && !is_kimi_k3_or_newer(&bare)
+    is_kimi_modern_k_series(&bare) && !is_kimi_effort_model(&bare)
 }
 
 pub(super) fn is_qwen_model(model: &str) -> bool {
@@ -406,6 +421,7 @@ pub(crate) fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
         || bare.starts_with("deepseek-v4")
         || bare.starts_with("deepseek-flash")
         || bare == "kimi-k3"
+        || (bare.starts_with("kimi-k2") && is_kimi_effort_model(bare))
         || (bare.starts_with("kimi-k3-") && !bare.starts_with("kimi-k3-1"))
     {
         return match norm.as_str() {

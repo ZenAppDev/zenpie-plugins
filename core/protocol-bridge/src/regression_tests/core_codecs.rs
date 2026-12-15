@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn anthropic_hard_constraints_adaptive_thinking_and_safe_ids() {
-    // 1. Claude 4.6 adaptive thinking + xhigh->high + temp/top_p omitted + json_schema -> output_config.format
+    // 1. Claude 4.6 adaptive thinking + xhigh->max + temp/top_p omitted + json_schema -> output_config.format
     let req_46 = serde_json::to_vec(&json!({
         "model": "gpt-5",
         "temperature": 0.7,
@@ -45,7 +45,7 @@ fn anthropic_hard_constraints_adaptive_thinking_and_safe_ids() {
     assert!(v46.get("top_p").is_none());
     assert_eq!(v46["thinking"]["type"], "adaptive");
     assert_eq!(v46["thinking"]["display"], "summarized");
-    assert_eq!(v46["output_config"]["effort"], "high");
+    assert_eq!(v46["output_config"]["effort"], "max");
     assert_eq!(v46["output_config"]["format"]["type"], "json_schema");
     assert!(
         !out_46

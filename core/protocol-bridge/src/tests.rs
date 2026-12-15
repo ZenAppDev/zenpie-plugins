@@ -610,7 +610,7 @@ fn capabilities_endpoints_and_dispatch_ops_cover_reasoning_and_refusal() {
     .unwrap();
     let out_body: Value = serde_json::from_slice(&translated.body).unwrap();
     assert_eq!(out_body["max_tokens"], 4096);
-    assert_eq!(out_body["output_config"]["effort"], "high");
+    assert_eq!(out_body["output_config"]["effort"], "max");
     assert_eq!(translated.meta["applied_reasoning_effort"], "xhigh");
 
     // Legacy Anthropic with effective_context_cap <= 1024 must clamp BEFORE inject so

@@ -227,7 +227,8 @@ fn safety_warnings_block_post_translation_effort_and_anthropic_rules() {
         "xhigh",
     );
     assert_eq!(c46["thinking"]["type"], "adaptive");
-    assert_eq!(c46["output_config"]["effort"], "high");
+    // Claude 4.6 支持 max 不支持 xhigh：上调为 max
+    assert_eq!(c46["output_config"]["effort"], "max");
     assert!(c46.get("temperature").is_none());
 }
 
@@ -248,5 +249,147 @@ fn openai_chat_off_only_sends_none_for_adaptive_models() {
             "off",
         );
         assert!(body.get("reasoning_effort").is_none(), "for {non_adaptive}");
+    }
+}
+
+#[test]
+fn model_caps_snap_to_nearest_level_tie_goes_up_and_never_none() {
+    let snap = |eff: &str, levels: Value| {
+        let mut body = json!({"model": "gpt-5.2", "messages": []});
+        let caps = json!({ "reasoning_efforts": levels });
+        inject_reasoning_effort_with_caps(
+            &mut body,
+            ProtocolKind::OpenAiChat,
+            "gpt-5.2",
+            None,
+            eff,
+            Some(&caps),
+        );
+        body["reasoning_effort"].clone()
+    };
+    assert_eq!(snap("medium", json!(["low", "high", "max"])), "high");
+    assert_eq!(snap("xhigh", json!(["high", "max"])), "max");
+    assert_eq!(snap("max", json!(["low", "medium", "high"])), "high");
+    assert_eq!(snap("minimal", json!(["none", "low", "high"])), "low");
+    assert_eq!(snap("low", json!(["none", "high"])), "high");
+}
+
+#[test]
+fn kimi_k2_7_and_newer_keep_reasoning_effort_older_k2_drop_it() {
+    for model in ["kimi-k2.7-code", "moonshotai/kimi-k2.7", "kimi-k3.1-pro"] {
+        let mut body = json!({"model": model, "messages": [], "thinking": {"type": "enabled"}});
+        inject_reasoning_effort(&mut body, ProtocolKind::OpenAiChat, model, None, "high");
+        assert_eq!(body["reasoning_effort"], "high", "for {model}");
+        assert!(body.get("thinking").is_none(), "for {model}");
+    }
+    for model in ["kimi-k2", "kimi-k2-0905-preview", "kimi-k2-thinking"] {
+        let mut body = json!({"model": model, "messages": [], "reasoning_effort": "low"});
+        inject_reasoning_effort(&mut body, ProtocolKind::OpenAiChat, model, None, "high");
+        assert!(body.get("reasoning_effort").is_none(), "for {model}");
+    }
+}
+
+#[test]
+fn off_sends_none_when_host_caps_declare_none() {
+    let caps = json!({"reasoning_efforts": ["none", "low", "high"]});
+    let mut chat = json!({"model": "acme-reasoner", "messages": []});
+    inject_reasoning_effort_with_caps(
+        &mut chat,
+        ProtocolKind::OpenAiChat,
+        "acme-reasoner",
+        None,
+        "off",
+        Some(&caps),
+    );
+    assert_eq!(chat["reasoning_effort"], "none");
+    let mut resp = json!({"model": "acme-reasoner", "input": []});
+    inject_reasoning_effort_with_caps(
+        &mut resp,
+        ProtocolKind::OpenAiResponses,
+        "acme-reasoner",
+        None,
+        "off",
+        Some(&caps),
+    );
+    assert_eq!(resp["reasoning"]["effort"], "none");
+
+    // 无 caps 声明时仍按模型名判断，未知模型不发 none
+    let mut chat_plain = json!({"model": "acme-reasoner", "messages": []});
+    inject_reasoning_effort(
+        &mut chat_plain,
+        ProtocolKind::OpenAiChat,
+        "acme-reasoner",
+        None,
+        "off",
+    );
+    assert!(chat_plain.get("reasoning_effort").is_none());
+    let mut resp_plain = json!({"model": "acme-reasoner", "input": []});
+    inject_reasoning_effort(
+        &mut resp_plain,
+        ProtocolKind::OpenAiResponses,
+        "acme-reasoner",
+        None,
+        "off",
+    );
+    assert!(resp_plain.get("reasoning").is_none());
+}
+
+#[test]
+fn anthropic_inbound_effort_requires_thinking_and_reads_turn_effort() {
+    let extract = |body: Value| extract_inbound_reasoning_effort(ProtocolKind::Anthropic, &body);
+    // Claude Code 标题请求：只有 output_config.effort，无 thinking
+    assert_eq!(extract(json!({"output_config": {"effort": "high"}})), None);
+    assert_eq!(
+        extract(
+            json!({"thinking": {"type": "between_tools"}, "output_config": {"effort": "high"}})
+        ),
+        Some("off".into())
+    );
+    assert_eq!(
+        extract(json!({"thinking": {"type": "disabled"}, "output_config": {"effort": "high"}})),
+        Some("off".into())
+    );
+    assert_eq!(
+        extract(json!({"thinking": {"type": "adaptive"}, "output_config": {"effort": "max"}})),
+        Some("max".into())
+    );
+    // 顶层缺省时取最后一条携带 output_config.effort 的消息
+    let turn = json!({
+        "thinking": {"type": "enabled", "budget_tokens": 31999},
+        "messages": [
+            {"role": "system", "content": "x", "output_config": {"effort": "low"}},
+            {"role": "user", "content": "hi"},
+            {"role": "system", "content": "y", "output_config": {"effort": "high"}},
+            {"role": "user", "content": "again"}
+        ]
+    });
+    assert_eq!(extract(turn), Some("high".into()));
+    assert_eq!(
+        extract(json!({"thinking": {"type": "adaptive"}, "messages": []})),
+        Some("auto".into())
+    );
+}
+
+#[test]
+fn minimax_m3_base_enables_adaptive_without_effort_or_budget() {
+    for model in ["MiniMax-M3", "minimax/minimax-m3"] {
+        let mut body = json!({
+            "model": model,
+            "max_tokens": 512,
+            "output_config": {"effort": "high"},
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        assert!(inject_reasoning_effort(
+            &mut body,
+            ProtocolKind::Anthropic,
+            model,
+            None,
+            "high"
+        ));
+        assert_eq!(body["thinking"], json!({"type": "adaptive"}), "for {model}");
+        assert!(body["output_config"].get("effort").is_none(), "for {model}");
+
+        inject_reasoning_effort(&mut body, ProtocolKind::Anthropic, model, None, "off");
+        assert_eq!(body["thinking"], json!({"type": "disabled"}), "for {model}");
     }
 }

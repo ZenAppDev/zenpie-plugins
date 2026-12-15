@@ -2,7 +2,7 @@ use super::models::{
     bare_model_lower, bound_chat_call_id, build_gemini_openai_thinking_config, clamp_chat_effort,
     is_adaptive_openai_reasoning_model, is_deepseek_always_thinking_model, is_deepseek_model,
     is_deepseek_reasoner_model, is_fixed_reasoning_model, is_gemini_family_model,
-    is_glm_always_thinking_model, is_glm_effort_model, is_glm_model, is_kimi_k3_or_newer,
+    is_glm_always_thinking_model, is_glm_effort_model, is_glm_model, is_kimi_effort_model,
     is_kimi_locked_sampling_model, is_kimi_or_moonshot_model, is_kimi_thinking_switch_model,
     is_minimax_model, is_non_reasoning_openai_model, is_qwen_model,
     rejects_request_reasoning_content, uses_max_completion_tokens, wants_tool_reasoning_fallback,
@@ -455,8 +455,13 @@ pub fn encode_request(
                         "thinking".into(),
                         json!({"type": "enabled", "clear_thinking": false}),
                     );
-                    let eff = clamp_chat_effort(&req.model, th.effective_effort());
-                    body.insert("reasoning_effort".into(), json!(eff));
+                    // 未指定强度（如 adaptive 无 effort）时不发档位，交由厂商默认
+                    if let Some(eff) = th.explicit_effort() {
+                        body.insert(
+                            "reasoning_effort".into(),
+                            json!(clamp_chat_effort(&req.model, eff)),
+                        );
+                    }
                 } else {
                     body.insert("thinking".into(), json!({"type": "enabled"}));
                 }
@@ -471,11 +476,15 @@ pub fn encode_request(
                 json!({"type": if th.enabled { "enabled" } else { "disabled" }}),
             );
         }
-    } else if is_kimi_k3_or_newer(&req.model) {
+    } else if is_kimi_effort_model(&req.model) {
         if let Some(th) = &req.thinking {
             if th.enabled {
-                let eff = clamp_chat_effort(&req.model, th.effective_effort());
-                body.insert("reasoning_effort".into(), json!(eff));
+                if let Some(eff) = th.explicit_effort() {
+                    body.insert(
+                        "reasoning_effort".into(),
+                        json!(clamp_chat_effort(&req.model, eff)),
+                    );
+                }
             } else {
                 body.insert("thinking".into(), json!({"type": "disabled"}));
             }
@@ -484,8 +493,12 @@ pub fn encode_request(
         if let Some(th) = &req.thinking {
             if th.enabled {
                 body.insert("thinking".into(), json!({"type": "enabled"}));
-                let eff = clamp_chat_effort(&req.model, th.effective_effort());
-                body.insert("reasoning_effort".into(), json!(eff));
+                if let Some(eff) = th.explicit_effort() {
+                    body.insert(
+                        "reasoning_effort".into(),
+                        json!(clamp_chat_effort(&req.model, eff)),
+                    );
+                }
             } else if !is_deepseek_always_thinking_model(&req.model) {
                 body.insert("thinking".into(), json!({"type": "disabled"}));
             }
@@ -495,8 +508,12 @@ pub fn encode_request(
         && !bare_model_lower(&req.model).starts_with("kimi-k2-thinking")
     {
         if th.enabled {
-            let eff = clamp_chat_effort(&req.model, th.effective_effort());
-            body.insert("reasoning_effort".into(), json!(eff));
+            if let Some(eff) = th.explicit_effort() {
+                body.insert(
+                    "reasoning_effort".into(),
+                    json!(clamp_chat_effort(&req.model, eff)),
+                );
+            }
         } else if is_adaptive_openai_reasoning_model(&req.model) {
             body.insert("reasoning_effort".into(), json!("none"));
         }

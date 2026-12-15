@@ -815,3 +815,33 @@ fn chat_usage_cache_aliases_and_stream_zero_clobber_protection() {
     assert_eq!(fin_usage.cache_write_tokens, Some(100));
     assert_eq!(fin_usage.output_tokens, 20);
 }
+
+#[test]
+fn adaptive_thinking_without_effort_omits_reasoning_effort() {
+    let msgs = vec![CanonicalMessage {
+        role: Role::User,
+        parts: vec![CanonicalPart::Text("hi".into())],
+    }];
+    let thinking = |budget_tokens: Option<u64>| CanonicalThinking {
+        enabled: true,
+        budget_tokens,
+        effort: None,
+    };
+    for model in ["gpt-5.2", "deepseek-v4-pro", "glm-5.3", "kimi-k3"] {
+        let out = encode_strict(&CanonicalRequest {
+            model: model.into(),
+            messages: msgs.clone(),
+            thinking: Some(thinking(None)),
+            ..Default::default()
+        });
+        assert!(out.get("reasoning_effort").is_none(), "model={model}");
+    }
+    // 仅有 budget 时仍按预算推导档位
+    let out = encode_strict(&CanonicalRequest {
+        model: "gpt-5.2".into(),
+        messages: msgs,
+        thinking: Some(thinking(Some(20_000))),
+        ..Default::default()
+    });
+    assert_eq!(out["reasoning_effort"], "high");
+}

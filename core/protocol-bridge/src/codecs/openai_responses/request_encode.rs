@@ -408,47 +408,22 @@ pub fn encode_request(
     if let Some(parallel) = req.parallel_tool_calls {
         body.insert("parallel_tool_calls".into(), json!(parallel));
     }
-    if let Some(th) = &req.thinking {
-        match reasoning_tier {
-            ResponsesReasoningTier::None => {}
-            ResponsesReasoningTier::Fixed => {
-                if th.enabled {
-                    let eff = clamp_responses_effort(&req.model, th.effective_effort());
-                    body.insert(
-                        "reasoning".into(),
-                        json!({
-                            "effort": eff,
-                            "summary": "auto",
-                        }),
-                    );
-                }
+    if let Some(th) = &req.thinking
+        && reasoning_tier != ResponsesReasoningTier::None
+    {
+        if th.enabled {
+            // 未指定强度（如 adaptive 无 effort）时只请求摘要、不发档位，交由厂商默认
+            let mut reasoning = Map::new();
+            if let Some(eff) = th.explicit_effort() {
+                reasoning.insert(
+                    "effort".into(),
+                    json!(clamp_responses_effort(&req.model, eff)),
+                );
             }
-            ResponsesReasoningTier::Adaptive => {
-                if th.enabled {
-                    let eff = clamp_responses_effort(&req.model, th.effective_effort());
-                    body.insert(
-                        "reasoning".into(),
-                        json!({
-                            "effort": eff,
-                            "summary": "auto",
-                        }),
-                    );
-                } else {
-                    body.insert("reasoning".into(), json!({"effort": "none"}));
-                }
-            }
-            ResponsesReasoningTier::Compatible => {
-                if th.enabled {
-                    let eff = clamp_responses_effort(&req.model, th.effective_effort());
-                    body.insert(
-                        "reasoning".into(),
-                        json!({
-                            "effort": eff,
-                            "summary": "auto",
-                        }),
-                    );
-                }
-            }
+            reasoning.insert("summary".into(), json!("auto"));
+            body.insert("reasoning".into(), Value::Object(reasoning));
+        } else if reasoning_tier == ResponsesReasoningTier::Adaptive {
+            body.insert("reasoning".into(), json!({"effort": "none"}));
         }
     }
     if let Some(rf) = &req.response_format {

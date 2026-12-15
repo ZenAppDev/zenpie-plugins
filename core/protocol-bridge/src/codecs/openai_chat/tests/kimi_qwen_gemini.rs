@@ -54,12 +54,14 @@ fn v11_kimi_locked_sampling_thinking_switch_and_moonshot_schema_sanitizer() {
         assert!(out_off.get("reasoning_effort").is_none(), "model={model}");
     }
 
-    // 1b. Kimi K3 / K3.1-pro emit reasoning_effort (preserving max) and locked sampling
+    // 1b. Kimi K2.7+ / K3 / K3.1-pro emit reasoning_effort (preserving max) and locked sampling
     for (model, effort, expected) in [
         ("kimi-k3", "max", "max"),
         ("kimi-k3", "medium", "high"),
         ("moonshotai/kimi-k3.1-pro", "medium", "medium"),
         ("moonshotai/kimi-k3.1-pro", "max", "max"),
+        ("kimi-k2.7-code", "medium", "high"),
+        ("kimi-k2.7-code", "max", "max"),
     ] {
         let out_on = encode_strict(&CanonicalRequest {
             model: model.into(),

@@ -470,19 +470,21 @@ impl CanonicalThinking {
         }
     }
 
-    /// 获取有效 effort：优先使用显式 `effort`，否则由 `budget_tokens` 推导，缺省 `"medium"`。
-    pub fn effective_effort(&self) -> &str {
+    /// 获取请求实际指定的 effort：优先显式 `effort`，否则由 `budget_tokens` 推导；均缺省时返回 `None`（交由上游按厂商默认档处理）。
+    pub fn explicit_effort(&self) -> Option<&str> {
         if let Some(e) = self.effort.as_deref()
             && !e.is_empty()
         {
-            return e;
+            return Some(e);
         }
-        if let Some(b) = self.budget_tokens
-            && b > 0
-        {
-            return Self::effort_for_budget(b);
-        }
-        "medium"
+        self.budget_tokens
+            .filter(|&b| b > 0)
+            .map(Self::effort_for_budget)
+    }
+
+    /// 获取有效 effort：同 [`Self::explicit_effort`]，均缺省时取 `"medium"`。
+    pub fn effective_effort(&self) -> &str {
+        self.explicit_effort().unwrap_or("medium")
     }
 
     /// 获取有效思考预算：优先使用显式 `budget_tokens`，否则由 `effort` 推导。

@@ -286,6 +286,27 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_thinking_without_effort_requests_summary_only() {
+        let req = CanonicalRequest {
+            model: "gpt-5.2".into(),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("hi".into())],
+            }],
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: None,
+            }),
+            ..Default::default()
+        };
+        let mut w = WarningSink::new(LossyMode::Strict);
+        let out = encode_request(&req, &mut w).expect("encode_request should succeed");
+        assert!(out["reasoning"].get("effort").is_none());
+        assert_eq!(out["reasoning"]["summary"], "auto");
+    }
+
+    #[test]
     fn responses_parse_usage_supports_cache_aliases() {
         use super::response::parse_usage;
         use serde_json::json;

@@ -804,3 +804,42 @@ fn bounded_thinking_cache_respects_entry_and_byte_caps_and_40_char_chat_ids() {
     );
     assert!(cache.lookup(&["toolu_cap_199"], true, false).is_some());
 }
+
+#[test]
+fn adaptive_effort_parity_claude_4_6_xhigh_unset_effort_and_minimax_m3_base() {
+    let encode = |model: &str, effort: Option<&str>| {
+        let ir = CanonicalRequest {
+            model: model.into(),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                parts: vec![CanonicalPart::Text("hi".into())],
+            }],
+            max_tokens: Some(512),
+            thinking: Some(CanonicalThinking {
+                enabled: true,
+                budget_tokens: None,
+                effort: effort.map(str::to_string),
+            }),
+            ..Default::default()
+        };
+        let mut w = WarningSink::new(LossyMode::Strict);
+        encode_request(&ir, &mut w).unwrap()
+    };
+    // Claude 4.6 不支持 xhigh 但支持 max：上调为 max；4.7 原样保留 xhigh
+    assert_eq!(
+        encode("claude-sonnet-4-6", Some("xhigh"))["output_config"]["effort"],
+        "max"
+    );
+    assert_eq!(
+        encode("claude-opus-4-7", Some("xhigh"))["output_config"]["effort"],
+        "xhigh"
+    );
+    // adaptive 未指定强度时不发 effort，交由厂商默认
+    let unset = encode("claude-sonnet-4-6", None);
+    assert_eq!(unset["thinking"]["type"], "adaptive");
+    assert!(unset.get("output_config").is_none());
+    // MiniMax-M3 基础版：仅 adaptive，无 effort / budget，且不因小 max_tokens 关闭思考
+    let m3 = encode("MiniMax-M3", Some("high"));
+    assert_eq!(m3["thinking"], json!({"type": "adaptive"}));
+    assert!(m3.get("output_config").is_none());
+}
