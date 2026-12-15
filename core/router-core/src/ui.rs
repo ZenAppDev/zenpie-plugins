@@ -158,7 +158,7 @@ pub fn describe_with_status(
         .unwrap_or("—");
 
     let status_prefix = if !open_breakers.is_empty() || demoted_candidates > 0 {
-        "部分路线降级中"
+        "部分路线已自动切换备用"
     } else {
         "运行正常"
     };
@@ -213,7 +213,7 @@ pub fn describe_with_status(
             {
                 "id": "edit_route",
                 "label": "编辑模型路线",
-                "description": "配置模型路线的分配方式、备用候选与跨节点回退策略。",
+                "description": "配置模型路线的分配方式、备用候选与远程服务器备用切换。",
                 "style": "primary",
                 "inputs": [
                     {
@@ -254,7 +254,7 @@ pub fn describe_with_status(
                         "label": "允许切换到远程服务器备用",
                         "kind": { "type": "bool" },
                         "default": false,
-                        "description": "仅在显式开启时允许跨节点回退"
+                        "description": "仅在显式开启时允许自动切换到远程服务器备用"
                     }
                 ]
             },

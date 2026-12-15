@@ -1,7 +1,7 @@
 schema_version = 1
 id = "tools-media-gen"
 name = "生图与生视频工具"
-version = "0.0.5"
+version = "0.0.6"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.6"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "通过 Slot::Tools 反射 generate_image、generate_video 与 generation_result 为标准 MCP 工具，复用已配置的供应商密钥池，不重复存密钥。"
+description = "提供生图（generate_image）、生视频（generate_video）与结果查询 MCP 工具，直接复用已配置模型供应商密钥，无需重复填写。"
 
 [[modules]]
 slot = "tools"

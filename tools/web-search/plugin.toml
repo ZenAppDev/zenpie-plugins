@@ -1,7 +1,7 @@
 schema_version = 1
 id = "tools-web-search"
 name = "联网搜索与正文抓取"
-version = "0.0.5"
+version = "0.0.6"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.6"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "通过 Slot::Tools 反射 web_search 与 fetch 为标准 MCP 工具，支持 AnySearch、Tavily、Exa、Brave 与自建 SearXNG 多源回退及混合融合。"
+description = "提供联网搜索（web_search）与网页正文抓取（fetch）MCP 工具，支持 AnySearch、Tavily、Exa、Brave 与自建 SearXNG 按顺序自动切换或混合融合。"
 
 [[modules]]
 slot = "tools"

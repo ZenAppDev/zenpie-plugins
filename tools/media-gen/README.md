@@ -10,7 +10,7 @@
 
 ## 清单与权限（`plugin.toml`）
 
-- 插件 ID：`tools-media-gen`（版本 `0.0.5`，要求宿主 `>= 0.0.6`）
+- 插件 ID：`tools-media-gen`（版本 `0.0.6`，要求宿主 `>= 0.0.6`）
 - 槽位：`tools`（多例模块 `default`）
 - 最小权限：`use_slots = ["provider"]`、`storage = true`（零直连外网域名）
 - 超时限制：`call_timeout_ms = 60000`

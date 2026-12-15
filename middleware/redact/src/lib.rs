@@ -247,7 +247,7 @@ pub fn describe_with_history(
                     row("身份证号", Kind::IdCard, "18 位大陆居民身份证号，出生日期与校验位都要合法，换成 {{IDCARD_xxxxxxxx}}"),
                     row("用户名", Kind::Username, "从家目录路径自动识别，同一请求里单独出现的也替换，换成纯字母假词"),
                     row("主机名", Kind::Hostname, "按 hostnames 列表整词匹配，换成 {{HOSTNAME_xxxxxxxx}}"),
-                    row("IP 地址", Kind::Ip, "IPv4 / IPv6，内网和公网都算，回环地址与 0.0.0.0 不换，换成 {{IP_xxxxxxxx}}"),
+                    row("IP 地址", Kind::Ip, "IPv4 / IPv6，内网和公网都算，本机地址（127.0.0.1 / ::1）与 0.0.0.0 不换，换成 {{IP_xxxxxxxx}}"),
                     row("MAC 地址", Kind::Mac, "冒号或横线分隔的 6 组十六进制，全 0 与广播地址不换，换成 {{MAC_xxxxxxxx}}"),
                     row("自定义词", Kind::Custom, "按 custom_words 列表整词匹配，换成纯字母假词"),
                     row("自定义正则", Kind::CustomPattern, "按 custom_patterns 匹配，有捕获组时只换第 1 组，短于 3 个字符的不换，换成 {{CUSTOM_xxxxxxxx}}")
@@ -264,7 +264,7 @@ pub fn describe_with_history(
             ]},
             {"type": "section", "title": "工作方式", "children": [
                 {"type": "key_value", "label": "替换与还原", "value": "请求发往模型前先替换敏感信息，收到普通 JSON 或 SSE 流式回复后自动换回原文"},
-                {"type": "key_value", "label": "跨轮次还原", "value": "当次加密映射结合本机加密的最近替换记录兜底，多轮续聊或跨块转义路径也能可靠还原"},
+                {"type": "key_value", "label": "跨轮次还原", "value": "结合单次加密映射与本机加密的最近替换记录，多轮续聊或跨块转义路径也能可靠还原"},
                 {"type": "key_value", "label": "重复字段加速", "value": "重复出现的长文本复用上次替换结果，仅存内存（单实例上限 32 MB，修改设置即清空）"},
                 {"type": "key_value", "label": "还原失败处理", "value": "模型完全改坏了占位符且找不到对应项时原样返回，日志仅记录次数与占位符，不泄露原文"},
                 {"type": "key_value", "label": "已识别的用户名", "value": format!("{known_users} 个（仅保存在本机插件存储中）")},
@@ -313,7 +313,7 @@ pub fn describe_with_history(
             {
                 "id": "test_redact",
                 "label": "测试脱敏效果",
-                "description": "在本地试跑当前脱敏与还原规则，不会向任何模型发送数据。",
+                "description": "在本地模拟测试当前脱敏与还原规则，不会向任何模型发送数据。",
                 "style": "primary",
                 "inputs": [
                     {

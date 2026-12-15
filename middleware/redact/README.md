@@ -11,7 +11,7 @@
 
 ## 清单与权限（[`plugin.toml`](plugin.toml)）
 
-- 插件 ID：`middleware-redact`（版本 `0.0.7`，要求宿主 `>= 0.0.6`）
+- 插件 ID：`middleware-redact`（版本 `0.0.8`，要求宿主 `>= 0.0.6`）
 - 槽位：`middleware`（多例模块 `default`）
 - 最小权限：`storage = true`（仅保存本机主密钥、自动学到的本机用户名，以及用主密钥加密的最近替换明细；无外网访问权限、无外部命令权限）
 - 资源限制：`max_memory_mb = 256`
@@ -20,6 +20,6 @@
 
 模块 [`default`](src/lib.rs) 支持在设置页直接开关全部 10 类识别项，并配置 `hostnames`、`custom_words`、`custom_patterns`（最多 32 条，单条不超过 512 字符）。提供三项界面动作：
 
-- `test_redact`：在本地试跑脱敏与还原，不向任何模型发送数据。
+- `test_redact`：在本地模拟测试脱敏与还原效果，不向任何模型发送数据。
 - `clear_history`：清空最近脱敏替换明细表与跨轮次还原缓存。
 - `clear_known_users`：清空自动学到的本机用户名记录。

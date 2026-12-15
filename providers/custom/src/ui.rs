@@ -47,7 +47,7 @@ pub fn describe(settings: &Value) -> Value {
                     {
                         "type": "key_value",
                         "label": "免密本机与局域网",
-                        "value": "本机回环（localhost / 127.0.0.1）与局域网服务（如 vLLM、Ollama、LM Studio）可留空 API 密钥，并在允许访问的自定义域名中放行该主机。"
+                        "value": "本机地址（localhost / 127.0.0.1）与局域网服务（如 vLLM、Ollama、LM Studio）可留空 API 密钥，并在允许访问的自定义域名中放行该主机。"
                     }
                 ]
             }
@@ -121,7 +121,7 @@ pub fn describe(settings: &Value) -> Value {
                 {
                     "key": "protocol",
                     "label": "协议模式",
-                    "description": "选择自定义接口默认使用的上游协议。",
+                    "description": "选择自定义接口默认使用的接口协议。",
                     "group": "快捷接入",
                     "kind": { "type": "select", "options": proto_options },
                     "default": "openai"
@@ -180,7 +180,7 @@ pub fn describe(settings: &Value) -> Value {
                 {
                     "key": "models",
                     "label": "模型白名单",
-                    "description": "可选：仅暴露白名单中的模型 ID；留空则保留上游模型接口返回的全部模型。",
+                    "description": "可选：仅显示白名单中的模型 ID；留空则保留接口返回的全部模型。",
                     "group": "高级选项",
                     "kind": { "type": "string_list" },
                     "advanced": true
@@ -236,7 +236,7 @@ pub fn describe(settings: &Value) -> Value {
                 },
                 {
                     "label": "本机与内网访问",
-                    "value": "已允许（支持本机回环与内网地址，拦截云元数据等危险地址）",
+                    "value": "已允许（支持本机与内网地址，拦截云元数据等危险地址）",
                     "tone": "neutral",
                     "mono": false
                 }

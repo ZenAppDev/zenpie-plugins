@@ -119,7 +119,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
     ];
 
     let status = StatusView {
-        summary: Some("通过 Slot::Provider 复用已有供应商密钥，支持同步/异步混合生图生视频".into()),
+        summary: Some("直接复用已配置模型供应商密钥，支持同步/异步生图与生视频".into()),
         tone: StatusTone::Ok,
         items: vec![
             StatusItem {

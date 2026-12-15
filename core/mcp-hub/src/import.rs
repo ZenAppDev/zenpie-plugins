@@ -328,7 +328,7 @@ pub fn parse_mcp_import(input: &Value) -> Result<Value, String> {
     }
 
     Err(
-        "未识别的 MCP 配置：请粘贴 mcpServers JSON、https:// 或回环 http://127.0.0.1 地址、curl 或 claude mcp add 命令"
+        "未识别的 MCP 配置：请粘贴 mcpServers JSON、https:// 或本机 http://127.0.0.1 地址、curl 或 claude mcp add 命令"
             .into(),
     )
 }

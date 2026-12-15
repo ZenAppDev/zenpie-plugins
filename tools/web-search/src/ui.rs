@@ -99,7 +99,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         FieldSpec {
             key: "anysearch_enabled".into(),
             label: "启用 AnySearch".into(),
-            description: Some("支持搜索与正文抓取；未配置 Key 时可匿名回退访问。".into()),
+            description: Some("支持搜索与正文抓取；未配置 Key 时也可匿名使用。".into()),
             group: Some("搜索源与密钥".into()),
             kind: FieldKind::Bool,
             default: Some(json!(false)),
@@ -337,7 +337,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
                 value: if mix {
                     "已开启".into()
                 } else {
-                    "按顺序回退".into()
+                    "按顺序自动切换".into()
                 },
                 tone: StatusTone::Neutral,
                 mono: false,

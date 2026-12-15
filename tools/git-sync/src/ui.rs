@@ -1,14 +1,16 @@
-//! `tools-git-sync` 的 `zenpie-decl` 1.1 声明式界面描述。
+//! `tools-git-sync` 的 `zenpie-decl` 1.1 只读状态展示界面。
+//!
+//! 仓库地址、访问令牌、自动同步周期与加密恢复口令均统一在「设置 → 多设备同步」管理，
+//! 插件详情抽屉只展示运行状态与配置入口指引，避免双入口配置冲突。
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use zenpie_decl::{
-    ActionSpec, ActionStyle, ConfigSchema, FieldKind, FieldSpec, PageLayout, PluginUiDescribe,
-    StatusItem, StatusTone, StatusView,
+    ActionSpec, ActionStyle, PageLayout, PluginUiDescribe, StatusItem, StatusTone, StatusView,
 };
 
 use crate::{DEFAULT_BRANCH, resolve_github_target};
 
-/// 构造插件详情抽屉中的声明式界面描述。
+/// 构造插件详情抽屉中的声明式状态卡片。
 pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
     let owner = settings
         .get("github_owner")
@@ -24,93 +26,39 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(DEFAULT_BRANCH);
 
-    let target_label = match resolve_github_target(owner, repo, "", branch) {
-        Ok(t) => format!("{} ({})", t.slug(), t.branch),
-        Err(_) => "在「设置 → 多设备同步」中配置仓库与 Token".into(),
-    };
-
-    let fields = vec![
-        FieldSpec {
-            key: "github_owner".into(),
-            label: "默认 GitHub 用户名（可选）".into(),
-            description: Some(
-                "通常直接在「设置 → 多设备同步」填写即可；此处仅作为插件默认回退值。".into(),
-            ),
-            group: Some("默认目标仓库".into()),
-            kind: FieldKind::Text,
-            placeholder: Some("例如 MCapricorns".into()),
-            ..FieldSpec::default()
-        },
-        FieldSpec {
-            key: "github_repo".into(),
-            label: "默认私有仓库名（可选）".into(),
-            description: Some("必须为 GitHub 私有仓库（插件会拒绝公开仓库）。".into()),
-            group: Some("默认目标仓库".into()),
-            kind: FieldKind::Text,
-            placeholder: Some("例如 config-zenpie".into()),
-            ..FieldSpec::default()
-        },
-        FieldSpec {
-            key: "branch".into(),
-            label: "默认分支".into(),
-            group: Some("默认目标仓库".into()),
-            kind: FieldKind::Text,
-            placeholder: Some("main".into()),
-            default: Some(json!(DEFAULT_BRANCH)),
-            ..FieldSpec::default()
-        },
-        FieldSpec {
-            key: "github_token_pool".into(),
-            label: "GitHub Token 密钥池（可选回退）".into(),
-            description: Some(
-                "可在「设置 → 多设备同步」直接填写上传 Token，或在此处托管备用 PAT（需私有仓库 Contents 读写权限）。"
-                    .into(),
-            ),
-            group: Some("认证凭据".into()),
-            kind: FieldKind::Secret {
-                pool: "github".into(),
-            },
-            ..FieldSpec::default()
-        },
-    ];
+    let mut items = vec![StatusItem {
+        label: "传输方式".into(),
+        value: "GitHub HTTPS 接口（无需安装本机 Git）".into(),
+        tone: StatusTone::Ok,
+        mono: false,
+    }];
+    if let Ok(t) = resolve_github_target(owner, repo, "", branch) {
+        items.push(StatusItem {
+            label: "兼容旧默认仓库".into(),
+            value: format!("{} ({})", t.slug(), t.branch),
+            tone: StatusTone::Neutral,
+            mono: true,
+        });
+    }
 
     PluginUiDescribe {
         layout: Some(PageLayout::FormSettings),
-        config_schema: Some(ConfigSchema {
-            title: Some("GitHub 私有仓库同步".into()),
-            description: Some(
-                "通过纯 HTTPS GitHub REST API 实现跨设备同步，零系统 Git 与 Windows MSYS2 依赖；请在「设置 → 多设备同步」绑定用户名、仓库名和上传 Token。"
-                    .into(),
-            ),
-            module: Some("default".into()),
-            fields,
-            actions: Vec::new(),
-        }),
+        config_schema: None,
         actions: vec![ActionSpec {
             id: "test_connection".into(),
             label: "测试仓库连接".into(),
-            description: Some("校验 GitHub Token 与目标私有仓库连通性。".into()),
+            description: Some("校验已在「设置 → 备份与同步」绑定的私有仓库与访问令牌连通性。".into()),
             style: ActionStyle::Primary,
             ..ActionSpec::default()
         }],
         status: Some(StatusView {
             tone: StatusTone::Ok,
-            summary: Some("纯 Rust HTTPS 同步后端已就绪".into()),
-            items: vec![
-                StatusItem {
-                    label: "传输协议".into(),
-                    value: "GitHub REST API (HTTPS)".into(),
-                    tone: StatusTone::Ok,
-                    mono: true,
-                },
-                StatusItem {
-                    label: "默认仓库".into(),
-                    value: target_label,
-                    tone: StatusTone::Neutral,
-                    mono: true,
-                },
+            summary: Some("GitHub 私有仓库同步后端已就绪".into()),
+            items,
+            notices: vec![
+                "仓库绑定、访问令牌（PAT）、自动同步频率与加密恢复口令统一在「设置 → 备份与同步」管理，无需在此重复配置。"
+                    .into(),
             ],
-            notices: Vec::new(),
         }),
         ..PluginUiDescribe::default()
     }
@@ -118,6 +66,8 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -128,7 +78,7 @@ mod tests {
             "branch": "main",
         }));
         assert_eq!(desc.layout, Some(PageLayout::FormSettings));
-        assert!(desc.config_schema.is_some());
+        assert!(desc.config_schema.is_none());
         assert_eq!(desc.actions.len(), 1);
         assert_eq!(desc.actions[0].id, "test_connection");
         let status = desc.status.expect("status");
@@ -137,6 +87,12 @@ mod tests {
                 .items
                 .iter()
                 .any(|i| i.value.contains("MCapricorns/config-zenpie"))
+        );
+        assert!(
+            status
+                .notices
+                .iter()
+                .any(|n| n.contains("设置 → 备份与同步"))
         );
     }
 }
