@@ -1019,185 +1019,185 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-agy-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-agy-v0.0.2",
       "decl_version": "1.0",
       "description": "为 Antigravity CLI (agy) 同步独立 zenpie-settings.json 模型清单与思考强度档位、全局 MCP 聚合网关、技能库与 AGENTS.md 规则（不改动原 settings.json，写入前预览并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-agy-v0.0.1/agent-agy-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-agy-v0.0.2/agent-agy-0.0.2.zenpie-plugin",
       "id": "agent-agy",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Antigravity CLI",
       "path": "agents/agy",
-      "published_at": "2026-12-16T12:22:45Z",
-      "sha256": "795de92b5337f2c276aba0ce882215b44592c7ab5c9f42a5c2acc16ccc75fb9d",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "625845901df485387262f69311778eedbcccd551423590240a8e1545efb02432",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-agy-v0.0.1",
+      "tag": "agent-agy-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-aider-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-aider-v0.0.2",
       "decl_version": "1.0",
       "description": "为 Aider CLI 同步 ~/.aider.conf.yml 与项目级 .aider.conf.yml（指向 ZenPie OpenAI 兼容网关并写入默认模型）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-aider-v0.0.1/agent-aider-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-aider-v0.0.2/agent-aider-0.0.2.zenpie-plugin",
       "id": "agent-aider",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Aider",
       "path": "agents/aider",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "cef1bc1bafb19a59f42a51ac93ed89d05ddcca90d7914bb1ddcda1628dd31321",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "9c56f0c6f7d0a6a888e9100686445b84b64222123d92efff27c32d311507c111",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-aider-v0.0.1",
+      "tag": "agent-aider-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.4",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.5",
       "decl_version": "1.0",
       "description": "为 Claude Code 同步模型、MCP 工具、技能库与 CLAUDE.md 全局规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.4/agent-claude-0.0.4.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.5/agent-claude-0.0.5.zenpie-plugin",
       "id": "agent-claude",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Claude Code",
       "path": "agents/claude",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "1f45989db2649c5a468f88454fdb3152b47cc900ad58c451704a7203d8926488",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "e57fc83506874fe910c907e3991dc356d628b3185e18cabb7a7668ea87966261",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-claude-v0.0.4",
+      "tag": "agent-claude-v0.0.5",
       "targets": [
         "*"
       ],
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-cline-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-cline-v0.0.2",
       "decl_version": "1.0",
       "description": "为 Cline 同步 ZenPie OpenAI 兼容模型提供商（providers.json）、MCP 聚合网关（cline_mcp_settings.json）、技能库与规则。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-cline-v0.0.1/agent-cline-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-cline-v0.0.2/agent-cline-0.0.2.zenpie-plugin",
       "id": "agent-cline",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Cline",
       "path": "agents/cline",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "41cc65c230c30264e73496307bbb725888d9a668ee98168e652cae5329207a26",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "2b66dc481e523cc475334d261f709342a3cb18dd4020e19a89941814e1f0ad93",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-cline-v0.0.1",
+      "tag": "agent-cline-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-codex-v0.0.4",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-codex-v0.0.5",
       "decl_version": "1.0",
       "description": "为 OpenAI Codex CLI 同步模型、MCP 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-codex-v0.0.4/agent-codex-0.0.4.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-codex-v0.0.5/agent-codex-0.0.5.zenpie-plugin",
       "id": "agent-codex",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Codex CLI",
       "path": "agents/codex",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "bd7df9c892177e4643fa4ac8c2d84b3e1b0ef6bb13a4c8e96bd026439b57123c",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "446edd44e26b895a7a7641b6f70fe7928445431f60aa1ccd94b216379c176b44",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-codex-v0.0.4",
+      "tag": "agent-codex-v0.0.5",
       "targets": [
         "*"
       ],
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-copilot-cli-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-copilot-cli-v0.0.2",
       "decl_version": "1.0",
       "description": "为 GitHub Copilot CLI 同步自定义网关配置（config.json）、MCP 聚合网关（mcp-config.json）、技能库与指令规则。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-copilot-cli-v0.0.1/agent-copilot-cli-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-copilot-cli-v0.0.2/agent-copilot-cli-0.0.2.zenpie-plugin",
       "id": "agent-copilot-cli",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Copilot CLI",
       "path": "agents/copilot-cli",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "d19dfc50e3fe42d3a37fe58ba9429e37e5029019c5a66298cfe53a2e24959faf",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "4513dcfea9c2222131d2b0d9ad48c49b0e3fdfe775acb25d53961f5422b3ec62",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-copilot-cli-v0.0.1",
+      "tag": "agent-copilot-cli-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-crush-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-crush-v0.0.2",
       "decl_version": "1.0",
       "description": "为 Charm Crush CLI 同步 OpenAI 兼容供应商（providers.zenpie）、默认模型、HTTP MCP 网关、技能库与 CRUSH.md 规则。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-crush-v0.0.1/agent-crush-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-crush-v0.0.2/agent-crush-0.0.2.zenpie-plugin",
       "id": "agent-crush",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Crush",
       "path": "agents/crush",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "31cdcd5b4eec0d2d250ca685d708c87852248f9916190927fa2cd2bfdb4e4ef8",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "f05a5351df6ee68fad440462d64d867eaf01c030434593d51111b6c01f04bb77",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-crush-v0.0.1",
+      "tag": "agent-crush-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -1227,25 +1227,155 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-dsh-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-dsh-v0.0.6",
       "decl_version": "1.0",
       "description": "为 Dsh 同步模型、MCP 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-dsh-v0.0.5/agent-dsh-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-dsh-v0.0.6/agent-dsh-0.0.6.zenpie-plugin",
       "id": "agent-dsh",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Dsh",
       "path": "agents/dsh",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "d83851b6b1f10e8ae2bb069b3a147b75263ee7ace74b8663b6bf34ddf2073c4c",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "e8602fdf979cd414064c3983c46a19ca2a2ee1094eec70f3c74bcf14f9fb92f6",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-dsh-v0.0.5",
+      "tag": "agent-dsh-v0.0.6",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.6"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-gemini-cli-v0.0.2",
+      "decl_version": "1.0",
+      "description": "为 Google Gemini CLI 同步默认模型、MCP 聚合网关、技能库与 GEMINI.md 全局/项目规则（Plan-Only 变更预览与自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-gemini-cli-v0.0.2/agent-gemini-cli-0.0.2.zenpie-plugin",
+      "id": "agent-gemini-cli",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.6",
+      "name": "Gemini CLI",
+      "path": "agents/gemini-cli",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "366c04e8a10bf061546f3d8bb9c26cfcba94a4d8458c53d56c12b8e8482e03f7",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-gemini-cli-v0.0.2",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.2"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-goose-v0.0.2",
+      "decl_version": "1.0",
+      "description": "为 Block Goose 同步自定义 OpenAI 供应商（custom_providers/zenpie.json）、config.yaml 默认模型与 streamable_http MCP 扩展、技能库与规则。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-goose-v0.0.2/agent-goose-0.0.2.zenpie-plugin",
+      "id": "agent-goose",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.6",
+      "name": "Goose",
+      "path": "agents/goose",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "0863da7903e69f35356644176084aa4daa54356f9f9c29ad2a6afefa1d831c59",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-goose-v0.0.2",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.2"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-kimi-cli-v0.0.2",
+      "decl_version": "1.0",
+      "description": "为 Moonshot Kimi CLI 同步 config.toml（[providers.zenpie]、模型映射、default_model 与 HTTP MCP）、技能库与 AGENTS.md 规则。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-kimi-cli-v0.0.2/agent-kimi-cli-0.0.2.zenpie-plugin",
+      "id": "agent-kimi-cli",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.6",
+      "name": "Kimi CLI",
+      "path": "agents/kimi-cli",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "bdfafe059494322778d6399c78f4894881186d0a822816185b23086295d5fa8c",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-kimi-cli-v0.0.2",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.2"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-kiro-crew-v0.0.2",
+      "decl_version": "1.0",
+      "description": "为 Kiro CLI / Kiro Crew 同步 ACP 后端配置（~/.kiro-crew/config.json）、MCP 聚合网关（~/.kiro/settings/mcp.json）、技能库与 Steering 规则。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-kiro-crew-v0.0.2/agent-kiro-crew-0.0.2.zenpie-plugin",
+      "id": "agent-kiro-crew",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.6",
+      "name": "Kiro Crew",
+      "path": "agents/kiro-crew",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "b0a84108ff4164c6e0fca318e60c00a3196e75f8e8f37eda2a1cf0f42717d129",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-kiro-crew-v0.0.2",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.2"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-omp-v0.0.5",
+      "decl_version": "1.0",
+      "description": "为 Oh My Pi (omp) 同步 YAML 模型配置、modelRoles 路由、原生 mcp.json 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-omp-v0.0.5/agent-omp-0.0.5.zenpie-plugin",
+      "id": "agent-omp",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.6",
+      "name": "Oh My Pi",
+      "path": "agents/omp",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "3f81f9219922b663ba374b4749ef84a47c85c91a9509de4052af9f702ac54601",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-omp-v0.0.5",
       "targets": [
         "*"
       ],
@@ -1253,237 +1383,107 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-gemini-cli-v0.0.1",
-      "decl_version": "1.0",
-      "description": "为 Google Gemini CLI 同步默认模型、MCP 聚合网关、技能库与 GEMINI.md 全局/项目规则（Plan-Only 变更预览与自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-gemini-cli-v0.0.1/agent-gemini-cli-0.0.1.zenpie-plugin",
-      "id": "agent-gemini-cli",
-      "kind": "wasm",
-      "license": "MIT",
-      "min_host_version": "0.0.6",
-      "name": "Gemini CLI",
-      "path": "agents/gemini-cli",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "ea70c15db60ff4226aa8c45d7a6789367fd2242fe459cc783256da1511d8890c",
-      "slots": [
-        {
-          "cardinality": "multi",
-          "slot": "agent"
-        }
-      ],
-      "tag": "agent-gemini-cli-v0.0.1",
-      "targets": [
-        "*"
-      ],
-      "version": "0.0.1"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-goose-v0.0.1",
-      "decl_version": "1.0",
-      "description": "为 Block Goose 同步自定义 OpenAI 供应商（custom_providers/zenpie.json）、config.yaml 默认模型与 streamable_http MCP 扩展、技能库与规则。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-goose-v0.0.1/agent-goose-0.0.1.zenpie-plugin",
-      "id": "agent-goose",
-      "kind": "wasm",
-      "license": "MIT",
-      "min_host_version": "0.0.6",
-      "name": "Goose",
-      "path": "agents/goose",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "474b09625e752530ca47af853ba413f45c1964cb193a801877411f46fd9bf35f",
-      "slots": [
-        {
-          "cardinality": "multi",
-          "slot": "agent"
-        }
-      ],
-      "tag": "agent-goose-v0.0.1",
-      "targets": [
-        "*"
-      ],
-      "version": "0.0.1"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-kimi-cli-v0.0.1",
-      "decl_version": "1.0",
-      "description": "为 Moonshot Kimi CLI 同步 config.toml（[providers.zenpie]、模型映射、default_model 与 HTTP MCP）、技能库与 AGENTS.md 规则。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-kimi-cli-v0.0.1/agent-kimi-cli-0.0.1.zenpie-plugin",
-      "id": "agent-kimi-cli",
-      "kind": "wasm",
-      "license": "MIT",
-      "min_host_version": "0.0.6",
-      "name": "Kimi CLI",
-      "path": "agents/kimi-cli",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "e3a872d34011fa1eca153b19a421b7f4a701ab6026604efdd40a9acc89aa0164",
-      "slots": [
-        {
-          "cardinality": "multi",
-          "slot": "agent"
-        }
-      ],
-      "tag": "agent-kimi-cli-v0.0.1",
-      "targets": [
-        "*"
-      ],
-      "version": "0.0.1"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-kiro-crew-v0.0.1",
-      "decl_version": "1.0",
-      "description": "为 Kiro CLI / Kiro Crew 同步 ACP 后端配置（~/.kiro-crew/config.json）、MCP 聚合网关（~/.kiro/settings/mcp.json）、技能库与 Steering 规则。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-kiro-crew-v0.0.1/agent-kiro-crew-0.0.1.zenpie-plugin",
-      "id": "agent-kiro-crew",
-      "kind": "wasm",
-      "license": "MIT",
-      "min_host_version": "0.0.6",
-      "name": "Kiro Crew",
-      "path": "agents/kiro-crew",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "964ec669b8c15109fe310afda95d6cba6912a87b312698095b29bc9bb3b9fe5a",
-      "slots": [
-        {
-          "cardinality": "multi",
-          "slot": "agent"
-        }
-      ],
-      "tag": "agent-kiro-crew-v0.0.1",
-      "targets": [
-        "*"
-      ],
-      "version": "0.0.1"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-omp-v0.0.4",
-      "decl_version": "1.0",
-      "description": "为 Oh My Pi (omp) 同步 YAML 模型配置、modelRoles 路由、原生 mcp.json 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-omp-v0.0.4/agent-omp-0.0.4.zenpie-plugin",
-      "id": "agent-omp",
-      "kind": "wasm",
-      "license": "MIT",
-      "min_host_version": "0.0.6",
-      "name": "Oh My Pi",
-      "path": "agents/omp",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "8c8f486cb88b882de2972b35aec62224b3dd841703ae08348fac606c8528240c",
-      "slots": [
-        {
-          "cardinality": "multi",
-          "slot": "agent"
-        }
-      ],
-      "tag": "agent-omp-v0.0.4",
-      "targets": [
-        "*"
-      ],
-      "version": "0.0.4"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-opencode-v0.0.4",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-opencode-v0.0.5",
       "decl_version": "1.0",
       "description": "为 OpenCode 同步模型列表、MCP 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-opencode-v0.0.4/agent-opencode-0.0.4.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-opencode-v0.0.5/agent-opencode-0.0.5.zenpie-plugin",
       "id": "agent-opencode",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "OpenCode",
       "path": "agents/opencode",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "4005ac0f511f98cb4d65d2728c7ee0b4ccabad28253896adb5bdadd47c1deb82",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "080708c1bdd701ab49b3df445932307937a1bf5f361d354e6de15e63ef853797",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-opencode-v0.0.4",
+      "tag": "agent-opencode-v0.0.5",
       "targets": [
         "*"
       ],
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-pi-v0.0.7",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-pi-v0.0.8",
       "decl_version": "1.0",
       "description": "为 Pi 同步模型配置、原生 mcp.json 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-pi-v0.0.7/agent-pi-0.0.7.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-pi-v0.0.8/agent-pi-0.0.8.zenpie-plugin",
       "id": "agent-pi",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Pi",
       "path": "agents/pi",
-      "published_at": "2026-12-16T09:11:52Z",
-      "sha256": "6b9a391e8b259fe518fcd6db6ce327629b59cbf9191e27ff192d40ab2a7a6b86",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "9640779807ebfc182f5f17b410fd0c9c914ab0f732f440485d1e9b2421cc398f",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-pi-v0.0.7",
+      "tag": "agent-pi-v0.0.8",
       "targets": [
         "*"
       ],
-      "version": "0.0.7"
+      "version": "0.0.8"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-qwen-cli-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-qwen-cli-v0.0.2",
       "decl_version": "1.0",
       "description": "为 Qwen Code CLI 同步 ZenPie OpenAI 兼容模型列表（settings.json）、MCP 聚合网关、技能库与 QWEN.md 规则。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-qwen-cli-v0.0.1/agent-qwen-cli-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-qwen-cli-v0.0.2/agent-qwen-cli-0.0.2.zenpie-plugin",
       "id": "agent-qwen-cli",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Qwen Code",
       "path": "agents/qwen-cli",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "a148f24d66b0f216d5b3bc3ef451c61e4ec248694c2027e9eb4c4fe302c93fc8",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "740f44c64e13c4cb5c7709f2680c5a83f7c46d1f0e93064ac0674c626b6a030e",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-qwen-cli-v0.0.1",
+      "tag": "agent-qwen-cli-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-roo-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-roo-v0.0.2",
       "decl_version": "1.0",
       "description": "为 Roo Code 同步 OpenAI 兼容网关设置（settings.json）、MCP 聚合网关（mcp.json）、技能库与规则。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-roo-v0.0.1/agent-roo-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-roo-v0.0.2/agent-roo-0.0.2.zenpie-plugin",
       "id": "agent-roo",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Roo Code",
       "path": "agents/roo",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "07bde27e423f7042c456040eb56518c69ae71482175b3f985166d8e6fb9454d7",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "88dd701ac0287b46bc3f43a6b11267322f64b50c09b1f00c4f670e0fb2959ae2",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-roo-v0.0.1",
+      "tag": "agent-roo-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -1513,29 +1513,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-zed-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-zed-v0.0.6",
       "decl_version": "1.0",
       "description": "为 Zed 编辑器同步模型、系统钥匙串密钥、MCP 工具、Prompt 模板与规则文件（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-zed-v0.0.5/agent-zed-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-zed-v0.0.6/agent-zed-0.0.6.zenpie-plugin",
       "id": "agent-zed",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Zed",
       "path": "agents/zed",
-      "published_at": "2026-12-15T07:33:09Z",
-      "sha256": "3deb91e36e1ff2b52380e24235b66ace2022e8726a50a7ce4f6a472906eda2bc",
+      "published_at": "2026-12-16T13:21:56Z",
+      "sha256": "95ea7c9a86dad9d72fc48a1360090062088e268ee5e8fe5b3350a6c2b735441b",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-zed-v0.0.5",
+      "tag": "agent-zed-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -1747,7 +1747,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 24,
+  "revision": 25,
   "schema_version": 1,
-  "updated_at": "2026-12-16T12:22:45Z"
+  "updated_at": "2026-12-16T13:21:56Z"
 }
