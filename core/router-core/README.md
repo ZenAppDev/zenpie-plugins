@@ -1,6 +1,6 @@
 # 模型路由（`router-core`）
 
-> 版本：`0.0.6` · 最低宿主版本：`0.0.6`
+> 版本：`0.0.7` · 最低宿主版本：`0.0.6`
 
 `router-core` 是 ZenPie 的可选路由增强插件（`router` 槽位，`cardinality = "exclusive"`，eager 启用）。它负责为模型别名挑选候选线路、在候选异常时自动切换备用、维护连续对话保持与异常自动暂停。停用或卸载后，基础模型直连与 AI 工具同步不受影响，已保存的路由规则也会保留。
 
@@ -30,7 +30,7 @@
 ## 协议匹配规则
 
 - 路线查找顺序：精确路线名 → 别名 → `{provider_id}/{model_id}` → `default_route`（实现见 [`src/routing.rs`](src/routing.rs)）。
-- 对话协议（`openai_chat` / `openai_responses` / `anthropic` / `gemini`）优先同协议直通，找不到时可回退到 `translatable_protocols` 允许的异协议候选。
+- 对话协议（`openai_chat` / `openai_responses` / `anthropic` / `gemini`）中，手动配置的 `failover` 路线严格保持用户排列的主备顺序（允许跨协议转换的主节点不会被降档到同协议备节点之后）；自动发现合并路线或均衡策略优先同协议直通，再回退到 `translatable_protocols` 允许的异协议候选。
 - 非对话透传协议（`embeddings` / `rerank` / `systemone` / `images` / `videos`）严格只匹配同协议候选，不走 `default_route`、不做跨协议转换，也不进入外部决策。
 
 ## 限制

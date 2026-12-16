@@ -205,6 +205,7 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
             translatable,
             route_allows_translation,
             require_images: has_images,
+            preserve_order: false,
             strategy,
             route_name,
         },
