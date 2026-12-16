@@ -54,29 +54,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.0.6",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.0.7",
       "decl_version": "1.0",
       "description": "可选的模型路由增强插件：管理多供应商备用线路、故障自动切换、模型别名、智能选路与连续会话保持（不安装时仍可直接按 供应商/模型 调用并同步 AI 工具）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.0.6/router-core-0.0.6.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.0.7/router-core-0.0.7.zenpie-plugin",
       "id": "router-core",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "模型路由",
       "path": "core/router-core",
-      "published_at": "2026-12-15T13:30:49Z",
-      "sha256": "8c300a89d6bee1b9844517a635f9997ff0ada3bdf1d7309f2747d372a718b974",
+      "published_at": "2026-12-16T16:15:36Z",
+      "sha256": "6ed8c580dcb160333a2c527d2031203653e141a3c0fdcd63543c04c675f14755",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "router"
         }
       ],
-      "tag": "router-core-v0.0.6",
+      "tag": "router-core-v0.0.7",
       "targets": [
         "*"
       ],
-      "version": "0.0.6"
+      "version": "0.0.7"
     },
     {
       "abi_version": "1.0",
@@ -1747,7 +1747,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 25,
+  "revision": 26,
   "schema_version": 1,
-  "updated_at": "2026-12-16T13:21:56Z"
+  "updated_at": "2026-12-16T16:15:36Z"
 }
