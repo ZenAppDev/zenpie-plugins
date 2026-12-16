@@ -38,6 +38,7 @@
 
 mod backup;
 mod helpers;
+mod model_cleanup;
 mod owned;
 
 use std::collections::BTreeSet;
@@ -51,7 +52,11 @@ pub use helpers::{
     build_pi_family_model_base, clamp_agent_thinking_level, extract_private_mcp_servers,
     http_mcp_server_entries, parse_jsonc, supported_thinking_levels,
 };
-pub use owned::OwnedFile;
+pub use model_cleanup::{
+    ModelCleanup, is_zenpie_key, is_zenpie_url, jsonc_has_path, jsonc_str_at, jsonc_value_at,
+    toml_has_table, toml_top_string, yaml_has_nested_key, yaml_nested_scalar, yaml_top_scalar,
+};
+pub use owned::{OwnedFile, OwnedFileAction};
 
 use crate::agent_skills::{
     ROUTER_SKILL_NAME, build_dynamic_skills_router, collapse_whitespace, parse_dynamic_skills,
@@ -371,6 +376,8 @@ pub struct Profile {
     pub takeover_backups: &'static [TakeoverBackup],
     /// 插件独立管理的整文件列表（通过 `manage_owned_file` 写入、解绑时删除）。
     pub owned_files: &'static [OwnedFile],
+    /// 关闭「同步模型配置」（`sync_models == false`）时的结构化模型键清理规则。
+    pub model_cleanups: &'static [ModelCleanup],
 }
 
 impl Profile {
@@ -392,6 +399,7 @@ impl Profile {
         workspace: None,
         takeover_backups: &[],
         owned_files: &[],
+        model_cleanups: &[],
     };
 
     /// 返回该 Agent 支持的全部规则文件路径（全局 + 项目级去重）。
@@ -665,6 +673,13 @@ where
             ops.push(json!({"kind": "edit_structured", "path": s.path, "format": s.format, "edits": edits}));
         }
     }
+    model_cleanup::append_model_cleanup_ops(
+        p.model_cleanups,
+        backup_scope,
+        gw.as_ref(),
+        &mut ops,
+        &mut read_file,
+    )?;
     backup::append_takeover_backup_ops(
         p.takeover_backups,
         backup_scope,
@@ -987,6 +1002,11 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
             if !path_allowed(path, &entries) {
                 return Err(format!("独立受管文件路径 {path} 不在 agent_paths 内"));
             }
+        }
+    }
+    for c in p.model_cleanups {
+        if !path_allowed(c.path, &entries) {
+            return Err(format!("模型清理路径 {} 不在 agent_paths 内", c.path));
         }
     }
     Ok(())

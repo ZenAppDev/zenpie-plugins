@@ -19,9 +19,10 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{
-    ACTIVE_THINKING_EFFORTS, BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope,
-    Structured, TakeoverBackup, TakeoverBackupKind, active_thinking_efforts,
+    ACTIVE_THINKING_EFFORTS, BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, ModelCleanup, Profile,
+    Scope, Structured, TakeoverBackup, TakeoverBackupKind, active_thinking_efforts,
     build_pi_family_model_base, clamp_agent_thinking_level, entry, has_reasoning_effort,
+    jsonc_has_path, jsonc_str_at, parse_jsonc,
 };
 
 /// Pi `provider-composer.js` 在未声明 `maxTokens` 时使用的默认输出上限。
@@ -205,6 +206,43 @@ const PI_TAKEOVER_BACKUPS: &[TakeoverBackup] = &[
     },
 ];
 
+fn cleanup_models(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    if parse_jsonc(raw).is_some_and(|d| jsonc_has_path(&d, &["providers", "zenpie"])) {
+        MODELS_OWNED.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+fn cleanup_settings(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    if parse_jsonc(raw).is_some_and(|d| jsonc_str_at(&d, &["defaultProvider"]) == Some("zenpie")) {
+        SETTINGS_OWNED.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+const PI_MODEL_CLEANUPS: &[ModelCleanup] = &[
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.pi/agent/models.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_models,
+    },
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.pi/agent/settings.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_settings,
+    },
+    ModelCleanup {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/.pi/settings.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_settings,
+    },
+];
+
 /// Pi Agent 接入描述。
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-pi",
@@ -256,6 +294,7 @@ pub static PROFILE: Profile = Profile {
         skills: Some("$WORKSPACE/.pi/skills"),
     }),
     takeover_backups: PI_TAKEOVER_BACKUPS,
+    model_cleanups: PI_MODEL_CLEANUPS,
     ..Profile::DEFAULTS
 };
 

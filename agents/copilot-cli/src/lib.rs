@@ -2,7 +2,8 @@
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{
-    Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope, Structured, entry, http_mcp_server_entries,
+    BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, ModelCleanup, Profile, Scope, Structured,
+    entry, http_mcp_server_entries, jsonc_str_at, parse_jsonc,
 };
 
 fn copilot_config(gw: &Gateway) -> Vec<Entry> {
@@ -32,6 +33,23 @@ fn mcp_config(gw: &Gateway) -> Vec<Entry> {
 }
 
 const CONFIG_OWNED: &[&[&str]] = &[&["custom_provider"], &["model"]];
+
+fn cleanup_config(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    if parse_jsonc(raw)
+        .is_some_and(|d| jsonc_str_at(&d, &["custom_provider", "name"]) == Some("zenpie"))
+    {
+        CONFIG_OWNED.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+const COPILOT_CLEANUPS: &[ModelCleanup] = &[ModelCleanup {
+    scope: BackupScope::Global,
+    path: "~/.copilot/config.json",
+    format: "jsonc",
+    keys_to_remove: cleanup_config,
+}];
 
 /// GitHub Copilot CLI 接入描述。
 pub static PROFILE: Profile = Profile {
@@ -64,6 +82,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/.github/copilot-instructions.md"),
         skills: None,
     }),
+    model_cleanups: COPILOT_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -112,5 +131,27 @@ mod tests {
 
         let un = plan(&PROFILE, &json!({"scope": "global"}), true).expect("unsync");
         assert_eq!(un["operations"].as_array().unwrap().len(), 3);
+
+        let off = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        });
+        let cleaned = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(
+                r#"{"custom_provider":{"name":"zenpie"},"model":"gpt-5.4"}"#.into(),
+            ))
+        })
+        .unwrap();
+        assert_eq!(
+            cleaned["operations"][0]["edits"],
+            json!([{"keys": ["custom_provider"]}, {"keys": ["model"]}])
+        );
+        let own = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(r#"{"model":"claude-sonnet-4"}"#.into()))
+        })
+        .unwrap();
+        assert!(own["operations"].as_array().unwrap().is_empty());
     }
 }

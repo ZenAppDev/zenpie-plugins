@@ -2,7 +2,8 @@
 
 use serde_json::json;
 use zenpie_plugins_kit::agent::{
-    AuthDeliverySpec, Entry, Gateway, Profile, Scope, Structured, entry, http_mcp_server_entries,
+    AuthDeliverySpec, BackupScope, Entry, Gateway, ModelCleanup, Profile, Scope, Structured, entry,
+    http_mcp_server_entries, jsonc_str_at, parse_jsonc,
 };
 
 fn settings(gw: &Gateway) -> Vec<Entry> {
@@ -29,6 +30,32 @@ const OWNED: &[&[&str]] = &[
     &["model", "name"],
     &["security", "auth", "selectedType"],
     &["mcpServers", "zenpie"],
+];
+
+fn cleanup_settings(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    let Some(doc) = parse_jsonc(raw) else {
+        return Vec::new();
+    };
+    if jsonc_str_at(&doc, &["security", "auth", "selectedType"]) == Some("gemini-api-key") {
+        vec![&["model", "name"], &["security", "auth", "selectedType"]]
+    } else {
+        Vec::new()
+    }
+}
+
+const GEMINI_CLEANUPS: &[ModelCleanup] = &[
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.gemini/settings.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_settings,
+    },
+    ModelCleanup {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/.gemini/settings.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_settings,
+    },
 ];
 
 /// Gemini CLI 接入描述。
@@ -65,6 +92,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/GEMINI.md"),
         skills: Some("$WORKSPACE/.gemini/skills"),
     }),
+    model_cleanups: GEMINI_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -120,5 +148,31 @@ mod tests {
         let unsync = plan(&PROFILE, &json!({"scope": "global"}), true).expect("unsync");
         let unsync_edits = unsync["operations"][0]["edits"].as_array().unwrap();
         assert!(unsync_edits.contains(&json!({"keys": ["mcpServers", "zenpie"]})));
+
+        let off = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        });
+        let cleaned = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(
+                r#"{"model":{"name":"m"},"security":{"auth":{"selectedType":"gemini-api-key"}}}"#
+                    .into(),
+            ))
+        })
+        .unwrap();
+        assert_eq!(
+            cleaned["operations"][0]["edits"],
+            json!([{"keys": ["model", "name"]}, {"keys": ["security", "auth", "selectedType"]}])
+        );
+        let oauth = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(
+                r#"{"model":{"name":"gemini-2.5-pro"},"security":{"auth":{"selectedType":"oauth-personal"}}}"#
+                    .into(),
+            ))
+        })
+        .unwrap();
+        assert!(oauth["operations"].as_array().unwrap().is_empty());
     }
 }

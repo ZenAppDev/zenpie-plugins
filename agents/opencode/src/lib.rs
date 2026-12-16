@@ -17,8 +17,9 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{
-    Entry, Gateway, Profile, Scope, Structured, clamp_agent_thinking_level, clamp_token_limits,
-    entry,
+    BackupScope, Entry, Gateway, ModelCleanup, Profile, Scope, Structured,
+    clamp_agent_thinking_level, clamp_token_limits, entry, jsonc_has_path, jsonc_str_at,
+    parse_jsonc,
 };
 
 const OPENCODE_DEFAULT_MAX_TOKENS: u64 = 16_384;
@@ -167,6 +168,38 @@ const OWNED: &[&[&str]] = &[
     &["model"],
 ];
 
+fn cleanup_config(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    let Some(doc) = parse_jsonc(raw) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&'static [&'static str]> = Vec::new();
+    if jsonc_has_path(&doc, &["providers", "zenpie"]) {
+        keys.push(&["providers", "zenpie"]);
+    }
+    if jsonc_has_path(&doc, &["provider", "zenpie"]) {
+        keys.push(&["provider", "zenpie"]);
+    }
+    if jsonc_str_at(&doc, &["model"]).is_some_and(|m| m.starts_with("zenpie/")) {
+        keys.push(&["model"]);
+    }
+    keys
+}
+
+const OPENCODE_CLEANUPS: &[ModelCleanup] = &[
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.config/opencode/opencode.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_config,
+    },
+    ModelCleanup {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/opencode.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_config,
+    },
+];
+
 /// OpenCode 接入描述。
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-opencode",
@@ -195,6 +228,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/AGENTS.md"),
         skills: Some("$WORKSPACE/.opencode/skills"),
     }),
+    model_cleanups: OPENCODE_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -580,5 +614,31 @@ mod tests {
         );
         assert_eq!(models["openai/gpt-5"]["limit"], json!({"context": 256000}));
         assert!(models["bare-model"].get("limit").is_none());
+    }
+
+    #[test]
+    fn disabling_sync_models_cleans_zenpie_provider_and_keeps_own_model() {
+        use zenpie_plugins_kit::agent::plan_with_reader;
+        let input = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        });
+        let zenpie_cfg = r#"{"providers":{"zenpie":{}},"model":"zenpie/claude-sonnet"}"#;
+        let cleaned = plan_with_reader(&PROFILE, &input, false, |_| Ok(Some(zenpie_cfg.into())))
+            .expect("cleaned");
+        assert_eq!(
+            cleaned["operations"][0]["edits"],
+            json!([{"keys": ["providers", "zenpie"]}, {"keys": ["model"]}])
+        );
+
+        let own_cfg = r#"{"providers":{"zenpie":{}},"model":"anthropic/claude-sonnet"}"#;
+        let partial = plan_with_reader(&PROFILE, &input, false, |_| Ok(Some(own_cfg.into())))
+            .expect("partial");
+        assert_eq!(
+            partial["operations"][0]["edits"],
+            json!([{"keys": ["providers", "zenpie"]}])
+        );
     }
 }

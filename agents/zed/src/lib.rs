@@ -9,8 +9,8 @@
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{
-    AuthDeliverySpec, Entry, Gateway, KeychainSpec, Profile, Scope, Structured, clamp_token_limits,
-    entry,
+    AuthDeliverySpec, BackupScope, Entry, Gateway, KeychainSpec, ModelCleanup, Profile, Scope,
+    Structured, clamp_token_limits, entry, jsonc_has_path, jsonc_str_at, parse_jsonc,
 };
 
 const ZED_DEFAULT_MAX_TOKENS: u64 = 16_384;
@@ -81,6 +81,35 @@ const OWNED: &[&[&str]] = &[
     &["context_servers", "zenpie"],
 ];
 
+fn cleanup_settings(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    let Some(doc) = parse_jsonc(raw) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&'static [&'static str]> = Vec::new();
+    if jsonc_has_path(&doc, &["language_models", "openai_compatible", "ZenPie"]) {
+        keys.push(&["language_models", "openai_compatible", "ZenPie"]);
+    }
+    if jsonc_str_at(&doc, &["agent", "default_model", "provider"]) == Some("ZenPie") {
+        keys.push(&["agent", "default_model"]);
+    }
+    keys
+}
+
+const ZED_CLEANUPS: &[ModelCleanup] = &[
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "$CONFIG_DIR/zed/settings.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_settings,
+    },
+    ModelCleanup {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/.zed/settings.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_settings,
+    },
+];
+
 /// Zed 接入描述。
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-zed",
@@ -118,6 +147,7 @@ pub static PROFILE: Profile = Profile {
         }),
         notice: "macOS 上同步时 API Key 会写入系统钥匙串，Zed 直接读取，无需手动填入；其他系统请从 .zenpie/data/desktop-agent-keys.json 复制后粘贴到 Zed。",
     }),
+    model_cleanups: ZED_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -320,5 +350,28 @@ mod tests {
             edits[1]["value"],
             json!({"provider": "ZenPie", "model": "anthropic/claude-sonnet-4"})
         );
+    }
+
+    #[test]
+    fn disabling_sync_models_cleans_zenpie_provider_and_preserves_own_default_model() {
+        use zenpie_plugins_kit::agent::plan_with_reader;
+        let input = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        });
+        let zenpie = r#"{"language_models":{"openai_compatible":{"ZenPie":{}}},"agent":{"default_model":{"provider":"ZenPie","model":"m"}}}"#;
+        let p = plan_with_reader(&PROFILE, &input, false, |_| Ok(Some(zenpie.into()))).unwrap();
+        assert_eq!(
+            p["operations"][0]["edits"],
+            json!([
+                {"keys": ["language_models", "openai_compatible", "ZenPie"]},
+                {"keys": ["agent", "default_model"]}
+            ])
+        );
+        let own = r#"{"agent":{"default_model":{"provider":"anthropic","model":"claude"}}}"#;
+        let p2 = plan_with_reader(&PROFILE, &input, false, |_| Ok(Some(own.into()))).unwrap();
+        assert!(p2["operations"].as_array().unwrap().is_empty());
     }
 }

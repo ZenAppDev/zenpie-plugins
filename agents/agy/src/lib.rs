@@ -19,8 +19,8 @@
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::agent::{
-    AuthDeliverySpec, BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, OwnedFile, Profile,
-    ResolvedModel, Scope, Structured, clamp_thinking_level, entry, has_reasoning_effort,
+    AuthDeliverySpec, BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, OwnedFile, OwnedFileAction,
+    Profile, ResolvedModel, Scope, Structured, clamp_thinking_level, entry, has_reasoning_effort,
     parse_jsonc,
 };
 
@@ -91,9 +91,9 @@ fn extract_own_custom_models(base_raw: Option<&str>) -> Map<String, Value> {
 pub fn render_zenpie_settings(
     gw: &Gateway,
     base_raw: Option<&str>,
-) -> Result<Option<String>, PluginError> {
+) -> Result<OwnedFileAction, PluginError> {
     if !gw.sync_models {
-        return Ok(None);
+        return Ok(OwnedFileAction::DeleteIfExists);
     }
     let mut custom = if gw.full_takeover {
         Map::new()
@@ -139,7 +139,7 @@ pub fn render_zenpie_settings(
     let mut rendered = serde_json::to_string_pretty(&Value::Object(doc))
         .map_err(|e| PluginError::internal(format!("序列化 zenpie-settings.json 失败：{e}")))?;
     rendered.push('\n');
-    Ok(Some(rendered))
+    Ok(OwnedFileAction::Write(rendered))
 }
 
 /// 生成 `~/.gemini/config/mcp_config.json` 中的 Streamable HTTP MCP 项。

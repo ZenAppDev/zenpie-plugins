@@ -264,4 +264,65 @@ async fn stage4_agy_carries_user_custom_models_and_detects_private_mcp_via_local
         takeover["operations"][1]["edits"][0]["keys"],
         json!(["mcpServers"])
     );
+
+    // 4. 取消勾选 sync_models（保持 Agent 原有官方模型）时：
+    //    - 若 zenpie-settings.json 尚不存在 -> 不生成多余删除操作；
+    //    - 若 zenpie-settings.json 已存在 -> 删除该伴随文件并继续同步 MCP，原 settings.json 全程不改。
+    let disable_absent = fx
+        .agent(
+            "plan-sync",
+            json!({
+                "input": {
+                    "scope": "global",
+                    "sync_models": false,
+                    "gateway": {
+                        "base_url": "http://127.0.0.1:3625",
+                        "api_key": "zpk_mcp"
+                    }
+                }
+            }),
+        )
+        .await
+        .expect("disable models when absent");
+    assert!(
+        disable_absent["operations"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .all(|op| op["kind"] != "manage_owned_file")
+    );
+
+    let zenpie_settings = home.join(".gemini/antigravity-cli/zenpie-settings.json");
+    std::fs::write(&zenpie_settings, "{\"modelProvider\":\"gemini\"}\n")
+        .expect("write zenpie-settings.json");
+    let disable_present = fx
+        .agent(
+            "plan-sync",
+            json!({
+                "input": {
+                    "scope": "global",
+                    "sync_models": false,
+                    "gateway": {
+                        "base_url": "http://127.0.0.1:3625",
+                        "api_key": "zpk_mcp"
+                    }
+                }
+            }),
+        )
+        .await
+        .expect("disable models when present");
+    let ops = disable_present["operations"].as_array().expect("ops");
+    assert_eq!(
+        ops[0],
+        json!({
+            "kind": "manage_owned_file",
+            "path": "~/.gemini/antigravity-cli/zenpie-settings.json",
+            "content": null
+        })
+    );
+    assert_eq!(ops[1]["path"], "~/.gemini/config/mcp_config.json");
+    assert!(
+        ops.iter()
+            .all(|op| op["path"] != "~/.gemini/antigravity-cli/settings.json")
+    );
 }

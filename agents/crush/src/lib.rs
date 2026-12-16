@@ -2,7 +2,8 @@
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{
-    Entry, Gateway, Profile, Scope, Structured, clamp_token_limits, entry,
+    BackupScope, Entry, Gateway, ModelCleanup, Profile, Scope, Structured, clamp_token_limits,
+    entry, jsonc_has_path, jsonc_str_at, parse_jsonc,
 };
 
 const CRUSH_DEFAULT_MAX_TOKENS: u64 = 16_384;
@@ -68,6 +69,38 @@ const OWNED: &[&[&str]] = &[
     &["mcp", "zenpie"],
 ];
 
+fn cleanup_crush(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    let Some(doc) = parse_jsonc(raw) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&'static [&'static str]> = Vec::new();
+    if jsonc_has_path(&doc, &["providers", "zenpie"]) {
+        keys.push(&["providers", "zenpie"]);
+    }
+    if jsonc_str_at(&doc, &["models", "large", "provider"]) == Some("zenpie") {
+        keys.push(&["models", "large"]);
+    }
+    if jsonc_str_at(&doc, &["models", "small", "provider"]) == Some("zenpie") {
+        keys.push(&["models", "small"]);
+    }
+    keys
+}
+
+const CRUSH_CLEANUPS: &[ModelCleanup] = &[
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.config/crush/crush.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_crush,
+    },
+    ModelCleanup {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/.crush.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_crush,
+    },
+];
+
 /// Charm Crush 接入描述。
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-crush",
@@ -96,6 +129,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/CRUSH.md"),
         skills: None,
     }),
+    model_cleanups: CRUSH_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -150,6 +184,24 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .contains(&json!({"keys": ["mcp", "zenpie"]}))
+        );
+
+        let off = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        });
+        let cleaned = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(
+                r#"{"providers":{"zenpie":{}},"models":{"large":{"provider":"zenpie"},"small":{"provider":"anthropic"}}}"#
+                    .into(),
+            ))
+        })
+        .unwrap();
+        assert_eq!(
+            cleaned["operations"][0]["edits"],
+            json!([{"keys": ["providers", "zenpie"]}, {"keys": ["models", "large"]}])
         );
     }
 }
