@@ -108,6 +108,7 @@ AI tool plugins do not edit your files directly. They read your current settings
 | [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | Syncs models, MCP tools, skills, and `AGENTS.md` rules to Dsh, with a preview and backup first. |
 | [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | Syncs models, desktop keychain credentials, MCP tools, prompt templates, and rules to Zed Editor, with a preview and backup first. |
 | [`agent-gemini-cli`](agents/gemini-cli) | `agent` | `lazy` | `zenpie-agent` | Syncs gateway settings, MCP tools, skills, and `GEMINI.md` rules to Gemini CLI, with a preview and backup first. |
+| [`agent-agy`](agents/agy) | `agent` | `lazy` | `zenpie-agent` | Syncs companion `zenpie-settings.json` models and thinking levels, global MCP tools, skills, and `AGENTS.md` rules to Antigravity CLI (`agy`) without touching `settings.json`, with a preview and backup first. |
 | [`agent-cursor`](agents/cursor) | `agent` | `lazy` | `zenpie-agent` | Syncs MCP tools, skills, and `zenpie.mdc` rules to Cursor, with a preview and backup first. |
 | [`agent-cline`](agents/cline) | `agent` | `lazy` | `zenpie-agent` | Syncs provider settings, MCP tools, skills, and rules to Cline, with a preview and backup first. |
 | [`agent-roo`](agents/roo) | `agent` | `lazy` | `zenpie-agent` | Syncs provider settings, MCP tools, skills, and rules to Roo Code, with a preview and backup first. |
