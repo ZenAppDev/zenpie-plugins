@@ -323,8 +323,13 @@ fn gemini_protocol_and_multi_protocol_candidates() {
 fn two_tier_cross_protocol_routing_and_opt_out_switch() {
     let cfg = json!({
         "routes": [
-            {"name": "hybrid", "strategy": "failover", "candidates": [
+            {"name": "hybrid", "strategy": "failover", "auto_discovered": true, "candidates": [
                 {"plugin": "provider-std", "provider": "anthropic", "model": "claude-sonnet-4-5", "protocol": "anthropic"},
+                {"plugin": "provider-std", "provider": "openai", "model": "gpt-4o", "protocol": "openai_chat"},
+                {"plugin": "provider-std", "provider": "gemini", "model": "gemini-2.5-pro", "protocol": "gemini"}
+            ]},
+            {"name": "manual-priority", "strategy": "failover", "candidates": [
+                {"target": "peer", "peer_id": "vm-us-0-5", "model": "gpt-6.3-astra", "protocol": "openai_responses"},
                 {"plugin": "provider-std", "provider": "openai", "model": "gpt-4o", "protocol": "openai_chat"},
                 {"plugin": "provider-std", "provider": "gemini", "model": "gemini-2.5-pro", "protocol": "gemini"}
             ]},
@@ -342,7 +347,7 @@ fn two_tier_cross_protocol_routing_and_opt_out_switch() {
     });
     let mut st = State::default();
 
-    // Tier 1（同协议 openai_chat）永远排在 Tier 2（anthropic/gemini）之前
+    // 自动合并路由（auto_discovered = true）：Tier 1（同协议 openai_chat）排在 Tier 2（anthropic/gemini）之前
     let out = select(
         &cfg,
         &mut st,
@@ -358,6 +363,24 @@ fn two_tier_cross_protocol_routing_and_opt_out_switch() {
     assert_eq!(out["candidates"][0]["protocol"], "openai_chat");
     assert_eq!(out["candidates"][1]["protocol"], "anthropic");
     assert_eq!(out["candidates"][2]["protocol"], "gemini");
+
+    // 用户手动排列的 failover 自定义路线：严格尊重 #1 -> #2 -> #3 顺序，即使 #1 需要跨协议转换也不降档
+    let manual = select(
+        &cfg,
+        &mut st,
+        &json!({
+            "op": "route",
+            "model": "manual-priority",
+            "protocol": "openai",
+            "canonical_protocol": "openai_chat",
+            "translatable_protocols": ["openai_responses", "anthropic", "gemini"]
+        }),
+    );
+    assert_eq!(providers(&manual), ["vm-us-0-5", "openai", "gemini"]);
+    assert_eq!(manual["candidates"][0]["target"], "peer");
+    assert_eq!(manual["candidates"][0]["protocol"], "openai_responses");
+    assert_eq!(manual["candidates"][1]["protocol"], "openai_chat");
+    assert_eq!(manual["candidates"][2]["protocol"], "gemini");
 
     // 无 translatable_protocols 时严格退化为同协议过滤（兼容无 protocol 插件的旧网关）
     let no_tx = select(

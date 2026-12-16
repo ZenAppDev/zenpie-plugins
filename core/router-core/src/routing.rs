@@ -268,13 +268,15 @@ pub(crate) struct PartitionParams<'a> {
     pub(crate) translatable: &'a [String],
     pub(crate) route_allows_translation: bool,
     pub(crate) require_images: bool,
+    pub(crate) preserve_order: bool,
     pub(crate) strategy: &'a str,
     pub(crate) route_name: &'a str,
 }
 
-/// 两档选路（12-protocol-translation.md §5.1）：
-/// Tier 1：同协议直通候选永远排在最前；
-/// Tier 2：允许跨协议转换且命中 `translatable_protocols` 的异协议候选排在 Tier 1 之后。
+/// 选路排序：
+/// - `preserve_order == true`（手动配置的 `failover` 路线）：严格保持用户排好的 `#1 → #2 → #3` 主备顺序，
+///   可转换的跨协议主用节点不再被降档到备用节点之后，仅将熔断节点稳定后移；
+/// - `preserve_order == false`（自动发现合并路由或均衡策略）：维持两档排序（Tier 1 同协议直通优先，Tier 2 跨协议其次）。
 pub(crate) fn partition_and_order_candidates(
     p: &PartitionParams<'_>,
     state: &mut State,
@@ -311,7 +313,11 @@ pub(crate) fn partition_and_order_candidates(
             let mut item = c.clone();
             item.selected_protocol = Some(target_proto);
             item.cross_protocol = true;
-            tier2.push(item);
+            if p.preserve_order {
+                tier1.push(item);
+            } else {
+                tier2.push(item);
+            }
         }
     }
     if tier1.is_empty() && tier2.is_empty() {
@@ -516,6 +522,11 @@ pub fn select_with_env<E: DecisionEnv>(
         .get("strategy")
         .and_then(Value::as_str)
         .unwrap_or("failover");
+    let auto_discovered = route
+        .get("auto_discovered")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let preserve_order = !auto_discovered && strategy == "failover";
 
     // 1. 未开启决策的静态路由组，或入站为非对话透传协议（`embeddings` / `rerank` / `systemone`）：
     //    强制跳过外部决策与 `need_prompt_digest`（防止 `/v1/systemone` 递归外呼或把重排文档当聊天历史），
@@ -533,6 +544,7 @@ pub fn select_with_env<E: DecisionEnv>(
                 translatable: &translatable,
                 route_allows_translation,
                 require_images: false,
+                preserve_order,
                 strategy,
                 route_name: &route_name,
             },
