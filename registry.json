@@ -1019,6 +1019,32 @@
     },
     {
       "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-agy-v0.0.1",
+      "decl_version": "1.0",
+      "description": "为 Antigravity CLI (agy) 同步独立 zenpie-settings.json 模型清单与思考强度档位、全局 MCP 聚合网关、技能库与 AGENTS.md 规则（不改动原 settings.json，写入前预览并自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-agy-v0.0.1/agent-agy-0.0.1.zenpie-plugin",
+      "id": "agent-agy",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.6",
+      "name": "Antigravity CLI",
+      "path": "agents/agy",
+      "published_at": "2026-12-16T12:22:45Z",
+      "sha256": "795de92b5337f2c276aba0ce882215b44592c7ab5c9f42a5c2acc16ccc75fb9d",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "agent"
+        }
+      ],
+      "tag": "agent-agy-v0.0.1",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
       "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-aider-v0.0.1",
       "decl_version": "1.0",
       "description": "为 Aider CLI 同步 ~/.aider.conf.yml 与项目级 .aider.conf.yml（指向 ZenPie OpenAI 兼容网关并写入默认模型）。",
@@ -1721,7 +1747,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 23,
+  "revision": 24,
   "schema_version": 1,
-  "updated_at": "2026-12-16T09:11:52Z"
+  "updated_at": "2026-12-16T12:22:45Z"
 }
