@@ -38,6 +38,7 @@
 
 mod backup;
 mod helpers;
+mod owned;
 
 use std::collections::BTreeSet;
 
@@ -48,8 +49,9 @@ pub use backup::{BackupScope, MAX_TAKEOVER_BACKUP_BYTES, TakeoverBackup, Takeove
 pub use helpers::{
     ACTIVE_THINKING_EFFORTS, MCP_SERVERS_OWNED, active_thinking_efforts,
     build_pi_family_model_base, clamp_agent_thinking_level, extract_private_mcp_servers,
-    http_mcp_server_entries, supported_thinking_levels,
+    http_mcp_server_entries, parse_jsonc, supported_thinking_levels,
 };
+pub use owned::OwnedFile;
 
 use crate::agent_skills::{
     ROUTER_SKILL_NAME, build_dynamic_skills_router, collapse_whitespace, parse_dynamic_skills,
@@ -367,6 +369,8 @@ pub struct Profile {
     pub workspace: Option<Scope>,
     /// 覆盖本地（`full_takeover`）时若存在则改名备份的遗留/冲突配置文件列表。
     pub takeover_backups: &'static [TakeoverBackup],
+    /// 插件独立管理的整文件列表（通过 `manage_owned_file` 写入、解绑时删除）。
+    pub owned_files: &'static [OwnedFile],
 }
 
 impl Profile {
@@ -387,6 +391,7 @@ impl Profile {
         },
         workspace: None,
         takeover_backups: &[],
+        owned_files: &[],
     };
 
     /// 返回该 Agent 支持的全部规则文件路径（全局 + 项目级去重）。
@@ -641,6 +646,13 @@ where
     let (backup_scope, scope) = scope(p, input)?;
     let mut ops = Vec::new();
     let gw = if unsync { None } else { Some(gateway(input)?) };
+    owned::append_owned_file_ops(
+        p.owned_files,
+        backup_scope,
+        gw.as_ref(),
+        &mut ops,
+        &mut read_file,
+    )?;
     for s in scope.structured {
         let edits: Vec<Value> = match &gw {
             None => s.owned.iter().map(|k| json!({"keys": k})).collect(),
@@ -784,10 +796,16 @@ pub fn list_agents(p: &Profile) -> Value {
 /// 设置页声明（GridCards 卡片抽屉）。
 pub fn describe(p: &Profile) -> Value {
     let files: Vec<Value> = p
-        .global
-        .structured
+        .owned_files
         .iter()
-        .map(|s| json!([s.path, s.format]))
+        .filter(|o| o.scope == BackupScope::Global)
+        .map(|o| json!([o.path, o.format]))
+        .chain(
+            p.global
+                .structured
+                .iter()
+                .map(|s| json!([s.path, s.format])),
+        )
         .chain(p.global.rules.map(|r| json!([r, "markdown"])))
         .collect();
     json!({
@@ -812,6 +830,17 @@ pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
     let binary = host::probe_binary(p.binary)?;
     let mut configs = Vec::new();
     let mut private_mcp = BTreeSet::new();
+    for o in p
+        .owned_files
+        .iter()
+        .filter(|o| o.scope == BackupScope::Global)
+    {
+        for path in [Some(o.path), o.base_path].into_iter().flatten() {
+            if host::path_exists(path)? && !configs.contains(&path) {
+                configs.push(path);
+            }
+        }
+    }
     for s in p.global.structured {
         if host::path_exists(s.path)? {
             configs.push(s.path);
@@ -950,6 +979,13 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
         for path in [b.path, b.backup_path] {
             if !path_allowed(path, &entries) {
                 return Err(format!("覆盖本地备份路径 {path} 不在 agent_paths 内"));
+            }
+        }
+    }
+    for o in p.owned_files {
+        for path in [Some(o.path), o.base_path].into_iter().flatten() {
+            if !path_allowed(path, &entries) {
+                return Err(format!("独立受管文件路径 {path} 不在 agent_paths 内"));
             }
         }
     }

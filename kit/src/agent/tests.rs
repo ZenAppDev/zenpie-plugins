@@ -677,3 +677,100 @@ fn takeover_backup_auto_restores_on_unsync_merge_or_disabled_dimension_without_o
     .expect_err("oversized backup must fail");
     assert!(err.message.contains("上限"), "unexpected err: {err}");
 }
+
+#[test]
+fn owned_files_render_from_base_and_delete_on_unsync() {
+    fn render_companion(gw: &Gateway, base: Option<&str>) -> Result<Option<String>, PluginError> {
+        if !gw.sync_models {
+            return Ok(None);
+        }
+        let base_doc = base.and_then(parse_jsonc).unwrap_or_else(|| json!({}));
+        let carried = base_doc["custom"].clone();
+        Ok(Some(
+            json!({"carried": carried, "models": gw.models}).to_string(),
+        ))
+    }
+
+    const OWNED_FILES: &[OwnedFile] = &[OwnedFile {
+        scope: BackupScope::Global,
+        path: "~/.x/zenpie-settings.json",
+        format: "json",
+        base_path: Some("~/.x/settings.json"),
+        render: render_companion,
+    }];
+
+    let profile = Profile {
+        plugin_id: "agent-owned",
+        agent_id: "owned",
+        label: "Owned",
+        binary: "owned",
+        owned_files: OWNED_FILES,
+        ..Profile::DEFAULTS
+    };
+
+    // 1. 同步时只读 base_path 并写入受管伴随文件
+    let p = plan_with_reader(
+        &profile,
+        &json!({
+            "scope": "global",
+            "gateway": {"base_url": "http://127.0.0.1:3625", "models": ["m1"]},
+        }),
+        false,
+        |path| {
+            if path == "~/.x/settings.json" {
+                Ok(Some(
+                    "// user settings\n{\"custom\": \"keep\",}\n".to_string(),
+                ))
+            } else {
+                Ok(None)
+            }
+        },
+    )
+    .expect("owned sync");
+    let ops = p["operations"].as_array().expect("ops");
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0]["kind"], "manage_owned_file");
+    assert_eq!(ops[0]["path"], "~/.x/zenpie-settings.json");
+    let parsed: Value = serde_json::from_str(ops[0]["content"].as_str().expect("content")).unwrap();
+    assert_eq!(parsed, json!({"carried": "keep", "models": ["m1"]}));
+
+    // 2. sync_models = false 时跳过写入
+    let skipped = plan_with_reader(
+        &profile,
+        &json!({
+            "scope": "global",
+            "sync_models": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625", "models": ["m1"]},
+        }),
+        false,
+        |_| Ok(None),
+    )
+    .expect("owned skip");
+    assert!(skipped["operations"].as_array().expect("ops").is_empty());
+
+    // 3. unsync 删除伴随文件，不触碰 base_path
+    let unsync = plan_with_reader(&profile, &json!({"scope": "global"}), true, |_| Ok(None))
+        .expect("owned unsync");
+    assert_eq!(
+        unsync["operations"],
+        json!([{"kind": "manage_owned_file", "path": "~/.x/zenpie-settings.json", "content": null}])
+    );
+
+    // 4. describe 表格包含受管伴随文件
+    let ui = describe(&profile);
+    let rows = ui["nodes"][0]["children"][2]["rows"].as_array().unwrap();
+    assert!(rows.contains(&json!(["~/.x/zenpie-settings.json", "json"])));
+
+    // 5. self_check 同时校验 path 与 base_path 白名单
+    let missing_base = r#"id = "agent-owned"
+[capabilities]
+agent_paths = ["~/.x/zenpie-settings.json"]
+"#;
+    assert!(self_check(&profile, missing_base).is_err());
+
+    let complete = r#"id = "agent-owned"
+[capabilities]
+agent_paths = ["~/.x/settings.json", "~/.x/zenpie-settings.json"]
+"#;
+    self_check(&profile, complete).expect("self_check passes with both paths");
+}

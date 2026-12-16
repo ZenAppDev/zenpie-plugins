@@ -44,6 +44,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-agy"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "agent-aider"
 version = "0.0.1"
 dependencies = [
@@ -1250,9 +1261,12 @@ dependencies = [
  "aes-gcm-siv",
  "regex",
  "serde_json",
+ "tokio",
  "zenpie-decl",
+ "zenpie-host",
  "zenpie-plugin",
  "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
 ]
 
 [[package]]

@@ -250,13 +250,18 @@ fn parse_toml_header_server(header: &str) -> Option<String> {
     }
 }
 
+/// 解析 JSON / JSONC 文本（自动去除 `//`、`/* ... */` 注释与尾逗号）。
+pub fn parse_jsonc(raw: &str) -> Option<Value> {
+    let clean = strip_jsonc(raw);
+    serde_json::from_str::<Value>(&clean).ok()
+}
+
 /// Extract non-`zenpie` private MCP server names from a native JSONC or TOML config file.
 pub fn extract_private_mcp_servers(format: &str, raw: &str) -> Vec<String> {
     let mut out = BTreeSet::new();
     match format.trim().to_ascii_lowercase().as_str() {
         "json" | "jsonc" => {
-            let clean = strip_jsonc(raw);
-            let Ok(doc) = serde_json::from_str::<Value>(&clean) else {
+            let Some(doc) = parse_jsonc(raw) else {
                 return Vec::new();
             };
             push_mcp_map_keys(&mut out, doc.get("mcpServers"), false);

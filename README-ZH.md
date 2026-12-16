@@ -108,6 +108,7 @@ AI 工具插件不会直接改你的文件。它们读取你现在的设置，�
 | [`agent-dsh`](agents/dsh) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、MCP 工具、技能和 `AGENTS.md` 规则同步给 Dsh。 |
 | [`agent-zed`](agents/zed) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把模型、系统钥匙串密钥、MCP 工具、Prompt 模板和规则同步给 Zed Editor。 |
 | [`agent-gemini-cli`](agents/gemini-cli) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把网关设置、MCP 工具、技能和 `GEMINI.md` 规则同步给 Gemini CLI。 |
+| [`agent-agy`](agents/agy) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把独立 `zenpie-settings.json` 模型与思考档位、全局 MCP 工具、技能和 `AGENTS.md` 规则同步给 Antigravity CLI（`agy`），不改动原 `settings.json`。 |
 | [`agent-cursor`](agents/cursor) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 MCP 工具、技能和 `zenpie.mdc` 规则同步给 Cursor。 |
 | [`agent-cline`](agents/cline) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把供应商配置、MCP 工具、技能和规则同步给 Cline。 |
 | [`agent-roo`](agents/roo) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把供应商配置、MCP 工具、技能和规则同步给 Roo Code。 |
