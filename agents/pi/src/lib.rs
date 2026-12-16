@@ -10,14 +10,18 @@
 //! - `~/.pi/agent/mcp.json` / `$WORKSPACE/.pi/mcp.json`：Pi 原生内置 MCP 配置，写 `mcpServers.zenpie`
 //!   指向网关 `/mcp`（Streamable HTTP；携带 `Authorization` 头时自动跳过 OAuth；宿主传入可选
 //!   `gateway.mcp_description` 时按 `<= 250` 字符裁剪写入 `description` 供 Pi 首轮提示感知能力）；
+//! - `~/.pi/agent/mcp-adapter.json` / `$WORKSPACE/.pi/mcp-adapter.json`：若用户安装过第三方
+//!   `pi-mcp-adapter` 扩展，在「覆盖本地（`full_takeover`）」且勾选 MCP 同步时，如该文件存在
+//!   则原样改名备份为同目录 `mcp-adapter.json.zenpie-bak` 并移除原文件，避免其中旧 MCP 继续生效；
+//!   关闭接管（`plan-unsync`）、切回合并共管或取消 MCP 同步时，若该备份存在且原文件不存在则自动还原；
 //! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本，以及按需动态技能自动合成的
 //!   `zenpie-skills` 渐进式披露路由技能（`SKILL.md` + `.skills/<name>/*`）。
 
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{
-    ACTIVE_THINKING_EFFORTS, Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope, Structured,
-    active_thinking_efforts, build_pi_family_model_base, clamp_agent_thinking_level, entry,
-    has_reasoning_effort,
+    ACTIVE_THINKING_EFFORTS, BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope,
+    Structured, TakeoverBackup, TakeoverBackupKind, active_thinking_efforts,
+    build_pi_family_model_base, clamp_agent_thinking_level, entry, has_reasoning_effort,
 };
 
 /// Pi `provider-composer.js` 在未声明 `maxTokens` 时使用的默认输出上限。
@@ -184,6 +188,22 @@ const SETTINGS_OWNED: &[&[&str]] = &[
     &["defaultModel"],
     &["defaultThinkingLevel"],
 ];
+const PI_TAKEOVER_BACKUPS: &[TakeoverBackup] = &[
+    TakeoverBackup {
+        scope: BackupScope::Global,
+        path: "~/.pi/agent/mcp-adapter.json",
+        backup_path: "~/.pi/agent/mcp-adapter.json.zenpie-bak",
+        kind: TakeoverBackupKind::Mcp,
+        inspect_format: Some("jsonc"),
+    },
+    TakeoverBackup {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/.pi/mcp-adapter.json",
+        backup_path: "$WORKSPACE/.pi/mcp-adapter.json.zenpie-bak",
+        kind: TakeoverBackupKind::Mcp,
+        inspect_format: Some("jsonc"),
+    },
+];
 
 /// Pi Agent 接入描述。
 pub static PROFILE: Profile = Profile {
@@ -235,6 +255,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/AGENTS.md"),
         skills: Some("$WORKSPACE/.pi/skills"),
     }),
+    takeover_backups: PI_TAKEOVER_BACKUPS,
     ..Profile::DEFAULTS
 };
 
@@ -868,5 +889,145 @@ mod tests {
         );
         assert_eq!(skill_ops[2]["name"], "obsolete-skill");
         assert!(skill_ops[2]["files"].as_object().expect("files").is_empty());
+    }
+
+    #[test]
+    fn full_takeover_backs_up_mcp_adapter_json_in_global_and_workspace_scopes() {
+        use zenpie_plugins_kit::agent::plan_with_reader;
+
+        let adapter_raw =
+            "// user adapter config\n{\"mcpServers\":{\"legacy\":{\"command\":\"npx\"}}}\n";
+        let global_input = json!({
+            "scope": "global",
+            "mode": "full_takeover",
+            "gateway": {"base_url": "http://127.0.0.1:3625", "models": ["sonnet"]},
+        });
+
+        let p = plan_with_reader(&PROFILE, &global_input, false, |path| {
+            if path == "~/.pi/agent/mcp-adapter.json" {
+                Ok(Some(adapter_raw.to_string()))
+            } else {
+                Ok(None)
+            }
+        })
+        .expect("global full_takeover");
+        let ops = p["operations"].as_array().expect("ops");
+        let managed: Vec<&Value> = ops
+            .iter()
+            .filter(|op| op["kind"] == "manage_owned_file")
+            .collect();
+        assert_eq!(
+            managed,
+            vec![
+                &json!({
+                    "kind": "manage_owned_file",
+                    "path": "~/.pi/agent/mcp-adapter.json.zenpie-bak",
+                    "content": adapter_raw,
+                }),
+                &json!({
+                    "kind": "manage_owned_file",
+                    "path": "~/.pi/agent/mcp-adapter.json",
+                    "content": null,
+                }),
+            ]
+        );
+
+        // sync_mcp = false 时不备份原文件（且无 .zenpie-bak 时不产生操作）
+        let no_mcp = plan_with_reader(
+            &PROFILE,
+            &json!({
+                "scope": "global",
+                "mode": "full_takeover",
+                "sync_mcp": false,
+                "gateway": {"base_url": "http://127.0.0.1:3625", "models": ["sonnet"]},
+            }),
+            false,
+            |path| {
+                if path == "~/.pi/agent/mcp-adapter.json" {
+                    Ok(Some(adapter_raw.to_string()))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .expect("sync_mcp=false");
+        assert!(
+            no_mcp["operations"]
+                .as_array()
+                .expect("ops")
+                .iter()
+                .all(|op| op["kind"] != "manage_owned_file")
+        );
+
+        // 关闭接管（unsync）时自动把 .zenpie-bak 还原为 mcp-adapter.json
+        let unsync_restore = plan_with_reader(&PROFILE, &json!({"scope": "global"}), true, |p| {
+            if p == "~/.pi/agent/mcp-adapter.json.zenpie-bak" {
+                Ok(Some(adapter_raw.to_string()))
+            } else {
+                Ok(None)
+            }
+        })
+        .expect("unsync restore");
+        let restored: Vec<&Value> = unsync_restore["operations"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .filter(|op| op["kind"] == "manage_owned_file")
+            .collect();
+        assert_eq!(
+            restored,
+            vec![
+                &json!({
+                    "kind": "manage_owned_file",
+                    "path": "~/.pi/agent/mcp-adapter.json",
+                    "content": adapter_raw,
+                }),
+                &json!({
+                    "kind": "manage_owned_file",
+                    "path": "~/.pi/agent/mcp-adapter.json.zenpie-bak",
+                    "content": null,
+                }),
+            ]
+        );
+
+        // workspace 作用域覆盖本地时备份 $WORKSPACE/.pi/mcp-adapter.json
+        let ws = plan_with_reader(
+            &PROFILE,
+            &json!({
+                "scope": "workspace",
+                "mode": "full_takeover",
+                "gateway": {"base_url": "http://127.0.0.1:3625", "models": ["sonnet"]},
+            }),
+            false,
+            |path| {
+                if path == "$WORKSPACE/.pi/mcp-adapter.json" {
+                    Ok(Some(adapter_raw.to_string()))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .expect("workspace full_takeover");
+        let ws_managed: Vec<&Value> = ws["operations"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .filter(|op| op["kind"] == "manage_owned_file")
+            .collect();
+        assert_eq!(
+            ws_managed,
+            vec![
+                &json!({
+                    "kind": "manage_owned_file",
+                    "path": "$WORKSPACE/.pi/mcp-adapter.json.zenpie-bak",
+                    "content": adapter_raw,
+                }),
+                &json!({
+                    "kind": "manage_owned_file",
+                    "path": "$WORKSPACE/.pi/mcp-adapter.json",
+                    "content": null,
+                }),
+            ]
+        );
     }
 }

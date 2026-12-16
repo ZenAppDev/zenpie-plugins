@@ -36,6 +36,7 @@
 //! - `prune_files`：仅在 `full_takeover` 模式下清理目标技能目录内非 ZenPie 受管的私有文件（严格校验前缀）；
 //! - `plan-unsync` 只需要 `scope`、`skills`（要移除的技能名），删除本插件拥有的键、区块与技能副本。
 
+mod backup;
 mod helpers;
 
 use std::collections::BTreeSet;
@@ -43,6 +44,7 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
+pub use backup::{BackupScope, MAX_TAKEOVER_BACKUP_BYTES, TakeoverBackup, TakeoverBackupKind};
 pub use helpers::{
     ACTIVE_THINKING_EFFORTS, MCP_SERVERS_OWNED, active_thinking_efforts,
     build_pi_family_model_base, clamp_agent_thinking_level, extract_private_mcp_servers,
@@ -363,6 +365,8 @@ pub struct Profile {
     pub global: Scope,
     /// 项目级配置（`$WORKSPACE`）。
     pub workspace: Option<Scope>,
+    /// 覆盖本地（`full_takeover`）时若存在则改名备份的遗留/冲突配置文件列表。
+    pub takeover_backups: &'static [TakeoverBackup],
 }
 
 impl Profile {
@@ -382,6 +386,7 @@ impl Profile {
             skills: None,
         },
         workspace: None,
+        takeover_backups: &[],
     };
 
     /// 返回该 Agent 支持的全部规则文件路径（全局 + 项目级去重）。
@@ -575,16 +580,17 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
     })
 }
 
-fn scope<'a>(p: &'a Profile, input: &Value) -> Result<&'a Scope, PluginError> {
+fn scope<'a>(p: &'a Profile, input: &Value) -> Result<(BackupScope, &'a Scope), PluginError> {
     match input
         .get("scope")
         .and_then(Value::as_str)
         .unwrap_or("global")
     {
-        "global" => Ok(&p.global),
+        "global" => Ok((BackupScope::Global, &p.global)),
         "workspace" => p
             .workspace
             .as_ref()
+            .map(|ws| (BackupScope::Workspace, ws))
             .ok_or_else(|| invalid(format!("{} 不支持项目级同步", p.label))),
         other => Err(invalid(format!("未知作用域 {other}"))),
     }
@@ -608,8 +614,31 @@ fn skill_op(target: &str, name: &str, files: Map<String, Value>) -> Value {
 }
 
 /// 把输入翻译成 `SyncPlan` JSON。`unsync` 为真时生成解绑计划。
+///
+/// 在 Wasm 宿主运行时会自动通过 `host-local-probe` 检测 `takeover_backups` 声明的冲突文件；
+/// 原生目标单测默认不读盘（如需测试改名备份分支，请使用 [`plan_with_reader`]）。
 pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginError> {
-    let scope = scope(p, input)?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        plan_with_reader(p, input, unsync, backup::read_file_wasm)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        plan_with_reader(p, input, unsync, |_| Ok(None))
+    }
+}
+
+/// 带自定义只读文件读取器的 `SyncPlan` 生成函数（供原生单测验证覆盖本地改名备份逻辑）。
+pub fn plan_with_reader<F>(
+    p: &Profile,
+    input: &Value,
+    unsync: bool,
+    mut read_file: F,
+) -> Result<Value, PluginError>
+where
+    F: FnMut(&str) -> Result<Option<String>, PluginError>,
+{
+    let (backup_scope, scope) = scope(p, input)?;
     let mut ops = Vec::new();
     let gw = if unsync { None } else { Some(gateway(input)?) };
     for s in scope.structured {
@@ -624,6 +653,13 @@ pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginErr
             ops.push(json!({"kind": "edit_structured", "path": s.path, "format": s.format, "edits": edits}));
         }
     }
+    backup::append_takeover_backup_ops(
+        p.takeover_backups,
+        backup_scope,
+        gw.as_ref(),
+        &mut ops,
+        &mut read_file,
+    )?;
     if let (Some(gw), Some(kc)) = (&gw, p.auth_delivery.and_then(|a| a.keychain))
         && gw.sync_models
         && let Some(key) = &gw.key
@@ -784,6 +820,22 @@ pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
             }
         }
     }
+    for b in p
+        .takeover_backups
+        .iter()
+        .filter(|b| b.scope == BackupScope::Global)
+    {
+        if host::path_exists(b.path)? {
+            if !configs.contains(&b.path) {
+                configs.push(b.path);
+            }
+            if let Some(fmt) = b.inspect_format
+                && let Ok(Some(raw)) = host::read_text_file(b.path, MAX_INSPECT_BYTES)
+            {
+                private_mcp.extend(extract_private_mcp_servers(fmt, &raw));
+            }
+        }
+    }
     if let Some(path) = p.global.rules
         && host::path_exists(path)?
     {
@@ -891,6 +943,13 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
                 if !path_allowed(&path, &entries) {
                     return Err(format!("{scope} 计划写入 {path}，不在 agent_paths 内"));
                 }
+            }
+        }
+    }
+    for b in p.takeover_backups {
+        for path in [b.path, b.backup_path] {
+            if !path_allowed(path, &entries) {
+                return Err(format!("覆盖本地备份路径 {path} 不在 agent_paths 内"));
             }
         }
     }

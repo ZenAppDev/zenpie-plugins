@@ -16,9 +16,10 @@ use zenpie_core::{Clock, Health, KeyId, KeySlot, ManualClock, PoolConfig, Strate
 use zenpie_host::bus::{BoxFuture, CallContext, PluginError};
 use zenpie_host::wasm::{
     Body, CallOutput, HostGrants, HostKeyPools, HostServices, HttpTransport, InboundResponse,
-    MemorySettings, MemorySink, OutboundRequest, PluginStorage, WasmPlugin, WasmRuntime,
-    unwrap_result,
+    LocalProbe, MemorySettings, MemorySink, OutboundRequest, PluginStorage, WasmPlugin,
+    WasmRuntime, unwrap_result,
 };
+pub use zenpie_host::wasm::{FsLocalProbe, LocalProbe as HostLocalProbe};
 use zenpie_host::{HostPolicy, Manifest};
 use zenpie_plugins_kit::{b64_decode, header};
 
@@ -436,6 +437,33 @@ impl WasmFixture {
         module_settings: Value,
         options: FixtureOptions,
     ) -> Self {
+        Self::load_inner(crate_dir, crate_name, keys, module_settings, options, None)
+    }
+
+    /// 加载插件并注入本地只读探测服务（供 Agent 插件真实文件系统 `wasmi` 端到端测试使用）。
+    pub fn load_with_local_probe(
+        crate_dir: &Path,
+        crate_name: &str,
+        probe: Arc<dyn LocalProbe>,
+    ) -> Self {
+        Self::load_inner(
+            crate_dir,
+            crate_name,
+            &[],
+            json!({}),
+            FixtureOptions::default(),
+            Some(probe),
+        )
+    }
+
+    fn load_inner(
+        crate_dir: &Path,
+        crate_name: &str,
+        keys: &[(&str, &str)],
+        module_settings: Value,
+        options: FixtureOptions,
+        local_probe: Option<Arc<dyn LocalProbe>>,
+    ) -> Self {
         let text =
             std::fs::read_to_string(crate_dir.join("plugin.toml")).expect("读取 plugin.toml");
         let mut manifest = Manifest::parse(&text).expect("解析 plugin.toml");
@@ -490,6 +518,7 @@ impl WasmFixture {
             host_grants: Some(Arc::new(host_grants.clone())),
             logs: Some(logs.clone()),
             events: Some(logs.clone()),
+            local_probe,
             allow_stdio_mcp: options.allow_stdio_mcp,
             ..HostServices::default()
         };
