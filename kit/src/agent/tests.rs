@@ -568,3 +568,112 @@ agent_paths = [
         "unexpected err: {err}"
     );
 }
+
+#[test]
+fn takeover_backup_auto_restores_on_unsync_merge_or_disabled_dimension_without_overwriting() {
+    static BACKUPS: &[TakeoverBackup] = &[TakeoverBackup {
+        scope: BackupScope::Global,
+        path: "~/.x/mcp-adapter.json",
+        backup_path: "~/.x/mcp-adapter.json.zenpie-bak",
+        kind: TakeoverBackupKind::Mcp,
+        inspect_format: Some("jsonc"),
+    }];
+    let profile = Profile {
+        takeover_backups: BACKUPS,
+        ..P
+    };
+    let backed_up = "{\"mcpServers\":{\"orig\":{}}}\n";
+
+    // 1. unsync 且原文件不存在：自动还原原文件并删除备份
+    let unsync_plan = plan_with_reader(&profile, &json!({"scope": "global"}), true, |path| {
+        if path == "~/.x/mcp-adapter.json.zenpie-bak" {
+            Ok(Some(backed_up.to_string()))
+        } else {
+            Ok(None)
+        }
+    })
+    .expect("unsync restore");
+    let restored: Vec<&Value> = unsync_plan["operations"]
+        .as_array()
+        .expect("ops")
+        .iter()
+        .filter(|op| op["kind"] == "manage_owned_file")
+        .collect();
+    assert_eq!(
+        restored,
+        vec![
+            &json!({
+                "kind": "manage_owned_file",
+                "path": "~/.x/mcp-adapter.json",
+                "content": backed_up
+            }),
+            &json!({
+                "kind": "manage_owned_file",
+                "path": "~/.x/mcp-adapter.json.zenpie-bak",
+                "content": null
+            }),
+        ]
+    );
+
+    // 2. 切回 merge 或关闭 sync_mcp：同样自动还原
+    for input in [
+        json!({"mode": "merge", "gateway": {"base_url": "http://127.0.0.1:3625"}}),
+        json!({
+            "mode": "full_takeover",
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        }),
+    ] {
+        let p = plan_with_reader(&profile, &input, false, |path| {
+            if path == "~/.x/mcp-adapter.json.zenpie-bak" {
+                Ok(Some(backed_up.to_string()))
+            } else {
+                Ok(None)
+            }
+        })
+        .expect("restore plan");
+        let managed: Vec<&Value> = p["operations"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .filter(|op| op["kind"] == "manage_owned_file")
+            .collect();
+        assert_eq!(managed.len(), 2, "input: {input}");
+        assert_eq!(managed[0]["path"], "~/.x/mcp-adapter.json");
+        assert_eq!(managed[0]["content"], backed_up);
+        assert_eq!(managed[1]["path"], "~/.x/mcp-adapter.json.zenpie-bak");
+        assert!(managed[1]["content"].is_null());
+    }
+
+    // 3. 若用户期间已新建同名原文件：绝不覆盖，保留备份文件
+    let conflict = plan_with_reader(
+        &profile,
+        &json!({"scope": "global"}),
+        true,
+        |path| match path {
+            "~/.x/mcp-adapter.json.zenpie-bak" => Ok(Some(backed_up.to_string())),
+            "~/.x/mcp-adapter.json" => Ok(Some("{\"mcpServers\":{\"new\":{}}}\n".to_string())),
+            _ => Ok(None),
+        },
+    )
+    .expect("conflict skip");
+    assert!(
+        conflict["operations"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .all(|op| op["kind"] != "manage_owned_file")
+    );
+
+    // 4. 备份文件超限时报错，不截断后删除
+    let oversized = "y".repeat(MAX_TAKEOVER_BACKUP_BYTES + 1);
+    let err = plan_with_reader(&profile, &json!({"scope": "global"}), true, |path| {
+        if path == "~/.x/mcp-adapter.json.zenpie-bak" {
+            Ok(Some(oversized.clone()))
+        } else {
+            Ok(None)
+        }
+    })
+    .expect_err("oversized backup must fail");
+    assert!(err.message.contains("上限"), "unexpected err: {err}");
+}

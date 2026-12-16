@@ -653,15 +653,13 @@ where
             ops.push(json!({"kind": "edit_structured", "path": s.path, "format": s.format, "edits": edits}));
         }
     }
-    if let Some(gw) = &gw {
-        backup::append_takeover_backup_ops(
-            p.takeover_backups,
-            backup_scope,
-            gw,
-            &mut ops,
-            &mut read_file,
-        )?;
-    }
+    backup::append_takeover_backup_ops(
+        p.takeover_backups,
+        backup_scope,
+        gw.as_ref(),
+        &mut ops,
+        &mut read_file,
+    )?;
     if let (Some(gw), Some(kc)) = (&gw, p.auth_delivery.and_then(|a| a.keychain))
         && gw.sync_models
         && let Some(key) = &gw.key

@@ -260,7 +260,7 @@ async fn stage4_pi_full_takeover_backs_up_existing_mcp_adapter_json_via_local_pr
             .all(|op| op["kind"] != "manage_owned_file")
     );
 
-    // 3. full_takeover（全局）原样写入 .bak 并移除原 mcp-adapter.json
+    // 3. full_takeover（全局）原样写入 .zenpie-bak 并移除原 mcp-adapter.json
     let takeover_global = fx
         .agent(
             "plan-sync",
@@ -285,7 +285,7 @@ async fn stage4_pi_full_takeover_backs_up_existing_mcp_adapter_json_via_local_pr
         vec![
             &json!({
                 "kind": "manage_owned_file",
-                "path": "~/.pi/agent/mcp-adapter.json.bak",
+                "path": "~/.pi/agent/mcp-adapter.json.zenpie-bak",
                 "content": global_raw,
             }),
             &json!({
@@ -296,7 +296,7 @@ async fn stage4_pi_full_takeover_backs_up_existing_mcp_adapter_json_via_local_pr
         ]
     );
 
-    // 4. full_takeover（项目级）原样写入 .pi/mcp-adapter.json.bak 并移除原文件
+    // 4. full_takeover（项目级）原样写入 .pi/mcp-adapter.json.zenpie-bak 并移除原文件
     let takeover_ws = fx
         .agent(
             "plan-sync",
@@ -321,7 +321,7 @@ async fn stage4_pi_full_takeover_backs_up_existing_mcp_adapter_json_via_local_pr
         vec![
             &json!({
                 "kind": "manage_owned_file",
-                "path": "$WORKSPACE/.pi/mcp-adapter.json.bak",
+                "path": "$WORKSPACE/.pi/mcp-adapter.json.zenpie-bak",
                 "content": ws_raw,
             }),
             &json!({
@@ -332,8 +332,13 @@ async fn stage4_pi_full_takeover_backs_up_existing_mcp_adapter_json_via_local_pr
         ]
     );
 
-    // 5. 原文件不存在时，full_takeover 不再生成备份或删除操作
+    // 5. 模拟宿主落盘后（原文件已移除、仅剩 .zenpie-bak）：
+    //    - 再次 full_takeover 不再生成备份或删除操作；
+    //    - 关闭接管（plan-unsync）或切回 merge 时自动原样恢复 mcp-adapter.json 并清理 .zenpie-bak。
+    let global_bak = home.join(".pi/agent/mcp-adapter.json.zenpie-bak");
+    std::fs::write(&global_bak, global_raw).expect("write global bak");
     std::fs::remove_file(&global_adapter).expect("remove global adapter");
+
     let takeover_after = fx
         .agent(
             "plan-sync",
@@ -346,9 +351,70 @@ async fn stage4_pi_full_takeover_backs_up_existing_mcp_adapter_json_via_local_pr
             }),
         )
         .await
-        .expect("global full_takeover after removal");
+        .expect("global full_takeover after backup");
     assert!(
         takeover_after["operations"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .all(|op| op["kind"] != "manage_owned_file")
+    );
+
+    let unsync_restore = fx
+        .agent("plan-unsync", json!({"input": {"scope": "global"}}))
+        .await
+        .expect("global unsync restore");
+    let unsync_managed: Vec<&serde_json::Value> = unsync_restore["operations"]
+        .as_array()
+        .expect("ops")
+        .iter()
+        .filter(|op| op["kind"] == "manage_owned_file")
+        .collect();
+    assert_eq!(
+        unsync_managed,
+        vec![
+            &json!({
+                "kind": "manage_owned_file",
+                "path": "~/.pi/agent/mcp-adapter.json",
+                "content": global_raw,
+            }),
+            &json!({
+                "kind": "manage_owned_file",
+                "path": "~/.pi/agent/mcp-adapter.json.zenpie-bak",
+                "content": null,
+            }),
+        ]
+    );
+
+    let merge_restore = fx
+        .agent(
+            "plan-sync",
+            json!({
+                "input": {
+                    "scope": "global",
+                    "mode": "merge",
+                    "gateway": {"base_url": "http://127.0.0.1:3625", "models": ["sonnet"]}
+                }
+            }),
+        )
+        .await
+        .expect("merge restore");
+    let merge_managed: Vec<&serde_json::Value> = merge_restore["operations"]
+        .as_array()
+        .expect("ops")
+        .iter()
+        .filter(|op| op["kind"] == "manage_owned_file")
+        .collect();
+    assert_eq!(merge_managed, unsync_managed);
+
+    // 6. 若用户期间新建了 mcp-adapter.json，关闭接管时绝不覆盖新文件
+    std::fs::write(&global_adapter, "{\"mcpServers\":{\"fresh\":{}}}\n").expect("write fresh");
+    let conflict_unsync = fx
+        .agent("plan-unsync", json!({"input": {"scope": "global"}}))
+        .await
+        .expect("conflict unsync");
+    assert!(
+        conflict_unsync["operations"]
             .as_array()
             .expect("ops")
             .iter()

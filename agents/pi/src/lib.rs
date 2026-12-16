@@ -12,7 +12,8 @@
 //!   `gateway.mcp_description` 时按 `<= 250` 字符裁剪写入 `description` 供 Pi 首轮提示感知能力）；
 //! - `~/.pi/agent/mcp-adapter.json` / `$WORKSPACE/.pi/mcp-adapter.json`：若用户安装过第三方
 //!   `pi-mcp-adapter` 扩展，在「覆盖本地（`full_takeover`）」且勾选 MCP 同步时，如该文件存在
-//!   则原样改名备份为同目录 `mcp-adapter.json.bak` 并移除原文件，避免其中旧 MCP 继续生效；
+//!   则原样改名备份为同目录 `mcp-adapter.json.zenpie-bak` 并移除原文件，避免其中旧 MCP 继续生效；
+//!   关闭接管（`plan-unsync`）、切回合并共管或取消 MCP 同步时，若该备份存在且原文件不存在则自动还原；
 //! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本，以及按需动态技能自动合成的
 //!   `zenpie-skills` 渐进式披露路由技能（`SKILL.md` + `.skills/<name>/*`）。
 
@@ -191,14 +192,14 @@ const PI_TAKEOVER_BACKUPS: &[TakeoverBackup] = &[
     TakeoverBackup {
         scope: BackupScope::Global,
         path: "~/.pi/agent/mcp-adapter.json",
-        backup_path: "~/.pi/agent/mcp-adapter.json.bak",
+        backup_path: "~/.pi/agent/mcp-adapter.json.zenpie-bak",
         kind: TakeoverBackupKind::Mcp,
         inspect_format: Some("jsonc"),
     },
     TakeoverBackup {
         scope: BackupScope::Workspace,
         path: "$WORKSPACE/.pi/mcp-adapter.json",
-        backup_path: "$WORKSPACE/.pi/mcp-adapter.json.bak",
+        backup_path: "$WORKSPACE/.pi/mcp-adapter.json.zenpie-bak",
         kind: TakeoverBackupKind::Mcp,
         inspect_format: Some("jsonc"),
     },
@@ -920,7 +921,7 @@ mod tests {
             vec![
                 &json!({
                     "kind": "manage_owned_file",
-                    "path": "~/.pi/agent/mcp-adapter.json.bak",
+                    "path": "~/.pi/agent/mcp-adapter.json.zenpie-bak",
                     "content": adapter_raw,
                 }),
                 &json!({
@@ -931,7 +932,7 @@ mod tests {
             ]
         );
 
-        // sync_mcp = false 时不触碰 mcp-adapter.json
+        // sync_mcp = false 时不备份原文件（且无 .zenpie-bak 时不产生操作）
         let no_mcp = plan_with_reader(
             &PROFILE,
             &json!({
@@ -941,7 +942,13 @@ mod tests {
                 "gateway": {"base_url": "http://127.0.0.1:3625", "models": ["sonnet"]},
             }),
             false,
-            |_| Ok(Some(adapter_raw.to_string())),
+            |path| {
+                if path == "~/.pi/agent/mcp-adapter.json" {
+                    Ok(Some(adapter_raw.to_string()))
+                } else {
+                    Ok(None)
+                }
+            },
         )
         .expect("sync_mcp=false");
         assert!(
@@ -950,6 +957,37 @@ mod tests {
                 .expect("ops")
                 .iter()
                 .all(|op| op["kind"] != "manage_owned_file")
+        );
+
+        // 关闭接管（unsync）时自动把 .zenpie-bak 还原为 mcp-adapter.json
+        let unsync_restore = plan_with_reader(&PROFILE, &json!({"scope": "global"}), true, |p| {
+            if p == "~/.pi/agent/mcp-adapter.json.zenpie-bak" {
+                Ok(Some(adapter_raw.to_string()))
+            } else {
+                Ok(None)
+            }
+        })
+        .expect("unsync restore");
+        let restored: Vec<&Value> = unsync_restore["operations"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .filter(|op| op["kind"] == "manage_owned_file")
+            .collect();
+        assert_eq!(
+            restored,
+            vec![
+                &json!({
+                    "kind": "manage_owned_file",
+                    "path": "~/.pi/agent/mcp-adapter.json",
+                    "content": adapter_raw,
+                }),
+                &json!({
+                    "kind": "manage_owned_file",
+                    "path": "~/.pi/agent/mcp-adapter.json.zenpie-bak",
+                    "content": null,
+                }),
+            ]
         );
 
         // workspace 作用域覆盖本地时备份 $WORKSPACE/.pi/mcp-adapter.json
@@ -981,7 +1019,7 @@ mod tests {
             vec![
                 &json!({
                     "kind": "manage_owned_file",
-                    "path": "$WORKSPACE/.pi/mcp-adapter.json.bak",
+                    "path": "$WORKSPACE/.pi/mcp-adapter.json.zenpie-bak",
                     "content": adapter_raw,
                 }),
                 &json!({

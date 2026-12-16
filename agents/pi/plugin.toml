@@ -29,7 +29,7 @@ agent_paths = [
   "~/.pi/agent/models.json",
   "~/.pi/agent/mcp.json",
   "~/.pi/agent/mcp-adapter.json",
-  "~/.pi/agent/mcp-adapter.json.bak",
+  "~/.pi/agent/mcp-adapter.json.zenpie-bak",
   "~/.pi/agent/AGENTS.md",
   "~/.pi/agent/skills/**",
   "$WORKSPACE/.pi/**",
@@ -40,7 +40,7 @@ probe_binaries = ["pi"]
 # [sync] metadata (informational; all writes execute Plan-Only via host zenpie-edit):
 # formats = ["jsonc", "markdown"]
 # structured_configs = ["~/.pi/agent/settings.json", "~/.pi/agent/models.json", "~/.pi/agent/mcp.json", "$WORKSPACE/.pi/**"]
-# takeover_backups = ["~/.pi/agent/mcp-adapter.json -> ~/.pi/agent/mcp-adapter.json.bak", "$WORKSPACE/.pi/mcp-adapter.json -> $WORKSPACE/.pi/mcp-adapter.json.bak"]
+# takeover_backups = ["~/.pi/agent/mcp-adapter.json <-> ~/.pi/agent/mcp-adapter.json.zenpie-bak", "$WORKSPACE/.pi/mcp-adapter.json <-> $WORKSPACE/.pi/mcp-adapter.json.zenpie-bak"]
 # managed_markdown = ["~/.pi/agent/AGENTS.md", "$WORKSPACE/AGENTS.md"]
 # skills_dirs = ["~/.pi/agent/skills/**", "$WORKSPACE/.pi/**"]
 # write_engine = "plan-only:zenpie-edit+managed-block"
