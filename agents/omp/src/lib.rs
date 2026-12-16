@@ -14,8 +14,9 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{
-    Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope, Structured, active_thinking_efforts,
-    build_pi_family_model_base, clamp_agent_thinking_level, entry, http_mcp_server_entries,
+    BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, ModelCleanup, Profile, Scope, Structured,
+    active_thinking_efforts, build_pi_family_model_base, clamp_agent_thinking_level, entry,
+    http_mcp_server_entries, yaml_has_nested_key, yaml_nested_scalar,
 };
 
 /// 默认输出上限基准（上下文窗口小于该值且模型未显式声明输出上限时显式裁剪）。
@@ -129,6 +130,43 @@ fn mcp(gw: &Gateway) -> Vec<Entry> {
 const MODELS_OWNED: &[&[&str]] = &[&["providers", "zenpie"]];
 const CONFIG_OWNED: &[&[&str]] = &[&["modelRoles", "default"], &["defaultThinkingLevel"]];
 
+fn cleanup_models(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    if yaml_has_nested_key(raw, "providers", "zenpie") {
+        MODELS_OWNED.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+fn cleanup_config(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    if yaml_nested_scalar(raw, "modelRoles", "default").is_some_and(|v| v.starts_with("zenpie/")) {
+        CONFIG_OWNED.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+const OMP_MODEL_CLEANUPS: &[ModelCleanup] = &[
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.omp/agent/models.yml",
+        format: "yaml",
+        keys_to_remove: cleanup_models,
+    },
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.omp/agent/config.yml",
+        format: "yaml",
+        keys_to_remove: cleanup_config,
+    },
+    ModelCleanup {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/.omp/config.yml",
+        format: "yaml",
+        keys_to_remove: cleanup_config,
+    },
+];
+
 /// Oh My Pi (`omp`) 接入描述。
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-omp",
@@ -184,6 +222,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/AGENTS.md"),
         skills: Some("$WORKSPACE/.omp/skills"),
     }),
+    model_cleanups: OMP_MODEL_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -445,5 +484,40 @@ mod tests {
             bang_provider["headers"]["Authorization"],
             "Bearer !echo pwned"
         );
+    }
+
+    #[test]
+    fn disabling_sync_models_cleans_zenpie_yaml_and_preserves_own_model_role() {
+        use zenpie_plugins_kit::agent::plan_with_reader;
+        let input = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        });
+        let cleaned = plan_with_reader(&PROFILE, &input, false, |p| match p {
+            "~/.omp/agent/models.yml" => Ok(Some("providers:\n  zenpie:\n    auth: none\n".into())),
+            "~/.omp/agent/config.yml" => Ok(Some(
+                "modelRoles:\n  default: zenpie/claude-sonnet\ndefaultThinkingLevel: high\n".into(),
+            )),
+            _ => Ok(None),
+        })
+        .expect("cleaned");
+        let ops = cleaned["operations"].as_array().unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0]["edits"], json!([{"keys": ["providers", "zenpie"]}]));
+        assert_eq!(
+            ops[1]["edits"],
+            json!([{"keys": ["modelRoles", "default"]}, {"keys": ["defaultThinkingLevel"]}])
+        );
+
+        let untouched = plan_with_reader(&PROFILE, &input, false, |p| match p {
+            "~/.omp/agent/config.yml" => Ok(Some(
+                "modelRoles:\n  default: anthropic/claude-sonnet\n".into(),
+            )),
+            _ => Ok(None),
+        })
+        .expect("untouched");
+        assert!(untouched["operations"].as_array().unwrap().is_empty());
     }
 }

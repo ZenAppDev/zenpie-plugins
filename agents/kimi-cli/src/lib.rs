@@ -1,7 +1,10 @@
 //! `agent-kimi-cli`：Moonshot Kimi CLI 接入（Plan-Only）。
 
 use serde_json::{Map, Value, json};
-use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
+use zenpie_plugins_kit::agent::{
+    BackupScope, Entry, Gateway, ModelCleanup, Profile, Scope, Structured, entry, toml_has_table,
+    toml_top_string,
+};
 
 fn kimi_toml(gw: &Gateway) -> Vec<Entry> {
     let mut edits = Vec::new();
@@ -64,6 +67,24 @@ const OWNED: &[&[&str]] = &[
     &["mcp", "servers", "zenpie"],
 ];
 
+fn cleanup_toml(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    let mut keys: Vec<&'static [&'static str]> = Vec::new();
+    if toml_has_table(raw, "providers.zenpie") {
+        keys.push(&["providers", "zenpie"]);
+    }
+    if toml_top_string(raw, "default_model").is_some_and(|m| m.starts_with("zenpie/")) {
+        keys.push(&["default_model"]);
+    }
+    keys
+}
+
+const KIMI_CLEANUPS: &[ModelCleanup] = &[ModelCleanup {
+    scope: BackupScope::Global,
+    path: "~/.kimi/config.toml",
+    format: "toml",
+    keys_to_remove: cleanup_toml,
+}];
+
 /// Kimi CLI 接入描述。
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-kimi-cli",
@@ -83,6 +104,7 @@ pub static PROFILE: Profile = Profile {
         skills: Some("~/.kimi/skills"),
     },
     workspace: None,
+    model_cleanups: KIMI_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -143,5 +165,25 @@ mod tests {
                 .unwrap()
                 .contains(&json!({"keys": ["providers", "zenpie"]}))
         );
+
+        let off = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        });
+        let cleaned = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some("default_model = \"zenpie/kimi-k2\"\n[providers.zenpie]\nbase_url = \"http://127.0.0.1:3625/v1\"\n".into()))
+        })
+        .unwrap();
+        assert_eq!(
+            cleaned["operations"][0]["edits"],
+            json!([{"keys": ["providers", "zenpie"]}, {"keys": ["default_model"]}])
+        );
+        let own = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some("default_model = \"kimi-k2\"\n".into()))
+        })
+        .unwrap();
+        assert!(own["operations"].as_array().unwrap().is_empty());
     }
 }

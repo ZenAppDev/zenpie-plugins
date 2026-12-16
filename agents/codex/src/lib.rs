@@ -6,7 +6,10 @@
 //! - `AGENTS.md`：本插件的受管区块；`skills/`：静态模式技能的受管副本。
 
 use serde_json::{Value, json};
-use zenpie_plugins_kit::agent::{Entry, Gateway, Profile, Scope, Structured, entry};
+use zenpie_plugins_kit::agent::{
+    BackupScope, Entry, Gateway, ModelCleanup, Profile, Scope, Structured, entry, toml_has_table,
+    toml_top_string,
+};
 
 fn config(gw: &Gateway) -> Vec<Entry> {
     let mut v = Vec::new();
@@ -67,6 +70,37 @@ const OWNED: &[&[&str]] = &[
     &["model_reasoning_effort"],
 ];
 
+fn cleanup_config(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    let mut keys: Vec<&'static [&'static str]> = Vec::new();
+    if toml_has_table(raw, "model_providers.zenpie") {
+        keys.push(&["model_providers", "zenpie"]);
+    }
+    if toml_has_table(raw, "profiles.zenpie") {
+        keys.push(&["profiles", "zenpie"]);
+    }
+    if toml_top_string(raw, "model_provider").as_deref() == Some("zenpie") {
+        keys.push(&["model_provider"]);
+        keys.push(&["model"]);
+        keys.push(&["model_reasoning_effort"]);
+    }
+    keys
+}
+
+const CODEX_CLEANUPS: &[ModelCleanup] = &[
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.codex/config.toml",
+        format: "toml",
+        keys_to_remove: cleanup_config,
+    },
+    ModelCleanup {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/.codex/config.toml",
+        format: "toml",
+        keys_to_remove: cleanup_config,
+    },
+];
+
 /// Codex CLI 接入描述。
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-codex",
@@ -95,6 +129,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/AGENTS.md"),
         skills: Some("$WORKSPACE/.codex/skills"),
     }),
+    model_cleanups: CODEX_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -199,5 +234,34 @@ mod tests {
                 .iter()
                 .any(|e| e["keys"] == json!(["model_providers"]))
         );
+    }
+
+    #[test]
+    fn disabling_sync_models_cleans_zenpie_provider_and_preserves_official_model() {
+        use zenpie_plugins_kit::agent::plan_with_reader;
+        let input = json!({
+            "scope": "global",
+            "sync_models": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "zpk_cx"}
+        });
+        let zenpie_toml = "model_provider = \"zenpie\"\nmodel = \"gpt-5.4\"\n[model_providers.zenpie]\nbase_url = \"http://127.0.0.1:3625/v1\"\n";
+        let cleaned = plan_with_reader(&PROFILE, &input, false, |_| Ok(Some(zenpie_toml.into())))
+            .expect("cleaned");
+        let edits = cleaned["operations"][0]["edits"].as_array().unwrap();
+        assert!(edits.contains(&json!({"keys": ["model_providers", "zenpie"]})));
+        assert!(edits.contains(&json!({"keys": ["model_provider"]})));
+        assert!(edits.contains(&json!({"keys": ["model"]})));
+        assert!(
+            edits
+                .iter()
+                .any(|e| e["keys"] == json!(["mcp_servers", "zenpie", "url"]))
+        );
+
+        let official_toml = "model = \"gpt-5.4\"\n";
+        let untouched =
+            plan_with_reader(&PROFILE, &input, false, |_| Ok(Some(official_toml.into())))
+                .expect("untouched");
+        let uedits = untouched["operations"][0]["edits"].as_array().unwrap();
+        assert!(!uedits.iter().any(|e| e["keys"] == json!(["model"])));
     }
 }

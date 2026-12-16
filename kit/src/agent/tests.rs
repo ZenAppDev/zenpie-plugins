@@ -680,13 +680,13 @@ fn takeover_backup_auto_restores_on_unsync_merge_or_disabled_dimension_without_o
 
 #[test]
 fn owned_files_render_from_base_and_delete_on_unsync() {
-    fn render_companion(gw: &Gateway, base: Option<&str>) -> Result<Option<String>, PluginError> {
+    fn render_companion(gw: &Gateway, base: Option<&str>) -> Result<OwnedFileAction, PluginError> {
         if !gw.sync_models {
-            return Ok(None);
+            return Ok(OwnedFileAction::DeleteIfExists);
         }
         let base_doc = base.and_then(parse_jsonc).unwrap_or_else(|| json!({}));
         let carried = base_doc["custom"].clone();
-        Ok(Some(
+        Ok(OwnedFileAction::Write(
             json!({"carried": carried, "models": gw.models}).to_string(),
         ))
     }
@@ -734,7 +734,7 @@ fn owned_files_render_from_base_and_delete_on_unsync() {
     let parsed: Value = serde_json::from_str(ops[0]["content"].as_str().expect("content")).unwrap();
     assert_eq!(parsed, json!({"carried": "keep", "models": ["m1"]}));
 
-    // 2. sync_models = false 时跳过写入
+    // 2. sync_models = false 且伴随文件不存在时跳过（无冗余删除）
     let skipped = plan_with_reader(
         &profile,
         &json!({
@@ -747,6 +747,29 @@ fn owned_files_render_from_base_and_delete_on_unsync() {
     )
     .expect("owned skip");
     assert!(skipped["operations"].as_array().expect("ops").is_empty());
+
+    // 2b. sync_models = false 且伴随文件已存在时删除，退回 Agent 原配置
+    let cleaned = plan_with_reader(
+        &profile,
+        &json!({
+            "scope": "global",
+            "sync_models": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625", "models": ["m1"]},
+        }),
+        false,
+        |path| {
+            if path == "~/.x/zenpie-settings.json" {
+                Ok(Some("{\"modelProvider\":\"gemini\"}\n".to_string()))
+            } else {
+                Ok(None)
+            }
+        },
+    )
+    .expect("owned delete on sync_models=false");
+    assert_eq!(
+        cleaned["operations"],
+        json!([{"kind": "manage_owned_file", "path": "~/.x/zenpie-settings.json", "content": null}])
+    );
 
     // 3. unsync 删除伴随文件，不触碰 base_path
     let unsync = plan_with_reader(&profile, &json!({"scope": "global"}), true, |_| Ok(None))
@@ -773,4 +796,135 @@ agent_paths = ["~/.x/zenpie-settings.json"]
 agent_paths = ["~/.x/settings.json", "~/.x/zenpie-settings.json"]
 "#;
     self_check(&profile, complete).expect("self_check passes with both paths");
+}
+
+#[test]
+fn model_cleanup_merges_into_same_file_skips_missing_and_parses_toml_yaml() {
+    fn mcp_only(gw: &Gateway) -> Vec<Entry> {
+        if !gw.sync_mcp {
+            return Vec::new();
+        }
+        vec![entry(&["mcpServers", "zenpie", "url"], json!(gw.mcp))]
+    }
+
+    fn clean_cfg(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+        let Some(doc) = parse_jsonc(raw) else {
+            return Vec::new();
+        };
+        let mut keys: Vec<&'static [&'static str]> = Vec::new();
+        if jsonc_has_path(&doc, &["providers", "zenpie"]) {
+            keys.push(&["providers", "zenpie"]);
+        }
+        if jsonc_str_at(&doc, &["defaultProvider"]) == Some("zenpie") {
+            keys.push(&["defaultProvider"]);
+        }
+        keys
+    }
+
+    const CLEANUPS: &[ModelCleanup] = &[ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.x/settings.json",
+        format: "jsonc",
+        keys_to_remove: clean_cfg,
+    }];
+
+    let profile = Profile {
+        plugin_id: "agent-clean",
+        agent_id: "clean",
+        label: "Clean",
+        binary: "clean",
+        global: Scope {
+            structured: &[Structured {
+                path: "~/.x/settings.json",
+                format: "jsonc",
+                entries: mcp_only,
+                owned: &[&["mcpServers", "zenpie"]],
+            }],
+            rules: None,
+            skills: None,
+        },
+        model_cleanups: CLEANUPS,
+        ..Profile::DEFAULTS
+    };
+
+    // 1. 文件不存在且 sync_mcp=false -> 不产生空删除操作
+    let missing = plan_with_reader(
+        &profile,
+        &json!({
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        }),
+        false,
+        |_| Ok(None),
+    )
+    .expect("missing");
+    assert!(missing["operations"].as_array().unwrap().is_empty());
+
+    // 2. 文件存在且属于用户自有 provider -> 绝不误删 defaultProvider
+    let user_own = plan_with_reader(
+        &profile,
+        &json!({
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        }),
+        false,
+        |_| Ok(Some(r#"{"defaultProvider":"anthropic"}"#.to_string())),
+    )
+    .expect("user own");
+    assert!(user_own["operations"].as_array().unwrap().is_empty());
+
+    // 3. 文件存在且包含 ZenPie 模型配置，同时开启 sync_mcp -> 合并进同一个 edit_structured
+    let merged = plan_with_reader(
+        &profile,
+        &json!({
+            "sync_models": false,
+            "sync_mcp": true,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        }),
+        false,
+        |_| {
+            Ok(Some(
+                r#"{"providers":{"zenpie":{}},"defaultProvider":"zenpie"}"#.to_string(),
+            ))
+        },
+    )
+    .expect("merged");
+    let ops = merged["operations"].as_array().unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(
+        ops[0]["edits"],
+        json!([
+            {"keys": ["mcpServers", "zenpie", "url"], "value": "http://127.0.0.1:3625/mcp"},
+            {"keys": ["providers", "zenpie"]},
+            {"keys": ["defaultProvider"]},
+        ])
+    );
+
+    // 4. TOML 与 YAML 解析辅助
+    let toml_sample = "model_provider = \"zenpie\"\nmodel = 'gpt-5'\n[model_providers.zenpie]\nbase_url = \"http://127.0.0.1:3625/v1\"\n";
+    assert!(toml_has_table(toml_sample, "model_providers.zenpie"));
+    assert!(!toml_has_table(toml_sample, "profiles.zenpie"));
+    assert_eq!(
+        toml_top_string(toml_sample, "model_provider").as_deref(),
+        Some("zenpie")
+    );
+    assert_eq!(
+        toml_top_string(toml_sample, "model").as_deref(),
+        Some("gpt-5")
+    );
+    assert_eq!(toml_top_string(toml_sample, "base_url"), None);
+
+    let yaml_sample = "GOOSE_PROVIDER: zenpie # comment\nmodelRoles:\n  default: \"zenpie/claude-sonnet\"\nproviders:\n  zenpie:\n    auth: apiKey\n";
+    assert_eq!(
+        yaml_top_scalar(yaml_sample, "GOOSE_PROVIDER").as_deref(),
+        Some("zenpie")
+    );
+    assert_eq!(
+        yaml_nested_scalar(yaml_sample, "modelRoles", "default").as_deref(),
+        Some("zenpie/claude-sonnet")
+    );
+    assert!(yaml_has_nested_key(yaml_sample, "providers", "zenpie"));
+    assert!(!yaml_has_nested_key(yaml_sample, "providers", "anthropic"));
 }

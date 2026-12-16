@@ -421,3 +421,92 @@ async fn stage4_pi_full_takeover_backs_up_existing_mcp_adapter_json_via_local_pr
             .all(|op| op["kind"] != "manage_owned_file")
     );
 }
+
+#[tokio::test]
+async fn stage4_pi_disabling_sync_models_cleans_zenpie_models_without_touching_own_provider() {
+    use std::path::Path;
+    use std::sync::Arc;
+    use zenpie_plugins_test_support::{FsLocalProbe, WasmFixture};
+
+    let sandbox = TempSandbox::new("sync-models-off");
+    let home = sandbox.0.join("home");
+    let pi_dir = home.join(".pi/agent");
+    std::fs::create_dir_all(&pi_dir).expect("mkdir pi");
+
+    // 1. 先写入此前由 ZenPie 同步过的 models.json 与 settings.json
+    std::fs::write(
+        pi_dir.join("models.json"),
+        r#"{"providers":{"zenpie":{"baseUrl":"http://127.0.0.1:3625/v1"},"anthropic":{"apiKey":"sk"}}}"#,
+    )
+    .expect("write models.json");
+    std::fs::write(
+        pi_dir.join("settings.json"),
+        r#"{"defaultProvider":"zenpie","defaultModel":"claude-sonnet-4","defaultThinkingLevel":"high"}"#,
+    )
+    .expect("write settings.json");
+
+    let probe = Arc::new(FsLocalProbe::new(&home).with_path_env(None));
+    let fx = WasmFixture::load_with_local_probe(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        env!("CARGO_PKG_NAME"),
+        probe,
+    );
+
+    let cleaned = fx
+        .agent(
+            "plan-sync",
+            json!({
+                "input": {
+                    "scope": "global",
+                    "sync_models": false,
+                    "gateway": { "base_url": "http://127.0.0.1:3625", "api_key": "zpk_pi" }
+                }
+            }),
+        )
+        .await
+        .expect("cleanup plan");
+    let ops = cleaned["operations"].as_array().expect("ops");
+    assert!(ops.iter().any(|op| {
+        op["path"] == "~/.pi/agent/models.json"
+            && op["edits"] == json!([{"keys": ["providers", "zenpie"]}])
+    }));
+    assert!(ops.iter().any(|op| {
+        op["path"] == "~/.pi/agent/settings.json"
+            && op["edits"]
+                == json!([
+                    {"keys": ["defaultProvider"]},
+                    {"keys": ["defaultModel"]},
+                    {"keys": ["defaultThinkingLevel"]}
+                ])
+    }));
+    assert!(ops.iter().any(|op| op["path"] == "~/.pi/agent/mcp.json"));
+
+    // 2. 若用户已切回自有官方 Anthropic 模型且无 providers.zenpie -> 绝不碰 settings.json 与 models.json
+    std::fs::write(
+        pi_dir.join("models.json"),
+        r#"{"providers":{"anthropic":{"apiKey":"sk"}}}"#,
+    )
+    .expect("write own models.json");
+    std::fs::write(
+        pi_dir.join("settings.json"),
+        r#"{"defaultProvider":"anthropic","defaultModel":"claude-opus-4"}"#,
+    )
+    .expect("write own settings.json");
+
+    let untouched = fx
+        .agent(
+            "plan-sync",
+            json!({
+                "input": {
+                    "scope": "global",
+                    "sync_models": false,
+                    "gateway": { "base_url": "http://127.0.0.1:3625", "api_key": "zpk_pi" }
+                }
+            }),
+        )
+        .await
+        .expect("untouched plan");
+    let uops = untouched["operations"].as_array().expect("ops");
+    assert_eq!(uops.len(), 1);
+    assert_eq!(uops[0]["path"], "~/.pi/agent/mcp.json");
+}

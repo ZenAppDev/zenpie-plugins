@@ -2,7 +2,8 @@
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{
-    Entry, Gateway, Profile, Scope, Structured, entry, http_mcp_server_entries,
+    BackupScope, Entry, Gateway, ModelCleanup, Profile, Scope, Structured, entry,
+    http_mcp_server_entries, is_zenpie_key, is_zenpie_url, jsonc_value_at, parse_jsonc,
 };
 
 fn qwen_settings(gw: &Gateway) -> Vec<Entry> {
@@ -48,6 +49,49 @@ const OWNED: &[&[&str]] = &[
     &["mcpServers", "zenpie"],
 ];
 
+fn cleanup_settings(raw: &str, gw: &Gateway) -> Vec<&'static [&'static str]> {
+    let Some(doc) = parse_jsonc(raw) else {
+        return Vec::new();
+    };
+    let is_zenpie = jsonc_value_at(&doc, &["modelProviders", "openai"])
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter().any(|item| {
+                item.get("baseUrl")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| is_zenpie_url(u, &gw.v1))
+                    || item
+                        .get("apiKey")
+                        .and_then(Value::as_str)
+                        .is_some_and(|k| is_zenpie_key(k, gw.key.as_deref()))
+            })
+        });
+    if is_zenpie {
+        vec![
+            &["modelProviders", "openai"],
+            &["security", "auth", "selectedType"],
+            &["model", "name"],
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
+const QWEN_CLEANUPS: &[ModelCleanup] = &[
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.qwen/settings.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_settings,
+    },
+    ModelCleanup {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/.qwen/settings.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_settings,
+    },
+];
+
 /// Qwen Code CLI 接入描述。
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-qwen-cli",
@@ -76,6 +120,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/QWEN.md"),
         skills: None,
     }),
+    model_cleanups: QWEN_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -131,5 +176,30 @@ mod tests {
                 .unwrap()
                 .contains(&json!({"keys": ["modelProviders", "openai"]}))
         );
+
+        let off = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "zpk_qw"}
+        });
+        let cleaned = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(
+                r#"{"modelProviders":{"openai":[{"baseUrl":"http://127.0.0.1:3625/v1"}]},"security":{"auth":{"selectedType":"openai"}}}"#
+                    .into(),
+            ))
+        })
+        .unwrap();
+        assert_eq!(
+            cleaned["operations"][0]["edits"].as_array().unwrap().len(),
+            3
+        );
+        let oauth = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(
+                r#"{"security":{"auth":{"selectedType":"qwen-oauth"}}}"#.into(),
+            ))
+        })
+        .unwrap();
+        assert!(oauth["operations"].as_array().unwrap().is_empty());
     }
 }

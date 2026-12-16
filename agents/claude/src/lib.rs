@@ -10,7 +10,8 @@
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{
-    Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope, Structured, entry, http_mcp_server_entries,
+    BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, ModelCleanup, Profile, Scope, Structured,
+    entry, http_mcp_server_entries, is_zenpie_key, is_zenpie_url, jsonc_str_at, parse_jsonc,
 };
 
 fn pick_tier_model<'a>(models: &'a [String], keyword: &str, fallback: &'a str) -> &'a str {
@@ -125,6 +126,36 @@ const ENV_OWNED: &[&[&str]] = &[
     &["modelSettings"],
 ];
 
+fn cleanup_settings(raw: &str, gw: &Gateway) -> Vec<&'static [&'static str]> {
+    let Some(doc) = parse_jsonc(raw) else {
+        return Vec::new();
+    };
+    let by_url = jsonc_str_at(&doc, &["env", "ANTHROPIC_BASE_URL"])
+        .is_some_and(|u| is_zenpie_url(u, &gw.base));
+    let by_key = jsonc_str_at(&doc, &["env", "ANTHROPIC_AUTH_TOKEN"])
+        .is_some_and(|k| is_zenpie_key(k, gw.key.as_deref()));
+    if by_url || by_key {
+        ENV_OWNED.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+const CLAUDE_CLEANUPS: &[ModelCleanup] = &[
+    ModelCleanup {
+        scope: BackupScope::Global,
+        path: "~/.claude/settings.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_settings,
+    },
+    ModelCleanup {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/.claude/settings.json",
+        format: "jsonc",
+        keys_to_remove: cleanup_settings,
+    },
+];
+
 /// Claude Code 接入描述。
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-claude",
@@ -169,6 +200,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/CLAUDE.md"),
         skills: Some("$WORKSPACE/.claude/skills"),
     }),
+    model_cleanups: CLAUDE_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -332,5 +364,35 @@ mod tests {
                 .iter()
                 .any(|e| e["keys"] == json!(["hasCompletedOnboarding"]))
         );
+    }
+
+    #[test]
+    fn disabling_sync_models_cleans_only_zenpie_owned_claude_settings() {
+        use zenpie_plugins_kit::agent::plan_with_reader;
+        let input = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "zpk_c"}
+        });
+        let zenpie_cfg = r#"{"model":"gpt-5.4","env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:3625","ANTHROPIC_AUTH_TOKEN":"zpk_c"}}"#;
+        let cleaned = plan_with_reader(&PROFILE, &input, false, |p| {
+            Ok((p == "~/.claude/settings.json").then(|| zenpie_cfg.to_string()))
+        })
+        .expect("cleaned");
+        assert_eq!(cleaned["operations"][0]["path"], "~/.claude/settings.json");
+        assert!(
+            cleaned["operations"][0]["edits"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"keys": ["env", "ANTHROPIC_BASE_URL"]}))
+        );
+
+        let official_cfg = r#"{"model":"claude-opus-4-6"}"#;
+        let untouched = plan_with_reader(&PROFILE, &input, false, |p| {
+            Ok((p == "~/.claude/settings.json").then(|| official_cfg.to_string()))
+        })
+        .expect("untouched");
+        assert!(untouched["operations"].as_array().unwrap().is_empty());
     }
 }

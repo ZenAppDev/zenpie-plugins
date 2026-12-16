@@ -13,7 +13,7 @@
   - 将网关模型以 `zenpie/<model-id>` 登记到 `customModelsConfig.customModels`（`apiProvider = "API_PROVIDER_GOOGLE_GEMINI"`），并设置 `modelProvider = "gemini"` 与默认 `model`；
   - `agy` 对自定义模型不支持 `/effort` 切换；当某个模型支持至少 2 档 `agy` 接受的 `thinkingLevel`（`low`、`medium`、`high`、`xhigh`、`max`）时，额外列出 `zenpie/<model-id>:<level>` 变体供 `/model` 或 `--model` 选择；
   - **合并共管（`merge`）**模式下，只读读取 `~/.gemini/antigravity-cli/settings.json` 并携带用户自有的非 `zenpie/` 自定义模型，避免 `--settings` 整块覆盖 `customModels`；**覆盖本地（`full_takeover`）**模式下仅保留 ZenPie 网关模型；
-  - **关闭接管（解绑）**时直接删除 `zenpie-settings.json`，原 `settings.json` 全程不被修改。
+  - **关闭接管（解绑）或取消勾选「同步模型配置」**时直接删除 `zenpie-settings.json`，原 `settings.json` 全程不被修改。
 - **全局 MCP 配置**：`~/.gemini/config/mcp_config.json`（写入 `mcpServers.zenpie` Streamable HTTP `url` 与可选 `Authorization` 请求头）
 - **规则文件**：`~/.gemini/config/AGENTS.md`、`$WORKSPACE/AGENTS.md`（受管 Markdown 区块）
 - **技能目录**：`~/.gemini/config/skills/**`、`$WORKSPACE/.agents/skills/**`（静态模式技能副本与按需 `zenpie-skills` 路由技能）

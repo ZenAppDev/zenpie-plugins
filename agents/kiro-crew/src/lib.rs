@@ -2,7 +2,8 @@
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{
-    Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope, Structured, entry, http_mcp_server_entries,
+    BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, ModelCleanup, Profile, Scope, Structured,
+    entry, http_mcp_server_entries, jsonc_has_path, parse_jsonc,
 };
 
 fn crew_config(gw: &Gateway) -> Vec<Entry> {
@@ -34,6 +35,21 @@ const CREW_OWNED: &[&[&str]] = &[
     &["agent", "member_acp_backend"],
     &["zenpie"],
 ];
+
+fn cleanup_crew(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+    if parse_jsonc(raw).is_some_and(|d| jsonc_has_path(&d, &["zenpie"])) {
+        CREW_OWNED.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+const KIRO_CLEANUPS: &[ModelCleanup] = &[ModelCleanup {
+    scope: BackupScope::Global,
+    path: "~/.kiro-crew/config.json",
+    format: "jsonc",
+    keys_to_remove: cleanup_crew,
+}];
 
 /// Kiro Crew 接入描述。
 pub static PROFILE: Profile = Profile {
@@ -71,6 +87,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/.kiro/steering/zenpie.md"),
         skills: None,
     }),
+    model_cleanups: KIRO_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -119,5 +136,27 @@ mod tests {
 
         let un = plan(&PROFILE, &json!({"scope": "global"}), true).expect("unsync");
         assert_eq!(un["operations"].as_array().unwrap().len(), 3);
+
+        let off = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        });
+        let cleaned = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(
+                r#"{"zenpie":{"base_url":"http://127.0.0.1:3625/v1"}}"#.into(),
+            ))
+        })
+        .unwrap();
+        assert_eq!(
+            cleaned["operations"][0]["edits"].as_array().unwrap().len(),
+            3
+        );
+        let own = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(r#"{"agent":{"acp_backend":"kiro-cli"}}"#.into()))
+        })
+        .unwrap();
+        assert!(own["operations"].as_array().unwrap().is_empty());
     }
 }

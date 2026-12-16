@@ -2,7 +2,8 @@
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{
-    Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope, Structured, entry, http_mcp_server_entries,
+    BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, ModelCleanup, Profile, Scope, Structured,
+    entry, http_mcp_server_entries, is_zenpie_key, is_zenpie_url, jsonc_str_at, parse_jsonc,
 };
 
 fn settings_config(gw: &Gateway) -> Vec<Entry> {
@@ -38,6 +39,27 @@ const SETTINGS_OWNED: &[&[&str]] = &[
     &["openAiModelId"],
     &["openAiModels"],
 ];
+
+fn cleanup_settings(raw: &str, gw: &Gateway) -> Vec<&'static [&'static str]> {
+    let Some(doc) = parse_jsonc(raw) else {
+        return Vec::new();
+    };
+    let by_url = jsonc_str_at(&doc, &["openAiBaseUrl"]).is_some_and(|u| is_zenpie_url(u, &gw.v1));
+    let by_key =
+        jsonc_str_at(&doc, &["openAiApiKey"]).is_some_and(|k| is_zenpie_key(k, gw.key.as_deref()));
+    if by_url || by_key {
+        SETTINGS_OWNED.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+const ROO_CLEANUPS: &[ModelCleanup] = &[ModelCleanup {
+    scope: BackupScope::Global,
+    path: "~/.roo/settings.json",
+    format: "jsonc",
+    keys_to_remove: cleanup_settings,
+}];
 
 /// Roo Code 接入描述。
 pub static PROFILE: Profile = Profile {
@@ -75,6 +97,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/.roo/rules/zenpie.md"),
         skills: Some("$WORKSPACE/.roo/skills"),
     }),
+    model_cleanups: ROO_CLEANUPS,
     ..Profile::DEFAULTS
 };
 
@@ -123,5 +146,27 @@ mod tests {
 
         let un = plan(&PROFILE, &json!({"scope": "global"}), true).expect("unsync");
         assert_eq!(un["operations"].as_array().unwrap().len(), 3);
+
+        let off = json!({
+            "scope": "global",
+            "sync_models": false,
+            "sync_mcp": false,
+            "gateway": {"base_url": "http://127.0.0.1:3625", "api_key": "zpk_roo"}
+        });
+        let cleaned = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(
+                r#"{"apiProvider":"openai","openAiBaseUrl":"http://127.0.0.1:3625/v1"}"#.into(),
+            ))
+        })
+        .unwrap();
+        assert_eq!(
+            cleaned["operations"][0]["edits"].as_array().unwrap().len(),
+            5
+        );
+        let own = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(r#"{"apiProvider":"anthropic"}"#.into()))
+        })
+        .unwrap();
+        assert!(own["operations"].as_array().unwrap().is_empty());
     }
 }
