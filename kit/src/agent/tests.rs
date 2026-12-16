@@ -394,3 +394,177 @@ command = "npx"
         vec!["context7", "my-db"]
     );
 }
+
+#[test]
+fn takeover_backup_renames_existing_files_only_on_matching_scope_and_dimension() {
+    static BACKUPS: &[TakeoverBackup] = &[
+        TakeoverBackup {
+            scope: BackupScope::Global,
+            path: "~/.x/mcp-adapter.json",
+            backup_path: "~/.x/mcp-adapter.json.bak",
+            kind: TakeoverBackupKind::Mcp,
+            inspect_format: Some("jsonc"),
+        },
+        TakeoverBackup {
+            scope: BackupScope::Global,
+            path: "~/.x/legacy-models.json",
+            backup_path: "~/.x/legacy-models.json.bak",
+            kind: TakeoverBackupKind::Models,
+            inspect_format: None,
+        },
+        TakeoverBackup {
+            scope: BackupScope::Workspace,
+            path: "$WORKSPACE/.x/mcp-adapter.json",
+            backup_path: "$WORKSPACE/.x/mcp-adapter.json.bak",
+            kind: TakeoverBackupKind::Mcp,
+            inspect_format: Some("jsonc"),
+        },
+    ];
+    let profile = Profile {
+        workspace: Some(Scope {
+            structured: &[],
+            rules: None,
+            skills: None,
+        }),
+        takeover_backups: BACKUPS,
+        ..P
+    };
+
+    let reader = |path: &str| match path {
+        "~/.x/mcp-adapter.json" => Ok(Some("{\"mcpServers\":{\"old\":{}}}\n".to_string())),
+        "~/.x/legacy-models.json" => Ok(Some("{\"models\":[]}\n".to_string())),
+        "$WORKSPACE/.x/mcp-adapter.json" => Ok(Some("{\"mcpServers\":{\"ws\":{}}}\n".to_string())),
+        _ => Ok(None),
+    };
+
+    // merge 模式绝不触碰备份文件
+    let merge_plan = plan_with_reader(
+        &profile,
+        &json!({"mode": "merge", "gateway": {"base_url": "http://127.0.0.1:3625"}}),
+        false,
+        reader,
+    )
+    .expect("merge");
+    assert!(
+        merge_plan["operations"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .all(|op| op["kind"] != "manage_owned_file")
+    );
+
+    // unsync 模式绝不触碰备份文件
+    let unsync_plan =
+        plan_with_reader(&profile, &json!({"scope": "global"}), true, reader).expect("unsync");
+    assert!(
+        unsync_plan["operations"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .all(|op| op["kind"] != "manage_owned_file")
+    );
+
+    // full_takeover 且关闭 sync_mcp：跳过 Mcp 备份，仅备份 Models 项
+    let models_only = plan_with_reader(
+        &profile,
+        &json!({
+            "mode": "full_takeover",
+            "sync_mcp": false,
+            "sync_models": true,
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        }),
+        false,
+        reader,
+    )
+    .expect("models only");
+    let ops = models_only["operations"].as_array().expect("ops");
+    let managed: Vec<&Value> = ops
+        .iter()
+        .filter(|op| op["kind"] == "manage_owned_file")
+        .collect();
+    assert_eq!(managed.len(), 2);
+    assert_eq!(managed[0]["path"], "~/.x/legacy-models.json.bak");
+    assert_eq!(managed[0]["content"], "{\"models\":[]}\n");
+    assert_eq!(managed[1]["path"], "~/.x/legacy-models.json");
+    assert!(managed[1]["content"].is_null());
+
+    // workspace 作用域仅处理 Workspace 项
+    let ws_plan = plan_with_reader(
+        &profile,
+        &json!({
+            "scope": "workspace",
+            "mode": "full_takeover",
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        }),
+        false,
+        reader,
+    )
+    .expect("workspace");
+    assert_eq!(
+        ws_plan["operations"],
+        json!([
+            {
+                "kind": "manage_owned_file",
+                "path": "$WORKSPACE/.x/mcp-adapter.json.bak",
+                "content": "{\"mcpServers\":{\"ws\":{}}}\n"
+            },
+            {
+                "kind": "manage_owned_file",
+                "path": "$WORKSPACE/.x/mcp-adapter.json",
+                "content": null
+            }
+        ])
+    );
+
+    // 源文件不存在时不生成任何备份操作
+    let missing_plan = plan_with_reader(
+        &profile,
+        &json!({
+            "mode": "full_takeover",
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        }),
+        false,
+        |_| Ok(None),
+    )
+    .expect("missing");
+    assert!(
+        missing_plan["operations"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .all(|op| op["kind"] != "manage_owned_file")
+    );
+
+    // 源文件超过安全上限时直接报错，绝不截断后删除
+    let oversized = "x".repeat(MAX_TAKEOVER_BACKUP_BYTES + 1);
+    let err = plan_with_reader(
+        &profile,
+        &json!({
+            "mode": "full_takeover",
+            "gateway": {"base_url": "http://127.0.0.1:3625"}
+        }),
+        false,
+        |_| Ok(Some(oversized.clone())),
+    )
+    .expect_err("oversized must fail");
+    assert!(err.message.contains("上限"), "unexpected err: {err}");
+
+    // self_check 校验 agent_paths 覆盖全部备份源路径与目标路径
+    let missing_bak_manifest = r#"
+id = "agent-x"
+agent_paths = [
+  "~/.x/config.toml",
+  "~/.x/AGENTS.md",
+  "~/.x/skills/**",
+  "~/.x/mcp-adapter.json",
+  "~/.x/legacy-models.json",
+  "~/.x/legacy-models.json.bak",
+  "$WORKSPACE/.x/**",
+]
+"#;
+    let err = self_check(&profile, missing_bak_manifest).expect_err("missing .bak whitelist");
+    assert!(
+        err.contains("mcp-adapter.json.bak"),
+        "unexpected err: {err}"
+    );
+}
