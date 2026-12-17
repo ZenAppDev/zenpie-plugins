@@ -88,9 +88,16 @@ pub fn compile_plugin_wasm(crate_dir: &Path, crate_name: &str) -> Arc<Vec<u8>> {
     bytes
 }
 
-type StorageMap = BTreeMap<(String, String), Vec<u8>>;
+#[derive(Clone, Default)]
+struct MemStorageEntry {
+    version: u64,
+    cas_framed: bool,
+    payload: Vec<u8>,
+}
 
-/// 插件隔离内存 KV 存储。
+type StorageMap = BTreeMap<(String, String), MemStorageEntry>;
+
+/// 插件隔离内存 KV 存储（与 `zenpie-host::DirStorage` 对齐，支持 `mem.*` 易失键乐观 CAS 帧）。
 #[derive(Clone)]
 pub struct MemoryStorage {
     plugin_id: String,
@@ -110,13 +117,20 @@ impl MemoryStorage {
     pub fn read_json(&self, key: &str) -> Option<Value> {
         let raw = lock(&self.data)
             .get(&(self.plugin_id.clone(), key.to_string()))
-            .cloned()?;
+            .map(|e| e.payload.clone())?;
         serde_json::from_slice(&raw).ok()
     }
 
     /// 写入当前插件下指定键的原始字节。
     pub fn write_raw(&self, key: &str, data: &[u8]) {
-        lock(&self.data).insert((self.plugin_id.clone(), key.to_string()), data.to_vec());
+        lock(&self.data).insert(
+            (self.plugin_id.clone(), key.to_string()),
+            MemStorageEntry {
+                version: 1,
+                cas_framed: false,
+                payload: data.to_vec(),
+            },
+        );
     }
 
     /// 当前存有条目数。
@@ -132,13 +146,55 @@ impl MemoryStorage {
 
 impl PluginStorage for MemoryStorage {
     fn read(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
-        Ok(lock(&self.data)
-            .get(&(plugin_id.to_string(), key.to_string()))
-            .cloned())
+        let map = lock(&self.data);
+        let Some(entry) = map.get(&(plugin_id.to_string(), key.to_string())) else {
+            return Ok(None);
+        };
+        if key.starts_with("mem.") && entry.cas_framed {
+            Ok(Some(zenpie_plugins_kit::net::cas_pack(
+                entry.version,
+                &entry.payload,
+            )))
+        } else {
+            Ok(Some(entry.payload.clone()))
+        }
     }
 
     fn write(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
-        lock(&self.data).insert((plugin_id.to_string(), key.to_string()), data.to_vec());
+        let (expected_ver, cas_framed, payload) = if key.starts_with("mem.")
+            && data.len() >= zenpie_plugins_kit::net::CAS_MAGIC.len()
+            && &data[..8] == zenpie_plugins_kit::net::CAS_MAGIC
+        {
+            if data.len() < 16 {
+                return Err(PluginError::invalid_input(
+                    "易失存储 CAS 帧长度不足 16 字节",
+                ));
+            }
+            let (ver, rest) = zenpie_plugins_kit::net::cas_unpack(data);
+            (Some(ver), true, rest)
+        } else {
+            (None, false, data)
+        };
+        let mut map = lock(&self.data);
+        let k = (plugin_id.to_string(), key.to_string());
+        let actual_ver = map.get(&k).map_or(0, |e| e.version);
+        if let Some(expected) = expected_ver
+            && actual_ver != expected
+        {
+            return Err(PluginError::new(
+                zenpie_host::bus::ErrorCode::StateMismatch,
+                "易失存储键并发版本冲突",
+            ));
+        }
+        let next_ver = actual_ver.wrapping_add(1).max(1);
+        map.insert(
+            k,
+            MemStorageEntry {
+                version: next_ver,
+                cas_framed,
+                payload: payload.to_vec(),
+            },
+        );
         Ok(())
     }
 
@@ -204,6 +260,7 @@ pub struct Reply {
     pub status: u16,
     headers: Vec<(String, Vec<u8>)>,
     chunks: Vec<Vec<u8>>,
+    delay: Option<Duration>,
 }
 
 impl Reply {
@@ -213,6 +270,7 @@ impl Reply {
             status,
             headers: Vec::new(),
             chunks: chunks.iter().map(|c| c.to_vec()).collect(),
+            delay: None,
         }
     }
 
@@ -233,6 +291,7 @@ impl Reply {
             status: 200,
             headers: Vec::new(),
             chunks: events.iter().map(|e| e.as_bytes().to_vec()).collect(),
+            delay: None,
         }
         .with_header("content-type", "text/event-stream")
     }
@@ -241,6 +300,12 @@ impl Reply {
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
         self.headers
             .push((name.to_string(), value.as_bytes().to_vec()));
+        self
+    }
+
+    /// 模拟上游响应延迟（供并发锁竞争端到端测试使用）。
+    pub fn with_delay(mut self, delay: Duration) -> Self {
+        self.delay = Some(delay);
         self
     }
 
@@ -299,6 +364,9 @@ impl HttpTransport for FakeHttp {
             let reply = lock(&this.replies)
                 .pop_front()
                 .ok_or_else(|| PluginError::internal("FakeHttp 没有预设的响应"))??;
+            if let Some(delay) = reply.delay {
+                tokio::time::sleep(delay).await;
+            }
             let body = reply.body();
             Ok(InboundResponse {
                 status: reply.status,

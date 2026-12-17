@@ -4,8 +4,9 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::oauth::{
-    clear_cached_oauth, load_cached_oauth_json, next_entropy as kit_next_entropy,
-    oauth_flow_storage_key as flow_storage_key, save_cached_oauth_json,
+    clear_cached_oauth_if_seed_matches, load_cached_oauth_json, load_newer_cached_oauth_if_rotated,
+    next_entropy as kit_next_entropy, oauth_flow_storage_key as flow_storage_key,
+    save_cached_oauth_json, with_oauth_refresh_lock,
 };
 use zenpie_plugins_kit::wasm::{
     acquire_key, drop_req_body, http, http_json, http_status_error, is_unconfigured_error,
@@ -68,46 +69,45 @@ fn acquire_credential(pool: &str) -> Result<(String, KiroCredential), PluginErro
     }
 }
 
-fn load_effective_credential(pool: &str, key_id: &str, base: &KiroCredential) -> KiroCredential {
-    let Some(cached) = load_cached_oauth_json(pool, key_id, &base.seed_hash()) else {
-        return base.clone();
-    };
-    match parse_credential_json(&cached) {
-        Ok(mut fresh) => {
-            if fresh.refresh_token.is_none() {
-                fresh.refresh_token = base.refresh_token.clone();
-            }
-            if fresh.client_id.is_none() {
-                fresh.client_id = base.client_id.clone();
-            }
-            if fresh.client_secret.is_none() {
-                fresh.client_secret = base.client_secret.clone();
-            }
-            if fresh.profile_arn.is_none() {
-                fresh.profile_arn = base.profile_arn.clone();
-            }
-            if fresh.region.is_none() {
-                fresh.region = base.region.clone();
-            }
-            if fresh.auth_region.is_none() {
-                fresh.auth_region = base.auth_region.clone();
-            }
-            if fresh.token_endpoint.is_none() {
-                fresh.token_endpoint = base.token_endpoint.clone();
-            }
-            if fresh.scopes.is_none() {
-                fresh.scopes = base.scopes.clone();
-            }
-            if fresh.email.is_none() {
-                fresh.email = base.email.clone();
-            }
-            if fresh.login_provider.is_none() {
-                fresh.login_provider = base.login_provider.clone();
-            }
-            fresh
-        }
-        Err(_) => base.clone(),
+fn merge_cached_credential(cached: &Value, base: &KiroCredential) -> Option<KiroCredential> {
+    let mut fresh = parse_credential_json(cached).ok()?;
+    if fresh.refresh_token.is_none() {
+        fresh.refresh_token = base.refresh_token.clone();
     }
+    if fresh.client_id.is_none() {
+        fresh.client_id = base.client_id.clone();
+    }
+    if fresh.client_secret.is_none() {
+        fresh.client_secret = base.client_secret.clone();
+    }
+    if fresh.profile_arn.is_none() {
+        fresh.profile_arn = base.profile_arn.clone();
+    }
+    if fresh.region.is_none() {
+        fresh.region = base.region.clone();
+    }
+    if fresh.auth_region.is_none() {
+        fresh.auth_region = base.auth_region.clone();
+    }
+    if fresh.token_endpoint.is_none() {
+        fresh.token_endpoint = base.token_endpoint.clone();
+    }
+    if fresh.scopes.is_none() {
+        fresh.scopes = base.scopes.clone();
+    }
+    if fresh.email.is_none() {
+        fresh.email = base.email.clone();
+    }
+    if fresh.login_provider.is_none() {
+        fresh.login_provider = base.login_provider.clone();
+    }
+    Some(fresh)
+}
+
+fn load_effective_credential(pool: &str, key_id: &str, base: &KiroCredential) -> KiroCredential {
+    load_cached_oauth_json(pool, key_id, &base.seed_hash())
+        .and_then(|cached| merge_cached_credential(&cached, base))
+        .unwrap_or_else(|| base.clone())
 }
 
 fn with_refresh_expiry(
@@ -219,35 +219,63 @@ fn try_refresh_for_pool(
     cfg: &Settings,
     pool: &str,
     key_id: &str,
-    seed_hash: &str,
-    current: &KiroCredential,
+    base: &KiroCredential,
+    stale: &KiroCredential,
     now: i64,
+    report_keypool_on_reauth: bool,
 ) -> Result<KiroCredential, PluginError> {
-    match refresh_credential(cfg, current, now) {
-        Ok(refreshed) => {
-            save_cached_oauth_json(pool, key_id, seed_hash, refreshed.to_json());
-            Ok(refreshed)
+    let seed_hash = base.seed_hash();
+    with_oauth_refresh_lock(pool, key_id, now.max(0) as u64, |acquired| {
+        let latest = load_effective_credential(pool, key_id, base);
+        if latest.access_token != stale.access_token {
+            return Ok(latest);
         }
-        Err(e) => {
-            if e.code == "needs-reauth" {
-                clear_cached_oauth(pool, key_id);
-                host::keypool_report(pool, key_id, "unauthorized", None);
+        if !acquired {
+            return Err(PluginError::new(
+                "timeout",
+                "等待 Kiro OAuth 令牌刷新锁超时，请稍后重试",
+            ));
+        }
+        let failed_rt = latest.refresh_token.clone();
+        match refresh_credential(cfg, &latest, now) {
+            Ok(refreshed) => {
+                save_cached_oauth_json(pool, key_id, &seed_hash, refreshed.to_json());
+                Ok(refreshed)
             }
-            Err(e)
+            Err(e) => {
+                if e.code == "needs-reauth" {
+                    if let Some(newer) = load_newer_cached_oauth_if_rotated(
+                        pool,
+                        key_id,
+                        &seed_hash,
+                        failed_rt.as_deref(),
+                    )
+                    .and_then(|v| merge_cached_credential(&v, base))
+                    {
+                        return Ok(newer);
+                    }
+                    if clear_cached_oauth_if_seed_matches(pool, key_id, &seed_hash)
+                        && report_keypool_on_reauth
+                    {
+                        host::keypool_report(pool, key_id, "unauthorized", None);
+                    }
+                }
+                Err(e)
+            }
         }
-    }
+    })
 }
 
 fn ensure_fresh_credential(
     cfg: &Settings,
     pool: &str,
     key_id: &str,
-    seed_hash: &str,
+    base: &KiroCredential,
     current: KiroCredential,
     now: i64,
 ) -> Result<KiroCredential, PluginError> {
     if current.expires_at.is_some_and(|expires| expires <= now) && current.can_refresh() {
-        try_refresh_for_pool(cfg, pool, key_id, seed_hash, &current, now)
+        try_refresh_for_pool(cfg, pool, key_id, base, &current, now, true)
     } else {
         Ok(current)
     }
@@ -581,50 +609,45 @@ pub fn refresh(args: Value) -> Option<Value> {
         validate_provider_id(str_of(&args, "provider-id"))?;
         let cfg = Settings::from_value(&settings("default"));
         let cred_arg = &args["cred"];
-        let (pool_lease, seed_hash, current) = if cred_arg.is_object()
+        let now = args
+            .get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if cred_arg.is_object()
             && (cred_arg.get("access_token").is_some()
                 || cred_arg.get("accessToken").is_some()
                 || cred_arg.get("refresh_token").is_some()
                 || cred_arg.get("refreshToken").is_some())
         {
-            let c = parse_credential_json(cred_arg)?;
-            let sh = c.seed_hash();
-            (None, sh, c)
-        } else if let Some(raw) = cred_arg.get("secret").and_then(Value::as_str) {
-            let c = parse_credential(raw)?;
-            let sh = c.seed_hash();
-            (None, sh, c)
-        } else {
-            let pool = pool_of(&args);
-            let (key_id, base) = acquire_credential(&pool)?;
-            let sh = base.seed_hash();
-            let effective = load_effective_credential(&pool, &key_id, &base);
-            (Some((pool, key_id)), sh, effective)
-        };
-
-        let now = args
-            .get("now-unix-secs")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let refreshed = match refresh_credential(&cfg, &current, now) {
-            Ok(r) => r,
-            Err(e) => {
-                if let Some((pool, key_id)) = &pool_lease {
-                    if e.code == "needs-reauth" {
-                        clear_cached_oauth(pool, key_id);
-                        host::keypool_report(pool, key_id, "unauthorized", None);
-                    } else {
-                        report_send_failure(pool, key_id, &e);
-                    }
-                }
-                return Err(e);
-            }
-        };
-
-        if let Some((pool, key_id)) = &pool_lease {
-            save_cached_oauth_json(pool, key_id, &seed_hash, refreshed.to_json());
-            host::keypool_report(pool, key_id, "ok", None);
+            let current = parse_credential_json(cred_arg)?;
+            return Ok(refresh_credential(&cfg, &current, now)?.to_json());
         }
+        if let Some(raw) = cred_arg.get("secret").and_then(Value::as_str) {
+            let base = parse_credential(raw)?;
+            let pool = str_of(cred_arg, "pool").trim();
+            let key_id = str_of(cred_arg, "key_id").trim();
+            if !pool.is_empty() && !key_id.is_empty() {
+                let effective = load_effective_credential(pool, key_id, &base);
+                let refreshed =
+                    try_refresh_for_pool(&cfg, pool, key_id, &base, &effective, now, false)?;
+                return Ok(refreshed.to_json());
+            }
+            return Ok(refresh_credential(&cfg, &base, now)?.to_json());
+        }
+        let pool = pool_of(&args);
+        let (key_id, base) = acquire_credential(&pool)?;
+        let effective = load_effective_credential(&pool, &key_id, &base);
+        let refreshed =
+            match try_refresh_for_pool(&cfg, &pool, &key_id, &base, &effective, now, true) {
+                Ok(r) => r,
+                Err(e) => {
+                    if e.code != "needs-reauth" {
+                        report_send_failure(&pool, &key_id, &e);
+                    }
+                    return Err(e);
+                }
+            };
+        host::keypool_report(&pool, &key_id, "ok", None);
         Ok(refreshed.to_json())
     })())
 }
@@ -641,13 +664,12 @@ pub fn models(args: Value) -> Option<Value> {
 
         let pool = pool_of(&args);
         let (key_id, base) = acquire_credential(&pool)?;
-        let seed_hash = base.seed_hash();
         let now = args
             .get("now-unix-secs")
             .and_then(Value::as_i64)
             .unwrap_or(0);
         let active = load_effective_credential(&pool, &key_id, &base);
-        let mut active = ensure_fresh_credential(&cfg, &pool, &key_id, &seed_hash, active, now)?;
+        let mut active = ensure_fresh_credential(&cfg, &pool, &key_id, &base, active, now)?;
         let mut refreshed_once = false;
 
         loop {
@@ -696,7 +718,7 @@ pub fn models(args: Value) -> Option<Value> {
                 && !refreshed_once
                 && active.can_refresh()
             {
-                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active, now)?;
+                active = try_refresh_for_pool(&cfg, &pool, &key_id, &base, &active, now, true)?;
                 refreshed_once = true;
                 continue;
             }
@@ -762,13 +784,12 @@ pub fn call(args: Value) -> Option<Value> {
         Ok(pair) => pair,
         Err(e) => return result(Err(e)),
     };
-    let seed_hash = base.seed_hash();
     let now = args
         .get("now-unix-secs")
         .and_then(Value::as_i64)
         .unwrap_or(0);
     let active = load_effective_credential(&pool, &key_id, &base);
-    let mut active = match ensure_fresh_credential(&cfg, &pool, &key_id, &seed_hash, active, now) {
+    let mut active = match ensure_fresh_credential(&cfg, &pool, &key_id, &base, active, now) {
         Ok(active) => active,
         Err(e) => {
             drop_req_body(req);
@@ -821,7 +842,7 @@ pub fn call(args: Value) -> Option<Value> {
             if let Some(h) = resp.get("body").and_then(Value::as_u64) {
                 host::body_drop(h as u32);
             }
-            match try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active, now) {
+            match try_refresh_for_pool(&cfg, &pool, &key_id, &base, &active, now, true) {
                 Ok(fresh) => {
                     active = fresh;
                     refreshed_once = true;
@@ -952,13 +973,12 @@ pub fn quota(args: Value) -> Option<Value> {
             }
             Err(e) => return Err(e),
         };
-        let seed_hash = base.seed_hash();
         let now = args
             .get("now-unix-secs")
             .and_then(Value::as_i64)
             .unwrap_or(0);
         let active = load_effective_credential(&pool, &key_id, &base);
-        let mut active = ensure_fresh_credential(&cfg, &pool, &key_id, &seed_hash, active, now)?;
+        let mut active = ensure_fresh_credential(&cfg, &pool, &key_id, &base, active, now)?;
         let mut refreshed_once = false;
 
         loop {
@@ -1009,7 +1029,7 @@ pub fn quota(args: Value) -> Option<Value> {
                 && !refreshed_once
                 && active.can_refresh()
             {
-                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active, now)?;
+                active = try_refresh_for_pool(&cfg, &pool, &key_id, &base, &active, now, true)?;
                 refreshed_once = true;
                 continue;
             }

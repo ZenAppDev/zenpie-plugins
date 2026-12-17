@@ -6,6 +6,10 @@ use zenpie_plugin::PluginError;
 use zenpie_plugin::guest::host;
 
 use super::{http, load_json, save_json};
+use crate::provider::oauth::{
+    CasLockEnv, OAuthLockConfig, is_cached_oauth_superseded, is_cached_refresh_token_rotated,
+    with_oauth_lock,
+};
 use crate::{header, header_value, str_of};
 
 const ENTROPY_KEY: &str = "oauth-entropy-v1";
@@ -92,4 +96,71 @@ pub fn save_cached_oauth_json(pool: &str, key_id: &str, seed_hash: &str, mut pay
 /// Delete cached refreshed token and report `unauthorized` when refresh returns `needs-reauth`.
 pub fn clear_cached_oauth(pool: &str, key_id: &str) {
     let _ = host::storage_delete(&oauth_token_cache_key(pool, key_id));
+}
+
+/// 仅当隔离缓存尚未被更新的 `seed_hash` 覆盖时才删除缓存；若缓存已属于新的 `seed_hash`（如宿主刚写回轮换凭据或用户重新登录），
+/// 返回 `false` 且保留缓存，调用方亦不应向 KeyPool 上报 `unauthorized`。
+pub fn clear_cached_oauth_if_seed_matches(
+    pool: &str,
+    key_id: &str,
+    expected_seed_hash: &str,
+) -> bool {
+    let cached = load_json(&oauth_token_cache_key(pool, key_id));
+    if is_cached_oauth_superseded(&cached, expected_seed_hash) {
+        return false;
+    }
+    clear_cached_oauth(pool, key_id);
+    true
+}
+
+/// 若隔离缓存中的 `refresh_token` 已与本次失败的 `failed_refresh_token` 不同（说明另一并发请求已完成轮换），
+/// 则返回该更新后的缓存 JSON，避免 `needs-reauth` 路径误删新缓存并错误向 KeyPool 上报 `unauthorized`。
+pub fn load_newer_cached_oauth_if_rotated(
+    pool: &str,
+    key_id: &str,
+    seed_hash: &str,
+    failed_refresh_token: Option<&str>,
+) -> Option<Value> {
+    let cached = load_cached_oauth_json(pool, key_id, seed_hash)?;
+    if is_cached_refresh_token_rotated(&cached, failed_refresh_token) {
+        Some(cached)
+    } else {
+        None
+    }
+}
+
+struct HostCasLockEnv;
+
+impl CasLockEnv for HostCasLockEnv {
+    fn read(&self, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
+        host::storage_read(key)
+    }
+
+    fn write(&self, key: &str, data: &[u8]) -> Result<(), PluginError> {
+        host::storage_write(key, data)
+    }
+
+    fn sleep_ms(&self, ms: u64) {
+        host::sleep_ms(ms);
+    }
+}
+
+/// 使用宿主 `mem.*` 乐观 CAS 易失锁串行化 `(pool, key_id)` 的 OAuth 令牌刷新。
+///
+/// 回调参数 `acquired == true` 表示已独占刷新锁；`false` 表示等待锁超时（调用方可最后复核缓存，不得再发起重复刷新）。
+pub fn with_oauth_refresh_lock<T>(
+    pool: &str,
+    key_id: &str,
+    now_unix_secs: u64,
+    f: impl FnOnce(bool) -> Result<T, PluginError>,
+) -> Result<T, PluginError> {
+    let env = HostCasLockEnv;
+    with_oauth_lock(
+        &env,
+        pool,
+        key_id,
+        now_unix_secs,
+        &OAuthLockConfig::default(),
+        f,
+    )
 }
