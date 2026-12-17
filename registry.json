@@ -236,29 +236,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-codex-v0.0.4",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-codex-v0.0.5",
       "decl_version": "1.0",
       "description": "通过 ChatGPT OAuth（设备码或浏览器 PKCE）复用你的 ChatGPT Plus / Pro / Team 订阅模型（Codex Responses 接口），支持令牌自动刷新、动态模型目录与多窗口配额查询。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-codex-v0.0.4/provider-codex-0.0.4.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-codex-v0.0.5/provider-codex-0.0.5.zenpie-plugin",
       "id": "provider-codex",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "ChatGPT Codex",
       "path": "providers/codex",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "a1895969f0a959b0bf0ae388443e692a88df1c75bd2589f9a09e8134db88c6f7",
+      "published_at": "2026-12-17T21:51:03Z",
+      "sha256": "4ffc5b272df50a95e6f489d899366e573fbb128a0a4159ebf564b7ccad761610",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-codex-v0.0.4",
+      "tag": "provider-codex-v0.0.5",
       "targets": [
         "*"
       ],
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "abi_version": "1.0",
@@ -447,55 +447,55 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kimi-v0.0.7",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kimi-v0.0.8",
       "decl_version": "1.0",
       "description": "接入 Moonshot Kimi 开放平台与 Kimi Coding Plan（国内与国际站），支持 Kimi Code OAuth 设备码登录与 API 密钥，提供多窗口配额与账户余额查询。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kimi-v0.0.7/provider-kimi-0.0.7.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kimi-v0.0.8/provider-kimi-0.0.8.zenpie-plugin",
       "id": "provider-kimi",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Moonshot Kimi",
       "path": "providers/kimi",
-      "published_at": "2026-12-15T07:04:43Z",
-      "sha256": "a97b85aa9eefcb0de89c7148f0dfbef3b90372f2b455e202c3400bc33e4390b7",
+      "published_at": "2026-12-17T21:51:03Z",
+      "sha256": "e8c81c2f029e66eeccf270621aada88b9ace3eca99087cd97fa47fbc5ab75d7f",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-kimi-v0.0.7",
+      "tag": "provider-kimi-v0.0.8",
       "targets": [
         "*"
       ],
-      "version": "0.0.7"
+      "version": "0.0.8"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kiro-v0.1.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-kiro-v0.1.3",
       "decl_version": "1.0",
       "description": "接入 AWS Kiro，支持经权限确认导入本机 Kiro CLI / IDE 凭据、AWS 设备码、浏览器 PKCE、企业 External IdP 与 ksk_ API Key。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kiro-v0.1.2/provider-kiro-0.1.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-kiro-v0.1.3/provider-kiro-0.1.3.zenpie-plugin",
       "id": "provider-kiro",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.7",
       "name": "Kiro (AWS)",
       "path": "providers/kiro",
-      "published_at": "2026-12-15T07:04:43Z",
-      "sha256": "2ef29c6af83f691da1d557a4d8611666d4cd965d5ceec0e3b42d9f416f0c8aec",
+      "published_at": "2026-12-17T21:51:03Z",
+      "sha256": "3d95512efccc1986bce4f3d6d9ac71565d0a97c7d38ee4ff5e531b7d21d5c3bd",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-kiro-v0.1.2",
+      "tag": "provider-kiro-v0.1.3",
       "targets": [
         "*"
       ],
-      "version": "0.1.2"
+      "version": "0.1.3"
     },
     {
       "abi_version": "1.0",
@@ -1747,7 +1747,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 29,
+  "revision": 30,
   "schema_version": 1,
-  "updated_at": "2026-12-17T16:54:26Z"
+  "updated_at": "2026-12-17T21:51:03Z"
 }
