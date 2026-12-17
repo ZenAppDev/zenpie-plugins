@@ -27,9 +27,11 @@
 
 pub mod catalog;
 pub mod media;
+pub mod model_test;
 pub mod pricing;
 pub mod quota;
 pub mod routing;
+pub mod slug;
 mod ui;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -41,8 +43,8 @@ use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 
 pub use catalog::{
-    api_to_protocol, catalog_models, chat_models, family_preferred_api, is_model_id,
-    parse_allowlist, protocols_for_apis, select_preferred_api,
+    api_to_protocol, catalog_models, catalog_models_with_custom, chat_models, family_preferred_api,
+    is_model_id, parse_allowlist, protocols_for_apis, select_preferred_api,
 };
 pub use media::{
     IMAGES_EDITS_PATH, IMAGES_GENERATIONS_PATH, MediaKind, MediaRoute, VIDEOS_PATH,
@@ -50,12 +52,14 @@ pub use media::{
     direct_media_upstream_url, direct_media_upstream_url_for, is_gemini_multimodal_image_model,
     parse_media_route, translate_vertex_gemini_image_response,
 };
+pub use model_test::test_model_in_catalog;
 pub use pricing::{FlatPrices, model_cost};
 pub use quota::quota_view;
 pub use routing::{
     auth_headers, error_type, is_allowed_inference_method, key_outcome, management_key_outcome,
     upstream_url, upstream_url_for,
 };
+pub use slug::{ModelSpec, is_provider_slug, parse_custom_models};
 pub use ui::{describe, describe_with_settings};
 
 /// 主域名（默认）。

@@ -18,6 +18,14 @@ Builder Plan 控制台：<https://zenmux.ai/platform/subscription>。按量付�
 - **`zenmux.ai`**：固定使用主域名；
 - **`zenmux.dev`**：固定使用备用域名。
 
+## 供应商 Slug、手动模型与测试
+
+模型目录同时读取 ZenMux 的 `/api/v1/models` 与 `/api/frontend/model/available/list`。前端详情按 `endpoints[].provider_slug` 给出同一模型的多个供应商时，插件会为每个供应商自动生成 `:provider_slug` 模型变体（名称带供应商名）；原始模型 ID 不带后缀，按 ZenMux 默认策略优先走原厂。
+
+设置页的「手动添加的模型（`custom_models`）」可填写 `vendor/model` 或 `vendor/model:provider_slug`，每行或逗号分隔；不在目录里的模型也会以最小元数据出现在模型列表，未写 Slug 时默认走原厂。
+
+「测试模型与供应商（`test_model`）」动作只查询 ZenMux 目录与供应商列表，不消耗推理额度：检查模型 ID 是否存在，并在填写 Slug 时校验该 Slug 是否在 ZenMux 返回的供应商列表中。
+
 ## 用量信息
 
 用管理 Key 能查 Builder 的 5 小时、7 天和本月额度窗口，也能查按量付费的美元余额。规则在 [`src/quota.rs`](src/quota.rs)。

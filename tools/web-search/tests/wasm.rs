@@ -128,7 +128,7 @@ async fn stage4_tools_contract_search_cache_fetch_and_ui_decl() {
         )
         .await
         .expect("source-specs");
-    assert_eq!(specs["sources"].as_array().map(Vec::len), Some(5));
+    assert_eq!(specs["sources"].as_array().map(Vec::len), Some(14));
 
     // 6. Empty `sources: []` does not shadow flat ui-decl toggle
     let fx_flat = Fixture::with_settings(

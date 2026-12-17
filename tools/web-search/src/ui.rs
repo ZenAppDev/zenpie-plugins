@@ -13,55 +13,88 @@ use crate::{Source, default_base, global_mix_enabled, sources};
 
 /// 供宿主或桌面端查询的声明式搜索源规格元数据（`invoke-action: "source-specs"`）。
 pub fn source_specs_json() -> Value {
-    json!({
-        "sources": [
-            {
-                "kind": "anysearch",
-                "label": "AnySearch",
-                "default_base_url": default_base("anysearch"),
-                "pool": "anysearch",
-                "supports_extract": true,
-                "allows_anonymous": true,
-                "multi_instance": false,
+    let specs = [
+        (
+            "anysearch",
+            "AnySearch",
+            Some("anysearch"),
+            true,
+            true,
+            false,
+        ),
+        ("tavily", "Tavily", Some("tavily"), true, false, false),
+        ("exa", "Exa", Some("exa"), true, false, false),
+        ("brave", "Brave Search", Some("brave"), false, false, false),
+        (
+            "firecrawl",
+            "Firecrawl",
+            Some("firecrawl"),
+            false,
+            false,
+            false,
+        ),
+        ("you", "You.com", Some("you"), false, true, false),
+        (
+            "deepseek",
+            "DeepSeek",
+            Some("deepseek"),
+            false,
+            false,
+            false,
+        ),
+        ("ollama", "Ollama", Some("ollama"), false, false, false),
+        (
+            "volcengine",
+            "豆包搜索（火山引擎）",
+            Some("volcengine"),
+            false,
+            false,
+            false,
+        ),
+        (
+            "wsa",
+            "元宝搜索（腾讯云）",
+            Some("wsa"),
+            false,
+            false,
+            false,
+        ),
+        (
+            "tinyfish",
+            "TinyFish",
+            Some("tinyfish"),
+            false,
+            false,
+            false,
+        ),
+        ("jina", "Jina", Some("jina"), false, false, false),
+        (
+            "contextdev",
+            "Context.dev",
+            Some("contextdev"),
+            false,
+            true,
+            false,
+        ),
+        ("searxng", "SearXNG（自建）", None, false, true, true),
+    ];
+    let sources: Vec<Value> = specs
+        .into_iter()
+        .map(
+            |(kind, label, pool, supports_extract, allows_anonymous, multi_instance)| {
+                json!({
+                    "kind": kind,
+                    "label": label,
+                    "default_base_url": default_base(kind),
+                    "pool": pool,
+                    "supports_extract": supports_extract,
+                    "allows_anonymous": allows_anonymous,
+                    "multi_instance": multi_instance,
+                })
             },
-            {
-                "kind": "tavily",
-                "label": "Tavily",
-                "default_base_url": default_base("tavily"),
-                "pool": "tavily",
-                "supports_extract": true,
-                "allows_anonymous": false,
-                "multi_instance": false,
-            },
-            {
-                "kind": "exa",
-                "label": "Exa",
-                "default_base_url": default_base("exa"),
-                "pool": "exa",
-                "supports_extract": true,
-                "allows_anonymous": false,
-                "multi_instance": false,
-            },
-            {
-                "kind": "brave",
-                "label": "Brave Search",
-                "default_base_url": default_base("brave"),
-                "pool": "brave",
-                "supports_extract": false,
-                "allows_anonymous": false,
-                "multi_instance": false,
-            },
-            {
-                "kind": "searxng",
-                "label": "SearXNG（自建）",
-                "default_base_url": "",
-                "pool": null,
-                "supports_extract": false,
-                "allows_anonymous": true,
-                "multi_instance": true,
-            },
-        ]
-    })
+        )
+        .collect();
+    json!({ "sources": sources })
 }
 
 /// 构造完整的声明式界面描述（配置表 + 密钥池 + 动作 + 运行状态）。
@@ -84,7 +117,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         && !searxng_base_url.is_empty()
         && !(searxng_base_url.starts_with("https://") || searxng_base_url.starts_with("http://"));
 
-    let fields = vec![
+    let mut fields = vec![
         FieldSpec {
             key: "mix".into(),
             label: "多源融合去重（Mix）".into(),
@@ -268,6 +301,108 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
             ..FieldSpec::default()
         },
     ];
+    for (kind, label, desc, needs_key) in [
+        (
+            "firecrawl",
+            "Firecrawl",
+            "Firecrawl 网页搜索 API；需配合 API Key 使用。",
+            true,
+        ),
+        (
+            "you",
+            "You.com",
+            "You.com 搜索 API；配置 Key 使用付费接口，留空 Key 时走匿名免费搜索。",
+            false,
+        ),
+        (
+            "deepseek",
+            "DeepSeek",
+            "DeepSeek 官方搜索 API；需配合 API Key 使用。",
+            true,
+        ),
+        (
+            "ollama",
+            "Ollama",
+            "Ollama 官方 Web Search；使用 ollama.com 账号 Key。",
+            true,
+        ),
+        (
+            "volcengine",
+            "豆包搜索（火山引擎）",
+            "火山引擎豆包搜索 Custom 版；需配合 API Key 使用。",
+            true,
+        ),
+        (
+            "wsa",
+            "元宝搜索（腾讯云）",
+            "腾讯云元宝搜索（服务 API KEY 方式）；需配合 API Key 使用。",
+            true,
+        ),
+        (
+            "tinyfish",
+            "TinyFish",
+            "TinyFish Search API；使用 X-API-Key 鉴权。",
+            true,
+        ),
+        (
+            "jina",
+            "Jina",
+            "Jina Reader 的 s.jina.ai 搜索；需配合 API Key 使用。",
+            true,
+        ),
+        (
+            "contextdev",
+            "Context.dev",
+            "Context.dev Web Search；可留空 Key 匿名使用（有额度限制）。",
+            false,
+        ),
+    ] {
+        let enabled_key = format!("{kind}_enabled");
+        fields.push(FieldSpec {
+            key: enabled_key.clone(),
+            label: format!("启用 {label}"),
+            description: Some(desc.into()),
+            group: Some("搜索源与密钥".into()),
+            kind: FieldKind::Bool,
+            default: Some(json!(false)),
+            ..FieldSpec::default()
+        });
+        let pool_label = if needs_key {
+            format!("{label} API Key")
+        } else {
+            format!("{label} API Key（可选）")
+        };
+        let pool_desc = if needs_key {
+            "支持多把 Key 自动轮换；添加或修改开关后请点击底部「保存设置」。"
+        } else {
+            "留空可匿名使用；配置 Key 后走带鉴权接口并支持多把 Key 自动轮换。"
+        };
+        fields.push(FieldSpec {
+            key: format!("{kind}_pool"),
+            label: pool_label,
+            description: Some(pool_desc.into()),
+            group: Some("搜索源与密钥".into()),
+            kind: FieldKind::Secret { pool: kind.into() },
+            visible_when: Some(VisibleWhen {
+                field: enabled_key.clone(),
+                equals: json!(true),
+            }),
+            ..FieldSpec::default()
+        });
+        fields.push(FieldSpec {
+            key: format!("{kind}_base_url"),
+            label: format!("{label} 接口地址"),
+            group: Some("搜索源与密钥".into()),
+            kind: FieldKind::Text,
+            placeholder: Some(default_base(kind).into()),
+            advanced: true,
+            visible_when: Some(VisibleWhen {
+                field: enabled_key,
+                equals: json!(true),
+            }),
+            ..FieldSpec::default()
+        });
+    }
 
     let actions = vec![ActionSpec {
         id: "test_search".into(),

@@ -24,8 +24,9 @@ pub use exec::{
 };
 pub use providers::{
     Request, build_extract, build_search, build_search_scoped, check_fetch_url,
-    clamp_rate_limit_ms, error_code_for, mixed_pages, normalize, normalize_extract, parse_search,
-    retryable_for, search_key_outcome_for, should_fallback_anonymous,
+    clamp_rate_limit_ms, effective_search_status, error_code_for, mixed_pages, normalize,
+    normalize_extract, parse_search, retryable_for, search_key_outcome_for,
+    should_fallback_anonymous,
 };
 pub use ui::{describe_ui, source_specs_json};
 
@@ -70,7 +71,8 @@ pub const SEARCH_CACHE_MAX_ENTRIES: usize = 64;
 pub struct Source {
     /// 源 id。
     pub id: String,
-    /// `anysearch` / `tavily` / `brave` / `exa` / `searxng`。
+    /// `anysearch` / `tavily` / `brave` / `exa` / `firecrawl` / `you` / `deepseek` /
+    /// `ollama` / `volcengine` / `wsa` / `tinyfish` / `jina` / `contextdev` / `searxng`。
     pub kind: String,
     /// 基础地址。
     pub base_url: String,
@@ -88,7 +90,10 @@ impl Source {
 
     /// 未配置 KeyPool 时是否允许匿名无 Key 请求。
     pub fn allows_anonymous(&self) -> bool {
-        matches!(self.kind.as_str(), "anysearch" | "searxng")
+        matches!(
+            self.kind.as_str(),
+            "anysearch" | "searxng" | "you" | "contextdev"
+        )
     }
 }
 
@@ -231,6 +236,15 @@ pub fn default_base(kind: &str) -> &'static str {
         "tavily" => "https://api.tavily.com",
         "brave" => "https://api.search.brave.com",
         "exa" => "https://api.exa.ai",
+        "firecrawl" => "https://api.firecrawl.dev",
+        "you" => "https://ydc-index.io",
+        "deepseek" => "https://api.deepseek.com",
+        "ollama" => "https://ollama.com",
+        "volcengine" => "https://open.feedcoopapi.com",
+        "wsa" => "https://api.wsa.cloud.tencent.com",
+        "tinyfish" => "https://api.search.tinyfish.ai",
+        "jina" => "https://s.jina.ai",
+        "contextdev" => "https://api.context.dev",
         _ => "",
     }
 }
@@ -310,11 +324,20 @@ fn parse_structured_sources(arr: &[Value], global_mix: bool) -> Vec<Source> {
         .collect()
 }
 
-const FLAT_SOURCE_PRESETS: [(&str, bool); 5] = [
+const FLAT_SOURCE_PRESETS: [(&str, bool); 14] = [
     ("anysearch", true),
     ("tavily", true),
     ("exa", true),
     ("brave", true),
+    ("firecrawl", true),
+    ("you", true),
+    ("deepseek", true),
+    ("ollama", true),
+    ("volcengine", true),
+    ("wsa", true),
+    ("tinyfish", true),
+    ("jina", true),
+    ("contextdev", true),
     ("searxng", false),
 ];
 
@@ -493,7 +516,7 @@ pub fn discover_tools_response() -> Value {
         .filter_map(|t| tool_descriptor(t).ok())
         .collect();
     json!({
-        "plugin_description": "联网搜索与网页正文抓取，支持 AnySearch、Tavily、Exa、Brave 与 SearXNG 多源回退和混合融合。",
+        "plugin_description": "联网搜索与网页正文抓取，支持 AnySearch、Tavily、Brave、Exa、Firecrawl、You.com、DeepSeek、Ollama、豆包搜索（火山引擎）、腾讯云元宝搜索、TinyFish、Jina、Context.dev 与 SearXNG 多源回退和混合融合。",
         "category_label": "联网搜索",
         "tools": tools,
     })

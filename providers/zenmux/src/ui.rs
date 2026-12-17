@@ -62,7 +62,7 @@ pub fn describe_with_settings(raw_settings: &Value) -> Value {
         ],
         "config_schema": {
             "title": "ZenMux 密钥与额度配置",
-            "description": "对话密钥按计费方式分别管理，管理密钥仅用于查询订阅额度与按量余额；支持 zenmux.ai 与 zenmux.dev 双域名自动容灾切换。",
+            "description": "对话密钥按计费方式分别管理，管理密钥仅用于查询订阅额度与按量余额；支持 zenmux.ai 与 zenmux.dev 双域名自动容灾切换，多供应商模型自动提供 :供应商Slug 变体，默认走原厂路由。",
             "module": "default",
             "fields": [
                 {
@@ -110,6 +110,15 @@ pub fn describe_with_settings(raw_settings: &Value) -> Value {
                     },
                     "default": "auto",
                     "required": false
+                },
+                {
+                    "key": "custom_models",
+                    "label": "手动添加的模型（可选）",
+                    "description": "每行一个模型 ID，支持 vendor/model 或 vendor/model:供应商Slug；留空或未指定 Slug 时默认按原厂路由。详情接口提供供应商列表时会自动生成 :Slug 变体。",
+                    "group": "模型与供应商",
+                    "kind": { "type": "multiline_text" },
+                    "required": false,
+                    "placeholder": "anthropic/claude-sonnet-4.5:amazon-bedrock"
                 }
             ]
         },
@@ -119,6 +128,29 @@ pub fn describe_with_settings(raw_settings: &Value) -> Value {
                 "label": "测试连接",
                 "description": "请求 /api/v1/models 验证 ZenMux 密钥与当前域名连通性。",
                 "style": "default"
+            },
+            {
+                "id": "test_model",
+                "label": "测试模型与供应商",
+                "description": "检查手动输入的模型 ID 及可选供应商 Slug 是否在 ZenMux 目录中（不消耗推理额度）；Slug 留空表示默认原厂路由。",
+                "style": "default",
+                "inputs": [
+                    {
+                        "key": "model_id",
+                        "label": "模型 ID",
+                        "description": "格式：vendor/model，或 vendor/model:供应商Slug",
+                        "kind": { "type": "text" },
+                        "required": true,
+                        "placeholder": "anthropic/claude-sonnet-4.5"
+                    },
+                    {
+                        "key": "provider_slug",
+                        "label": "供应商 Slug（可选）",
+                        "description": "留空使用原厂默认路由；填写后固定到该供应商",
+                        "kind": { "type": "text" },
+                        "placeholder": "amazon-bedrock"
+                    }
+                ]
             }
         ],
         "status": {
@@ -142,6 +174,12 @@ pub fn describe_with_settings(raw_settings: &Value) -> Value {
                     "value": MANAGEMENT_POOL,
                     "tone": "neutral",
                     "mono": true
+                },
+                {
+                    "label": "供应商路由",
+                    "value": "默认原厂（多供应商模型自动提供 :Slug 变体，可手动添加模型）",
+                    "tone": "neutral",
+                    "mono": false
                 },
                 {
                     "label": "支持格式",

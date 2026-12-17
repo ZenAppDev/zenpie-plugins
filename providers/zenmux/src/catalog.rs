@@ -21,6 +21,7 @@ use crate::media::{
     write_output_modalities,
 };
 use crate::pricing::{FlatPrices, model_cost, parse_flat_price};
+use crate::slug::{ModelSpec, is_provider_slug};
 use crate::{BUILDER, PAYG, Plan};
 
 /// 本插件支持的规范协议顺序（对话协议 + 透传协议）。
@@ -273,8 +274,8 @@ fn frontend_config_has_thinking(val: Option<&Value>) -> bool {
     }
 }
 
-struct DetailOverlay {
-    defaults: Map<String, Value>,
+#[derive(Debug, Clone, Default)]
+struct EntryMeta {
     supported_apis: Vec<String>,
     /// Native web-search protocols parsed strictly from `endpoints[].adapters[].builtin_tools`
     /// (NEVER from `pricing_web_search`, which is non-zero even on models without native search).
@@ -284,6 +285,57 @@ struct DetailOverlay {
     has_endpoints_meta: bool,
     flat_prices: FlatPrices,
     variable_pricings: Vec<Value>,
+}
+
+impl EntryMeta {
+    fn add_apis(&mut self, raw: &str) {
+        for api in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !self.supported_apis.iter().any(|x| x == api) {
+                self.supported_apis.push(api.to_string());
+            }
+        }
+    }
+
+    fn add_endpoint_web_search(&mut self, ep_obj: &Map<String, Value>) {
+        let mut seen: BTreeSet<String> = self.web_search_protocols.iter().cloned().collect();
+        collect_endpoint_web_search_protocols(ep_obj, &mut seen, &mut self.web_search_protocols);
+    }
+}
+
+fn flat_prices_of(obj: &Map<String, Value>) -> FlatPrices {
+    FlatPrices {
+        prompt: parse_flat_price(obj.get("pricing_prompt")),
+        completion: parse_flat_price(obj.get("pricing_completion")),
+        cache_read: parse_flat_price(obj.get("pricing_input_cache_read")),
+        cache_write: parse_flat_price(obj.get("pricing_input_cache_write")),
+    }
+}
+
+fn merge_flat_prices(dst: &mut FlatPrices, src: &FlatPrices) {
+    if dst.prompt.is_none() {
+        dst.prompt = src.prompt;
+    }
+    if dst.completion.is_none() {
+        dst.completion = src.completion;
+    }
+    if dst.cache_read.is_none() {
+        dst.cache_read = src.cache_read;
+    }
+    if dst.cache_write.is_none() {
+        dst.cache_write = src.cache_write;
+    }
+}
+
+struct ProviderOverlay {
+    slug: String,
+    name: String,
+    meta: EntryMeta,
+}
+
+struct DetailOverlay {
+    defaults: Map<String, Value>,
+    meta: EntryMeta,
+    providers: Vec<ProviderOverlay>,
 }
 
 /// Normalize a ZenMux adapter API token into ZenPie canonical chat protocol name.
@@ -455,50 +507,70 @@ fn extract_details(details_body: &Value) -> BTreeMap<String, DetailOverlay> {
             defaults.insert("default_reasoning_effort".into(), json!(default_effort));
         }
 
-        let mut seen_apis = BTreeSet::new();
-        let mut supported_apis = Vec::new();
-        let mut seen_ws_protos = BTreeSet::new();
-        let mut web_search_protocols = Vec::new();
-        let mut has_endpoints_meta = false;
-        let mut variable_pricings = Vec::new();
+        let mut meta = EntryMeta {
+            flat_prices: flat_prices_of(obj),
+            ..EntryMeta::default()
+        };
+        let mut providers: Vec<ProviderOverlay> = Vec::new();
         if let Some(endpoints) = obj.get("endpoints").and_then(Value::as_array) {
-            has_endpoints_meta = !endpoints.is_empty();
+            meta.has_endpoints_meta = !endpoints.is_empty();
             for ep in endpoints {
                 let Some(ep_obj) = ep.as_object() else {
                     continue;
                 };
                 if let Some(raw) = ep_obj.get("suitable_api").and_then(Value::as_str) {
-                    for api in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                        if seen_apis.insert(api.to_string()) {
-                            supported_apis.push(api.to_string());
-                        }
-                    }
+                    meta.add_apis(raw);
                 }
-                collect_endpoint_web_search_protocols(
-                    ep_obj,
-                    &mut seen_ws_protos,
-                    &mut web_search_protocols,
-                );
-                variable_pricings.extend(parse_variable_pricings(ep_obj));
+                meta.add_endpoint_web_search(ep_obj);
+                meta.variable_pricings
+                    .extend(parse_variable_pricings(ep_obj));
+
+                let Some(provider_slug) = ep_obj
+                    .get("provider_slug")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| is_provider_slug(s))
+                else {
+                    continue;
+                };
+                let provider_name = ep_obj
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(provider_slug)
+                    .to_string();
+                let pos = providers.iter().position(|p| p.slug == provider_slug);
+                let overlay = match pos {
+                    Some(i) => &mut providers[i],
+                    None => {
+                        providers.push(ProviderOverlay {
+                            slug: provider_slug.to_string(),
+                            name: provider_name,
+                            meta: EntryMeta::default(),
+                        });
+                        providers.last_mut().expect("just pushed")
+                    }
+                };
+                overlay.meta.has_endpoints_meta = true;
+                if let Some(raw) = ep_obj.get("suitable_api").and_then(Value::as_str) {
+                    overlay.meta.add_apis(raw);
+                }
+                overlay.meta.add_endpoint_web_search(ep_obj);
+                overlay
+                    .meta
+                    .variable_pricings
+                    .extend(parse_variable_pricings(ep_obj));
+                merge_flat_prices(&mut overlay.meta.flat_prices, &flat_prices_of(ep_obj));
             }
         }
-
-        let flat_prices = FlatPrices {
-            prompt: parse_flat_price(obj.get("pricing_prompt")),
-            completion: parse_flat_price(obj.get("pricing_completion")),
-            cache_read: parse_flat_price(obj.get("pricing_input_cache_read")),
-            cache_write: parse_flat_price(obj.get("pricing_input_cache_write")),
-        };
 
         map.insert(
             slug.to_string(),
             DetailOverlay {
                 defaults,
-                supported_apis,
-                web_search_protocols,
-                has_endpoints_meta,
-                flat_prices,
-                variable_pricings,
+                meta,
+                providers,
             },
         );
     }
@@ -517,6 +589,18 @@ pub fn catalog_models(
     details_body: Option<&Value>,
     plan: &Plan,
     allowlist: Option<&[String]>,
+) -> Vec<Value> {
+    catalog_models_with_custom(models_body, details_body, plan, allowlist, &[])
+}
+
+/// 与 [`catalog_models`] 相同，并追加手动输入的 `custom` 模型；
+/// 详情接口按 `endpoints[].provider_slug` 为多供应商模型自动生成 `:provider_slug` 变体。
+pub fn catalog_models_with_custom(
+    models_body: &Value,
+    details_body: Option<&Value>,
+    plan: &Plan,
+    allowlist: Option<&[String]>,
+    custom: &[ModelSpec],
 ) -> Vec<Value> {
     if allowlist.is_some_and(<[String]>::is_empty) {
         return Vec::new();
@@ -546,6 +630,14 @@ pub fn catalog_models(
     }
 
     let mut details = details_body.map(extract_details).unwrap_or_default();
+    let mut provider_names: BTreeMap<String, String> = BTreeMap::new();
+    for detail in details.values() {
+        for provider in &detail.providers {
+            provider_names
+                .entry(provider.slug.clone())
+                .or_insert_with(|| provider.name.clone());
+        }
+    }
     for slug in details.keys() {
         if !by_id.contains_key(slug) {
             order.push(slug.clone());
@@ -554,13 +646,8 @@ pub fn catalog_models(
 
     let mut out = Vec::new();
     for id in order {
-        if let Some(set) = &allowed
-            && !set.contains(id.as_str())
-        {
-            continue;
-        }
         let detail = details.remove(&id);
-        let mut merged = match (detail.as_ref(), by_id.remove(&id)) {
+        let merged = match (detail.as_ref(), by_id.remove(&id)) {
             (Some(d), Some(base)) => {
                 let mut m = d.defaults.clone();
                 for (k, v) in base {
@@ -572,256 +659,383 @@ pub fn catalog_models(
             (None, Some(base)) => base,
             (None, None) => continue,
         };
+        let template = merged.clone();
+        let base_entry = finalize_entry(&id, merged, detail.as_ref().map(|d| &d.meta), plan);
+        if let Some(entry) = &base_entry
+            && allowed.as_ref().is_none_or(|set| set.contains(id.as_str()))
+        {
+            out.push(entry.clone());
+        }
 
-        let detail_apis = detail
-            .as_ref()
-            .filter(|d| !d.supported_apis.is_empty())
-            .map(|d| d.supported_apis.clone());
-        let base_apis: Option<Vec<String>> = merged
-            .get("supported_apis")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            });
-        let explicit_apis = detail_apis.or(base_apis);
+        if let Some(d) = detail.as_ref()
+            && d.providers.len() > 1
+        {
+            let base_display = base_entry
+                .as_ref()
+                .and_then(|e| e.get("display_name"))
+                .and_then(Value::as_str)
+                .unwrap_or(&id)
+                .to_string();
+            for provider in &d.providers {
+                let variant_id = format!("{id}:{}", provider.slug);
+                if let Some(set) = &allowed
+                    && !set.contains(variant_id.as_str())
+                {
+                    continue;
+                }
+                let name = if provider.name.trim().is_empty() {
+                    &provider.slug
+                } else {
+                    &provider.name
+                };
+                let mut variant = template.clone();
+                variant.insert("id".into(), json!(variant_id));
+                variant.insert(
+                    "display_name".into(),
+                    json!(format!("{base_display} · {name}")),
+                );
+                let mut meta = provider.meta.clone();
+                if meta.supported_apis.is_empty() {
+                    meta.supported_apis = d.meta.supported_apis.clone();
+                }
+                if meta.variable_pricings.is_empty() {
+                    meta.variable_pricings = d.meta.variable_pricings.clone();
+                }
+                merge_flat_prices(&mut meta.flat_prices, &d.meta.flat_prices);
+                if let Some(entry) = finalize_entry(&variant_id, variant, Some(&meta), plan) {
+                    out.push(entry);
+                }
+            }
+        }
+    }
 
-        let media_kind = classify_media_model(&id, &merged, explicit_apis.as_deref());
-
-        // 详情或目录明确给了端点列表时，仅保留至少支持一种本插件已接入 API 或媒体模型的条目
-        if let Some(apis) = explicit_apis.as_deref()
-            && !apis.is_empty()
-            && media_kind.is_none()
-            && !apis.iter().any(|a| is_served_api(a))
+    for spec in custom {
+        if out
+            .iter()
+            .any(|m| m.get("id").and_then(Value::as_str) == Some(spec.id.as_str()))
         {
             continue;
         }
+        let base = out
+            .iter()
+            .find(|m| m.get("id").and_then(Value::as_str) == Some(spec.base_id.as_str()))
+            .cloned();
+        let provider_name = spec
+            .provider_slug
+            .as_deref()
+            .and_then(|slug| provider_names.get(slug))
+            .map(String::as_str);
+        out.push(build_custom_entry(spec, base.as_ref(), provider_name));
+    }
 
-        let (mut extracted_protos, extracted_apis) = extract_model_protocols_and_apis(&id, &merged);
-        if let Some(apis) = explicit_apis.as_deref() {
-            let from_apis: Vec<String> = protocols_for_apis(apis)
-                .into_iter()
+    out
+}
+
+fn finalize_entry(
+    id: &str,
+    mut merged: Map<String, Value>,
+    detail: Option<&EntryMeta>,
+    plan: &Plan,
+) -> Option<Value> {
+    merged.insert("id".into(), json!(id));
+    let detail_apis = detail
+        .filter(|d| !d.supported_apis.is_empty())
+        .map(|d| d.supported_apis.clone());
+    let base_apis: Option<Vec<String>> = merged
+        .get("supported_apis")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .map(str::to_string)
-                .collect();
-            if !from_apis.is_empty() {
-                if from_apis.iter().all(|p| is_passthrough_protocol(p)) {
-                    extracted_protos = from_apis;
-                } else {
-                    for p in from_apis {
-                        if !extracted_protos.iter().any(|x| x == &p) {
-                            extracted_protos.push(p);
-                        }
+                .collect()
+        });
+    let explicit_apis = detail_apis.or(base_apis);
+
+    let media_kind = classify_media_model(id, &merged, explicit_apis.as_deref());
+
+    // 详情或目录明确给了端点列表时，仅保留至少支持一种本插件已接入 API 或媒体模型的条目
+    if let Some(apis) = explicit_apis.as_deref()
+        && !apis.is_empty()
+        && media_kind.is_none()
+        && !apis.iter().any(|a| is_served_api(a))
+    {
+        return None;
+    }
+
+    let (mut extracted_protos, extracted_apis) = extract_model_protocols_and_apis(id, &merged);
+    if let Some(apis) = explicit_apis.as_deref() {
+        let from_apis: Vec<String> = protocols_for_apis(apis)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        if !from_apis.is_empty() {
+            if from_apis.iter().all(|p| is_passthrough_protocol(p)) {
+                extracted_protos = from_apis;
+            } else {
+                for p in from_apis {
+                    if !extracted_protos.iter().any(|x| x == &p) {
+                        extracted_protos.push(p);
                     }
                 }
             }
         }
-
-        let has_passthrough = extracted_protos.iter().any(|p| is_passthrough_protocol(p));
-        let (text_output, image_output, video_output) = resolve_output_modalities(
-            &id,
-            &merged,
-            explicit_apis.as_deref(),
-            media_kind,
-            has_passthrough,
-        );
-        let has_served_chat_or_pass = explicit_apis
-            .as_deref()
-            .is_none_or(|apis| apis.is_empty() || apis.iter().any(|a| is_served_api(a)));
-        let pure_media = media_kind.filter(|_| {
-            (!text_output && !has_passthrough)
-                || (!has_served_chat_or_pass && !is_gemini_multimodal_image_model(&id))
-        });
-        // 既无 text 输出、既非透传模型、又非生图/生视频模型的条目（如纯音频/TTS）跳过
-        if !text_output && !has_passthrough && pure_media.is_none() {
-            continue;
-        }
-
-        let pure_passthrough = !extracted_protos.is_empty()
-            && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
-
-        let served_apis: Option<Vec<String>> = if let Some(kind) = pure_media {
-            Some(vec![kind.protocol().to_string()])
-        } else {
-            match explicit_apis.as_deref() {
-                Some(apis) if !apis.is_empty() => {
-                    let kept: Vec<String> =
-                        apis.iter().filter(|a| is_served_api(a)).cloned().collect();
-                    (!kept.is_empty()).then_some(kept)
-                }
-                _ if pure_passthrough && !extracted_apis.is_empty() => Some(extracted_apis),
-                _ => None,
-            }
-        };
-
-        let (preferred, preferred_proto) = if let Some(kind) = pure_media {
-            (kind.protocol(), kind.protocol())
-        } else {
-            let Some(preferred) = (if pure_passthrough {
-                extracted_protos
-                    .first()
-                    .and_then(|p| canonical_supported_api(p))
-            } else {
-                select_preferred_api(&id, served_apis.as_deref())
-            }) else {
-                continue;
-            };
-            let Some(preferred_proto) = api_to_protocol(preferred) else {
-                continue;
-            };
-            (preferred, preferred_proto)
-        };
-
-        // 归一化名称、上下文/输出上限与能力摘要，同时保留原始字段
-        if merged
-            .get("display_name")
-            .and_then(Value::as_str)
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            merged.insert("display_name".into(), json!(id));
-        }
-
-        let context = positive_u64(merged.get("context_length"), DEFAULT_CONTEXT_LIMIT);
-        let output = positive_u64(merged.get("max_tokens"), DEFAULT_OUTPUT_LIMIT).min(context);
-        merged.insert(
-            "limit".into(),
-            json!({"context": context, "output": output}),
-        );
-
-        let existing_caps = merged
-            .get("capabilities")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let (reasoning, tool_call) = if pure_passthrough || pure_media.is_some() {
-            merged.remove("reasoning_efforts");
-            merged.remove("default_reasoning_effort");
-            (false, false)
-        } else {
-            let explicit_efforts = normalize_efforts(
-                merged
-                    .get("reasoning_efforts")
-                    .or_else(|| merged.get("supported_reasoning_efforts"))
-                    .or_else(|| existing_caps.get("reasoning_efforts")),
-            );
-            let reasoning = existing_caps
-                .get("reasoning")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                || !explicit_efforts.is_empty()
-                || is_known_reasoning_model_override(&id);
-            // Only emit `reasoning_efforts` when ZenMux API explicitly supplies them (aligned with
-            // upstream ZenMux plugin rules). Otherwise omit so the host `models.dev` catalog and
-            // maker-aligned resolver stay the single dynamic source of truth without stale hardcodes.
-            if !explicit_efforts.is_empty() {
-                merged.insert("reasoning_efforts".into(), json!(explicit_efforts));
-            }
-            if let Some(default_effort) = merged
-                .get("default_reasoning_effort")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
-            {
-                merged.insert("default_reasoning_effort".into(), json!(default_effort));
-            }
-            let tool_call = if image_output {
-                false
-            } else {
-                existing_caps
-                    .get("tool_call")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true)
-            };
-            (reasoning, tool_call)
-        };
-
-        let input_arr = merged.get("input_modalities").and_then(Value::as_array);
-        let mut input_map = Map::new();
-        for &modality in INPUT_MODALITIES {
-            let present = match input_arr {
-                Some(arr) => arr.iter().any(|m| m.as_str() == Some(modality)),
-                None => modality == "text",
-            };
-            input_map.insert(modality.into(), json!(present));
-        }
-        let attachment = input_map["image"].as_bool().unwrap_or(false)
-            || input_map["file"].as_bool().unwrap_or(false);
-        let mut caps = existing_caps;
-        caps.insert("reasoning".into(), json!(reasoning));
-        caps.insert("tool_call".into(), json!(tool_call));
-        caps.insert("attachment".into(), json!(attachment));
-        caps.insert("input".into(), Value::Object(input_map));
-        write_output_modalities(
-            &mut merged,
-            &mut caps,
-            text_output,
-            image_output,
-            video_output,
-        );
-        merged.insert("capabilities".into(), Value::Object(caps));
-
-        if !pure_passthrough
-            && pure_media.is_none()
-            && let Some(d) = detail.as_ref()
-            && (d.has_endpoints_meta || !d.web_search_protocols.is_empty())
-        {
-            let ws_protocols: Vec<String> = if image_output {
-                d.web_search_protocols
-                    .iter()
-                    .filter(|p| p.as_str() != "gemini")
-                    .cloned()
-                    .collect()
-            } else {
-                d.web_search_protocols.clone()
-            };
-            let with_function_tools = ws_protocols.iter().any(|p| p != "gemini");
-            merged.insert(
-                "web_search".into(),
-                json!({
-                    "protocols": ws_protocols,
-                    "with_function_tools": with_function_tools,
-                    "quirks": [],
-                }),
-            );
-        }
-
-        merged.insert("preferred_api".into(), json!(preferred));
-        merged.insert("preferred_protocol".into(), json!(preferred_proto));
-        if let Some(kind) = pure_media {
-            let p = kind.protocol();
-            merged.insert("supported_apis".into(), json!([p]));
-            merged.insert("protocols".into(), json!([p]));
-            merged.insert(
-                "web_search".into(),
-                json!({"protocols": [], "with_function_tools": false, "quirks": []}),
-            );
-        } else if let Some(apis) = &served_apis {
-            let protocols = protocols_for_apis(apis);
-            merged.insert("supported_apis".into(), json!(apis));
-            merged.insert("protocols".into(), json!(protocols));
-        } else if !extracted_protos.is_empty() {
-            merged.insert("protocols".into(), json!(extracted_protos));
-        }
-
-        // Builder Plan 按 Flows 计费不列 token 单价；PAYG 输出归一化单价
-        if plan.id == PAYG.id {
-            let flat = detail.as_ref().map(|d| &d.flat_prices);
-            let variable = detail
-                .as_ref()
-                .map(|d| d.variable_pricings.as_slice())
-                .unwrap_or(&[]);
-            if let Some(cost) = model_cost(merged.get("pricings"), flat, variable) {
-                merged.insert("cost".into(), cost);
-            }
-        }
-
-        out.push(Value::Object(merged));
     }
 
-    out
+    let has_passthrough = extracted_protos.iter().any(|p| is_passthrough_protocol(p));
+    let (text_output, image_output, video_output) = resolve_output_modalities(
+        id,
+        &merged,
+        explicit_apis.as_deref(),
+        media_kind,
+        has_passthrough,
+    );
+    let has_served_chat_or_pass = explicit_apis
+        .as_deref()
+        .is_none_or(|apis| apis.is_empty() || apis.iter().any(|a| is_served_api(a)));
+    let pure_media = media_kind.filter(|_| {
+        (!text_output && !has_passthrough)
+            || (!has_served_chat_or_pass && !is_gemini_multimodal_image_model(id))
+    });
+    // 既无 text 输出、既非透传模型、又非生图/生视频模型的条目（如纯音频/TTS）跳过
+    if !text_output && !has_passthrough && pure_media.is_none() {
+        return None;
+    }
+
+    let pure_passthrough =
+        !extracted_protos.is_empty() && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
+
+    let served_apis: Option<Vec<String>> = if let Some(kind) = pure_media {
+        Some(vec![kind.protocol().to_string()])
+    } else {
+        match explicit_apis.as_deref() {
+            Some(apis) if !apis.is_empty() => {
+                let kept: Vec<String> = apis.iter().filter(|a| is_served_api(a)).cloned().collect();
+                (!kept.is_empty()).then_some(kept)
+            }
+            _ if pure_passthrough && !extracted_apis.is_empty() => Some(extracted_apis),
+            _ => None,
+        }
+    };
+
+    let (preferred, preferred_proto) = if let Some(kind) = pure_media {
+        (kind.protocol(), kind.protocol())
+    } else {
+        let preferred = if pure_passthrough {
+            extracted_protos
+                .first()
+                .and_then(|p| canonical_supported_api(p))
+        } else {
+            select_preferred_api(id, served_apis.as_deref())
+        }?;
+        let preferred_proto = api_to_protocol(preferred)?;
+        (preferred, preferred_proto)
+    };
+
+    // 归一化名称、上下文/输出上限与能力摘要，同时保留原始字段
+    if merged
+        .get("display_name")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        merged.insert("display_name".into(), json!(id));
+    }
+
+    let context = positive_u64(merged.get("context_length"), DEFAULT_CONTEXT_LIMIT);
+    let output = positive_u64(merged.get("max_tokens"), DEFAULT_OUTPUT_LIMIT).min(context);
+    merged.insert(
+        "limit".into(),
+        json!({"context": context, "output": output}),
+    );
+
+    let existing_caps = merged
+        .get("capabilities")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let (reasoning, tool_call) = if pure_passthrough || pure_media.is_some() {
+        merged.remove("reasoning_efforts");
+        merged.remove("default_reasoning_effort");
+        (false, false)
+    } else {
+        let explicit_efforts = normalize_efforts(
+            merged
+                .get("reasoning_efforts")
+                .or_else(|| merged.get("supported_reasoning_efforts"))
+                .or_else(|| existing_caps.get("reasoning_efforts")),
+        );
+        let reasoning = existing_caps
+            .get("reasoning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || !explicit_efforts.is_empty()
+            || is_known_reasoning_model_override(id);
+        if !explicit_efforts.is_empty() {
+            merged.insert("reasoning_efforts".into(), json!(explicit_efforts));
+        }
+        if let Some(default_effort) = merged
+            .get("default_reasoning_effort")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        {
+            merged.insert("default_reasoning_effort".into(), json!(default_effort));
+        }
+        let tool_call = if image_output {
+            false
+        } else {
+            existing_caps
+                .get("tool_call")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+        };
+        (reasoning, tool_call)
+    };
+
+    let input_arr = merged.get("input_modalities").and_then(Value::as_array);
+    let mut input_map = Map::new();
+    for &modality in INPUT_MODALITIES {
+        let present = match input_arr {
+            Some(arr) => arr.iter().any(|m| m.as_str() == Some(modality)),
+            None => modality == "text",
+        };
+        input_map.insert(modality.into(), json!(present));
+    }
+    let attachment = input_map["image"].as_bool().unwrap_or(false)
+        || input_map["file"].as_bool().unwrap_or(false);
+    let mut caps = existing_caps;
+    caps.insert("reasoning".into(), json!(reasoning));
+    caps.insert("tool_call".into(), json!(tool_call));
+    caps.insert("attachment".into(), json!(attachment));
+    caps.insert("input".into(), Value::Object(input_map));
+    write_output_modalities(
+        &mut merged,
+        &mut caps,
+        text_output,
+        image_output,
+        video_output,
+    );
+    merged.insert("capabilities".into(), Value::Object(caps));
+
+    if !pure_passthrough
+        && pure_media.is_none()
+        && let Some(d) = detail
+        && (d.has_endpoints_meta || !d.web_search_protocols.is_empty())
+    {
+        let ws_protocols: Vec<String> = if image_output {
+            d.web_search_protocols
+                .iter()
+                .filter(|p| p.as_str() != "gemini")
+                .cloned()
+                .collect()
+        } else {
+            d.web_search_protocols.clone()
+        };
+        let with_function_tools = ws_protocols.iter().any(|p| p != "gemini");
+        merged.insert(
+            "web_search".into(),
+            json!({
+                "protocols": ws_protocols,
+                "with_function_tools": with_function_tools,
+                "quirks": [],
+            }),
+        );
+    }
+
+    merged.insert("preferred_api".into(), json!(preferred));
+    merged.insert("preferred_protocol".into(), json!(preferred_proto));
+    if let Some(kind) = pure_media {
+        let p = kind.protocol();
+        merged.insert("supported_apis".into(), json!([p]));
+        merged.insert("protocols".into(), json!([p]));
+        merged.insert(
+            "web_search".into(),
+            json!({"protocols": [], "with_function_tools": false, "quirks": []}),
+        );
+    } else if let Some(apis) = &served_apis {
+        let protocols = protocols_for_apis(apis);
+        merged.insert("supported_apis".into(), json!(apis));
+        merged.insert("protocols".into(), json!(protocols));
+    } else if !extracted_protos.is_empty() {
+        merged.insert("protocols".into(), json!(extracted_protos));
+    }
+
+    // Builder Plan 按 Flows 计费不列 token 单价；PAYG 输出归一化单价
+    if plan.id == PAYG.id {
+        let flat = detail.map(|d| &d.flat_prices);
+        let variable = detail
+            .map(|d| d.variable_pricings.as_slice())
+            .unwrap_or(&[]);
+        if let Some(cost) = model_cost(merged.get("pricings"), flat, variable) {
+            merged.insert("cost".into(), cost);
+        }
+    }
+
+    Some(Value::Object(merged))
+}
+
+fn build_custom_entry(
+    spec: &ModelSpec,
+    base: Option<&Value>,
+    provider_name: Option<&str>,
+) -> Value {
+    let label = spec
+        .provider_slug
+        .as_deref()
+        .map(|slug| provider_name.unwrap_or(slug));
+    if let Some(base) = base {
+        let mut entry = base.clone();
+        entry["id"] = json!(spec.id);
+        let display = base
+            .get("display_name")
+            .and_then(Value::as_str)
+            .unwrap_or(&spec.base_id)
+            .to_string();
+        entry["display_name"] = json!(match label {
+            Some(provider) => format!("{display} · {provider}"),
+            None => display,
+        });
+        return entry;
+    }
+    let preferred = family_preferred_api(&spec.base_id);
+    let preferred_proto = api_to_protocol(preferred).unwrap_or("openai");
+    let protocols: Vec<&str> = if preferred_proto == "openai_responses" {
+        vec!["openai", "openai_responses"]
+    } else {
+        vec![preferred_proto]
+    };
+    let mut display = spec.base_id.clone();
+    if let Some(provider) = label {
+        display = format!("{display} · {provider}");
+    }
+    let mut merged = Map::new();
+    merged.insert("id".into(), json!(spec.id));
+    merged.insert("display_name".into(), json!(display));
+    merged.insert("preferred_api".into(), json!(preferred));
+    merged.insert("preferred_protocol".into(), json!(preferred_proto));
+    merged.insert("supported_apis".into(), json!([preferred]));
+    merged.insert("protocols".into(), json!(protocols));
+    merged.insert(
+        "limit".into(),
+        json!({"context": DEFAULT_CONTEXT_LIMIT, "output": DEFAULT_OUTPUT_LIMIT}),
+    );
+    let mut caps = Map::new();
+    caps.insert(
+        "reasoning".into(),
+        json!(is_known_reasoning_model_override(&spec.base_id)),
+    );
+    caps.insert("tool_call".into(), json!(true));
+    caps.insert("attachment".into(), json!(false));
+    let mut input_map = Map::new();
+    for &modality in INPUT_MODALITIES {
+        input_map.insert(modality.into(), json!(modality == "text"));
+    }
+    caps.insert("input".into(), Value::Object(input_map));
+    write_output_modalities(&mut merged, &mut caps, true, false, false);
+    merged.insert("capabilities".into(), Value::Object(caps));
+    Value::Object(merged)
 }
 
 /// 仅从 `/api/v1/models` 提取可对话模型（过滤纯透传模型，兼容旧单参调用与单元测试）。
