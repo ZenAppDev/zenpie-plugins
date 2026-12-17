@@ -1,4 +1,5 @@
 mod catalog_quota;
+mod slugs;
 
 use zenpie_decl::{DeclNode, MAX_NODES, PageLayout, validate_layout, validate_tree};
 use zenpie_plugins_kit::{header, header_value};
@@ -481,7 +482,7 @@ fn describe_renders_a_valid_form_settings_page() {
         .expect("config_schema 存在");
     assert_eq!(schema["module"], "default");
     let fields = schema["fields"].as_array().expect("fields array");
-    assert_eq!(fields.len(), 4);
+    assert_eq!(fields.len(), 5);
     let is_safe_key = |k: &str| {
         let b = k.as_bytes();
         (1..=64).contains(&b.len())
@@ -503,6 +504,11 @@ fn describe_renders_a_valid_form_settings_page() {
         assert!(is_safe_key(key), "非法字段键 {key}");
         if key == "endpoint_domain" {
             assert_eq!(f["kind"]["type"], "select");
+            continue;
+        }
+        if key == "custom_models" {
+            assert_eq!(f["kind"]["type"], "multiline_text");
+            assert_eq!(f["required"], false);
             continue;
         }
         assert_eq!(f["kind"]["type"], "secret");

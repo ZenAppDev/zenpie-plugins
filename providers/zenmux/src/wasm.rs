@@ -162,6 +162,61 @@ pub fn list_providers(_: Value) -> Option<Value> {
     result(Ok(providers_payload_for_host(host)))
 }
 
+fn load_models(
+    plan: &Plan,
+    pool: &str,
+    raw_settings: &Value,
+) -> Result<(Value, Option<Value>), PluginError> {
+    let (key_id, key) = acquire_plan_key(plan, pool)?;
+    let (active_host, is_auto) = resolve_active_host(raw_settings);
+    let (used_host, status, headers, body) = match http_with_failover(
+        is_auto,
+        active_host,
+        "GET",
+        models_url_for,
+        bearer(&key),
+        None,
+        METADATA_TIMEOUT_MS,
+    ) {
+        Ok(resp) => resp,
+        Err(e) => {
+            report_send_failure(pool, &key_id, &e);
+            return Err(e);
+        }
+    };
+    let err_ty = error_type(&body);
+    // GET /api/v1/models 不涉及内容安全拦截；403 若非 safety_check_failed 均视为凭据无权
+    let (outcome, retry) = if status == 403 && err_ty.as_deref() != Some("safety_check_failed") {
+        ("unauthorized", None)
+    } else {
+        key_outcome(status, err_ty.as_deref(), retry_after_ms(&headers))
+    };
+    host::keypool_report(pool, &key_id, outcome, retry);
+    if status >= 400 {
+        let message = format!("获取 ZenMux 模型列表失败：上游返回 {status}");
+        return Err(match outcome {
+            "unauthorized" => PluginError::new("unauthorized", message),
+            "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(message, retry),
+            _ => PluginError::internal(message),
+        });
+    }
+    let v: Value = serde_json::from_slice(&body)
+        .map_err(|_| PluginError::internal("ZenMux 模型列表不是合法 JSON"))?;
+    if !v.get("data").is_some_and(Value::is_array) {
+        return Err(PluginError::internal("ZenMux 模型列表缺少 data 数组"));
+    }
+    let details = fetch_model_details(used_host);
+    Ok((v, details))
+}
+
+fn plan_section(plan: &Plan) -> &'static str {
+    if plan.id == BUILDER.id {
+        "builder"
+    } else {
+        "payg"
+    }
+}
+
 pub fn models(args: Value) -> Option<Value> {
     result((|| {
         let plan = plan_of(&args)?;
@@ -170,52 +225,15 @@ pub fn models(args: Value) -> Option<Value> {
         if allowlist.as_deref().is_some_and(<[String]>::is_empty) {
             return Ok(Value::Array(Vec::new()));
         }
+        let custom = parse_custom_models(&raw_settings, plan_section(plan))?;
         let pool = pool_of(&args);
-        let (key_id, key) = acquire_plan_key(plan, &pool)?;
-        let (active_host, is_auto) = resolve_active_host(&raw_settings);
-        let (used_host, status, headers, body) = match http_with_failover(
-            is_auto,
-            active_host,
-            "GET",
-            models_url_for,
-            bearer(&key),
-            None,
-            METADATA_TIMEOUT_MS,
-        ) {
-            Ok(resp) => resp,
-            Err(e) => {
-                report_send_failure(&pool, &key_id, &e);
-                return Err(e);
-            }
-        };
-        let err_ty = error_type(&body);
-        // GET /api/v1/models 不涉及内容安全拦截；403 若非 safety_check_failed 均视为凭据无权
-        let (outcome, retry) = if status == 403 && err_ty.as_deref() != Some("safety_check_failed")
-        {
-            ("unauthorized", None)
-        } else {
-            key_outcome(status, err_ty.as_deref(), retry_after_ms(&headers))
-        };
-        host::keypool_report(&pool, &key_id, outcome, retry);
-        if status >= 400 {
-            let message = format!("获取 ZenMux 模型列表失败：上游返回 {status}");
-            return Err(match outcome {
-                "unauthorized" => PluginError::new("unauthorized", message),
-                "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(message, retry),
-                _ => PluginError::internal(message),
-            });
-        }
-        let v: Value = serde_json::from_slice(&body)
-            .map_err(|_| PluginError::internal("ZenMux 模型列表不是合法 JSON"))?;
-        if !v.get("data").is_some_and(Value::is_array) {
-            return Err(PluginError::internal("ZenMux 模型列表缺少 data 数组"));
-        }
-        let details = fetch_model_details(used_host);
-        Ok(Value::Array(catalog_models(
+        let (v, details) = load_models(plan, &pool, &raw_settings)?;
+        Ok(Value::Array(catalog_models_with_custom(
             &v,
             details.as_ref(),
             plan,
             allowlist.as_deref(),
+            &custom,
         )))
     })())
 }
@@ -594,7 +612,65 @@ pub fn ui_describe(_: Value) -> Option<Value> {
     result(Ok(describe_with_settings(&settings("default"))))
 }
 
+fn test_model_action(call: &Value) -> Option<Value> {
+    result((|| {
+        let inputs = call.get("inputs").unwrap_or(call);
+        let raw_model = inputs
+            .get("model_id")
+            .or_else(|| call.get("model_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| PluginError::invalid_input("请填写要测试的模型 ID（vendor/model）"))?;
+        let raw_slug = inputs
+            .get("provider_slug")
+            .or_else(|| call.get("provider_slug"))
+            .and_then(Value::as_str);
+        let spec = ModelSpec::parse(raw_model)?.with_provider_slug(raw_slug)?;
+        let explicit = inputs
+            .get("provider_id")
+            .or_else(|| call.get("provider_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let targets: Vec<&str> = match explicit {
+            Some(id) => vec![id],
+            None => vec![PAYG.id, BUILDER.id],
+        };
+        let raw_settings = settings("default");
+        let mut last_err: Option<PluginError> = None;
+        for target_id in targets {
+            let Some(target) = plan(target_id) else {
+                return Err(PluginError::invalid_input(format!(
+                    "provider-zenmux 没有 `{target_id}` 这个 provider（可用：{}）",
+                    PLANS.iter().map(|p| p.id).collect::<Vec<_>>().join("、")
+                )));
+            };
+            let (models_body, details_body) = match load_models(target, target.id, &raw_settings) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let try_next =
+                        explicit.is_none() && zenpie_plugins_kit::wasm::is_unconfigured_error(&e);
+                    last_err = Some(e);
+                    if try_next {
+                        continue;
+                    }
+                    break;
+                }
+            };
+            let mut out = test_model_in_catalog(&spec, &models_body, details_body.as_ref())?;
+            out["provider_id"] = json!(target.id);
+            return Ok(out);
+        }
+        Err(last_err.unwrap_or_else(|| PluginError::internal("测试模型未返回结果")))
+    })())
+}
+
 pub fn ui_invoke_action(args: Value) -> Option<Value> {
+    let (call, action) = zenpie_plugins_kit::action_call(&args);
+    if action == "test_model" {
+        return test_model_action(call);
+    }
     run_test_connection(
         &args,
         &[PAYG.id, BUILDER.id],
