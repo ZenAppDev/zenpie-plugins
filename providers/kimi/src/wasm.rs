@@ -8,9 +8,10 @@ use zenpie_plugins_kit::{
         acquire_key, bearer_json_headers as bearer, drop_req_body, http, http_status_error,
         load_json,
         oauth::{
-            clear_cached_oauth, load_cached_oauth_json, load_newer_cached_oauth_if_rotated,
-            next_entropy as kit_next_entropy, oauth_flow_storage_key as flow_storage_key,
-            post_form_json, save_cached_oauth_json, with_oauth_refresh_lock,
+            clear_cached_oauth_if_seed_matches, load_cached_oauth_json,
+            load_newer_cached_oauth_if_rotated, next_entropy as kit_next_entropy,
+            oauth_flow_storage_key as flow_storage_key, post_form_json, save_cached_oauth_json,
+            with_oauth_refresh_lock,
         },
         pool_of as kit_pool_of, read_body_bounded, report_send_failure, run_test_connection,
         save_json, settings,
@@ -176,8 +177,9 @@ fn try_refresh_for_pool(
                     {
                         return Ok(newer);
                     }
-                    clear_cached_oauth(target.pool, target.key_id);
-                    if target.report_keypool_on_reauth {
+                    if clear_cached_oauth_if_seed_matches(target.pool, target.key_id, &seed_hash)
+                        && target.report_keypool_on_reauth
+                    {
                         host::keypool_report(target.pool, target.key_id, "unauthorized", None);
                     }
                 }

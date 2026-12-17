@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::oauth::{
-    clear_cached_oauth, load_cached_oauth_json, load_newer_cached_oauth_if_rotated,
+    clear_cached_oauth_if_seed_matches, load_cached_oauth_json, load_newer_cached_oauth_if_rotated,
     next_entropy as kit_next_entropy, oauth_flow_storage_key as flow_storage_key,
     post_form_json as kit_post_form_json, save_cached_oauth_json, with_oauth_refresh_lock,
 };
@@ -216,8 +216,9 @@ fn refresh_for_pool_locked(
                             performed_http_refresh: false,
                         });
                     }
-                    clear_cached_oauth(pool, key_id);
-                    if report_keypool_on_reauth {
+                    if clear_cached_oauth_if_seed_matches(pool, key_id, &seed_hash)
+                        && report_keypool_on_reauth
+                    {
                         host::keypool_report(pool, key_id, "unauthorized", None);
                     }
                 }

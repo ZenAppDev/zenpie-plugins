@@ -7,7 +7,8 @@ use zenpie_plugin::guest::host;
 
 use super::{http, load_json, save_json};
 use crate::provider::oauth::{
-    CasLockEnv, OAuthLockConfig, is_cached_refresh_token_rotated, with_oauth_lock,
+    CasLockEnv, OAuthLockConfig, is_cached_oauth_superseded, is_cached_refresh_token_rotated,
+    with_oauth_lock,
 };
 use crate::{header, header_value, str_of};
 
@@ -95,6 +96,21 @@ pub fn save_cached_oauth_json(pool: &str, key_id: &str, seed_hash: &str, mut pay
 /// Delete cached refreshed token and report `unauthorized` when refresh returns `needs-reauth`.
 pub fn clear_cached_oauth(pool: &str, key_id: &str) {
     let _ = host::storage_delete(&oauth_token_cache_key(pool, key_id));
+}
+
+/// 仅当隔离缓存尚未被更新的 `seed_hash` 覆盖时才删除缓存；若缓存已属于新的 `seed_hash`（如宿主刚写回轮换凭据或用户重新登录），
+/// 返回 `false` 且保留缓存，调用方亦不应向 KeyPool 上报 `unauthorized`。
+pub fn clear_cached_oauth_if_seed_matches(
+    pool: &str,
+    key_id: &str,
+    expected_seed_hash: &str,
+) -> bool {
+    let cached = load_json(&oauth_token_cache_key(pool, key_id));
+    if is_cached_oauth_superseded(&cached, expected_seed_hash) {
+        return false;
+    }
+    clear_cached_oauth(pool, key_id);
+    true
 }
 
 /// 若隔离缓存中的 `refresh_token` 已与本次失败的 `failed_refresh_token` 不同（说明另一并发请求已完成轮换），

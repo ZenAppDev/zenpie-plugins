@@ -768,3 +768,68 @@ async fn stage4_refresh_export_supports_host_secret_reason_and_cache_reuse() {
         "cred.secret 模式下由宿主决定是否标记 KeyPool Invalid"
     );
 }
+
+#[tokio::test]
+async fn stage4_stale_seed_needs_reauth_preserves_superseded_cache_and_health() {
+    let now = now_secs();
+    let stale_jwt = fake_jwt_with_exp("acct-sup-1", "sup@example.com", "plus", Some(now + 60));
+    let newer_jwt = fake_jwt_with_exp("acct-sup-1", "sup@example.com", "plus", Some(now + 3_600));
+    let stored = json!({
+        "auth_type": "oauth",
+        "access_token": stale_jwt,
+        "refresh_token": "rt_v0",
+        "account_id": "acct-sup-1"
+    })
+    .to_string();
+    let newer_seed_hash = sha256_hex_prefix("rt_v1");
+    let cache_key = oauth_cache_key("codex", "1");
+
+    let fx = Fixture::new(&[("codex", stored.as_str())]);
+
+    // 模拟旧 seed_hash(rt_v0) 在刷新途中遭遇 refresh_token_reused，同时缓存已被新 seed_hash(rt_v1 -> rt_v2) 覆盖
+    fx.http.push(
+        Reply::json(
+            401,
+            &json!({"error": {"code": "refresh_token_reused", "message": "already rotated"}}),
+        )
+        .with_delay(Duration::from_millis(80)),
+    );
+
+    let storage = fx.storage.clone();
+    let cache_key_writer = cache_key.clone();
+    let newer_seed_writer = newer_seed_hash.clone();
+    let writer = async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let payload = serde_json::to_vec(&json!({
+            "auth_type": "oauth",
+            "access_token": newer_jwt,
+            "refresh_token": "rt_v2",
+            "account_id": "acct-sup-1",
+            "expires_at": now + 3_600,
+            "seed_hash": newer_seed_writer,
+        }))
+        .expect("cache json");
+        storage.write_raw(&cache_key_writer, &payload);
+    };
+
+    let (res, ()) = tokio::join!(
+        fx.provider(
+            "models",
+            json!({"provider-id": "codex", "cred": {}, "now-unix-secs": now})
+        ),
+        writer,
+    );
+    let err = res.expect_err("stale seed should surface needs-reauth error");
+    assert_eq!(err.code.as_wit(), "needs-reauth");
+    assert_eq!(
+        fx.health("codex"),
+        vec![Health::Healthy],
+        "缓存已被新 seed_hash 覆盖时不得将 KeyPool 标记为 Invalid"
+    );
+    let cached = fx
+        .storage
+        .read_json(&cache_key)
+        .expect("新 seed_hash 对应的缓存不得被旧调用误删");
+    assert_eq!(cached["seed_hash"], newer_seed_hash);
+    assert_eq!(cached["refresh_token"], "rt_v2");
+}

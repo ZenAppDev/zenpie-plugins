@@ -193,6 +193,14 @@ pub fn is_cached_refresh_token_rotated(cached: &Value, failed_refresh_token: Opt
     extract_cached_refresh_token(cached).is_some_and(|cached_rt| cached_rt != failed)
 }
 
+/// 判断隔离缓存条目是否已被另一个 `seed_hash` 覆盖（例如宿主已写回轮换凭据或用户重新登录）。
+pub fn is_cached_oauth_superseded(cached: &Value, expected_seed_hash: &str) -> bool {
+    let Some(cached_seed) = non_empty_value_str(cached.get("seed_hash")) else {
+        return false;
+    };
+    cached_seed != expected_seed_hash
+}
+
 /// 乐观 CAS 刷新锁所需的宿主能力抽象（Wasm 端直连 `host::storage_*`/`host::sleep_ms`，原生单测可注入内存实现）。
 pub trait CasLockEnv {
     fn read(&self, key: &str) -> Result<Option<Vec<u8>>, PluginError>;
@@ -607,5 +615,19 @@ mod tests {
             &json!({"refresh_token": "rt_new"}),
             None
         ));
+    }
+
+    #[test]
+    fn superseded_seed_hash_detection() {
+        assert!(is_cached_oauth_superseded(
+            &json!({"seed_hash": "hash_new", "refresh_token": "rt_2"}),
+            "hash_old"
+        ));
+        assert!(!is_cached_oauth_superseded(
+            &json!({"seed_hash": "hash_old", "refresh_token": "rt_1"}),
+            "hash_old"
+        ));
+        assert!(!is_cached_oauth_superseded(&Value::Null, "hash_old"));
+        assert!(!is_cached_oauth_superseded(&json!({}), "hash_old"));
     }
 }
