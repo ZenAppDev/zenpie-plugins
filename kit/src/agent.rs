@@ -35,8 +35,13 @@
 //!   非空时自动合成为单个 `zenpie-skills` 路由技能（`SKILL.md` 索引 + `.skills/<name>/*` 隐藏正文）；
 //! - `prune_files`：仅在 `full_takeover` 模式下清理目标技能目录内非 ZenPie 受管的私有文件（严格校验前缀）；
 //! - `plan-unsync` 只需要 `scope`、`skills`（要移除的技能名），删除本插件拥有的键、区块与技能副本。
+//! - [`Profile::file_edits`]：由 [`macro@agent_plugin_with_file_edits`] 导出的插件，在同步与解绑时先读目标文件的
+//!   现状再追加编辑（键路径可含动态段，如 `modelSettings.<model>`），文件不存在时不产生任何操作。
 
 mod backup;
+mod detect;
+mod export;
+mod file_edits;
 mod helpers;
 mod launch;
 mod model_cleanup;
@@ -48,6 +53,8 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
 pub use backup::{BackupScope, MAX_TAKEOVER_BACKUP_BYTES, TakeoverBackup, TakeoverBackupKind};
+pub use detect::detect;
+pub use file_edits::{FileEdit, FileEdits};
 pub use helpers::{
     ACTIVE_THINKING_EFFORTS, MCP_SERVERS_OWNED, active_thinking_efforts,
     build_pi_family_model_base, clamp_agent_thinking_level, extract_private_mcp_servers,
@@ -382,6 +389,8 @@ pub struct Profile {
     pub owned_files: &'static [OwnedFile],
     /// 关闭「同步模型配置」（`sync_models == false`）时的结构化模型键清理规则。
     pub model_cleanups: &'static [ModelCleanup],
+    /// 同步与解绑时需要先读取目标文件现有内容的结构化编辑（键路径可含动态段）。
+    pub file_edits: &'static [FileEdits],
 }
 
 impl Profile {
@@ -405,6 +414,7 @@ impl Profile {
         takeover_backups: &[],
         owned_files: &[],
         model_cleanups: &[],
+        file_edits: &[],
     };
 
     /// 返回该 Agent 支持的全部规则文件路径（全局 + 项目级去重）。
@@ -635,19 +645,61 @@ fn skill_op(target: &str, name: &str, files: Map<String, Value>) -> Value {
 ///
 /// 在 Wasm 宿主运行时会自动通过 `host-local-probe` 检测 `takeover_backups` 声明的冲突文件；
 /// 原生目标单测默认不读盘（如需测试改名备份分支，请使用 [`plan_with_reader`]）。
+///
+/// 不执行 [`Profile::file_edits`]：声明了它的插件要用 [`agent_plugin_with_file_edits!`][macro@agent_plugin_with_file_edits]
+/// 导出，走 [`plan_file_edits`]。
 pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginError> {
+    plan_with::<false>(p, input, unsync)
+}
+
+/// [`plan`]，另按 [`Profile::file_edits`] 追加读取文件现状后才能定的编辑。
+pub fn plan_file_edits(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginError> {
+    plan_with::<true>(p, input, unsync)
+}
+
+/// 带自定义只读文件读取器的 [`plan`]（供原生单测验证覆盖本地改名备份等分支）。
+pub fn plan_with_reader<F>(
+    p: &Profile,
+    input: &Value,
+    unsync: bool,
+    read_file: F,
+) -> Result<Value, PluginError>
+where
+    F: FnMut(&str) -> Result<Option<String>, PluginError>,
+{
+    plan_inner::<false, _>(p, input, unsync, read_file)
+}
+
+/// 带自定义只读文件读取器的 [`plan_file_edits`]。
+pub fn plan_file_edits_with_reader<F>(
+    p: &Profile,
+    input: &Value,
+    unsync: bool,
+    read_file: F,
+) -> Result<Value, PluginError>
+where
+    F: FnMut(&str) -> Result<Option<String>, PluginError>,
+{
+    plan_inner::<true, _>(p, input, unsync, read_file)
+}
+
+/// 按目标平台选读取器：Wasm 宿主经 `host-local-probe` 只读，原生目标默认不读盘。
+fn plan_with<const FILE_EDITS: bool>(
+    p: &Profile,
+    input: &Value,
+    unsync: bool,
+) -> Result<Value, PluginError> {
     #[cfg(target_arch = "wasm32")]
     {
-        plan_with_reader(p, input, unsync, backup::read_file_wasm)
+        plan_inner::<FILE_EDITS, _>(p, input, unsync, backup::read_file_wasm)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        plan_with_reader(p, input, unsync, |_| Ok(None))
+        plan_inner::<FILE_EDITS, _>(p, input, unsync, |_| Ok(None))
     }
 }
 
-/// 带自定义只读文件读取器的 `SyncPlan` 生成函数（供原生单测验证覆盖本地改名备份逻辑）。
-pub fn plan_with_reader<F>(
+fn plan_inner<const FILE_EDITS: bool, F>(
     p: &Profile,
     input: &Value,
     unsync: bool,
@@ -677,6 +729,15 @@ where
         if !edits.is_empty() {
             ops.push(json!({"kind": "edit_structured", "path": s.path, "format": s.format, "edits": edits}));
         }
+    }
+    if FILE_EDITS {
+        file_edits::append_ops(
+            p.file_edits,
+            backup_scope,
+            gw.as_ref(),
+            &mut ops,
+            &mut read_file,
+        )?;
     }
     model_cleanup::append_model_cleanup_ops(
         p.model_cleanups,
@@ -842,76 +903,6 @@ pub fn describe(p: &Profile) -> Value {
     })
 }
 
-/// `detect`：只读探测二进制、全局配置文件、规则路径、技能目录及现有私有 MCP 名称列表。
-///
-/// 仅当本机真正探测到可执行文件（`binary.is_some()`）时才报告 `installed: true`；
-/// 孤立残留或由第三方工具写入的配置文件仅通过 `configs` 回传作诊断信息，绝不误判为已安装。
-#[cfg(target_arch = "wasm32")]
-pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
-    use zenpie_plugin::guest::host;
-    const MAX_INSPECT_BYTES: u32 = 256 * 1024;
-    let binary = host::probe_binary(p.binary)?;
-    let mut configs = Vec::new();
-    let mut private_mcp = BTreeSet::new();
-    for o in p
-        .owned_files
-        .iter()
-        .filter(|o| o.scope == BackupScope::Global)
-    {
-        for path in [Some(o.path), o.base_path].into_iter().flatten() {
-            if host::path_exists(path)? && !configs.contains(&path) {
-                configs.push(path);
-            }
-        }
-    }
-    for s in p.global.structured {
-        if host::path_exists(s.path)? {
-            configs.push(s.path);
-            if let Ok(Some(raw)) = host::read_text_file(s.path, MAX_INSPECT_BYTES) {
-                private_mcp.extend(extract_private_mcp_servers(s.format, &raw));
-            }
-        }
-    }
-    for b in p
-        .takeover_backups
-        .iter()
-        .filter(|b| b.scope == BackupScope::Global)
-    {
-        if host::path_exists(b.path)? {
-            if !configs.contains(&b.path) {
-                configs.push(b.path);
-            }
-            if let Some(fmt) = b.inspect_format
-                && let Ok(Some(raw)) = host::read_text_file(b.path, MAX_INSPECT_BYTES)
-            {
-                private_mcp.extend(extract_private_mcp_servers(fmt, &raw));
-            }
-        }
-    }
-    if let Some(path) = p.global.rules
-        && host::path_exists(path)?
-    {
-        configs.push(path);
-    }
-    let private_mcp_servers: Vec<String> = private_mcp.into_iter().collect();
-    Ok(json!({
-        "agent": p.agent_id,
-        "installed": binary.is_some(),
-        "binary": binary,
-        "probe_paths": p.probe_paths,
-        "configs": configs,
-        "private_mcp_servers": private_mcp_servers,
-        "rules_paths": p.rules_paths(),
-        "skills_dir": p.global.skills,
-    }))
-}
-
-/// 原生目标没有宿主探测。
-#[cfg(not(target_arch = "wasm32"))]
-pub fn detect(_: &Profile, _: &Value) -> Result<Value, PluginError> {
-    Err(PluginError::unsupported("detect 只在 Wasm 宿主中可用"))
-}
-
 fn manifest_agent_paths(manifest: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut inside = false;
@@ -1017,6 +1008,11 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
             return Err(format!("模型清理路径 {} 不在 agent_paths 内", c.path));
         }
     }
+    for f in p.file_edits {
+        if !path_allowed(f.path, &entries) {
+            return Err(format!("文件感知编辑路径 {} 不在 agent_paths 内", f.path));
+        }
+    }
     if let Some(path) = p.launch.and_then(|l| l.config_path)
         && !path_allowed(path, &entries)
     {
@@ -1025,72 +1021,7 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 一行导出一个 agent 插件：`zenpie_plugins_kit::agent_plugin!(PROFILE);`
-#[macro_export]
-macro_rules! agent_plugin {
-    ($profile:path) => {
-        zenpie_plugin::abi_section!("agent-plugin");
-        zenpie_plugin::export!("agent", "list-agents", __zenpie_list_agents);
-        zenpie_plugin::export!("agent", "detect", __zenpie_detect);
-        zenpie_plugin::export!("agent", "plan-sync", __zenpie_plan_sync);
-        zenpie_plugin::export!("agent", "plan-unsync", __zenpie_plan_unsync);
-        zenpie_plugin::export!("ui-decl", "describe", __zenpie_describe);
-        zenpie_plugin::export!("ui-decl", "render-view", __zenpie_describe);
-        zenpie_plugin::export!("ui-decl", "invoke-action", __zenpie_invoke_action);
-
-        fn __zenpie_list_agents(
-            _: zenpie_plugin::serde_json::Value,
-        ) -> Option<zenpie_plugin::serde_json::Value> {
-            zenpie_plugin::result(Ok($crate::agent::list_agents(&$profile)))
-        }
-
-        fn __zenpie_detect(
-            args: zenpie_plugin::serde_json::Value,
-        ) -> Option<zenpie_plugin::serde_json::Value> {
-            zenpie_plugin::result($crate::agent::detect(&$profile, &args))
-        }
-
-        fn __zenpie_plan_sync(
-            args: zenpie_plugin::serde_json::Value,
-        ) -> Option<zenpie_plugin::serde_json::Value> {
-            zenpie_plugin::result($crate::agent::plan(&$profile, &args["input"], false))
-        }
-
-        fn __zenpie_plan_unsync(
-            args: zenpie_plugin::serde_json::Value,
-        ) -> Option<zenpie_plugin::serde_json::Value> {
-            zenpie_plugin::result($crate::agent::plan(&$profile, &args["input"], true))
-        }
-
-        fn __zenpie_describe(
-            _: zenpie_plugin::serde_json::Value,
-        ) -> Option<zenpie_plugin::serde_json::Value> {
-            zenpie_plugin::result(Ok($crate::agent::describe(&$profile)))
-        }
-
-        #[cfg(all(test, not(target_arch = "wasm32")))]
-        mod __zenpie_self_check {
-            use super::*;
-
-            #[test]
-            fn manifest_whitelist_covers_every_planned_write() {
-                $crate::agent::self_check(
-                    &$profile,
-                    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.toml")),
-                )
-                .expect("插件自检");
-            }
-        }
-
-        fn __zenpie_invoke_action(
-            _: zenpie_plugin::serde_json::Value,
-        ) -> Option<zenpie_plugin::serde_json::Value> {
-            zenpie_plugin::result(Err(zenpie_plugin::PluginError::unsupported(
-                "该 AI 工具接入插件无需单独操作，请在「AI 工具」页面一键同步配置",
-            )))
-        }
-    };
-}
-
+#[cfg(test)]
+mod file_edits_tests;
 #[cfg(test)]
 mod tests;
