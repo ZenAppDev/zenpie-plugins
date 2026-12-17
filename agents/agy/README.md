@@ -17,20 +17,34 @@
 - **全局 MCP 配置**：`~/.gemini/config/mcp_config.json`（写入 `mcpServers.zenpie` Streamable HTTP `url` 与可选 `Authorization` 请求头）
 - **规则文件**：`~/.gemini/config/AGENTS.md`、`$WORKSPACE/AGENTS.md`（受管 Markdown 区块）
 - **技能目录**：`~/.gemini/config/skills/**`、`$WORKSPACE/.agents/skills/**`（静态模式技能副本与按需 `zenpie-skills` 路由技能）
+- **Shell 自动包装权限**：`capabilities.shell_wrapper = true`（仅声明静态 `launch` 元数据，由宿主经用户确认后在 Shell 配置中写入固定受管包装块，插件自身不提供 Shell 脚本，也不向 Shell 配置写入任何密钥）
 
 ## 启动与环境变量接入
 
-`agy` 仅从启动环境变量读取 Gemini 网关地址与密钥，且通过 `--settings` 加载临时配置，避免修改 `settings.json` 导致 Google 账号登录与 `agy remote-control` 失效。
+`agy` 仅从启动环境变量读取 Gemini 网关地址与密钥，且通过 `--settings` 加载临时配置，避免修改 `settings.json` 导致 Google 账号登录与 `agy remote-control` 失效。此外，`agy` 在非交互（如 `-p`）及部分对话模式下需要显式传入 `--model zenpie/<model-id>`，才能在所有模式中稳定解析自定义 BYOM 模型。
 
-按以下方式启动即可走 ZenPie 网关（`GOOGLE_GEMINI_BASE_URL` 填 ZenPie 网关根地址，不含 `/v1`）：
+### 方式一：Shell 自动接管（推荐）
+
+在 ZenPie 桌面端确认开启 `agy` 的 Shell 自动接管后，宿主会在 Shell 配置文件中写入受管包装块并委托给 `zenpie agent run agy`：
+
+- 日常运行 `agy`（或 `agy -p "..."`）时，自动注入 `GOOGLE_GEMINI_BASE_URL`、`GEMINI_API_KEY`、`--settings ~/.gemini/antigravity-cli/zenpie-settings.json` 以及当前默认 `--model`（若用户未手动传 `--model`）；
+- 运行 `agy remote-control`（及 `--remote-control` / `-remote-control`）时命中 `plain_args`，原样透传给真实 `agy` 走 Google 登录；
+- 解绑或取消同步模型后，`zenpie agent run agy` 自动透明透传原生 `agy`。
+
+如需在当前已打开的终端立即生效，重载 Shell 配置（如 `source ~/.zshrc`）或直接执行 `zenpie agent run agy`。
+
+### 方式二：手动启动与自定义 Shell 函数
+
+若未启用 Shell 自动接管，或需要在已有终端中临时手动运行，可按以下方式启动（`GOOGLE_GEMINI_BASE_URL` 填 ZenPie 网关根地址，不含 `/v1`，`<model-id>` 与 `zenpie-settings.json` 中登记的模型 ID 对应）：
 
 ```bash
 GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:3625" \
 GEMINI_API_KEY="<ZenPie 专属密钥>" \
-agy --settings ~/.gemini/antigravity-cli/zenpie-settings.json
+agy --settings ~/.gemini/antigravity-cli/zenpie-settings.json \
+    --model "zenpie/<model-id>"
 ```
 
-如需在终端中保留 `agy remote-control` 原样走 Google 登录、日常对话走 ZenPie 网关，可在 Shell 配置中添加轻量函数：
+如需自行在 Shell 配置中添加轻量函数（保留 `agy remote-control` 原样走 Google 登录、日常对话走 ZenPie 网关并自动携带 `--model`）：
 
 ```bash
 agy() {
@@ -41,7 +55,10 @@ agy() {
     *)
       GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:3625" \
       GEMINI_API_KEY="<ZenPie 专属密钥>" \
-      command agy --settings "$HOME/.gemini/antigravity-cli/zenpie-settings.json" "$@"
+      command agy \
+        --settings "$HOME/.gemini/antigravity-cli/zenpie-settings.json" \
+        --model "zenpie/<model-id>" \
+        "$@"
       ;;
   esac
 }

@@ -19,9 +19,9 @@
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::agent::{
-    AuthDeliverySpec, BackupScope, Entry, Gateway, MCP_SERVERS_OWNED, OwnedFile, OwnedFileAction,
-    Profile, ResolvedModel, Scope, Structured, clamp_thinking_level, entry, has_reasoning_effort,
-    parse_jsonc,
+    AuthDeliverySpec, BackupScope, Entry, Gateway, LaunchSpec, MCP_SERVERS_OWNED, OwnedFile,
+    OwnedFileAction, Profile, ResolvedModel, Scope, Structured, clamp_thinking_level, entry,
+    has_reasoning_effort, parse_jsonc,
 };
 
 const AGY_GEMINI_PROVIDER: &str = "API_PROVIDER_GOOGLE_GEMINI";
@@ -183,7 +183,18 @@ pub static PROFILE: Profile = Profile {
         kind: "env_vars",
         agent_key_id: "agy",
         keychain: None,
-        notice: "启动 Antigravity CLI 时请设置 GOOGLE_GEMINI_BASE_URL（ZenPie 网关根地址）与 GEMINI_API_KEY（ZenPie 密钥），并附加 --settings ~/.gemini/antigravity-cli/zenpie-settings.json；agy remote-control 保持原样使用 Google 账号登录。",
+        notice: "开启 Shell 自动接管后，直接运行 agy 即可经 ZenPie 网关启动（agy remote-control 保持原样走 Google 账号登录）；若在已打开终端或未启用自动接管时手动启动，请设置 GOOGLE_GEMINI_BASE_URL、GEMINI_API_KEY 并附加 --settings ~/.gemini/antigravity-cli/zenpie-settings.json --model zenpie/<model-id>。",
+    }),
+    launch: Some(LaunchSpec {
+        env: &[
+            ("GEMINI_API_KEY", "{key}"),
+            ("GOOGLE_GEMINI_BASE_URL", "{url}"),
+        ],
+        args: &["--settings", "{config}"],
+        config_path: Some("~/.gemini/antigravity-cli/zenpie-settings.json"),
+        model_field: Some("model"),
+        model_flag: Some("--model"),
+        plain_args: &["remote-control", "--remote-control", "-remote-control"],
     }),
     global: Scope {
         structured: &[Structured {
@@ -240,6 +251,25 @@ mod tests {
         assert_eq!(listed[0]["scopes"], json!(["global", "workspace"]));
         assert_eq!(listed[0]["auth_delivery"]["kind"], "env_vars");
         assert_eq!(listed[0]["auth_delivery"]["agent_key_id"], "agy");
+        let notice = listed[0]["auth_delivery"]["notice"]
+            .as_str()
+            .expect("notice");
+        assert!(notice.contains("Shell"));
+        assert!(notice.contains("--model"));
+        assert_eq!(
+            listed[0]["launch"],
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "{key}",
+                    "GOOGLE_GEMINI_BASE_URL": "{url}",
+                },
+                "args": ["--settings", "{config}"],
+                "config_path": "~/.gemini/antigravity-cli/zenpie-settings.json",
+                "model_field": "model",
+                "model_flag": "--model",
+                "plain_args": ["remote-control", "--remote-control", "-remote-control"],
+            })
+        );
         assert!(
             listed[0]["probe_paths"]
                 .as_array()

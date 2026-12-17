@@ -50,6 +50,20 @@ async fn stage4_agy_contract_thinking_levels_and_unsync() {
     assert_eq!(listed[0]["skills_dir"], "~/.gemini/config/skills");
     assert_eq!(listed[0]["auth_delivery"]["kind"], "env_vars");
     assert_eq!(listed[0]["auth_delivery"]["agent_key_id"], "agy");
+    assert_eq!(
+        listed[0]["launch"],
+        json!({
+            "env": {
+                "GEMINI_API_KEY": "{key}",
+                "GOOGLE_GEMINI_BASE_URL": "{url}",
+            },
+            "args": ["--settings", "{config}"],
+            "config_path": "~/.gemini/antigravity-cli/zenpie-settings.json",
+            "model_field": "model",
+            "model_flag": "--model",
+            "plain_args": ["remote-control", "--remote-control", "-remote-control"],
+        })
+    );
 
     let plan = fx
         .agent(

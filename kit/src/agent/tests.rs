@@ -928,3 +928,84 @@ fn model_cleanup_merges_into_same_file_skips_missing_and_parses_toml_yaml() {
     assert!(yaml_has_nested_key(yaml_sample, "providers", "zenpie"));
     assert!(!yaml_has_nested_key(yaml_sample, "providers", "anthropic"));
 }
+
+#[test]
+fn launch_spec_serializes_and_preserves_backward_compat_when_none() {
+    // 默认 Profile（launch = None）不输出 launch 键，保持向后兼容
+    let without_launch = list_agents(&P);
+    assert!(without_launch[0].get("launch").is_none());
+
+    // 完整 LaunchSpec 序列化字段名与值精确匹配宿主契约
+    let full = LaunchSpec {
+        env: &[
+            ("GEMINI_API_KEY", "{key}"),
+            ("GOOGLE_GEMINI_BASE_URL", "{url}"),
+        ],
+        args: &["--settings", "{config}"],
+        config_path: Some("~/.gemini/antigravity-cli/zenpie-settings.json"),
+        model_field: Some("model"),
+        model_flag: Some("--model"),
+        plain_args: &["remote-control", "--remote-control", "-remote-control"],
+    };
+    let with_full = Profile {
+        launch: Some(full),
+        ..P
+    };
+    let listed = list_agents(&with_full);
+    assert_eq!(
+        listed[0]["launch"],
+        json!({
+            "env": {
+                "GEMINI_API_KEY": "{key}",
+                "GOOGLE_GEMINI_BASE_URL": "{url}",
+            },
+            "args": ["--settings", "{config}"],
+            "config_path": "~/.gemini/antigravity-cli/zenpie-settings.json",
+            "model_field": "model",
+            "model_flag": "--model",
+            "plain_args": ["remote-control", "--remote-control", "-remote-control"],
+        })
+    );
+
+    // 可选字段为 None 时省略对应 JSON 键
+    let minimal = LaunchSpec {
+        env: &[("API_KEY", "{key}")],
+        args: &[],
+        config_path: None,
+        model_field: None,
+        model_flag: None,
+        plain_args: &[],
+    };
+    assert_eq!(
+        minimal.to_json(),
+        json!({
+            "env": { "API_KEY": "{key}" },
+            "args": [],
+            "plain_args": [],
+        })
+    );
+
+    // self_check 校验 launch.config_path 落在 agent_paths 内
+    let manifest_missing = r#"id = "agent-x"
+agent_paths = [
+  "~/.x/config.toml",
+  "~/.x/AGENTS.md",
+  "~/.x/skills/**",
+]
+"#;
+    let err = self_check(&with_full, manifest_missing).expect_err("missing launch config_path");
+    assert!(
+        err.contains("zenpie-settings.json"),
+        "unexpected err: {err}"
+    );
+
+    let manifest_ok = r#"id = "agent-x"
+agent_paths = [
+  "~/.x/config.toml",
+  "~/.x/AGENTS.md",
+  "~/.x/skills/**",
+  "~/.gemini/antigravity-cli/zenpie-settings.json",
+]
+"#;
+    self_check(&with_full, manifest_ok).expect("self_check passes with launch config_path");
+}
