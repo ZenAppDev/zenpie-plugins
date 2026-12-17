@@ -42,7 +42,7 @@ async fn stage4_agy_contract_thinking_levels_and_unsync() {
     let fx = Fixture::new(&[]);
     let listed = zenpie_plugins_test_support::assert_agent_stage4_contract!(fx, "agy", "agent-agy");
     assert_eq!(listed[0]["label"], "Antigravity CLI");
-    assert_eq!(listed[0]["short_label"], "AGY");
+    assert_eq!(listed[0]["short_label"], "agy");
     assert_eq!(
         listed[0]["aliases"],
         json!(["antigravity-cli", "antigravity", "antigravity_cli"])

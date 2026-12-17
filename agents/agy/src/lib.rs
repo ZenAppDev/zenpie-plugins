@@ -171,7 +171,7 @@ pub static PROFILE: Profile = Profile {
     plugin_id: "agent-agy",
     agent_id: "agy",
     label: "Antigravity CLI",
-    short_label: Some("AGY"),
+    short_label: Some("agy"),
     aliases: &["antigravity-cli", "antigravity", "antigravity_cli"],
     binary: "agy",
     probe_paths: &[
@@ -241,7 +241,7 @@ mod tests {
         let listed = list_agents(&PROFILE);
         assert_eq!(listed[0]["id"], "agy");
         assert_eq!(listed[0]["label"], "Antigravity CLI");
-        assert_eq!(listed[0]["short_label"], "AGY");
+        assert_eq!(listed[0]["short_label"], "agy");
         assert_eq!(
             listed[0]["aliases"],
             json!(["antigravity-cli", "antigravity", "antigravity_cli"])
