@@ -993,29 +993,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v0.0.6",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v0.0.7",
       "decl_version": "1.0",
-      "description": "接入 ZenMux Builder Plan 订阅与按量付费（Pay As You Go），自动同步对话、多模态生图及生视频模型目录、价格与账户额度。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v0.0.6/provider-zenmux-0.0.6.zenpie-plugin",
+      "description": "接入 ZenMux Builder Plan 订阅与按量付费（Pay As You Go），自动同步对话、多模态生图及生视频模型目录、价格与账户额度，支持供应商 Slug 路由、手动添加与测试模型。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v0.0.7/provider-zenmux-0.0.7.zenpie-plugin",
       "id": "provider-zenmux",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "ZenMux",
       "path": "providers/zenmux",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "806fcf037a2b2fa84996531706aa3ef50197ba148c4487efe7c70f97f84acf1c",
+      "published_at": "2026-12-17T13:58:43Z",
+      "sha256": "f94c98699a3c9590f8946deabbe80132d4b2db34cddbd1341e63362a37524bde",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-zenmux-v0.0.6",
+      "tag": "provider-zenmux-v0.0.7",
       "targets": [
         "*"
       ],
-      "version": "0.0.6"
+      "version": "0.0.7"
     },
     {
       "abi_version": "1.0",
@@ -1721,33 +1721,33 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-web-search-v0.0.6",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-web-search-v0.0.7",
       "decl_version": "1.0",
-      "description": "提供联网搜索（web_search）与网页正文抓取（fetch）MCP 工具，支持 AnySearch、Tavily、Exa、Brave 与自建 SearXNG 按顺序自动切换或混合融合。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-web-search-v0.0.6/tools-web-search-0.0.6.zenpie-plugin",
+      "description": "提供联网搜索（web_search）与网页正文抓取（fetch）MCP 工具，支持 AnySearch、Tavily、Brave、Exa、Firecrawl、You.com、DeepSeek、Ollama、豆包搜索、元宝搜索、TinyFish、Jina、Context.dev 与自建 SearXNG 按顺序自动切换或混合融合。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-web-search-v0.0.7/tools-web-search-0.0.7.zenpie-plugin",
       "id": "tools-web-search",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "联网搜索与正文抓取",
       "path": "tools/web-search",
-      "published_at": "2026-12-15T13:30:49Z",
-      "sha256": "71b4189bbdf24b007fdef33f3c43e0f3d73e120eb68f9faac5fb67d5a70bf375",
+      "published_at": "2026-12-17T13:58:43Z",
+      "sha256": "5c849673efb1eeebf975f15c2bb4193ecf46834e7d342a17cac28ffea9562258",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-web-search-v0.0.6",
+      "tag": "tools-web-search-v0.0.7",
       "targets": [
         "*"
       ],
-      "version": "0.0.6"
+      "version": "0.0.7"
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 27,
+  "revision": 28,
   "schema_version": 1,
-  "updated_at": "2026-12-17T12:25:20Z"
+  "updated_at": "2026-12-17T13:58:43Z"
 }
