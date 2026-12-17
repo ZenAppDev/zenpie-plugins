@@ -26,11 +26,14 @@ use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
 
 pub use catalog::{catalog_models, extract_base_instructions_map, parse_allowlist, seed_models};
 pub use oauth::{
-    DeviceStart, DeviceTokenPoll, JwtClaims, OAuthMethod, PkceAuthRequest, StoredCredential,
-    build_pkce_authorize_url, build_pkce_token_exchange_body, build_refresh_body,
-    decode_jwt_claims, device_token_url, device_usercode_url, interpret_device_poll,
-    interpret_device_start, interpret_token_exchange, oauth_token_url, parse_credential,
-    parse_pkce_callback_input, resolve_oauth_method,
+    DeviceStart, DeviceTokenPoll, JwtClaims, OAuthMethod, PROACTIVE_REFRESH_LEAD_SECS,
+    PkceAuthRequest, REFRESH_REASON_FORCED, REFRESH_REASON_PROACTIVE, REFRESH_REASON_SCHEDULED,
+    REFRESH_REASON_UNAUTHORIZED, StoredCredential, build_pkce_authorize_url,
+    build_pkce_token_exchange_body, build_refresh_payload, decode_jwt_claims, device_token_url,
+    device_usercode_url, extract_token_error_code, interpret_device_poll, interpret_device_start,
+    interpret_token_exchange, interpret_token_exchange_with_now, is_permanent_token_error,
+    oauth_token_url, parse_credential, parse_pkce_callback_input, resolve_oauth_method,
+    resolve_refresh_reason,
 };
 pub use quota::parse_usage_response;
 pub use routing::{

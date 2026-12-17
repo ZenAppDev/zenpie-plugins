@@ -219,7 +219,12 @@ pub fn device_auth_headers(client_version: &str) -> Vec<Value> {
 }
 
 /// 上游状态码 → KeyPool 回报 `(outcome, retry_after_ms)`。
+///
+/// 403 常见于 Cloudflare/WAF 临时风控，按 `transient-error` 处理以免永久毒化 KeyPool 槽位。
 pub fn key_outcome(status: u16, retry_after_ms: Option<u64>) -> (&'static str, Option<u64>) {
+    if status == 403 {
+        return ("transient-error", None);
+    }
     key_outcome_with_default_retry(status, retry_after_ms, RATE_LIMIT_RETRY_MS)
 }
 

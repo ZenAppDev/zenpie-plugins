@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::oauth::{
-    clear_cached_oauth, load_cached_oauth_json, next_entropy as kit_next_entropy,
-    oauth_flow_storage_key as flow_storage_key, post_form_json as kit_post_form_json,
-    save_cached_oauth_json,
+    clear_cached_oauth, load_cached_oauth_json, load_newer_cached_oauth_if_rotated,
+    next_entropy as kit_next_entropy, oauth_flow_storage_key as flow_storage_key,
+    post_form_json as kit_post_form_json, save_cached_oauth_json, with_oauth_refresh_lock,
 };
 use zenpie_plugins_kit::wasm::{
     acquire_key, drop_req_body, http, http_json, http_status_error, json_response, load_json,
@@ -27,6 +27,13 @@ const INITIAL_ENTROPY_SEED: &str = "zenpie-provider-codex-initial-seed";
 
 fn pool_of(args: &Value) -> String {
     kit_pool_of(args, PROVIDER_ID)
+}
+
+fn now_unix_secs(args: &Value) -> u64 {
+    args.get("now-unix-secs")
+        .and_then(Value::as_i64)
+        .filter(|&n| n > 0)
+        .map_or(0, |n| n as u64)
 }
 
 fn next_entropy(label: &str, extra: &str) -> [u8; 32] {
@@ -56,33 +63,35 @@ fn acquire_credential(pool: &str) -> Result<(String, StoredCredential), PluginEr
     }
 }
 
+fn merge_cached_credential(cached: &Value, base: &StoredCredential) -> Option<StoredCredential> {
+    let mut fresh = parse_credential_json(cached).ok()?;
+    if fresh.refresh_token.is_none() {
+        fresh.refresh_token = base.refresh_token.clone();
+    }
+    if fresh.account_id.is_none() {
+        fresh.account_id = base.account_id.clone();
+    }
+    if fresh.email.is_none() {
+        fresh.email = base.email.clone();
+    }
+    if fresh.plan_type.is_none() {
+        fresh.plan_type = base.plan_type.clone();
+    }
+    if fresh.last_refresh.is_none() {
+        fresh.last_refresh = base.last_refresh;
+    }
+    Some(fresh)
+}
+
 /// 合并 KeyPool 原始凭据与插件隔离存储中缓存的最新刷新令牌。
 fn load_effective_credential(
     pool: &str,
     key_id: &str,
     base: &StoredCredential,
 ) -> StoredCredential {
-    let Some(cached) = load_cached_oauth_json(pool, key_id, &base.seed_hash()) else {
-        return base.clone();
-    };
-    match parse_credential_json(&cached) {
-        Ok(mut fresh) => {
-            if fresh.refresh_token.is_none() {
-                fresh.refresh_token = base.refresh_token.clone();
-            }
-            if fresh.account_id.is_none() {
-                fresh.account_id = base.account_id.clone();
-            }
-            if fresh.email.is_none() {
-                fresh.email = base.email.clone();
-            }
-            if fresh.plan_type.is_none() {
-                fresh.plan_type = base.plan_type.clone();
-            }
-            fresh
-        }
-        Err(_) => base.clone(),
-    }
+    load_cached_oauth_json(pool, key_id, &base.seed_hash())
+        .and_then(|cached| merge_cached_credential(&cached, base))
+        .unwrap_or_else(|| base.clone())
 }
 
 fn save_refreshed_credential(
@@ -97,6 +106,8 @@ fn save_refreshed_credential(
 fn refresh_with_oauth(
     cfg: &Settings,
     current: &StoredCredential,
+    reason: &str,
+    now: u64,
 ) -> Result<StoredCredential, PluginError> {
     let refresh_token = current.refresh_token.as_deref().ok_or_else(|| {
         PluginError::new(
@@ -104,32 +115,172 @@ fn refresh_with_oauth(
             "当前 ChatGPT Codex 凭据不包含 refresh_token，无法自动刷新，请重新登录",
         )
     })?;
-    let body = build_refresh_body(&cfg.client_id, refresh_token);
-    let (status, _, resp) = post_form_json(&oauth_token_url(&cfg.auth_base), &body)?;
-    interpret_token_exchange(status, &resp, Some(current))
+    let payload = build_refresh_payload(&cfg.client_id, refresh_token, reason);
+    let (status, _, resp) = http_json(
+        "POST",
+        &oauth_token_url(&cfg.auth_base),
+        device_auth_headers(&cfg.client_version),
+        Some(&payload),
+        CONTROL_TIMEOUT_MS,
+    )?;
+    interpret_token_exchange_with_now(status, &resp, Some(current), now)
 }
 
-/// 遇到上游 `401` 时尝试用 `refresh_token` 刷新并写回隔离缓存。
+enum RefreshMode<'a> {
+    Proactive {
+        now: u64,
+    },
+    UnauthorizedRecovery {
+        stale_access_token: &'a str,
+        now: u64,
+    },
+    Explicit {
+        reason: &'a str,
+        pre_lock_access_token: &'a str,
+        now: u64,
+    },
+}
+
+struct RefreshOutcome {
+    cred: StoredCredential,
+    performed_http_refresh: bool,
+}
+
+/// 在 `mem.*` 易失 CAS 单飞锁保护下执行刷新，支持锁内双重检查与 `needs-reauth` 并发轮换保护。
+fn refresh_for_pool_locked(
+    cfg: &Settings,
+    pool: &str,
+    key_id: &str,
+    base: &StoredCredential,
+    mode: RefreshMode<'_>,
+    report_keypool_on_reauth: bool,
+) -> Result<RefreshOutcome, PluginError> {
+    let seed_hash = base.seed_hash();
+    let (now, reason) = match mode {
+        RefreshMode::Proactive { now } => (now, REFRESH_REASON_PROACTIVE),
+        RefreshMode::UnauthorizedRecovery { now, .. } => (now, REFRESH_REASON_UNAUTHORIZED),
+        RefreshMode::Explicit { reason, now, .. } => (now, reason),
+    };
+    with_oauth_refresh_lock(pool, key_id, now, |acquired| {
+        let latest = load_effective_credential(pool, key_id, base);
+        let already_fresh = match mode {
+            RefreshMode::Proactive { now } => !latest.needs_proactive_refresh(now),
+            RefreshMode::UnauthorizedRecovery {
+                stale_access_token, ..
+            } => latest.access_token != stale_access_token,
+            RefreshMode::Explicit {
+                reason,
+                pre_lock_access_token,
+                now,
+            } => {
+                latest.access_token != pre_lock_access_token
+                    || (reason == REFRESH_REASON_PROACTIVE
+                        && now > 0
+                        && !latest.needs_proactive_refresh(now))
+            }
+        };
+        if already_fresh {
+            return Ok(RefreshOutcome {
+                cred: latest,
+                performed_http_refresh: false,
+            });
+        }
+        if !acquired {
+            return Err(PluginError::new(
+                "timeout",
+                "等待 ChatGPT Codex OAuth 令牌刷新锁超时，请稍后重试",
+            ));
+        }
+
+        let failed_rt = latest.refresh_token.clone();
+        match refresh_with_oauth(cfg, &latest, reason, now) {
+            Ok(refreshed) => {
+                save_refreshed_credential(pool, key_id, &seed_hash, &refreshed);
+                Ok(RefreshOutcome {
+                    cred: refreshed,
+                    performed_http_refresh: true,
+                })
+            }
+            Err(e) => {
+                if e.code == "needs-reauth" {
+                    if let Some(newer) = load_newer_cached_oauth_if_rotated(
+                        pool,
+                        key_id,
+                        &seed_hash,
+                        failed_rt.as_deref(),
+                    )
+                    .and_then(|v| merge_cached_credential(&v, base))
+                    {
+                        return Ok(RefreshOutcome {
+                            cred: newer,
+                            performed_http_refresh: false,
+                        });
+                    }
+                    clear_cached_oauth(pool, key_id);
+                    if report_keypool_on_reauth {
+                        host::keypool_report(pool, key_id, "unauthorized", None);
+                    }
+                }
+                Err(e)
+            }
+        }
+    })
+}
+
+/// 当 JWT 距离过期不足 5 分钟时提前主动刷新；若仍在有效期内且刷新遇临时故障，则继续使用当前令牌。
+fn maybe_proactive_refresh(
+    cfg: &Settings,
+    pool: &str,
+    key_id: &str,
+    base: &StoredCredential,
+    current: StoredCredential,
+    now: u64,
+) -> Result<(StoredCredential, bool), PluginError> {
+    if !current.needs_proactive_refresh(now) {
+        return Ok((current, false));
+    }
+    match refresh_for_pool_locked(
+        cfg,
+        pool,
+        key_id,
+        base,
+        RefreshMode::Proactive { now },
+        true,
+    ) {
+        Ok(outcome) => Ok((outcome.cred, outcome.performed_http_refresh)),
+        Err(e) if e.code == "needs-reauth" => Err(e),
+        Err(e) => {
+            if current.effective_exp().is_some_and(|exp| exp > now) {
+                Ok((current, false))
+            } else {
+                report_send_failure(pool, key_id, &e);
+                Err(e)
+            }
+        }
+    }
+}
+
+/// 遇到上游 `401` 时在单飞锁保护下尝试刷新并写回隔离缓存。
 fn try_refresh_for_pool(
     cfg: &Settings,
     pool: &str,
     key_id: &str,
-    seed_hash: &str,
-    current: &StoredCredential,
+    base: &StoredCredential,
+    stale: &StoredCredential,
+    now: u64,
 ) -> Result<StoredCredential, PluginError> {
-    match refresh_with_oauth(cfg, current) {
-        Ok(refreshed) => {
-            save_refreshed_credential(pool, key_id, seed_hash, &refreshed);
-            Ok(refreshed)
-        }
-        Err(e) => {
-            if e.code == "needs-reauth" {
-                clear_cached_oauth(pool, key_id);
-                host::keypool_report(pool, key_id, "unauthorized", None);
-            }
-            Err(e)
-        }
-    }
+    refresh_for_pool_locked(
+        cfg,
+        pool,
+        key_id,
+        base,
+        RefreshMode::UnauthorizedRecovery {
+            stale_access_token: &stale.access_token,
+            now,
+        },
+        true,
+    )
+    .map(|o| o.cred)
 }
 
 pub fn authorize(args: Value) -> Option<Value> {
@@ -203,6 +354,7 @@ pub fn finish(args: Value) -> Option<Value> {
             return Err(PluginError::invalid_input("缺少 auth-id（OAuth 会话 ID）"));
         }
         let cfg = Settings::from_value(&settings("default"));
+        let now = now_unix_secs(&args);
         let key = flow_storage_key(&auth_id);
         let saved = load_json(&key);
         let flow = str_of(&saved, "flow");
@@ -246,7 +398,8 @@ pub fn finish(args: Value) -> Option<Value> {
                         );
                         let (tok_status, _, tok_resp) =
                             post_form_json(&oauth_token_url(&cfg.auth_base), &exchange_body)?;
-                        let cred = interpret_token_exchange(tok_status, &tok_resp, None)?;
+                        let cred =
+                            interpret_token_exchange_with_now(tok_status, &tok_resp, None, now)?;
                         let _ = host::storage_delete(&key);
                         Ok(cred.to_json())
                     }
@@ -270,7 +423,7 @@ pub fn finish(args: Value) -> Option<Value> {
                 );
                 let (tok_status, _, tok_resp) =
                     post_form_json(&oauth_token_url(&cfg.auth_base), &exchange_body)?;
-                let cred = interpret_token_exchange(tok_status, &tok_resp, None)?;
+                let cred = interpret_token_exchange_with_now(tok_status, &tok_resp, None, now)?;
                 let _ = host::storage_delete(&key);
                 Ok(cred.to_json())
             }
@@ -286,47 +439,69 @@ pub fn refresh(args: Value) -> Option<Value> {
     result((|| {
         validate_provider_id(str_of(&args, "provider-id"))?;
         let cfg = Settings::from_value(&settings("default"));
+        let now = now_unix_secs(&args);
+        let reason = resolve_refresh_reason(&args);
         let cred_arg = &args["cred"];
-        let (pool_lease, seed_hash, current) = if cred_arg.is_object()
+
+        if cred_arg.is_object()
             && (cred_arg.get("access_token").is_some()
                 || cred_arg.get("refresh_token").is_some()
                 || cred_arg.get("tokens").is_some())
         {
-            let c = parse_credential_json(cred_arg)?;
-            let sh = c.seed_hash();
-            (None, sh, c)
-        } else if let Some(raw) = cred_arg.get("secret").and_then(Value::as_str) {
-            let c = parse_credential(raw)?;
-            let sh = c.seed_hash();
-            (None, sh, c)
-        } else {
-            let pool = pool_of(&args);
-            let (key_id, base) = acquire_credential(&pool)?;
-            let sh = base.seed_hash();
-            let effective = load_effective_credential(&pool, &key_id, &base);
-            (Some((pool, key_id)), sh, effective)
-        };
+            let current = parse_credential_json(cred_arg)?;
+            let refreshed = refresh_with_oauth(&cfg, &current, &reason, now)?;
+            return Ok(refreshed.to_json());
+        }
 
-        let refreshed = match refresh_with_oauth(&cfg, &current) {
-            Ok(r) => r,
+        if let Some(raw) = cred_arg.get("secret").and_then(Value::as_str) {
+            let base = parse_credential(raw)?;
+            let pool = str_of(cred_arg, "pool").trim();
+            let key_id = str_of(cred_arg, "key_id").trim();
+            if !pool.is_empty() && !key_id.is_empty() {
+                let pre_lock = load_effective_credential(pool, key_id, &base);
+                let outcome = refresh_for_pool_locked(
+                    &cfg,
+                    pool,
+                    key_id,
+                    &base,
+                    RefreshMode::Explicit {
+                        reason: &reason,
+                        pre_lock_access_token: &pre_lock.access_token,
+                        now,
+                    },
+                    false,
+                )?;
+                return Ok(outcome.cred.to_json());
+            }
+            let refreshed = refresh_with_oauth(&cfg, &base, &reason, now)?;
+            return Ok(refreshed.to_json());
+        }
+
+        let pool = pool_of(&args);
+        let (key_id, base) = acquire_credential(&pool)?;
+        let pre_lock = load_effective_credential(&pool, &key_id, &base);
+        let outcome = match refresh_for_pool_locked(
+            &cfg,
+            &pool,
+            &key_id,
+            &base,
+            RefreshMode::Explicit {
+                reason: &reason,
+                pre_lock_access_token: &pre_lock.access_token,
+                now,
+            },
+            true,
+        ) {
+            Ok(outcome) => outcome,
             Err(e) => {
-                if let Some((pool, key_id)) = &pool_lease {
-                    if e.code == "needs-reauth" {
-                        clear_cached_oauth(pool, key_id);
-                        host::keypool_report(pool, key_id, "unauthorized", None);
-                    } else {
-                        report_send_failure(pool, key_id, &e);
-                    }
+                if e.code != "needs-reauth" {
+                    report_send_failure(&pool, &key_id, &e);
                 }
                 return Err(e);
             }
         };
-
-        if let Some((pool, key_id)) = &pool_lease {
-            save_refreshed_credential(pool, key_id, &seed_hash, &refreshed);
-            host::keypool_report(pool, key_id, "ok", None);
-        }
-        Ok(refreshed.to_json())
+        host::keypool_report(&pool, &key_id, "ok", None);
+        Ok(outcome.cred.to_json())
     })())
 }
 
@@ -342,10 +517,11 @@ pub fn models(args: Value) -> Option<Value> {
 
         let pool = pool_of(&args);
         let (key_id, base) = acquire_credential(&pool)?;
-        let seed_hash = base.seed_hash();
-        let mut active = load_effective_credential(&pool, &key_id, &base);
+        let now = now_unix_secs(&args);
+        let active = load_effective_credential(&pool, &key_id, &base);
+        let (mut active, mut refreshed_once) =
+            maybe_proactive_refresh(&cfg, &pool, &key_id, &base, active, now)?;
         let url = cfg.models_url();
-        let mut refreshed_once = false;
 
         loop {
             let hdrs = metadata_headers(
@@ -361,7 +537,7 @@ pub fn models(args: Value) -> Option<Value> {
                 }
             };
             if status == 401 && !refreshed_once && active.refresh_token.is_some() {
-                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active)?;
+                active = try_refresh_for_pool(&cfg, &pool, &key_id, &base, &active, now)?;
                 refreshed_once = true;
                 continue;
             }
@@ -451,13 +627,14 @@ pub fn call(args: Value) -> Option<Value> {
 
         let pool = pool_of(&args);
         let (key_id, base) = acquire_credential(&pool)?;
-        let seed_hash = base.seed_hash();
-        let mut active = load_effective_credential(&pool, &key_id, &base);
+        let now = now_unix_secs(&args);
+        let active = load_effective_credential(&pool, &key_id, &base);
+        let (mut active, mut refreshed_once) =
+            maybe_proactive_refresh(&cfg, &pool, &key_id, &base, active, now)?;
         let timeout_ms = req
             .get("timeout-ms")
             .and_then(Value::as_u64)
             .unwrap_or(CALL_TIMEOUT_MS);
-        let mut refreshed_once = false;
 
         loop {
             let headers = auth_headers_with_context(
@@ -491,7 +668,7 @@ pub fn call(args: Value) -> Option<Value> {
                 if let Some(h) = resp.get("body").and_then(Value::as_u64) {
                     host::body_drop(h as u32);
                 }
-                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active)?;
+                active = try_refresh_for_pool(&cfg, &pool, &key_id, &base, &active, now)?;
                 refreshed_once = true;
                 continue;
             }
@@ -535,10 +712,11 @@ pub fn quota(args: Value) -> Option<Value> {
             }
             Err(e) => return Err(e),
         };
-        let seed_hash = base.seed_hash();
-        let mut active = load_effective_credential(&pool, &key_id, &base);
+        let now = now_unix_secs(&args);
+        let active = load_effective_credential(&pool, &key_id, &base);
+        let (mut active, mut refreshed_once) =
+            maybe_proactive_refresh(&cfg, &pool, &key_id, &base, active, now)?;
         let url = cfg.resolved_usage_url();
-        let mut refreshed_once = false;
 
         loop {
             let hdrs = metadata_headers(
@@ -554,7 +732,7 @@ pub fn quota(args: Value) -> Option<Value> {
                 }
             };
             if status == 401 && !refreshed_once && active.refresh_token.is_some() {
-                active = try_refresh_for_pool(&cfg, &pool, &key_id, &seed_hash, &active)?;
+                active = try_refresh_for_pool(&cfg, &pool, &key_id, &base, &active, now)?;
                 refreshed_once = true;
                 continue;
             }

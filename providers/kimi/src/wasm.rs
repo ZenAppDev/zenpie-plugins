@@ -8,8 +8,9 @@ use zenpie_plugins_kit::{
         acquire_key, bearer_json_headers as bearer, drop_req_body, http, http_status_error,
         load_json,
         oauth::{
-            clear_cached_oauth, load_cached_oauth_json, next_entropy as kit_next_entropy,
-            oauth_flow_storage_key as flow_storage_key, post_form_json, save_cached_oauth_json,
+            clear_cached_oauth, load_cached_oauth_json, load_newer_cached_oauth_if_rotated,
+            next_entropy as kit_next_entropy, oauth_flow_storage_key as flow_storage_key,
+            post_form_json, save_cached_oauth_json, with_oauth_refresh_lock,
         },
         pool_of as kit_pool_of, read_body_bounded, report_send_failure, run_test_connection,
         save_json, settings,
@@ -27,6 +28,13 @@ const INITIAL_ENTROPY_SEED: &str = "zenpie-provider-kimi-initial-seed";
 
 fn pool_of(args: &Value, spec: &ProviderSpec) -> String {
     kit_pool_of(args, spec.id)
+}
+
+fn now_unix_secs(args: &Value) -> u64 {
+    args.get("now-unix-secs")
+        .and_then(Value::as_i64)
+        .filter(|&n| n > 0)
+        .map_or(0, |n| n as u64)
 }
 
 fn next_entropy(label: &str, extra: &str) -> [u8; 32] {
@@ -68,28 +76,29 @@ fn acquire_credential(pool: &str) -> Result<(String, StoredCredential), PluginEr
     }
 }
 
-fn load_effective_oauth(pool: &str, key_id: &str, base: &OAuthCredential) -> OAuthCredential {
-    let Some(cached) = load_cached_oauth_json(pool, key_id, &base.seed_hash()) else {
-        return base.clone();
+fn merge_cached_oauth(cached: &Value, base: &OAuthCredential) -> Option<OAuthCredential> {
+    let Ok(StoredCredential::OAuth(mut fresh)) = parse_credential_json(cached) else {
+        return None;
     };
-    match parse_credential_json(&cached) {
-        Ok(StoredCredential::OAuth(mut fresh)) => {
-            if fresh.refresh_token.is_none() {
-                fresh.refresh_token = base.refresh_token.clone();
-            }
-            if fresh.device_id.is_none() {
-                fresh.device_id = base.device_id.clone();
-            }
-            if fresh.oauth_host.is_none() {
-                fresh.oauth_host = base.oauth_host.clone();
-            }
-            if fresh.scope.is_none() {
-                fresh.scope = base.scope.clone();
-            }
-            fresh
-        }
-        _ => base.clone(),
+    if fresh.refresh_token.is_none() {
+        fresh.refresh_token = base.refresh_token.clone();
     }
+    if fresh.device_id.is_none() {
+        fresh.device_id = base.device_id.clone();
+    }
+    if fresh.oauth_host.is_none() {
+        fresh.oauth_host = base.oauth_host.clone();
+    }
+    if fresh.scope.is_none() {
+        fresh.scope = base.scope.clone();
+    }
+    Some(fresh)
+}
+
+fn load_effective_oauth(pool: &str, key_id: &str, base: &OAuthCredential) -> OAuthCredential {
+    load_cached_oauth_json(pool, key_id, &base.seed_hash())
+        .and_then(|cached| merge_cached_oauth(&cached, base))
+        .unwrap_or_else(|| base.clone())
 }
 
 fn save_refreshed_oauth(pool: &str, key_id: &str, seed_hash: &str, refreshed: &OAuthCredential) {
@@ -123,27 +132,59 @@ fn refresh_oauth_token(
     interpret_refresh_response(status, &resp, current)
 }
 
+struct RefreshTarget<'a> {
+    pool: &'a str,
+    key_id: &'a str,
+    now: u64,
+    report_keypool_on_reauth: bool,
+}
+
 fn try_refresh_for_pool(
     raw_settings: &Value,
     spec: &ProviderSpec,
-    pool: &str,
-    key_id: &str,
-    seed_hash: &str,
-    current: &OAuthCredential,
+    target: &RefreshTarget<'_>,
+    base: &OAuthCredential,
+    stale: &OAuthCredential,
 ) -> Result<OAuthCredential, PluginError> {
-    match refresh_oauth_token(raw_settings, spec, current) {
-        Ok(refreshed) => {
-            save_refreshed_oauth(pool, key_id, seed_hash, &refreshed);
-            Ok(refreshed)
+    let seed_hash = base.seed_hash();
+    with_oauth_refresh_lock(target.pool, target.key_id, target.now, |acquired| {
+        let latest = load_effective_oauth(target.pool, target.key_id, base);
+        if latest.access_token != stale.access_token {
+            return Ok(latest);
         }
-        Err(e) => {
-            if e.code == "needs-reauth" {
-                clear_cached_oauth(pool, key_id);
-                host::keypool_report(pool, key_id, "unauthorized", None);
+        if !acquired {
+            return Err(PluginError::new(
+                "timeout",
+                "等待 Kimi OAuth 令牌刷新锁超时，请稍后重试",
+            ));
+        }
+        let failed_rt = latest.refresh_token.clone();
+        match refresh_oauth_token(raw_settings, spec, &latest) {
+            Ok(refreshed) => {
+                save_refreshed_oauth(target.pool, target.key_id, &seed_hash, &refreshed);
+                Ok(refreshed)
             }
-            Err(e)
+            Err(e) => {
+                if e.code == "needs-reauth" {
+                    if let Some(newer) = load_newer_cached_oauth_if_rotated(
+                        target.pool,
+                        target.key_id,
+                        &seed_hash,
+                        failed_rt.as_deref(),
+                    )
+                    .and_then(|v| merge_cached_oauth(&v, base))
+                    {
+                        return Ok(newer);
+                    }
+                    clear_cached_oauth(target.pool, target.key_id);
+                    if target.report_keypool_on_reauth {
+                        host::keypool_report(target.pool, target.key_id, "unauthorized", None);
+                    }
+                }
+                Err(e)
+            }
         }
-    }
+    })
 }
 
 fn metadata_headers_for(cred: &StoredCredential, fallback_device_id: &str) -> Vec<Value> {
@@ -249,19 +290,23 @@ pub fn refresh(args: Value) -> Option<Value> {
     result((|| {
         let spec = resolve_provider(str_of(&args, "provider-id"))?;
         let raw_settings = settings("default");
+        let now = now_unix_secs(&args);
         let cred_arg = &args["cred"];
-        let (pool_lease, stored) = if cred_arg.is_object()
+        let (pool_lease, lock_hint, stored) = if cred_arg.is_object()
             && (cred_arg.get("access_token").is_some()
                 || cred_arg.get("refresh_token").is_some()
                 || cred_arg.get("api_key").is_some())
         {
-            (None, parse_credential_json(cred_arg)?)
+            (None, None, parse_credential_json(cred_arg)?)
         } else if let Some(raw) = cred_arg.get("secret").and_then(Value::as_str) {
-            (None, parse_credential(raw)?)
+            let pool = str_of(cred_arg, "pool").trim().to_string();
+            let key_id = str_of(cred_arg, "key_id").trim().to_string();
+            let hint = (!pool.is_empty() && !key_id.is_empty()).then_some((pool, key_id));
+            (None, hint, parse_credential(raw)?)
         } else {
             let pool = pool_of(&args, spec);
             let (key_id, cred) = acquire_credential(&pool)?;
-            (Some((pool, key_id)), cred)
+            (Some((pool, key_id)), None, cred)
         };
 
         let StoredCredential::OAuth(base_oa) = stored else {
@@ -273,29 +318,40 @@ pub fn refresh(args: Value) -> Option<Value> {
             ));
         };
 
-        let seed_hash = base_oa.seed_hash();
-        let current = match &pool_lease {
-            Some((pool, key_id)) => load_effective_oauth(pool, key_id, &base_oa),
-            None => base_oa,
-        };
-        let refreshed = match refresh_oauth_token(&raw_settings, spec, &current) {
-            Ok(r) => r,
-            Err(e) => {
-                if let Some((pool, key_id)) = &pool_lease {
-                    if e.code == "needs-reauth" {
-                        clear_cached_oauth(pool, key_id);
-                        host::keypool_report(pool, key_id, "unauthorized", None);
-                    } else {
-                        report_send_failure(pool, key_id, &e);
-                    }
-                }
-                return Err(e);
-            }
-        };
         if let Some((pool, key_id)) = &pool_lease {
-            save_refreshed_oauth(pool, key_id, &seed_hash, &refreshed);
+            let effective = load_effective_oauth(pool, key_id, &base_oa);
+            let target = RefreshTarget {
+                pool,
+                key_id,
+                now,
+                report_keypool_on_reauth: true,
+            };
+            let refreshed =
+                match try_refresh_for_pool(&raw_settings, spec, &target, &base_oa, &effective) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        if e.code != "needs-reauth" {
+                            report_send_failure(pool, key_id, &e);
+                        }
+                        return Err(e);
+                    }
+                };
             host::keypool_report(pool, key_id, "ok", None);
+            return Ok(refreshed.to_json());
         }
+        if let Some((pool, key_id)) = &lock_hint {
+            let effective = load_effective_oauth(pool, key_id, &base_oa);
+            let target = RefreshTarget {
+                pool,
+                key_id,
+                now,
+                report_keypool_on_reauth: false,
+            };
+            let refreshed =
+                try_refresh_for_pool(&raw_settings, spec, &target, &base_oa, &effective)?;
+            return Ok(refreshed.to_json());
+        }
+        let refreshed = refresh_oauth_token(&raw_settings, spec, &base_oa)?;
         Ok(refreshed.to_json())
     })())
 }
@@ -310,13 +366,14 @@ pub fn models(args: Value) -> Option<Value> {
         }
         let pool = pool_of(&args, spec);
         let (key_id, base_cred) = acquire_credential(&pool)?;
+        let now = now_unix_secs(&args);
         let fallback_did = ensure_device_id(spec.id);
-        let (seed_hash, mut active_cred) = match &base_cred {
-            StoredCredential::ApiKey(_) => (String::new(), base_cred),
-            StoredCredential::OAuth(oa) => (
-                oa.seed_hash(),
-                StoredCredential::OAuth(load_effective_oauth(&pool, &key_id, oa)),
-            ),
+        let (base_oa, mut active_cred) = match base_cred {
+            StoredCredential::ApiKey(k) => (None, StoredCredential::ApiKey(k)),
+            StoredCredential::OAuth(oa) => {
+                let effective = load_effective_oauth(&pool, &key_id, &oa);
+                (Some(oa), StoredCredential::OAuth(effective))
+            }
         };
         let mut refreshed_once = false;
 
@@ -333,11 +390,16 @@ pub fn models(args: Value) -> Option<Value> {
 
             if status == 401
                 && !refreshed_once
-                && let StoredCredential::OAuth(oa) = &active_cred
+                && let (Some(base), StoredCredential::OAuth(oa)) = (&base_oa, &active_cred)
                 && oa.refresh_token.is_some()
             {
-                let fresh =
-                    try_refresh_for_pool(&raw_settings, spec, &pool, &key_id, &seed_hash, oa)?;
+                let target = RefreshTarget {
+                    pool: &pool,
+                    key_id: &key_id,
+                    now,
+                    report_keypool_on_reauth: true,
+                };
+                let fresh = try_refresh_for_pool(&raw_settings, spec, &target, base, oa)?;
                 active_cred = StoredCredential::OAuth(fresh);
                 refreshed_once = true;
                 continue;
@@ -426,7 +488,7 @@ pub fn call(args: Value) -> Option<Value> {
             }
             StoredCredential::OAuth(base_oa) => {
                 let raw_settings = settings("default");
-                let seed_hash = base_oa.seed_hash();
+                let now = now_unix_secs(&args);
                 let mut active = load_effective_oauth(&pool, &key_id, &base_oa);
                 let fallback_did = ensure_device_id(spec.id);
                 let buffered_body = match req.get("body").and_then(Value::as_u64) {
@@ -472,14 +534,14 @@ pub fn call(args: Value) -> Option<Value> {
                         if let Some(h) = resp.get("body").and_then(Value::as_u64) {
                             host::body_drop(h as u32);
                         }
-                        active = try_refresh_for_pool(
-                            &raw_settings,
-                            spec,
-                            &pool,
-                            &key_id,
-                            &seed_hash,
-                            &active,
-                        )?;
+                        let target = RefreshTarget {
+                            pool: &pool,
+                            key_id: &key_id,
+                            now,
+                            report_keypool_on_reauth: true,
+                        };
+                        active =
+                            try_refresh_for_pool(&raw_settings, spec, &target, &base_oa, &active)?;
                         refreshed_once = true;
                         continue;
                     }
@@ -512,12 +574,13 @@ pub fn quota(args: Value) -> Option<Value> {
             Err(e) => return Err(e),
         };
         let fallback_did = ensure_device_id(spec.id);
-        let (seed_hash, mut active_cred) = match &base_cred {
-            StoredCredential::ApiKey(_) => (String::new(), base_cred),
-            StoredCredential::OAuth(oa) => (
-                oa.seed_hash(),
-                StoredCredential::OAuth(load_effective_oauth(&pool, &key_id, oa)),
-            ),
+        let now = now_unix_secs(&args);
+        let (base_oa, mut active_cred) = match base_cred {
+            StoredCredential::ApiKey(k) => (None, StoredCredential::ApiKey(k)),
+            StoredCredential::OAuth(oa) => {
+                let effective = load_effective_oauth(&pool, &key_id, &oa);
+                (Some(oa), StoredCredential::OAuth(effective))
+            }
         };
         let mut refreshed_once = false;
 
@@ -533,11 +596,16 @@ pub fn quota(args: Value) -> Option<Value> {
                 };
             if status == 401
                 && !refreshed_once
-                && let StoredCredential::OAuth(oa) = &active_cred
+                && let (Some(base), StoredCredential::OAuth(oa)) = (&base_oa, &active_cred)
                 && oa.refresh_token.is_some()
             {
-                let fresh =
-                    try_refresh_for_pool(&raw_settings, spec, &pool, &key_id, &seed_hash, oa)?;
+                let target = RefreshTarget {
+                    pool: &pool,
+                    key_id: &key_id,
+                    now,
+                    report_keypool_on_reauth: true,
+                };
+                let fresh = try_refresh_for_pool(&raw_settings, spec, &target, base, oa)?;
                 active_cred = StoredCredential::OAuth(fresh);
                 refreshed_once = true;
                 continue;

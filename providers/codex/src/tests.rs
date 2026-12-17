@@ -384,3 +384,116 @@ fn catalog_and_quota_parsing() {
     assert_eq!(quota["windows"][1]["name"], "7 天");
     assert_eq!(quota["windows"][2]["aside"], true);
 }
+
+#[test]
+fn jwt_exp_proactive_refresh_and_credential_serialization() {
+    let jwt = make_jwt(&json!({
+        "exp": 2_000_u64,
+        "https://api.openai.com/auth": {
+            "chatgpt_account_id": "acct-exp-1",
+            "chatgpt_plan_type": "pro"
+        },
+        "https://api.openai.com/profile": {
+            "email": "exp@example.com"
+        }
+    }));
+    let claims = decode_jwt_claims(&jwt);
+    assert_eq!(claims.exp, Some(2_000));
+
+    let cred = parse_credential(
+        &json!({
+            "access_token": jwt,
+            "refresh_token": "rt_1",
+            "last_refresh": "2026-01-01T00:00:00Z"
+        })
+        .to_string(),
+    )
+    .expect("parse cred");
+    assert_eq!(cred.expires_at, Some(2_000));
+    assert_eq!(cred.last_refresh, Some(1_767_225_600));
+    // 提前 5 分钟（300s）主动刷新边界
+    assert!(!cred.needs_proactive_refresh(0));
+    assert!(!cred.needs_proactive_refresh(1_699));
+    assert!(cred.needs_proactive_refresh(1_700));
+    assert!(cred.needs_proactive_refresh(2_000));
+    assert!(cred.needs_proactive_refresh(2_500));
+
+    // 无 refresh_token 时不触发主动刷新
+    let raw = parse_credential(&jwt).expect("raw jwt");
+    assert!(!raw.needs_proactive_refresh(1_900));
+
+    let serialized = cred.to_json();
+    assert_eq!(serialized["expires_at"], 2_000);
+    assert_eq!(serialized["last_refresh"], 1_767_225_600);
+}
+
+#[test]
+fn refresh_payload_reason_permanent_classification_and_403_outcome() {
+    let payload = build_refresh_payload(DEFAULT_CLIENT_ID, "rt_abc", REFRESH_REASON_PROACTIVE);
+    assert_eq!(payload["client_id"], DEFAULT_CLIENT_ID);
+    assert_eq!(payload["grant_type"], "refresh_token");
+    assert_eq!(payload["refresh_token"], "rt_abc");
+    assert_eq!(payload["refresh_reason"], "proactive_expiry");
+    assert!(payload.get("scope").is_none());
+
+    assert_eq!(resolve_refresh_reason(&json!({})), "forced");
+    assert_eq!(
+        resolve_refresh_reason(&json!({"reason": "scheduled"})),
+        "scheduled"
+    );
+    assert_eq!(
+        resolve_refresh_reason(&json!({"cred": {"reason": "proactive_expiry"}})),
+        "proactive_expiry"
+    );
+
+    // 永久失效错误码 -> needs-reauth
+    for (status, body) in [
+        (401, json!({"error": {"code": "refresh_token_reused"}})),
+        (401, json!({"error": "refresh_token_expired"})),
+        (400, json!({"error": "refresh_token_invalidated"})),
+        (400, json!({"error": "invalid_grant"})),
+        (400, json!({"error": "invalid_token"})),
+        (400, json!({"error": "access_denied"})),
+        (401, json!({"code": "token_revoked"})),
+    ] {
+        assert!(
+            is_permanent_token_error(status, &body),
+            "status={status} body={body} should be permanent"
+        );
+        let err = interpret_token_exchange_with_now(status, &body, None, 10_000)
+            .expect_err("permanent err");
+        assert_eq!(err.code, "needs-reauth");
+    }
+
+    // 代理裸 401（无错误码）、403、429、5xx -> 非永久错误，不得返回 needs-reauth
+    for (status, body) in [
+        (401, json!("<html>Proxy Auth Required</html>")),
+        (401, json!({})),
+        (401, json!({"message": "Unauthorized"})),
+        (403, json!("<html>Cloudflare 403</html>")),
+        (429, json!({"error": "rate_limit_exceeded"})),
+        (500, json!({"error": "invalid_grant"})),
+        (502, json!("Bad Gateway")),
+        (503, json!({"error": "service_unavailable"})),
+    ] {
+        assert!(
+            !is_permanent_token_error(status, &body),
+            "status={status} body={body} should be transient"
+        );
+        let err = interpret_token_exchange_with_now(status, &body, None, 10_000)
+            .expect_err("transient err");
+        assert_ne!(
+            err.code, "needs-reauth",
+            "status={status} body={body} must not trigger needs-reauth"
+        );
+    }
+
+    // 上游 403 映射为 transient-error，不永久毒化 KeyPool
+    assert_eq!(key_outcome(403, None), ("transient-error", None));
+    assert_eq!(key_outcome(401, None), ("unauthorized", None));
+    assert_eq!(key_outcome(502, None), ("transient-error", None));
+    assert_eq!(
+        key_outcome(429, None),
+        ("rate-limited", Some(RATE_LIMIT_RETRY_MS))
+    );
+}
