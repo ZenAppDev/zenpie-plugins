@@ -197,8 +197,40 @@ fn ui_describe_declares_secret_pools_and_allow_hosts_for_all_sources() {
             _ => None,
         })
         .collect();
-    assert_eq!(pools, ["anysearch", "tavily", "exa", "brave"]);
-    for kind in ["anysearch", "tavily", "exa", "brave", "searxng"] {
+    assert_eq!(
+        pools,
+        [
+            "anysearch",
+            "tavily",
+            "exa",
+            "brave",
+            "firecrawl",
+            "you",
+            "deepseek",
+            "ollama",
+            "volcengine",
+            "wsa",
+            "tinyfish",
+            "jina",
+            "contextdev",
+        ]
+    );
+    for kind in [
+        "anysearch",
+        "tavily",
+        "exa",
+        "brave",
+        "firecrawl",
+        "you",
+        "deepseek",
+        "ollama",
+        "volcengine",
+        "wsa",
+        "tinyfish",
+        "jina",
+        "contextdev",
+        "searxng",
+    ] {
         let base_field = schema
             .fields
             .iter()
@@ -215,7 +247,7 @@ fn ui_describe_declares_secret_pools_and_allow_hosts_for_all_sources() {
         .expect("AllowHosts field");
     assert!(!hosts_field.advanced);
     let specs = source_specs_json();
-    assert_eq!(specs["sources"].as_array().map(Vec::len), Some(5));
+    assert_eq!(specs["sources"].as_array().map(Vec::len), Some(14));
 
     let warn_desc = describe_ui(&json!({
         "searxng_enabled": true,
@@ -312,4 +344,196 @@ fn execute_search_handles_mix_cache_and_cooldowns() {
         ("rate-limited", Some(RATE_LIMIT_MIN_MS))
     );
     assert_eq!(header("x-test", "1")["name"], json!("x-test"));
+}
+
+fn source(kind: &str) -> Source {
+    Source {
+        id: kind.into(),
+        kind: kind.into(),
+        base_url: default_base(kind).into(),
+        pool: Some(kind.into()),
+        mix: false,
+    }
+}
+
+#[test]
+fn magpie_aligned_providers_build_requests_and_parse_replies() {
+    // Firecrawl v2：POST /v2/search，Bearer，data.web 数组
+    let (m, u, h, b) = build_search(&source("firecrawl"), "rust", 5, Some("fc-k"));
+    assert_eq!(
+        (m.as_str(), u.as_str()),
+        ("POST", "https://api.firecrawl.dev/v2/search")
+    );
+    assert_eq!(
+        header_value(&Value::Array(h), "authorization").as_deref(),
+        Some("Bearer fc-k")
+    );
+    assert_eq!(b.expect("body"), json!({"query": "rust", "limit": 5}));
+    let hits = normalize(
+        "firecrawl",
+        &json!({"data": {"web": [{"title": "Rust", "url": "https://rust-lang.org", "description": "lang"}]}}),
+        5,
+    );
+    assert_eq!(hits[0]["snippet"], "lang");
+
+    // You.com：有 Key 走 ydc-index.io/v1/search + X-API-Key；无 Key 走匿名免费接口
+    let (_, u, h, b) = build_search(&source("you"), "rust", 3, Some("you-k"));
+    assert_eq!(u, "https://ydc-index.io/v1/search");
+    assert_eq!(
+        header_value(&Value::Array(h.clone()), "x-api-key").as_deref(),
+        Some("you-k")
+    );
+    assert!(header_value(&Value::Array(h), "user-agent").is_some());
+    assert_eq!(b.expect("body"), json!({"query": "rust", "count": 3}));
+    let (m, u, h, b) = build_search(&source("you"), "rust", 3, None);
+    assert_eq!(
+        (m.as_str(), u.as_str()),
+        (
+            "GET",
+            "https://api.you.com/v1/agents/search?query=rust&count=3"
+        )
+    );
+    assert_eq!(header_value(&Value::Array(h), "x-api-key"), None);
+    assert!(b.is_none());
+    let hits = normalize(
+        "you",
+        &json!({"results": {"web": [{"title": "W", "url": "https://w.example", "description": "web"}], "news": [{"title": "N", "url": "https://n.example", "snippets": ["news"]}]}}),
+        5,
+    );
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[1]["snippet"], "news");
+
+    // DeepSeek 截断 128 字符、Bearer，解析 summary/snippet 优先级
+    let long_q = "a".repeat(200);
+    let (m, u, h, b) = build_search(&source("deepseek"), &long_q, 5, Some("ds-k"));
+    assert_eq!(
+        (m.as_str(), u.as_str()),
+        ("POST", "https://api.deepseek.com/v1/tools/search")
+    );
+    assert_eq!(
+        header_value(&Value::Array(h), "authorization").as_deref(),
+        Some("Bearer ds-k")
+    );
+    assert_eq!(b.expect("body")["query"].as_str().map(str::len), Some(128));
+    let hits = normalize(
+        "deepseek",
+        &json!({"results": [{"title": "D", "url": "https://d.example", "summary": "long", "snippet": "short"}]}),
+        5,
+    );
+    assert_eq!(hits[0]["snippet"], "long");
+
+    // Ollama 最多请求 10 条结果
+    let (m, u, _, b) = build_search(&source("ollama"), "rust", 20, Some("ol-k"));
+    assert_eq!(
+        (m.as_str(), u.as_str()),
+        ("POST", "https://ollama.com/api/web_search")
+    );
+    assert_eq!(b.expect("body")["max_results"], json!(10));
+
+    // 豆包搜索（火山引擎）：Query 截断 100 字符，200 响应体错误码映射状态
+    let (m, u, _, b) = build_search(&source("volcengine"), &long_q, 6, Some("volc-k"));
+    assert_eq!(
+        (m.as_str(), u.as_str()),
+        ("POST", "https://open.feedcoopapi.com/search_api/web_search")
+    );
+    let body = b.expect("body");
+    assert_eq!(body["Query"].as_str().map(|s| s.chars().count()), Some(100));
+    assert_eq!(body["SearchType"], "web");
+    assert_eq!(body["Filter"]["NeedUrl"], true);
+    let volc_hits = normalize(
+        "volcengine",
+        &json!({"Result": {"WebResults": [{"Title": "V", "Url": "https://v.example", "Summary": "sum", "Snippet": "snip"}]}}),
+        5,
+    );
+    assert_eq!(volc_hits[0]["snippet"], "sum");
+    assert_eq!(
+        effective_search_status(
+            "volcengine",
+            200,
+            &json!({"ResponseMetadata": {"Error": {"CodeN": 700429, "Message": "limited"}}})
+        )
+        .0,
+        429
+    );
+    assert_eq!(
+        effective_search_status(
+            "volcengine",
+            200,
+            &json!({"ResponseMetadata": {"Error": {"Code": "10401", "Message": "bad key"}}})
+        )
+        .0,
+        403
+    );
+
+    // 腾讯云元宝搜索：Cnt 取 10 的倍数并截到 50，Pages 为 JSON 字符串数组
+    let (m, u, _, b) = build_search(&source("wsa"), "rust", 15, Some("wsa-k"));
+    assert_eq!(
+        (m.as_str(), u.as_str()),
+        ("POST", "https://api.wsa.cloud.tencent.com/SearchPro")
+    );
+    assert_eq!(b.expect("body")["Cnt"], json!(20));
+    let wsa_hits = normalize(
+        "wsa",
+        &json!({"Response": {"Pages": ["{\"title\":\"T\",\"url\":\"https://t.example\",\"passage\":\"T\",\"content\":\"body\"}"]}}),
+        5,
+    );
+    assert_eq!(wsa_hits[0]["snippet"], "body");
+    assert_eq!(
+        effective_search_status(
+            "wsa",
+            200,
+            &json!({"Response": {"Error": {"Code": "AuthFailure.InvalidKey", "Message": "bad"}}})
+        )
+        .0,
+        403
+    );
+
+    // TinyFish / Jina / Context.dev：认证头、端点与响应解析
+    let (m, u, h, _) = build_search(&source("tinyfish"), "rust", 5, Some("tf-k"));
+    assert_eq!(
+        (m.as_str(), u.as_str()),
+        ("GET", "https://api.search.tinyfish.ai/?query=rust")
+    );
+    assert_eq!(
+        header_value(&Value::Array(h), "x-api-key").as_deref(),
+        Some("tf-k")
+    );
+    let (m, u, h, b) = build_search(&source("jina"), "rust", 4, Some("jina-k"));
+    assert_eq!((m.as_str(), u.as_str()), ("POST", "https://s.jina.ai/"));
+    assert_eq!(
+        header_value(&Value::Array(h.clone()), "x-respond-with").as_deref(),
+        Some("no-content")
+    );
+    assert_eq!(
+        header_value(&Value::Array(h), "authorization").as_deref(),
+        Some("Bearer jina-k")
+    );
+    assert_eq!(b.expect("body"), json!({"q": "rust", "num": 4}));
+    let jina_hits = normalize(
+        "jina",
+        &json!({"data": [{"title": "J", "url": "https://j.example", "description": "desc"}]}),
+        5,
+    );
+    assert_eq!(jina_hits[0]["snippet"], "desc");
+    let ctx = source("contextdev");
+    assert!(ctx.allows_anonymous());
+    let long_ctx = "b".repeat(600);
+    let (m, u, h, b) = build_search(&ctx, &long_ctx, 5, None);
+    assert_eq!(
+        (m.as_str(), u.as_str()),
+        ("POST", "https://api.context.dev/v1/web/search")
+    );
+    assert!(header_value(&Value::Array(h), "authorization").is_none());
+    assert_eq!(
+        b.expect("body")["query"]
+            .as_str()
+            .map(|s| s.chars().count()),
+        Some(500)
+    );
+    let ctx_hits = normalize(
+        "contextdev",
+        &json!({"results": [{"title": "C", "url": "https://c.example", "description": "ctx"}]}),
+        5,
+    );
+    assert_eq!(ctx_hits[0]["snippet"], "ctx");
 }

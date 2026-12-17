@@ -1,7 +1,7 @@
 schema_version = 1
 id = "tools-web-search"
 name = "联网搜索与正文抓取"
-version = "0.0.6"
+version = "0.0.7"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.6"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "提供联网搜索（web_search）与网页正文抓取（fetch）MCP 工具，支持 AnySearch、Tavily、Exa、Brave 与自建 SearXNG 按顺序自动切换或混合融合。"
+description = "提供联网搜索（web_search）与网页正文抓取（fetch）MCP 工具，支持 AnySearch、Tavily、Brave、Exa、Firecrawl、You.com、DeepSeek、Ollama、豆包搜索、元宝搜索、TinyFish、Jina、Context.dev 与自建 SearXNG 按顺序自动切换或混合融合。"
 
 [[modules]]
 slot = "tools"
@@ -28,6 +28,16 @@ http_allow_hosts = [
   "api.tavily.com",
   "api.exa.ai",
   "api.search.brave.com",
+  "api.firecrawl.dev",
+  "ydc-index.io",
+  "api.you.com",
+  "api.deepseek.com",
+  "ollama.com",
+  "open.feedcoopapi.com",
+  "api.wsa.cloud.tencent.com",
+  "api.search.tinyfish.ai",
+  "s.jina.ai",
+  "api.context.dev",
 ]
 storage = true
 

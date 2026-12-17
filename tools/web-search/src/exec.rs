@@ -5,8 +5,8 @@ use zenpie_plugins_kit::net::{LruCache, Store, cas_unpack};
 use zenpie_plugins_kit::{retry_after_ms, str_of};
 
 use crate::providers::{
-    build_search_scoped, error_code_for, mixed_pages, parse_search, retryable_for,
-    search_key_outcome_for, should_fallback_anonymous,
+    build_search_scoped, effective_search_status, error_code_for, mixed_pages, parse_search,
+    retryable_for, search_key_outcome_for, should_fallback_anonymous,
 };
 use crate::{
     MAX_RESULTS, SEARCH_CACHE_EMPTY_TTL_SECS, SEARCH_CACHE_HIT_TTL_SECS, SEARCH_CACHE_MAX_ENTRIES,
@@ -190,26 +190,27 @@ fn run_single_source(
         }
     };
     match io.http_json(&method, &url, headers, body.as_ref(), 15_000) {
-        Ok((status, h, v)) if status < 400 => {
+        Ok((status, h, v)) => {
+            let (status, embedded) = effective_search_status(&src.kind, status, &v);
             report(status, &h);
-            match parse_search(&src.kind, &v, max as usize) {
-                Ok(mut hits) => {
-                    if !scope.is_empty() {
-                        hits.retain(|hit| matches_domain_scope(str_of(hit, "url"), scope));
+            if status < 400 {
+                match parse_search(&src.kind, &v, max as usize) {
+                    Ok(mut hits) => {
+                        if !scope.is_empty() {
+                            hits.retain(|hit| matches_domain_scope(str_of(hit, "url"), scope));
+                        }
+                        Ok(hits)
                     }
-                    Ok(hits)
+                    Err(msg) => Err(("internal", format!("{}: {msg}", src.id), true)),
                 }
-                Err(msg) => Err(("internal", format!("{}: {msg}", src.id), true)),
+            } else {
+                let msg = embedded.unwrap_or_else(|| format!("{} 返回 {status}", src.id));
+                Err((
+                    error_code_for(&src.kind, status),
+                    msg,
+                    retryable_for(&src.kind, status),
+                ))
             }
-        }
-        Ok((status, h, _)) => {
-            report(status, &h);
-            let msg = format!("{} 返回 {status}", src.id);
-            Err((
-                error_code_for(&src.kind, status),
-                msg,
-                retryable_for(&src.kind, status),
-            ))
         }
         Err(msg) => {
             report(503, &Value::Null);
