@@ -38,6 +38,7 @@
 
 mod backup;
 mod helpers;
+mod launch;
 mod model_cleanup;
 mod owned;
 
@@ -52,6 +53,7 @@ pub use helpers::{
     build_pi_family_model_base, clamp_agent_thinking_level, extract_private_mcp_servers,
     http_mcp_server_entries, parse_jsonc, supported_thinking_levels,
 };
+pub use launch::LaunchSpec;
 pub use model_cleanup::{
     ModelCleanup, is_zenpie_key, is_zenpie_url, jsonc_has_path, jsonc_str_at, jsonc_value_at,
     toml_has_table, toml_top_string, yaml_has_nested_key, yaml_nested_scalar, yaml_top_scalar,
@@ -368,6 +370,8 @@ pub struct Profile {
     pub probe_paths: &'static [&'static str],
     /// 可选的独立 API Key 交付声明（如 Zed 需由桌面端保存并提示填入）。
     pub auth_delivery: Option<AuthDeliverySpec>,
+    /// 可选的声明式启动包装元数据（供宿主 Shell 自动接管与 `zenpie agent run|env` 使用）。
+    pub launch: Option<LaunchSpec>,
     /// 全局配置。
     pub global: Scope,
     /// 项目级配置（`$WORKSPACE`）。
@@ -391,6 +395,7 @@ impl Profile {
         binary: "",
         probe_paths: &[],
         auth_delivery: None,
+        launch: None,
         global: Scope {
             structured: &[],
             rules: None,
@@ -805,6 +810,9 @@ pub fn list_agents(p: &Profile) -> Value {
     if let Some(delivery) = &p.auth_delivery {
         entry["auth_delivery"] = delivery.to_json();
     }
+    if let Some(launch) = &p.launch {
+        entry["launch"] = launch.to_json();
+    }
     Value::Array(vec![entry])
 }
 
@@ -1008,6 +1016,11 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
         if !path_allowed(c.path, &entries) {
             return Err(format!("模型清理路径 {} 不在 agent_paths 内", c.path));
         }
+    }
+    if let Some(path) = p.launch.and_then(|l| l.config_path)
+        && !path_allowed(path, &entries)
+    {
+        return Err(format!("启动配置路径 {path} 不在 agent_paths 内"));
     }
     Ok(())
 }
