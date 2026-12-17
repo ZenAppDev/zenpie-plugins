@@ -1019,29 +1019,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-agy-v0.0.3",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-agy-v0.0.4",
       "decl_version": "1.0",
       "description": "为 Antigravity CLI (agy) 同步独立 zenpie-settings.json 模型清单与思考强度档位、全局 MCP 聚合网关、技能库与 AGENTS.md 规则（不改动原 settings.json，写入前预览并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-agy-v0.0.3/agent-agy-0.0.3.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-agy-v0.0.4/agent-agy-0.0.4.zenpie-plugin",
       "id": "agent-agy",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.1.5",
       "name": "Antigravity CLI",
       "path": "agents/agy",
-      "published_at": "2026-12-17T12:25:20Z",
-      "sha256": "1a836c5e8d860c6f13458bec058c06eeb20e90d9985b7eeb948a98b8a0944e0f",
+      "published_at": "2026-12-17T16:54:26Z",
+      "sha256": "5881a412815b3cbb4dd7e0d3810bafd09a8dd8cc9c5da1382bb6aabc191711f1",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-agy-v0.0.3",
+      "tag": "agent-agy-v0.0.4",
       "targets": [
         "*"
       ],
-      "version": "0.0.3"
+      "version": "0.0.4"
     },
     {
       "abi_version": "1.0",
@@ -1747,7 +1747,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 28,
+  "revision": 29,
   "schema_version": 1,
-  "updated_at": "2026-12-17T13:58:43Z"
+  "updated_at": "2026-12-17T16:54:26Z"
 }
