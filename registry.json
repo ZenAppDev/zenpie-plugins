@@ -1409,29 +1409,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-pi-v0.0.8",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-pi-v0.0.9",
       "decl_version": "1.0",
-      "description": "为 Pi 同步模型配置、原生 mcp.json 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-pi-v0.0.8/agent-pi-0.0.8.zenpie-plugin",
+      "description": "为 Pi 同步模型配置、原生 mcp.json 工具、技能库与 AGENTS.md 规则（写入前自动备份；按需技能按普通技能写入）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-pi-v0.0.9/agent-pi-0.0.9.zenpie-plugin",
       "id": "agent-pi",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Pi",
       "path": "agents/pi",
-      "published_at": "2026-12-16T13:21:56Z",
-      "sha256": "9640779807ebfc182f5f17b410fd0c9c914ab0f732f440485d1e9b2421cc398f",
+      "published_at": "2026-12-18T05:31:04Z",
+      "sha256": "5cf91ce2d9caa5ee180fe34b40356f83ff025b424fcd25c1182435979cebac2c",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-pi-v0.0.8",
+      "tag": "agent-pi-v0.0.9",
       "targets": [
         "*"
       ],
-      "version": "0.0.8"
+      "version": "0.0.9"
     },
     {
       "abi_version": "1.0",
@@ -1747,7 +1747,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 32,
+  "revision": 33,
   "schema_version": 1,
-  "updated_at": "2026-12-18T03:18:50Z"
+  "updated_at": "2026-12-18T05:31:04Z"
 }
