@@ -8,11 +8,11 @@ use crate::translate::{
 };
 use crate::{
     AuthKind, BUILDER_ID_PROFILE_ARN, DEFAULT_START_URL, DevicePollOutcome, EventStreamDecoder,
-    KIRO_PKCE_PORT, OidcClient, Settings, build_kiro_portal_pkce, build_local_import_descriptor,
-    catalog_models, describe, encode_event_frame, extract_region_from_profile_arn,
-    interpret_device_poll, interpret_device_start, interpret_idc_token, interpret_oidc_register,
-    interpret_social_refresh, interpret_social_token_exchange, list_providers, parse_credential,
-    parse_import_input, parse_kiro_portal_callback, parse_usage_response, seed_models,
+    KIRO_PKCE_PORT, OidcClient, Settings, build_local_import_descriptor, catalog_models, describe,
+    encode_event_frame, extract_region_from_profile_arn, interpret_device_poll,
+    interpret_device_start, interpret_idc_token, interpret_oidc_register, interpret_social_refresh,
+    interpret_social_token_exchange, list_providers, parse_credential, parse_import_input,
+    parse_kiro_portal_callback, parse_usage_response, seed_models,
 };
 
 #[test]
@@ -742,25 +742,15 @@ fn parses_local_import_from_kiro_cli_ide_and_multi_json_formats() {
 }
 
 #[test]
-fn builds_and_parses_kiro_portal_pkce_flow() {
-    let pkce = build_kiro_portal_pkce(&[11u8; 32], &[22u8; 16]);
-    assert_eq!(
-        pkce.redirect_origin,
-        format!("http://localhost:{KIRO_PKCE_PORT}")
-    );
-    assert!(
-        pkce.authorize_url
-            .starts_with("https://app.kiro.dev/signin?")
-    );
-    assert!(pkce.authorize_url.contains("code_challenge_method=S256"));
-    assert!(pkce.authorize_url.contains("redirect_from=KiroIDE"));
+fn parses_kiro_portal_pkce_callback() {
+    let state = "st_demo_0123456789";
+    let redirect_origin = format!("http://localhost:{KIRO_PKCE_PORT}");
 
     let cb_url = format!(
         "http://localhost:{KIRO_PKCE_PORT}/oauth/callback?code=code_g1&state={}&login_option=google",
-        pkce.state
+        state
     );
-    let cb = parse_kiro_portal_callback(&cb_url, &pkce.state, &pkce.redirect_origin)
-        .expect("google callback");
+    let cb = parse_kiro_portal_callback(&cb_url, state, &redirect_origin).expect("google callback");
     assert_eq!(cb.code, "code_g1");
     assert_eq!(cb.login_provider, "Google");
     assert_eq!(
@@ -772,7 +762,7 @@ fn builds_and_parses_kiro_portal_pkce_flow() {
         "http://localhost:{KIRO_PKCE_PORT}/oauth/callback?code=c&state=wrong&login_option=google"
     );
     assert_eq!(
-        parse_kiro_portal_callback(&bad_state, &pkce.state, &pkce.redirect_origin)
+        parse_kiro_portal_callback(&bad_state, state, &redirect_origin)
             .expect_err("state mismatch")
             .code,
         "state-mismatch"
@@ -781,7 +771,7 @@ fn builds_and_parses_kiro_portal_pkce_flow() {
     let missing_state =
         format!("http://localhost:{KIRO_PKCE_PORT}/oauth/callback?code=EVIL&login_option=google");
     assert_eq!(
-        parse_kiro_portal_callback(&missing_state, &pkce.state, &pkce.redirect_origin)
+        parse_kiro_portal_callback(&missing_state, state, &redirect_origin)
             .expect_err("missing state")
             .code,
         "state-mismatch"
@@ -789,9 +779,9 @@ fn builds_and_parses_kiro_portal_pkce_flow() {
 
     let builder_cb = format!(
         "http://localhost:{KIRO_PKCE_PORT}/oauth/callback?state={}&login_option=builderid&issuer_url=https://view.awsapps.com/start",
-        pkce.state
+        state
     );
-    let builder_err = parse_kiro_portal_callback(&builder_cb, &pkce.state, &pkce.redirect_origin)
+    let builder_err = parse_kiro_portal_callback(&builder_cb, state, &redirect_origin)
         .expect_err("builderid redirect");
     assert!(builder_err.message.contains("AWS 设备码"));
 

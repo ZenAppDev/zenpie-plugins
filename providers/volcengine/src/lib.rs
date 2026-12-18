@@ -37,14 +37,14 @@ pub const CHAT_PATH: &str = "/v1/chat/completions";
 /// 网关 OpenAI Responses 入口。
 pub const RESPONSES_PATH: &str = "/v1/responses";
 /// 网关 Anthropic Messages 入口。
-pub const MESSAGES_PATH: &str = "/v1/messages";
+pub const MESSAGES_PATH: &str = zenpie_plugins_kit::provider::MESSAGES_PATH;
 /// 网关 Anthropic Token 计数入口。
-pub const COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
+pub const COUNT_TOKENS_PATH: &str = zenpie_plugins_kit::provider::COUNT_TOKENS_PATH;
 /// 网关向量嵌入透传入口。
 pub const EMBEDDINGS_PATH: &str = zenpie_plugins_kit::EMBEDDINGS_PATH;
 
 /// 客户端未带 `anthropic-version` 时使用的默认版本。
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub const ANTHROPIC_VERSION: &str = zenpie_plugins_kit::provider::DEFAULT_ANTHROPIC_VERSION;
 /// `429` 没带 `Retry-After` 时的缺省冷却时长。
 pub const RATE_LIMIT_RETRY_MS: u64 = 5_000;
 

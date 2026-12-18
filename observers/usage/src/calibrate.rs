@@ -7,17 +7,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// 上下文 8 大标准分区（展示顺序与主界面一致）。
-pub const PART_ORDER: &[&str] = &[
-    "system", "tools", "skills", "memory", "files", "results", "chat", "upstream",
-];
-
 /// 上游追加判定倍率阈值：实测输入达到估算 2.0 倍且差值 >= 1024 时视为上游额外注入。
 const UPSTREAM_RATIO: f64 = 2.0;
 /// 上游追加判定最小差值（Token）。
 const UPSTREAM_MIN_DELTA: u64 = 1_024;
-/// 每个分区最多保留的独立条目数（超出部分折叠为 `other` / `earlier`）。
-pub const MAX_PART_ITEMS: usize = 24;
 
 /// 单个上下文分区内的细粒度条目（如某个工具、MCP 服务组、指令文件、读取文件或对话轮次）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

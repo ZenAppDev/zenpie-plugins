@@ -560,7 +560,7 @@ pub fn is_synthetic_search_id(id: &str) -> bool {
 }
 
 /// Strip ZenPie's synthetic WebSearch cards (`srvtoolu_zp_*` / `ws_zp_*`) from inbound request
-/// conversation history before forwarding to native upstreams (`ownCardsOut` + `withoutSearchCalls`).
+/// conversation history before forwarding to native upstreams.
 ///
 /// Handles:
 /// - Anthropic `messages[]`: removes `server_tool_use`, `web_search_tool_result`,

@@ -30,13 +30,13 @@ use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
 pub use catalog::{catalog_models, native_efforts, parse_allowlist, seed_models};
 pub use eventstream::{EventFrame, EventStreamDecoder, encode_event_frame};
 pub use oauth::{
-    AuthKind, DevicePollOutcome, DeviceStart, KIRO_PKCE_PORT, KiroCredential, KiroPkceSession,
-    KiroPortalCallback, OidcClient, build_kiro_portal_pkce, build_local_import_descriptor,
-    build_social_token_exchange_body, default_profile_arn, extract_region_from_profile_arn,
-    interpret_device_poll, interpret_device_start, interpret_external_idp_refresh,
-    interpret_idc_token, interpret_oidc_register, interpret_social_refresh,
-    interpret_social_token_exchange, normalize_kiro_region, parse_credential,
-    parse_credential_json, parse_import_input, parse_kiro_portal_callback,
+    AuthKind, DevicePollOutcome, DeviceStart, KIRO_PKCE_PORT, KiroCredential, KiroPortalCallback,
+    OidcClient, build_local_import_descriptor, build_social_token_exchange_body,
+    default_profile_arn, extract_region_from_profile_arn, interpret_device_poll,
+    interpret_device_start, interpret_external_idp_refresh, interpret_idc_token,
+    interpret_oidc_register, interpret_social_refresh, interpret_social_token_exchange,
+    normalize_kiro_region, parse_credential, parse_credential_json, parse_import_input,
+    parse_kiro_portal_callback,
 };
 pub use quota::parse_usage_response;
 pub use translate::{
@@ -57,7 +57,7 @@ pub const DEFAULT_START_URL: &str = "https://view.awsapps.com/start";
 pub const BUILDER_ID_PROFILE_ARN: &str =
     "arn:aws:codewhisperer:us-east-1:638616132270:profile/AAAACCCCXXXX";
 /// 默认网关 Anthropic Messages 路径。
-pub const MESSAGES_PATH: &str = "/v1/messages";
+pub const MESSAGES_PATH: &str = zenpie_plugins_kit::provider::MESSAGES_PATH;
 /// `429` 缺少 `Retry-After` 时的缺省退避毫秒数。
 pub const RATE_LIMIT_RETRY_MS: u64 = 5_000;
 /// 支持的对话协议列表（标准 Anthropic Messages，由协议桥支持 M×N 互转）。

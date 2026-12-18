@@ -17,8 +17,8 @@ use std::path::{Component, Path};
 use serde_json::Value;
 
 use crate::net::{clean_text, parse_http_url, validate_user_http_url};
-use crate::registry::safe_header;
-use crate::{PEER_PREFIX, TOOL_PREFIX, cat2, cat3, cat4, is_valid_env_name, u_str};
+use crate::servers_crud::normalize_secret_name;
+use crate::{PEER_PREFIX, TOOL_PREFIX, cat2, cat3, cat4, u_str};
 
 use self::cli::{looks_like_github_skill_repo, parse_claude_mcp_add, parse_curl_or_raw_url};
 use self::json::parse_json_import;
@@ -396,35 +396,7 @@ fn validate_declared_secrets(
                 "HTTP MCP 仅支持请求头（header）或 OAuth Client Secret，不支持环境变量".into()
             });
         }
-        let raw_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
-        let name = if is_env {
-            let trimmed = raw_name.trim();
-            if !is_valid_env_name(trimmed) {
-                return Err(cat3("环境变量名 `", raw_name, "` 不合法"));
-            }
-            trimmed.to_string()
-        } else {
-            let lower = raw_name.trim().to_ascii_lowercase();
-            if !safe_header(&lower) {
-                return Err(cat3(
-                    "请求头名称 `",
-                    raw_name,
-                    "` 不合法或属于受保护的传输头",
-                ));
-            }
-            lower
-        };
-        if !seen.insert(name.to_ascii_lowercase()) {
-            return Err(cat3(
-                if is_env {
-                    "环境变量 `"
-                } else {
-                    "请求头 `"
-                },
-                &name,
-                "` 重复声明",
-            ));
-        }
+        let (raw_name, name) = normalize_secret_name(item, is_env, &mut seen)?;
         let has_value = item
             .get("has_value")
             .and_then(Value::as_bool)

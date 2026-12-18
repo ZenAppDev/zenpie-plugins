@@ -116,24 +116,7 @@ fn spawn_detached_via_daemonizer(
     listen_addr: SocketAddr,
     mcp_token: Option<&str>,
 ) -> Result<(), String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("failed to locate current zenpie-browser executable: {e}"))?;
-    let mut cmd = std::process::Command::new(exe);
-    zenpie_x::process::configure_no_window(&mut cmd);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    cmd.arg("daemonize")
-        .arg("--listen")
-        .arg(listen_addr.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(tok) = mcp_token.filter(|s| !s.is_empty()) {
-        cmd.arg("--mcp-token").arg(tok);
-    }
+    let mut cmd = detached_self_command("daemonize", listen_addr, mcp_token)?;
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch zenpie-browser daemonize: {e}"))?;
@@ -141,8 +124,13 @@ fn spawn_detached_via_daemonizer(
     Ok(())
 }
 
-/// Second-stage launcher invoked by `zenpie-browser daemonize`: spawns `serve` in its own process group and exits immediately.
-pub fn run_daemonize_stage(listen_addr: SocketAddr, mcp_token: Option<&str>) -> Result<(), String> {
+/// Builds the command that launches a background child of the current executable:
+/// no window, its own process group, and all standard streams discarded.
+fn detached_self_command(
+    subcommand: &str,
+    listen_addr: SocketAddr,
+    mcp_token: Option<&str>,
+) -> Result<std::process::Command, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("failed to locate current zenpie-browser executable: {e}"))?;
     let mut cmd = std::process::Command::new(exe);
@@ -152,7 +140,7 @@ pub fn run_daemonize_stage(listen_addr: SocketAddr, mcp_token: Option<&str>) -> 
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    cmd.arg("serve")
+    cmd.arg(subcommand)
         .arg("--listen")
         .arg(listen_addr.to_string())
         .stdin(Stdio::null())
@@ -161,6 +149,12 @@ pub fn run_daemonize_stage(listen_addr: SocketAddr, mcp_token: Option<&str>) -> 
     if let Some(tok) = mcp_token.filter(|s| !s.is_empty()) {
         cmd.arg("--mcp-token").arg(tok);
     }
+    Ok(cmd)
+}
+
+/// Second-stage launcher invoked by `zenpie-browser daemonize`: spawns `serve` in its own process group and exits immediately.
+pub fn run_daemonize_stage(listen_addr: SocketAddr, mcp_token: Option<&str>) -> Result<(), String> {
+    let mut cmd = detached_self_command("serve", listen_addr, mcp_token)?;
     cmd.spawn()
         .map_err(|e| format!("failed to spawn detached zenpie-browser serve: {e}"))?;
     Ok(())

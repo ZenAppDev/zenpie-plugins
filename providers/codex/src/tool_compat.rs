@@ -205,11 +205,6 @@ pub fn sanitize_tool_names_with_map(obj: &mut Map<String, Value>) -> Vec<(String
     renamed
 }
 
-/// 清洗请求体中所有非法工具名，返回是否发生了改写。
-pub fn sanitize_tool_names(obj: &mut Map<String, Value>) -> bool {
-    !sanitize_tool_names_with_map(obj).is_empty()
-}
-
 fn lookup_original_tool_name<'a>(
     renamed: &'a [(String, String)],
     cleaned: &str,

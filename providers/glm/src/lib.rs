@@ -69,7 +69,7 @@ pub const CHAT_PATH: &str = "/v1/chat/completions";
 /// 网关 OpenAI Responses 入口。
 pub const RESPONSES_PATH: &str = "/v1/responses";
 /// 网关 Anthropic Messages 入口。
-pub const MESSAGES_PATH: &str = "/v1/messages";
+pub const MESSAGES_PATH: &str = zenpie_plugins_kit::provider::MESSAGES_PATH;
 /// 网关向量嵌入透传入口。
 pub const EMBEDDINGS_PATH: &str = zenpie_plugins_kit::EMBEDDINGS_PATH;
 /// 网关文档重排透传入口。
@@ -78,7 +78,7 @@ pub const RERANK_PATH: &str = zenpie_plugins_kit::RERANK_PATH;
 pub const SYSTEMONE_PATH: &str = zenpie_plugins_kit::SYSTEMONE_PATH;
 
 /// 客户端未带 `anthropic-version` 时使用的默认版本。
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub const ANTHROPIC_VERSION: &str = zenpie_plugins_kit::provider::DEFAULT_ANTHROPIC_VERSION;
 /// 读智谱 HTTP 200 拒绝信封时的上限（真实正常回复超过此长度则直接原样透传）。
 pub const ENVELOPE_INSPECT_CAP: usize = 64 * 1024;
 /// `429` 未携带 `Retry-After` 时的默认冷却时长。

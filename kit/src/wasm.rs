@@ -63,6 +63,18 @@ pub fn read_req_json(
     serde_json::from_slice(&raw).map_err(|_| PluginError::invalid_input(invalid_msg))
 }
 
+/// 读取媒体请求体并解析为 JSON（上限 `crate::media::MAX_MEDIA_REQ_BYTES`，即 32 MiB）。
+///
+/// 供各 provider 的媒体分支统一复用，避免每个插件各抄一份参数相同的包装。
+pub fn read_media_req_json(req: &Value) -> Result<Value, PluginError> {
+    read_req_json(
+        req,
+        crate::media::MAX_MEDIA_REQ_BYTES,
+        "媒体请求体超过 32 MiB 上限",
+        "媒体请求体必须是合法 JSON",
+    )
+}
+
 /// 构造 `application/json` 的 WIT HTTP 响应载荷。
 pub fn json_response(status: u16, body: &Value) -> Value {
     let bytes = serde_json::to_vec(body).unwrap_or_default();

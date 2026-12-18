@@ -8,7 +8,7 @@ use super::models::{
     is_minimax_model, is_non_reasoning_openai_model, is_qwen_model,
     rejects_request_reasoning_content, uses_max_completion_tokens, wants_tool_reasoning_fallback,
 };
-use super::schema::{sanitize_deepseek_schema, sanitize_kimi_schema};
+use super::schema::{sanitize_deepseek_schema_in_place, sanitize_kimi_schema_in_place};
 use crate::ir::{
     CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalToolChoice, FileSource,
     GEMINI_SKIP_THOUGHT_SIGNATURE, INTERRUPTED_TOOL_NOTE, ImageSource, Role, WarningSink,
@@ -20,11 +20,54 @@ use std::collections::{BTreeMap, BTreeSet};
 use zenpie_plugin::PluginError;
 
 fn encode_image_part(src: &ImageSource) -> Value {
-    let url = match src {
-        ImageSource::Url(u) => u.clone(),
-        ImageSource::Base64 { media_type, data } => format!("data:{media_type};base64,{data}"),
-    };
+    let url = src.to_data_url();
     json!({"type": "image_url", "image_url": {"url": url}})
+}
+
+/// 把一条工具结果编码成 `role = "tool"` 消息：有图片时在正文后追加附注与来源标签，
+/// 图片本身暂存到 `pending_tool_images`，由下一条 user 消息带走。
+fn encode_tool_result_msg(
+    call_id: &str,
+    name: &Option<String>,
+    content: &str,
+    images: &[ImageSource],
+    call_names: &BTreeMap<String, String>,
+    pending_tool_images: &mut Vec<Value>,
+) -> Value {
+    let bounded_id = bound_chat_call_id(call_id);
+    let mut text_out = content.to_string();
+    if !images.is_empty() {
+        let note = if images.len() == 1 {
+            "[The tool returned an image; it follows in the next message.]".to_string()
+        } else {
+            format!(
+                "[The tool returned {} images; they follow in the next message.]",
+                images.len()
+            )
+        };
+        if !text_out.trim().is_empty() {
+            text_out.push_str("\n\n");
+        }
+        text_out.push_str(&note);
+        let label = name
+            .as_deref()
+            .or_else(|| call_names.get(&bounded_id).map(String::as_str))
+            .map(|n| format!("[From the result of {n} (tool call {bounded_id}):]"))
+            .unwrap_or_else(|| format!("[From the result of tool call {bounded_id}:]"));
+        pending_tool_images.push(json!({"type": "text", "text": label}));
+        for im in images {
+            pending_tool_images.push(encode_image_part(im));
+        }
+    }
+    let mut msg = json!({
+        "role": "tool",
+        "tool_call_id": bounded_id,
+        "content": text_out,
+    });
+    if let Some(n) = name {
+        msg["name"] = Value::String(n.clone());
+    }
+    msg
 }
 
 pub fn encode_request(
@@ -87,45 +130,14 @@ pub fn encode_request(
                         ..
                     } = p
                     {
-                        let bounded_id = bound_chat_call_id(call_id);
-                        let mut text_out = content.clone();
-                        if !images.is_empty() {
-                            let note = if images.len() == 1 {
-                                "[The tool returned an image; it follows in the next message.]"
-                                    .to_string()
-                            } else {
-                                format!(
-                                    "[The tool returned {} images; they follow in the next message.]",
-                                    images.len()
-                                )
-                            };
-                            if !text_out.trim().is_empty() {
-                                text_out.push_str("\n\n");
-                            }
-                            text_out.push_str(&note);
-                            let label = name
-                                .as_deref()
-                                .or_else(|| call_names.get(&bounded_id).map(String::as_str))
-                                .map(|n| {
-                                    format!("[From the result of {n} (tool call {bounded_id}):]")
-                                })
-                                .unwrap_or_else(|| {
-                                    format!("[From the result of tool call {bounded_id}:]")
-                                });
-                            pending_tool_images.push(json!({"type": "text", "text": label}));
-                            for im in images {
-                                pending_tool_images.push(encode_image_part(im));
-                            }
-                        }
-                        let mut m = json!({
-                            "role": "tool",
-                            "tool_call_id": bounded_id,
-                            "content": text_out,
-                        });
-                        if let Some(n) = name {
-                            m["name"] = Value::String(n.clone());
-                        }
-                        out_msgs.push(m);
+                        out_msgs.push(encode_tool_result_msg(
+                            call_id,
+                            name,
+                            content,
+                            images,
+                            &call_names,
+                            &mut pending_tool_images,
+                        ));
                     }
                 }
             }
@@ -181,14 +193,7 @@ pub fn encode_request(
                             }
                             tool_calls.push(tc);
                         }
-                        CanonicalPart::Image(src) => match src {
-                            ImageSource::Base64 { media_type, data } => {
-                                texts.push(format!("![image](data:{media_type};base64,{data})"));
-                            }
-                            ImageSource::Url(u) => {
-                                texts.push(format!("![image]({u})"));
-                            }
-                        },
+                        CanonicalPart::Image(src) => texts.push(src.to_markdown()),
                         _ => {}
                     }
                 }
@@ -250,47 +255,14 @@ pub fn encode_request(
                             images,
                             ..
                         } => {
-                            let bounded_id = bound_chat_call_id(call_id);
-                            let mut text_out = content.clone();
-                            if !images.is_empty() {
-                                let note = if images.len() == 1 {
-                                    "[The tool returned an image; it follows in the next message.]"
-                                        .to_string()
-                                } else {
-                                    format!(
-                                        "[The tool returned {} images; they follow in the next message.]",
-                                        images.len()
-                                    )
-                                };
-                                if !text_out.trim().is_empty() {
-                                    text_out.push_str("\n\n");
-                                }
-                                text_out.push_str(&note);
-                                let label = name
-                                    .as_deref()
-                                    .or_else(|| call_names.get(&bounded_id).map(String::as_str))
-                                    .map(|n| {
-                                        format!(
-                                            "[From the result of {n} (tool call {bounded_id}):]"
-                                        )
-                                    })
-                                    .unwrap_or_else(|| {
-                                        format!("[From the result of tool call {bounded_id}:]")
-                                    });
-                                pending_tool_images.push(json!({"type": "text", "text": label}));
-                                for im in images {
-                                    pending_tool_images.push(encode_image_part(im));
-                                }
-                            }
-                            let mut tm = json!({
-                                "role": "tool",
-                                "tool_call_id": bounded_id,
-                                "content": text_out,
-                            });
-                            if let Some(n) = name {
-                                tm["name"] = Value::String(n.clone());
-                            }
-                            tool_results.push(tm);
+                            tool_results.push(encode_tool_result_msg(
+                                call_id,
+                                name,
+                                content,
+                                images,
+                                &call_names,
+                                &mut pending_tool_images,
+                            ));
                         }
                         _ => {}
                     }
@@ -391,9 +363,9 @@ pub fn encode_request(
             .map(|t| {
                 let mut params = ensure_object_root_schema(&t.parameters);
                 if is_deepseek {
-                    params = sanitize_deepseek_schema(&params);
+                    sanitize_deepseek_schema_in_place(&mut params);
                 } else if is_kimi_or_moonshot {
-                    params = sanitize_kimi_schema(&params);
+                    sanitize_kimi_schema_in_place(&mut params);
                 }
                 let mut f = json!({
                     "name": t.name,
@@ -533,9 +505,9 @@ pub fn encode_request(
                 } => {
                     let mut cleaned = schema.clone();
                     if is_deepseek {
-                        cleaned = sanitize_deepseek_schema(&cleaned);
+                        sanitize_deepseek_schema_in_place(&mut cleaned);
                     } else if is_kimi_or_moonshot {
-                        cleaned = sanitize_kimi_schema(&cleaned);
+                        sanitize_kimi_schema_in_place(&mut cleaned);
                     }
                     let mut js = json!({"name": name, "schema": cleaned});
                     if let Some(s) = strict {

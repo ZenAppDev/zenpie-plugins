@@ -98,13 +98,6 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         } else {
             v.push(entry(&["modelRoles", "default"], json!(default_sel)));
         }
-        if let Some(effort) = gw
-            .reasoning_effort
-            .as_deref()
-            .and_then(|raw| clamp_agent_thinking_level(raw, &m.reasoning_efforts, true))
-        {
-            v.push(entry(&["defaultThinkingLevel"], json!(effort)));
-        }
     } else {
         // 模型列表为空时移除陈旧的默认角色（全权接管下清空全部第三方角色），避免 OMP 启动指向已删除或绕过网关的模型。
         if gw.full_takeover {
@@ -112,13 +105,17 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         } else {
             v.push(entry(&["modelRoles", "default"], Value::Null));
         }
-        if let Some(effort) = gw
-            .reasoning_effort
-            .as_deref()
-            .and_then(|raw| clamp_agent_thinking_level(raw, &[], true))
-        {
-            v.push(entry(&["defaultThinkingLevel"], json!(effort)));
-        }
+    }
+    let efforts: &[String] = match resolved.first() {
+        Some(m) => &m.reasoning_efforts,
+        None => &[],
+    };
+    if let Some(effort) = gw
+        .reasoning_effort
+        .as_deref()
+        .and_then(|raw| clamp_agent_thinking_level(raw, efforts, true))
+    {
+        v.push(entry(&["defaultThinkingLevel"], json!(effort)));
     }
     v
 }

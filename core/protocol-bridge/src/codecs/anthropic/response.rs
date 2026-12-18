@@ -1,8 +1,8 @@
 use super::thinking_cache::record_tool_turn_thinking;
 use crate::ir::{
     CanonicalCitation, CanonicalError, CanonicalPart, CanonicalResponse, CanonicalSearchHit,
-    CanonicalUsage, FinishReason, ImageSource, ProtocolKind, RequestMeta, SealedThinking,
-    WarningSink, decode_safe_anthropic_id, encode_safe_anthropic_id, ensure_id_prefix,
+    CanonicalUsage, FinishReason, ProtocolKind, RequestMeta, SealedThinking, WarningSink,
+    decode_safe_anthropic_id, encode_safe_anthropic_id, ensure_id_prefix,
     is_foreign_signature_envelope, parse_arguments_object, wrap_foreign_signature,
 };
 use crate::web_search::{MAX_CITED_TEXT_CHARS, clip_chars, match_text_citations};
@@ -257,12 +257,7 @@ pub fn encode_response(
                 }
             }
             CanonicalPart::Image(src) => {
-                let md = match src {
-                    ImageSource::Base64 { media_type, data } => {
-                        format!("![image](data:{media_type};base64,{data})")
-                    }
-                    ImageSource::Url(u) => format!("![image]({u})"),
-                };
+                let md = src.to_markdown();
                 content.push(json!({"type": "text", "text": md}));
             }
             CanonicalPart::ToolCall {

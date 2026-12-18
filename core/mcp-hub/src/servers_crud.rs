@@ -17,7 +17,8 @@ use crate::import::{
 use crate::registry::{canonical_mcp_slug, is_generic_mcp_slug, safe_header};
 use crate::{
     AuthHeader, EnvVar, cat2, cat3, cat4, cat5, is_valid_env_name, normalize_auth_headers,
-    opt_str_val, parse_auth_headers, parse_env_vars, set_field, strs_to_json, u_str,
+    opt_str_trimmed, opt_str_val, parse_auth_headers, parse_env_vars, set_field, strs_to_json,
+    u_str,
 };
 
 pub use upsert::prepare_upsert_action;
@@ -183,15 +184,8 @@ pub fn find_duplicate_server(
     None
 }
 
-fn opt_trimmed_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
 fn resolved_header_refs(record: &Value) -> Vec<AuthHeader> {
-    let legacy_pool = opt_trimmed_str(record, "auth_pool");
+    let legacy_pool = opt_str_trimmed(record, "auth_pool");
     normalize_auth_headers(&parse_auth_headers(record), legacy_pool)
 }
 
@@ -208,10 +202,10 @@ fn collect_env_refs(record: &Value, raw_for_cleanup: bool) -> Vec<EnvVar> {
         .into_iter()
         .flatten()
     {
-        let Some(name) = opt_trimmed_str(item, "name") else {
+        let Some(name) = opt_str_trimmed(item, "name") else {
             continue;
         };
-        let Some(pool) = opt_trimmed_str(item, "pool") else {
+        let Some(pool) = opt_str_trimmed(item, "pool") else {
             continue;
         };
         if seen.insert(name.to_ascii_lowercase()) {
@@ -417,6 +411,47 @@ impl SecretOp {
     }
 }
 
+/// 校验并规范化一条密钥条目的名称：环境变量名走 `is_valid_env_name`，请求头名转小写后走
+/// `safe_header`，再按小写查重。导入（`import::validate_declared_secrets`）与增改
+/// （`parse_secret_meta_inputs`）两个入口共用同一套校验。返回 `(raw_name, name)`，
+/// `raw_name` 供导入入口拼接报错文案。
+pub(crate) fn normalize_secret_name<'a>(
+    item: &'a Value,
+    is_env: bool,
+    seen: &mut BTreeSet<String>,
+) -> Result<(&'a str, String), String> {
+    let raw_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
+    let name = if is_env {
+        let trimmed = raw_name.trim();
+        if !is_valid_env_name(trimmed) {
+            return Err(cat3("环境变量名 `", raw_name, "` 不合法"));
+        }
+        trimmed.to_string()
+    } else {
+        let lower = raw_name.trim().to_ascii_lowercase();
+        if !safe_header(&lower) {
+            return Err(cat3(
+                "请求头名称 `",
+                raw_name,
+                "` 不合法或属于受保护的传输头",
+            ));
+        }
+        lower
+    };
+    if !seen.insert(name.to_ascii_lowercase()) {
+        return Err(cat3(
+            if is_env {
+                "环境变量 `"
+            } else {
+                "请求头 `"
+            },
+            &name,
+            "` 重复声明",
+        ));
+    }
+    Ok((raw_name, name))
+}
+
 fn parse_secret_meta_inputs(
     raw: Option<&Value>,
     is_env: bool,
@@ -437,35 +472,7 @@ fn parse_secret_meta_inputs(
     let mut seen = BTreeSet::new();
     let mut out = Vec::with_capacity(arr.len());
     for (index, item) in arr.iter().enumerate() {
-        let raw_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
-        let name = if is_env {
-            let trimmed = raw_name.trim();
-            if !is_valid_env_name(trimmed) {
-                return Err(cat3("环境变量名 `", raw_name, "` 不合法"));
-            }
-            trimmed.to_string()
-        } else {
-            let lower = raw_name.trim().to_ascii_lowercase();
-            if !safe_header(&lower) {
-                return Err(cat3(
-                    "请求头名称 `",
-                    raw_name,
-                    "` 不合法或属于受保护的传输头",
-                ));
-            }
-            lower
-        };
-        if !seen.insert(name.to_ascii_lowercase()) {
-            return Err(cat3(
-                if is_env {
-                    "环境变量 `"
-                } else {
-                    "请求头 `"
-                },
-                &name,
-                "` 重复声明",
-            ));
-        }
+        let (_, name) = normalize_secret_name(item, is_env, &mut seen)?;
         let has_value = item
             .get("has_value")
             .and_then(Value::as_bool)
@@ -482,7 +489,7 @@ fn parse_secret_meta_inputs(
             index,
             name,
             bearer: !is_env && item.get("bearer").and_then(Value::as_bool).unwrap_or(false),
-            requested_pool: opt_trimmed_str(item, "pool").map(str::to_string),
+            requested_pool: opt_str_trimmed(item, "pool").map(str::to_string),
             has_value,
         });
     }
@@ -657,12 +664,12 @@ fn plan_pool_refs(
 /// `ui-decl#invoke-action("mcp-server-check-duplicate")` 实现。
 pub fn check_duplicate_action(call: &Value) -> Value {
     let settings = call.get("settings").unwrap_or(&Value::Null);
-    let cand_id = opt_trimmed_str(call, "candidate_id").or_else(|| opt_trimmed_str(call, "id"));
-    let cand_url = opt_trimmed_str(call, "candidate_url").or_else(|| opt_trimmed_str(call, "url"));
-    let cand_reg = opt_trimmed_str(call, "candidate_registry_name")
-        .or_else(|| opt_trimmed_str(call, "registry_name"));
+    let cand_id = opt_str_trimmed(call, "candidate_id").or_else(|| opt_str_trimmed(call, "id"));
+    let cand_url = opt_str_trimmed(call, "candidate_url").or_else(|| opt_str_trimmed(call, "url"));
+    let cand_reg = opt_str_trimmed(call, "candidate_registry_name")
+        .or_else(|| opt_str_trimmed(call, "registry_name"));
     let skip_id =
-        opt_trimmed_str(call, "skip_server_id").or_else(|| opt_trimmed_str(call, "skip_id"));
+        opt_str_trimmed(call, "skip_server_id").or_else(|| opt_str_trimmed(call, "skip_id"));
 
     match find_duplicate_server(settings, cand_id, cand_url, cand_reg, skip_id) {
         Some((matched_id, message)) => jobj!(
@@ -682,7 +689,7 @@ pub fn check_duplicate_action(call: &Value) -> Value {
 /// 将 `settings.servers[]` 归一化为标准条目元数据（绝不包含明文密钥，宿主仅需补充 KeyPool 状态）。
 pub fn list_normalized_action(call: &Value) -> Value {
     let settings = call.get("settings").unwrap_or(&Value::Null);
-    let plugin_id = opt_trimmed_str(call, "plugin_id");
+    let plugin_id = opt_str_trimmed(call, "plugin_id");
     let mut servers_out = Vec::new();
 
     for record in settings
@@ -691,15 +698,15 @@ pub fn list_normalized_action(call: &Value) -> Value {
         .into_iter()
         .flatten()
     {
-        let Some(id) = opt_trimmed_str(record, "id") else {
+        let Some(id) = opt_str_trimmed(record, "id") else {
             continue;
         };
-        let label = opt_trimmed_str(record, "label").unwrap_or(id);
+        let label = opt_str_trimmed(record, "label").unwrap_or(id);
         let url = record
             .get("url")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let command = opt_trimmed_str(record, "command");
+        let command = opt_str_trimmed(record, "command");
         let args_list: Vec<String> = record
             .get("args")
             .and_then(Value::as_array)
@@ -716,7 +723,7 @@ pub fn list_normalized_action(call: &Value) -> Value {
             .into_iter()
             .map(|e| jobj!("name": e.name, "pool": e.pool))
             .collect();
-        let auth_pool = opt_trimmed_str(record, "auth_pool");
+        let auth_pool = opt_str_trimmed(record, "auth_pool");
         let auth_headers: Vec<Value> = resolved_header_refs(record)
             .into_iter()
             .map(|h| jobj!("name": h.name, "pool": h.pool, "bearer": h.bearer))
@@ -746,7 +753,7 @@ pub fn list_normalized_action(call: &Value) -> Value {
 
 /// `ui-decl#invoke-action("mcp-server-prepare-delete")` 实现。
 pub fn prepare_delete_action(call: &Value) -> Result<Value, String> {
-    let id = opt_trimmed_str(call, "id").ok_or_else(|| "缺少待删除的 MCP 服务 ID".to_string())?;
+    let id = opt_str_trimmed(call, "id").ok_or_else(|| "缺少待删除的 MCP 服务 ID".to_string())?;
     let mut settings = parse_settings_object(call)?;
     ensure_mcp_settings_arrays(&mut settings)?;
 

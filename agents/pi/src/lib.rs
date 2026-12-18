@@ -121,23 +121,20 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     let mut v = vec![entry(&["defaultProvider"], json!("zenpie"))];
     if let Some(m) = resolved.first() {
         v.push(entry(&["defaultModel"], json!(m.id)));
-        if let Some(effort) = gw
-            .reasoning_effort
-            .as_deref()
-            .and_then(|raw| clamp_agent_thinking_level(raw, &m.reasoning_efforts, false))
-        {
-            v.push(entry(&["defaultThinkingLevel"], json!(effort)));
-        }
     } else {
         // 模型列表为空时移除陈旧的 defaultModel，避免 Pi 启动指向已删除模型。
         v.push(entry(&["defaultModel"], Value::Null));
-        if let Some(effort) = gw
-            .reasoning_effort
-            .as_deref()
-            .and_then(|raw| clamp_agent_thinking_level(raw, &[], false))
-        {
-            v.push(entry(&["defaultThinkingLevel"], json!(effort)));
-        }
+    }
+    let efforts: &[String] = match resolved.first() {
+        Some(m) => &m.reasoning_efforts,
+        None => &[],
+    };
+    if let Some(effort) = gw
+        .reasoning_effort
+        .as_deref()
+        .and_then(|raw| clamp_agent_thinking_level(raw, efforts, false))
+    {
+        v.push(entry(&["defaultThinkingLevel"], json!(effort)));
     }
     v
 }

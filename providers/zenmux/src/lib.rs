@@ -49,8 +49,8 @@ pub use catalog::{
 pub use media::{
     IMAGES_EDITS_PATH, IMAGES_GENERATIONS_PATH, MediaKind, MediaRoute, VIDEOS_PATH,
     build_vertex_gemini_image_request, build_vertex_gemini_image_request_for, classify_media_model,
-    direct_media_upstream_url, direct_media_upstream_url_for, is_gemini_multimodal_image_model,
-    parse_media_route, translate_vertex_gemini_image_response,
+    direct_media_upstream_url_for, is_gemini_multimodal_image_model, parse_media_route,
+    translate_vertex_gemini_image_response,
 };
 pub use model_test::test_model_in_catalog;
 pub use pricing::{FlatPrices, model_cost};
@@ -163,8 +163,6 @@ pub fn is_connect_failover_error(err: &PluginError) -> bool {
     )
 }
 
-/// OpenAI 兼容接口的根地址（模型列表与管理接口也在它下面）。
-pub const API_BASE: &str = "https://zenmux.ai/api/v1";
 /// Google Gemini / Vertex AI 兼容接口的根地址。
 pub const GEMINI_BASE: &str = "https://zenmux.ai/api/vertex-ai/v1";
 
@@ -173,7 +171,7 @@ pub const CHAT_PATH: &str = "/v1/chat/completions";
 /// 网关的 OpenAI Responses 入口。
 pub const RESPONSES_PATH: &str = "/v1/responses";
 /// 网关的 Anthropic Messages 入口。
-pub const MESSAGES_PATH: &str = "/v1/messages";
+pub const MESSAGES_PATH: &str = zenpie_plugins_kit::provider::MESSAGES_PATH;
 /// 网关的向量嵌入透传入口。
 pub const EMBEDDINGS_PATH: &str = zenpie_plugins_kit::EMBEDDINGS_PATH;
 /// 网关的文档重排透传入口。
@@ -192,8 +190,6 @@ pub const EMBEDDINGS_URL: &str = "https://zenmux.ai/api/v1/embeddings";
 pub const RERANK_URL: &str = "https://zenmux.ai/api/v1/rerank";
 /// `/v1/systemone` 对应的 ZenMux 上游。
 pub const SYSTEMONE_URL: &str = "https://zenmux.ai/api/v1/systemone";
-/// 推理模型列表接口。
-pub const MODELS_URL: &str = "https://zenmux.ai/api/v1/models";
 /// 本插件支持的 ZenPie 协议集合。
 pub const PROTOCOLS: [&str; 4] = ["openai", "openai_responses", "anthropic", "gemini"];
 
@@ -206,7 +202,7 @@ pub struct Plan {
     pub label: &'static str,
     /// 该计费方式签发的推理 Key 前缀，任一匹配即可。
     pub key_prefixes: &'static [&'static str],
-    /// 额度端点（相对 [`API_BASE`]）。
+    /// 额度端点（相对 `api_base_for` 的根地址，拼接见 `usage_url_for`）。
     pub usage_path: &'static str,
 }
 
@@ -244,7 +240,7 @@ pub const MANAGEMENT_CONSOLE_URL: &str = "https://zenmux.ai/platform/management"
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// 客户端没带 `anthropic-version` 时使用的版本。
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub const ANTHROPIC_VERSION: &str = zenpie_plugins_kit::provider::DEFAULT_ANTHROPIC_VERSION;
 
 /// 需要读响应体才能判定 Key 是否失效的状态码（`403` 有两种含义，见 [`key_outcome`]）。
 pub const BODY_INSPECTED_STATUS: u16 = 403;

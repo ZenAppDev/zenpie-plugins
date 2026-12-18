@@ -234,11 +234,6 @@ pub fn parse_models(body: &Value, cfg: &Settings) -> Vec<Value> {
     out
 }
 
-/// 解析 OpenRouter `/api/v1/credits`（及可选 `/api/v1/key`）响应为 `ProviderQuotaSnapshot` 契约格式。
-pub fn parse_credits_quota(body: &Value) -> Result<Value, PluginError> {
-    parse_credits_quota_with_key(body, None)
-}
-
 /// 合并 OpenRouter `/api/v1/credits` 与可选 `/api/v1/key`（密钥限额与免费模型每日额度窗口）。
 pub fn parse_credits_quota_with_key(
     credits_body: &Value,

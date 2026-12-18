@@ -19,12 +19,12 @@ fn aider_yaml(gw: &Gateway) -> Vec<Entry> {
     }
     let resolved = gw.unique_resolved_models();
     if let Some(first) = resolved.first() {
-        let model_name = if first.id.starts_with("openai/") {
-            first.id.clone()
+        let model = if first.id.starts_with("openai/") {
+            json!(first.id)
         } else {
-            format!("openai/{}", first.id)
+            json!(format!("openai/{}", first.id))
         };
-        edits.push(entry(&["model"], json!(model_name)));
+        edits.push(entry(&["model"], model));
     }
     edits
 }

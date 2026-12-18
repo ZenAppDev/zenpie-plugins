@@ -17,7 +17,7 @@ use crate::{
 use super::{
     PoolPlanSpec, SecretInputMeta, SecretOp, apply_server_auth_fields, apply_server_env_fields,
     clean_label, collect_env_refs, collect_string_set, ensure_mcp_settings_arrays,
-    find_duplicate_server, generate_server_id, normalize_mcp_url, normalize_stdio, opt_trimmed_str,
+    find_duplicate_server, generate_server_id, normalize_mcp_url, normalize_stdio,
     parse_and_normalize_url, parse_secret_meta_inputs, parse_settings_object,
     parse_string_array_opt, plan_pool_refs, referenced_pools_in_settings, resolved_header_refs,
 };
@@ -394,7 +394,7 @@ fn prepare_add(call: &Value) -> Result<Value, String> {
         Some(parse_and_normalize_url(raw_url, allow_local)?)
     };
 
-    let custom_id = opt_trimmed_str(call, "id");
+    let custom_id = opt_str_trimmed(call, "id");
     if let Some(custom) = custom_id
         && (!valid_server_id(custom) || custom == "." || custom == "..")
     {
@@ -410,7 +410,7 @@ fn prepare_add(call: &Value) -> Result<Value, String> {
         .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or_else(|| jobj!("kind": "manual"));
-    let reg_name = opt_trimmed_str(&source, "registry_name");
+    let reg_name = opt_str_trimmed(&source, "registry_name");
 
     if let Some((matched_id, msg)) = find_duplicate_server(
         &settings,
@@ -520,7 +520,7 @@ fn prepare_add(call: &Value) -> Result<Value, String> {
     } else {
         Targets::Specific { agents }
     };
-    let load_mode = match opt_trimmed_str(call, "load_mode") {
+    let load_mode = match opt_str_trimmed(call, "load_mode") {
         Some(m) if m.eq_ignore_ascii_case("static") => LoadMode::Static,
         _ => LoadMode::Dynamic,
     };
@@ -550,7 +550,7 @@ fn prepare_add(call: &Value) -> Result<Value, String> {
 
 #[inline(never)]
 fn prepare_update(call: &Value) -> Result<Value, String> {
-    let id = opt_trimmed_str(call, "id").ok_or_else(|| "缺少待更新的 MCP 服务 ID".to_string())?;
+    let id = opt_str_trimmed(call, "id").ok_or_else(|| "缺少待更新的 MCP 服务 ID".to_string())?;
     let CommonUpsertInputs {
         mut settings,
         allow_local,
@@ -786,7 +786,7 @@ fn prepare_update(call: &Value) -> Result<Value, String> {
 
 /// `ui-decl#invoke-action("mcp-server-prepare-upsert")` 实现。
 pub fn prepare_upsert_action(call: &Value) -> Result<Value, String> {
-    let mode = opt_trimmed_str(call, "mode").unwrap_or("add");
+    let mode = opt_str_trimmed(call, "mode").unwrap_or("add");
     match mode {
         "add" => prepare_add(call),
         "update" => prepare_update(call),

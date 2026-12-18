@@ -107,7 +107,7 @@ fn device_and_pkce_oauth_helpers() {
     .expect("device start");
     assert_eq!(started.device_auth_id, "da_001");
     assert_eq!(started.user_code, "ABCD-1234");
-    assert_eq!(started.interval, 7);
+    assert_eq!(started.public_payload["interval"], 7);
     assert_eq!(
         started.public_payload["verification_uri"],
         "https://auth.openai.com/codex/device"

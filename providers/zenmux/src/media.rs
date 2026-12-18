@@ -67,11 +67,6 @@ pub fn direct_media_upstream_url_for(host: &str, route: &MediaRoute) -> String {
     }
 }
 
-/// 非 Gemini 媒体路由对应的默认主域名（`zenmux.ai`）ZenMux 上游 URL。
-pub fn direct_media_upstream_url(route: &MediaRoute) -> String {
-    direct_media_upstream_url_for(PRIMARY_DOMAIN, route)
-}
-
 /// 剥离 `vendor/` 后返回小写裸模型名。
 fn bare_model_lower(model_id: &str) -> String {
     let lower = model_id.trim().to_ascii_lowercase();

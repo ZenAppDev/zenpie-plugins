@@ -51,7 +51,7 @@ pub use routing::{
     CODE_INSUFFICIENT_BALANCE, CODE_INVALID_API_KEY, CODE_NOT_AUTHORIZED, CODE_PLAN_RATE_LIMIT,
     CODE_RATE_LIMIT, CODE_USAGE_LIMIT_EXCEEDED, auth_headers, base_resp_error, base_resp_error_val,
     error_type, error_type_val, is_allowed_inference_method, is_anthropic_path, is_auth_error,
-    is_rate_or_quota_error, key_outcome, upstream_url,
+    key_outcome, upstream_url,
 };
 pub use ui::describe;
 
@@ -74,9 +74,9 @@ pub const CHAT_PATH: &str = "/v1/chat/completions";
 /// 网关的 OpenAI Responses 入口。
 pub const RESPONSES_PATH: &str = "/v1/responses";
 /// 网关的 Anthropic Messages 入口。
-pub const MESSAGES_PATH: &str = "/v1/messages";
+pub const MESSAGES_PATH: &str = zenpie_plugins_kit::provider::MESSAGES_PATH;
 /// 网关的 Anthropic Token 计数入口。
-pub const COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
+pub const COUNT_TOKENS_PATH: &str = zenpie_plugins_kit::provider::COUNT_TOKENS_PATH;
 /// 网关的向量嵌入透传入口。
 pub const EMBEDDINGS_PATH: &str = zenpie_plugins_kit::EMBEDDINGS_PATH;
 /// 网关的文档重排透传入口。
@@ -91,7 +91,7 @@ pub const CODING_PLAN_KEY_PREFIX: &str = "sk-cp-";
 pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 
 /// 客户端没带 `anthropic-version` 时使用的版本。
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub const ANTHROPIC_VERSION: &str = zenpie_plugins_kit::provider::DEFAULT_ANTHROPIC_VERSION;
 
 /// 不转发给上游的请求头：客户端自带凭据与宿主保留 / 逐跳头（其余如 `User-Agent` 一律原样保留）。
 /// 不转发给上游的客户端凭据头与宿主保留 / 逐跳头（复用 `zenpie-plugins-kit`）。

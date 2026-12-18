@@ -1,4 +1,4 @@
-//! `ResponsesStreamEncoder` 状态快照序列化与反序列化（供多轮仿真搜索持久化恢复）。
+//! `openai_responses::StreamEncoder` 状态快照序列化与反序列化（供多轮仿真搜索持久化恢复）。
 
 use std::collections::BTreeMap;
 

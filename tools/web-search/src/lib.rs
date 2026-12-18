@@ -18,15 +18,11 @@ use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::net::{parse_http_url, percent_encode};
 
-pub use exec::{
-    SEARCH_CACHE, SearchIo, execute_search, is_source_cooling, read_search_cache,
-    record_source_cooldown, search_cache_key, write_search_cache,
-};
+pub use exec::{SearchIo, execute_search, is_source_cooling};
 pub use providers::{
-    Request, build_extract, build_search, build_search_scoped, check_fetch_url,
-    clamp_rate_limit_ms, effective_search_status, error_code_for, mixed_pages, normalize,
-    normalize_extract, parse_search, retryable_for, search_key_outcome_for,
-    should_fallback_anonymous,
+    build_extract, build_search, build_search_scoped, check_fetch_url, effective_search_status,
+    error_code_for, mixed_pages, normalize, normalize_extract, parse_search, retryable_for,
+    search_key_outcome_for, should_fallback_anonymous,
 };
 pub use ui::{describe_ui, source_specs_json};
 

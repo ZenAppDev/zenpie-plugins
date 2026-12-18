@@ -10,11 +10,11 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-serde_json.workspace = true
 zenpie-plugin.workspace = true
 zenpie-plugins-kit.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 zenpie-plugins-test-support.workspace = true
 

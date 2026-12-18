@@ -34,13 +34,12 @@ pub use catalog::{
 };
 pub use oauth::{
     DeviceStart, DeviceTokenPoll, JwtClaims, OAuthMethod, PROACTIVE_REFRESH_LEAD_SECS,
-    PkceAuthRequest, REFRESH_REASON_FORCED, REFRESH_REASON_PROACTIVE, REFRESH_REASON_SCHEDULED,
-    REFRESH_REASON_UNAUTHORIZED, StoredCredential, build_pkce_authorize_url,
-    build_pkce_token_exchange_body, build_refresh_payload, decode_jwt_claims, device_token_url,
-    device_usercode_url, extract_token_error_code, interpret_device_poll, interpret_device_start,
-    interpret_token_exchange, interpret_token_exchange_with_now, is_permanent_token_error,
-    oauth_token_url, parse_credential, parse_pkce_callback_input, resolve_oauth_method,
-    resolve_refresh_reason,
+    PkceAuthRequest, REFRESH_REASON_FORCED, REFRESH_REASON_PROACTIVE, REFRESH_REASON_UNAUTHORIZED,
+    StoredCredential, build_pkce_authorize_url, build_pkce_token_exchange_body,
+    build_refresh_payload, decode_jwt_claims, device_token_url, device_usercode_url,
+    extract_token_error_code, interpret_device_poll, interpret_device_start,
+    interpret_token_exchange_with_now, is_permanent_token_error, oauth_token_url, parse_credential,
+    parse_pkce_callback_input, resolve_oauth_method, resolve_refresh_reason,
 };
 pub use quota::{
     codex_goes_on_credits, extract_codex_error_detail, format_usage_http_error,
@@ -61,7 +60,7 @@ pub use sticky::{
 pub use tool_compat::{
     codex_tool_name, ensure_cached_web_search, is_responses_lite, is_valid_codex_tool_name,
     normalize_input_audio, normalize_tool_strict, restore_tool_names_in_sse,
-    restore_tool_names_in_value, sanitize_tool_names, sanitize_tool_names_with_map,
+    restore_tool_names_in_value, sanitize_tool_names_with_map,
 };
 pub use ui::describe;
 

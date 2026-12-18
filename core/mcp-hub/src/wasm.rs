@@ -253,12 +253,15 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
                     save_cached_session(&sess_key, &new_sid);
                 }
                 report_http_leases(oauth_lease.as_ref(), &leases, status, &resp_h);
-                let v = parse_rpc_body(&raw)
+                let mut v = parse_rpc_body(&raw)
                     .ok_or_else(|| PluginError::internal("上游响应不是 JSON-RPC"))?;
                 if let Some(msg) = rpc_error_message(&v) {
                     return Err(PluginError::internal(cat3(&server.id, ": ", &msg)));
                 }
-                return Ok(v.get("result").cloned().unwrap_or(Value::Null));
+                return Ok(v
+                    .get_mut("result")
+                    .map(std::mem::take)
+                    .unwrap_or(Value::Null));
             }
             Ok((400 | 404 | 410, _, _)) => {
                 clear_cached_session(&sess_key);
@@ -341,11 +344,13 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
         ));
     }
     report_http_leases(oauth_lease.as_ref(), &leases, status, &resp_h);
-    let v = parse_rpc_body(&raw).ok_or_else(|| err_internal("上游响应不是 JSON-RPC"))?;
+    let mut v = parse_rpc_body(&raw).ok_or_else(|| err_internal("上游响应不是 JSON-RPC"))?;
     if let Some(msg) = rpc_error_message(&v) {
         return Err(err_internal(&cat3(&server.id, ": ", &msg)));
     }
-    Ok(v.get("result").cloned().unwrap_or(Value::Null))
+    Ok(v.get_mut("result")
+        .map(std::mem::take)
+        .unwrap_or(Value::Null))
 }
 
 fn agent_of(ctx: &Value) -> Option<String> {
@@ -381,13 +386,13 @@ pub fn discover_catalog(args: Value) -> Option<Value> {
                 for t in r
                     .get("tools")
                     .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
                 {
-                    if str_of(&t, "name").trim().is_empty() {
+                    if str_of(t, "name").trim().is_empty() {
                         continue;
                     }
-                    out.push(entry(&server, mode, &t));
+                    out.push(entry(&server, mode, t));
                 }
             }
             // 单个上游故障不影响其它服务
