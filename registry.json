@@ -1643,29 +1643,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-git-sync-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-git-sync-v0.0.6",
       "decl_version": "1.0",
       "description": "通过 HTTPS 将 ZenPie 配置、规则与加密密钥同步到你的 GitHub 私有仓库，无需安装本机 Git。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-git-sync-v0.0.5/tools-git-sync-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-git-sync-v0.0.6/tools-git-sync-0.0.6.zenpie-plugin",
       "id": "tools-git-sync",
       "kind": "wasm",
       "license": "MIT",
-      "min_host_version": "0.0.6",
+      "min_host_version": "0.1.6-rc.1",
       "name": "GitHub 私有仓库同步",
       "path": "tools/git-sync",
-      "published_at": "2026-12-15T13:30:49Z",
-      "sha256": "da37b886c18a85285694f6ea9b461de692b03cddf0ffaa130082672f48572049",
+      "published_at": "2026-12-18T03:18:50Z",
+      "sha256": "92c35aacbe31a32623391c6e1d043a78c7910ca580df11fde363149840039017",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-git-sync-v0.0.5",
+      "tag": "tools-git-sync-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -1747,7 +1747,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 31,
+  "revision": 32,
   "schema_version": 1,
-  "updated_at": "2026-12-18T01:34:19Z"
+  "updated_at": "2026-12-18T03:18:50Z"
 }
