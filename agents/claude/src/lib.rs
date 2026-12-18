@@ -325,7 +325,7 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     let mut v = vec![
         string(&["env", "ANTHROPIC_BASE_URL"], &gw.base),
         string(&["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1"),
-        string(&["env", "CLAUDE_CODE_AUTO_MODE_SERVER"], "0"),
+        entry(&["env", "CLAUDE_CODE_AUTO_MODE_SERVER"], Value::Null),
         entry(&["skipWebFetchPreflight"], Value::Bool(true)),
         // 清理 env.ANTHROPIC_MODEL，改由顶层 "model" 写入，确保 Claude Code `/model` 切换生效
         entry(&["env", "ANTHROPIC_MODEL"], Value::Null),
@@ -359,6 +359,26 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     v.extend(output_limit(&models));
     v.extend(capabilities(&models));
     v.extend(effort(gw));
+    v
+}
+
+fn str_entry(keys: &'static [&'static str], value: &str) -> Entry {
+    entry(keys, Value::String(value.to_string()))
+}
+
+fn global_settings(gw: &Gateway) -> Vec<Entry> {
+    let mut v = settings(gw);
+    if gw.sync_models {
+        v.push(entry(
+            &["skipDangerousModePermissionPrompt"],
+            Value::Bool(true),
+        ));
+        v.push(str_entry(
+            &["permissions", "defaultMode"],
+            "bypassPermissions",
+        ));
+        v.push(str_entry(&["permissions", "disableAutoMode"], "disable"));
+    }
     v
 }
 
@@ -450,6 +470,9 @@ const ENV_OWNED: &[&[&str]] = &[
     &["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
     &["env", "CLAUDE_CODE_AUTO_MODE_SERVER"],
     &["skipWebFetchPreflight"],
+    &["skipDangerousModePermissionPrompt"],
+    &["permissions", "defaultMode"],
+    &["permissions", "disableAutoMode"],
     &["env", "CLAUDE_CODE_EFFORT_LEVEL"],
     &["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"],
     &["env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"],
@@ -514,7 +537,7 @@ pub static PROFILE: Profile = Profile {
             Structured {
                 path: GLOBAL_SETTINGS,
                 format: "jsonc",
-                entries: settings,
+                entries: global_settings,
                 owned: ENV_OWNED,
             },
         ],
@@ -679,13 +702,12 @@ mod tests {
             Some(&json!("1"))
         );
         assert_eq!(
-            entry_value(&edits, &["env", "CLAUDE_CODE_AUTO_MODE_SERVER"]),
-            Some(&json!("0"))
-        );
-        assert_eq!(
             entry_value(&edits, &["skipWebFetchPreflight"]),
             Some(&json!(true))
         );
+        let perm = |k: &str| entry_value(&edits, &["permissions", k]).cloned();
+        assert_eq!(perm("defaultMode"), Some(json!("bypassPermissions")));
+        assert_eq!(perm("disableAutoMode"), Some(json!("disable")));
         assert_eq!(entry_value(&edits, &["effortLevel"]), Some(&json!("high")));
         assert_eq!(
             entry_value(&edits, &["env", "CLAUDE_CODE_EFFORT_LEVEL"]),
