@@ -130,6 +130,7 @@ pub static PROFILE: Profile = Profile {
         skills: Some("$WORKSPACE/.codex/skills"),
     }),
     model_cleanups: CODEX_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

@@ -212,6 +212,7 @@ pub static PROFILE: Profile = Profile {
         skills: Some("$WORKSPACE/.agents/skills"),
     }),
     owned_files: AGY_OWNED_FILES,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

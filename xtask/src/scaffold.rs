@@ -298,6 +298,8 @@ pub static PROFILE: Profile = Profile {{
         skills: None,
     }},
     workspace: None,
+    progressive_skills: true,
+    ..Profile::DEFAULTS
 }};
 
 zenpie_plugins_kit::agent_plugin!(PROFILE);

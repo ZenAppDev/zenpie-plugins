@@ -121,6 +121,7 @@ pub static PROFILE: Profile = Profile {
         skills: None,
     }),
     model_cleanups: QWEN_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

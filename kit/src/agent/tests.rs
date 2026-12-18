@@ -126,6 +126,7 @@ fn list_agents_exports_skills_dir_short_label_and_aliases() {
             "scopes": ["global"],
             "skills": true,
             "skills_dir": "~/.x/skills",
+            "progressive_skills": true,
             "rules_paths": ["~/.x/AGENTS.md"],
         }])
     );

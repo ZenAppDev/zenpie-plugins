@@ -148,6 +148,7 @@ pub static PROFILE: Profile = Profile {
         notice: "macOS 上同步时 API Key 会写入系统钥匙串，Zed 直接读取，无需手动填入；其他系统请从 .zenpie/data/desktop-agent-keys.json 复制后粘贴到 Zed。",
     }),
     model_cleanups: ZED_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

@@ -97,6 +97,7 @@ pub static PROFILE: Profile = Profile {
         skills: None,
     }),
     model_cleanups: CLINE_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

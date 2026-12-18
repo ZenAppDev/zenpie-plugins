@@ -93,6 +93,7 @@ pub static PROFILE: Profile = Profile {
         skills: Some("$WORKSPACE/.gemini/skills"),
     }),
     model_cleanups: GEMINI_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

@@ -77,7 +77,7 @@ idle_reclaim_secs = 300
 
 ## `decl_version` 与 `zenpie-decl 1.1`
 
-`decl_version` 写 `"1.0"`，即使 `describe` 里返回了 `config_schema`、`actions`、`status` 也不改。宿主 `SUPPORTED_DECL_VERSIONS` 只接受 `"1.0"`；主仓 `zenpie-decl` 的 `DECL_SCHEMA_VERSION = "1.1"` 是**向后兼容的加法扩展**（`PluginUiDescribe` 新增可选字段），不是可以写进清单的版本号。写 `"1.1"` 会被 `Manifest::validate` 直接拒绝。
+`decl_version` 写 `"1.0"`，即使 `describe` 里返回了 `config_schema`、`actions`、`status` 也不改。宿主 `SUPPORTED_DECL_VERSIONS` 只接受 `"1.0"`；主仓 `zenpie-decl` 的 1.1 是**向后兼容的加法扩展**（`PluginUiDescribe` 新增可选字段），不是可以写进清单的版本号。写 `"1.1"` 会被 `Manifest::validate` 直接拒绝。
 
 ## 四个字段的校验位置
 

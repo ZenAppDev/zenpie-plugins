@@ -20,6 +20,7 @@ async fn stage4_pi_plan_sync_clamps_limits_preserves_efforts_and_unsyncs_cleanly
         json!(["pi-agent", "pi_agent", "pi-coding-agent"])
     );
     assert_eq!(agents[0]["skills_dir"], "~/.pi/agent/skills");
+    assert_eq!(agents[0]["progressive_skills"], json!(false));
     assert_eq!(agents[0]["scopes"], json!(["global", "workspace"]));
 
     let plan = fx
@@ -151,17 +152,14 @@ async fn stage4_pi_plan_sync_clamps_limits_preserves_efforts_and_unsyncs_cleanly
         ])
     );
 
-    // 5b. mcp.json carries compact mcpServers.zenpie.description and skills/ emits zenpie-skills router
+    // 5b. mcp.json carries compact mcpServers.zenpie.description and dynamic skills are written as plain skills
     assert_eq!(
         ops[2]["edits"][0]["value"]["description"],
         "ZenPie MCP: generate_image, generate_video, web_search, fetch"
     );
     assert_eq!(ops[3]["kind"], "sync_skill");
-    assert_eq!(ops[3]["name"], "zenpie-skills");
-    assert_eq!(
-        ops[3]["files"][".skills/img-guide/SKILL.md"],
-        "# img-guide\n"
-    );
+    assert_eq!(ops[3]["name"], "img-guide");
+    assert_eq!(ops[3]["files"]["SKILL.md"], "# img-guide\n");
 
     // 6. plan-unsync removes only ZenPie-owned keys
     let unsync = fx

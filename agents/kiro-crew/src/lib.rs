@@ -88,6 +88,7 @@ pub static PROFILE: Profile = Profile {
         skills: None,
     }),
     model_cleanups: KIRO_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 
