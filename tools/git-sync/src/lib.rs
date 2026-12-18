@@ -2,9 +2,10 @@
 //!
 //! 职责边界：
 //! - `Slot::Tools` 的 `discover-tools` 返回空列表，不污染 AI 模型的 `/mcp` 工具列表；
-//! - 通过 `ui-decl#invoke-action` 暴露通用远程同步后端协议：
-//!   - `sync-backend-info`：声明自身提供 `remote-sync` 后端能力；
-//!   - `sync-normalize-target`：解析并规范化 `owner` / `repo` / `remote_url` / `branch`；
+//! - 通过 `ui-decl#invoke-action` 暴露通用远程同步后端协议，所有远端动作统一接收 `target`
+//!   （仓库地址原文：`owner/repo`、`github.com/owner/repo`、HTTPS / SSH / SCP 地址，`.git` 后缀可选）与 `branch`：
+//!   - `sync-backend-info`：声明自身提供 `remote-sync` 后端能力与单输入框表单文案；
+//!   - `sync-normalize-target`：解析 `target`，输出规范 `owner` / `repo` / slug 与远端地址；
 //!   - `sync-plan-merge`：执行纯三方哈希比对、`latest_wins` 自动裁决与冲突摘要生成；
 //!   - `sync-remote-check`：校验 Token、目标仓库存在性、`private == true` 与分支状态；
 //!   - `sync-remote-fetch`：获取远端分支最新 commit SHA；
@@ -29,7 +30,7 @@ pub use github::{
 pub use ui::describe_ui;
 
 /// 插件版本号（与 `plugin.toml` 保持一致）。
-pub const PLUGIN_VERSION: &str = "0.0.5";
+pub const PLUGIN_VERSION: &str = "0.0.6";
 /// GitHub REST API 默认地址。
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 /// 默认同步分支名。
@@ -139,68 +140,23 @@ pub fn parse_owner_repo_str(raw: &str) -> Option<(String, String)> {
     }
 }
 
-/// 解析目标 GitHub 仓库（优先使用显式 `owner` + `repo`，兼容旧版 `remote_url`）。
-pub fn resolve_github_target(
-    owner: &str,
-    repo: &str,
-    remote_url: &str,
-    branch: &str,
-) -> Result<GitHubTarget, PluginError> {
+/// 解析目标 GitHub 仓库：`target` 为仓库地址原文（任意受支持格式），`branch` 为空时取默认分支。
+pub fn resolve_github_target(target: &str, branch: &str) -> Result<GitHubTarget, PluginError> {
     let norm_branch = normalize_branch(branch)?;
-    let o = owner.trim();
-    let r = repo.trim().strip_suffix(".git").unwrap_or(repo.trim());
-    if !o.is_empty() || !r.is_empty() {
-        if o.is_empty() && !r.is_empty() {
-            if let Some((po, pr)) = parse_owner_repo_str(r) {
-                return Ok(GitHubTarget {
-                    owner: po,
-                    repo: pr,
-                    branch: norm_branch,
-                });
-            }
-            return Err(PluginError::invalid_input("请填写 GitHub 用户名"));
-        }
-        if !o.is_empty() && r.is_empty() {
-            if let Some((po, pr)) = parse_owner_repo_str(o) {
-                return Ok(GitHubTarget {
-                    owner: po,
-                    repo: pr,
-                    branch: norm_branch,
-                });
-            }
-            return Err(PluginError::invalid_input("请填写 GitHub 私有仓库名"));
-        }
-        if !valid_github_owner(o) {
-            return Err(PluginError::invalid_input(format!(
-                "GitHub 用户名 `{o}` 格式不合法（仅允许字母、数字与单个连字符）"
-            )));
-        }
-        if !valid_github_repo(r) {
-            return Err(PluginError::invalid_input(format!(
-                "GitHub 仓库名 `{r}` 格式不合法"
-            )));
-        }
-        return Ok(GitHubTarget {
-            owner: o.to_string(),
-            repo: r.to_string(),
-            branch: norm_branch,
-        });
-    }
-
-    let url = remote_url.trim();
-    if url.is_empty() {
+    let raw = target.trim();
+    if raw.is_empty() {
         return Err(PluginError::invalid_input(
-            "尚未配置 GitHub 用户名与私有仓库名，请前往「设置 → 备份与同步 → 连接设置」填写并测试连接",
+            "尚未配置 GitHub 私有仓库，请前往「设置 → 备份与同步 → 连接设置」粘贴仓库地址",
         ));
     }
-    let Some((po, pr)) = parse_owner_repo_str(url) else {
+    let Some((owner, repo)) = parse_owner_repo_str(raw) else {
         return Err(PluginError::invalid_input(format!(
-            "无法解析 GitHub 仓库 `{url}`：请填写 GitHub 用户名与仓库名（或 `用户名/仓库名`）"
+            "无法识别 GitHub 仓库地址 `{raw}`：请粘贴 `owner/repo`、`github.com/owner/repo` 或完整仓库 URL"
         )));
     };
     Ok(GitHubTarget {
-        owner: po,
-        repo: pr,
+        owner,
+        repo,
         branch: norm_branch,
     })
 }
@@ -313,20 +269,15 @@ pub fn backend_info_json() -> Value {
         "label": "GitHub 私有仓库同步",
         "version": PLUGIN_VERSION,
         "requires_token": true,
-        "supports_owner_repo": true,
-        "allow_owner_repo_shorthand": true,
+        "supports_owner_repo": false,
         "normalize_target": true,
         "plan_merge": true,
-        "dialog_title": "绑定 GitHub 私有同步仓库",
-        "dialog_description": "填写你的 GitHub 用户名、私有仓库名与访问令牌（PAT）即可直连同步，无需安装本机 Git，网络自动跟随代理设置。",
-        "owner_label": "GitHub 用户名",
-        "owner_placeholder": "例如 MCapricorns",
-        "repo_label": "私有仓库名",
-        "repo_placeholder": "例如 config-zenpie",
-        "target_label": "GitHub 私有仓库（用户名/仓库名）",
-        "target_placeholder": "例如：your-name/zenpie-sync",
+        "dialog_title": "绑定 GitHub 私有仓库",
+        "dialog_description": "把仓库地址和访问令牌粘贴进来就能同步，不用在本机安装 Git。",
+        "target_label": "GitHub 私有仓库",
+        "target_placeholder": "直接粘贴，例如 your-name/zenpie-sync 或 github.com/your-name/zenpie-sync",
         "token_label": "GitHub 访问令牌（PAT）",
-        "token_placeholder": "github_pat_... 或 ghp_...（需私有仓库 Contents 读写权限）",
+        "token_placeholder": "github_pat_… 或 ghp_…（要有私有仓库的读写权限）",
     })
 }
 
@@ -401,44 +352,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_github_owner_repo_variants() {
-        assert_eq!(
-            parse_owner_repo_str("MCapricorns/config-zenpie"),
-            Some(("MCapricorns".into(), "config-zenpie".into()))
-        );
-        assert_eq!(
-            parse_owner_repo_str("https://github.com/MCapricorns/config-zenpie.git"),
-            Some(("MCapricorns".into(), "config-zenpie".into()))
-        );
-        assert_eq!(
-            parse_owner_repo_str("git@github.com:MCapricorns/config-zenpie.git"),
-            Some(("MCapricorns".into(), "config-zenpie".into()))
-        );
+    fn parses_pasted_github_addresses() {
+        let want = Some(("MCapricorns".into(), "config-zenpie".into()));
+        for raw in [
+            "MCapricorns/config-zenpie",
+            "github.com/MCapricorns/config-zenpie",
+            "https://github.com/MCapricorns/config-zenpie",
+            "https://github.com/MCapricorns/config-zenpie.git",
+            "git@github.com:MCapricorns/config-zenpie.git",
+            "ssh://git@github.com/MCapricorns/config-zenpie.git",
+        ] {
+            assert_eq!(parse_owner_repo_str(raw), want, "{raw}");
+        }
         assert_eq!(
             parse_owner_repo_str("https://gitlab.com/alice/repo.git"),
             None
         );
         assert_eq!(parse_owner_repo_str("../evil"), None);
+        assert_eq!(
+            parse_owner_repo_str("github.com/alice/repo/tree/main"),
+            None
+        );
     }
 
     #[test]
-    fn resolves_explicit_and_fallback_targets() {
-        let t1 = resolve_github_target("alice", "sync-repo", "", "").expect("explicit");
-        assert_eq!(t1.owner, "alice");
-        assert_eq!(t1.repo, "sync-repo");
+    fn resolves_target_with_branch_defaults_and_errors() {
+        let t1 = resolve_github_target(" github.com/alice/sync-repo ", "").expect("target");
+        assert_eq!(t1.slug(), "alice/sync-repo");
         assert_eq!(t1.branch, "main");
 
-        let t2 = resolve_github_target("alice/sync-repo", "", "", "backup").expect("slug in owner");
-        assert_eq!(t2.owner, "alice");
-        assert_eq!(t2.repo, "sync-repo");
+        let t2 = resolve_github_target("git@github.com:bob/zen.git", "backup").expect("ssh");
+        assert_eq!(t2.slug(), "bob/zen");
         assert_eq!(t2.branch, "backup");
 
-        let t3 = resolve_github_target("", "", "https://github.com/bob/zen.git", "main")
-            .expect("legacy url");
-        assert_eq!(t3.slug(), "bob/zen");
-
-        assert!(resolve_github_target("", "", "", "main").is_err());
-        assert!(resolve_github_target("alice", "repo", "", "../bad").is_err());
+        let missing = resolve_github_target("", "main").unwrap_err();
+        assert!(missing.message.contains("尚未配置"));
+        let bad = resolve_github_target("alice", "main").unwrap_err();
+        assert!(bad.message.contains("无法识别"));
+        assert!(resolve_github_target("alice/repo", "../bad").is_err());
     }
 
     #[test]

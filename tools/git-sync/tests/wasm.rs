@@ -40,6 +40,9 @@ async fn stage4_github_sync_contract_private_check_empty_push_and_cache() {
         .expect("backend info");
     assert_eq!(info["capability"], "remote-sync");
     assert_eq!(info["backend"], "github-api");
+    assert_eq!(info["supports_owner_repo"], false);
+    assert_eq!(info["target_label"], "GitHub 私有仓库");
+    assert!(info.get("owner_label").is_none());
 
     // 4. 拒绝公开仓库
     fx.http.push(Reply::json(
@@ -54,8 +57,7 @@ async fn stage4_github_sync_contract_private_check_empty_push_and_cache() {
                 "module": "default",
                 "call": {
                     "action": "sync-remote-check",
-                    "owner": "MCapricorns",
-                    "repo": "public-repo",
+                    "target": "github.com/MCapricorns/public-repo",
                     "branch": "main",
                     "token": "ghp_test_token"
                 }
@@ -101,8 +103,7 @@ async fn stage4_github_sync_contract_private_check_empty_push_and_cache() {
                 "module": "default",
                 "call": {
                     "action": "sync-remote-commit-push",
-                    "owner": "MCapricorns",
-                    "repo": "config-zenpie",
+                    "target": "https://github.com/MCapricorns/config-zenpie.git",
                     "branch": "main",
                     "token": "ghp_test_token",
                     "files": {
@@ -150,7 +151,7 @@ async fn stage4_github_sync_contract_private_check_empty_push_and_cache() {
                 "module": "default",
                 "call": {
                     "action": "sync-normalize-target",
-                    "remote_url": "git@github.com:MCapricorns/config-zenpie.git",
+                    "target": "MCapricorns/config-zenpie",
                     "branch": "main"
                 }
             }),
@@ -162,6 +163,18 @@ async fn stage4_github_sync_contract_private_check_empty_push_and_cache() {
         norm["remote_url"],
         "https://github.com/MCapricorns/config-zenpie.git"
     );
+    let bad_target = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "module": "default",
+                "call": {"action": "sync-normalize-target", "target": "https://gitlab.com/a/b"}
+            }),
+        )
+        .await
+        .expect_err("non-github target must be rejected");
+    assert_eq!(bad_target.code, zenpie_host::bus::ErrorCode::InvalidInput);
 
     let merged = fx
         .call(
