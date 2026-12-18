@@ -54,6 +54,7 @@ async fn stage4_claude_contract_and_sync_plan() {
         json!({"keys": ["env", "CLAUDE_CODE_EFFORT_LEVEL"], "value": null}),
         json!({"keys": ["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"], "value": "kimi-k3"}),
         json!({"keys": ["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "value": "1"}),
+        json!({"keys": ["env", "CLAUDE_CODE_AUTO_MODE_SERVER"], "value": "0"}),
         json!({"keys": ["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "value": 1048576}),
         json!({"keys": ["env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "value": 32768}),
         json!({"keys": ["env", "CLAUDE_CODE_MODEL_CAPABILITIES"],

@@ -718,6 +718,40 @@ async fn models_merges_catalog_and_details_without_leaking_key_to_frontend() {
     assert_eq!(fallback[0]["preferred_api"], "gemini");
     assert!(fallback[0].get("cost").is_none());
 
+    // 详情接口成功过一次后偶发失败：沿用上次成功响应，变体模型不消失
+    let fx = Fixture::new(&[(BUILDER, BUILDER_KEY)]);
+    let list =
+        json!({"data": [{"id": "deepseek/deepseek-v4.1-flash", "output_modalities": ["text"]}]});
+    let details = json!({"success": true, "data": [{
+        "slug": "deepseek/deepseek-v4.1-flash",
+        "endpoints": [
+            {"provider_slug": "deepseek", "provider": "DeepSeek", "suitable_api": "messages"},
+            {"provider_slug": "alibaba", "provider": "Alibaba", "suitable_api": "messages"}
+        ]
+    }]});
+    fx.http.push(Reply::json(200, &list));
+    fx.http.push(Reply::json(200, &details));
+    let _ = fx
+        .provider("models", args(BUILDER))
+        .await
+        .expect("first models");
+    fx.http.push(Reply::json(200, &list));
+    fx.http.push(Reply::raw(503, &[b"down"]));
+    let cached = fx
+        .provider("models", args(BUILDER))
+        .await
+        .expect("cached models");
+    let ids: Vec<&str> = cached
+        .as_array()
+        .expect("arr")
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(
+        ids.contains(&"deepseek/deepseek-v4.1-flash:deepseek"),
+        "{ids:?}"
+    );
+
     // 可选设置白名单过滤与空白名单短路（不发任何网络请求）
     let fx = Fixture::with_settings(
         &[(BUILDER, BUILDER_KEY)],

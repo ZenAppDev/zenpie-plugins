@@ -124,9 +124,9 @@ fn picker_row(model: &str, m: &ResolvedModel, label: String) -> Value {
     Value::Object(row)
 }
 
-/// `/model` 列表：先列全部模型；替换内置列表时，每个档位再留一行（以档位词为模型名），
+/// `/model` 列表：先列全部模型；替换内置列表时按需在每个档位再留一行（以档位词为模型名），
 /// 让按名字匹配列表的外壳仍找得到 `sonnet` 这样的词。
-fn picker_value(models: &[ResolvedModel], replace: bool) -> Option<Value> {
+fn picker_value(models: &[ResolvedModel], replace: bool, tier_rows: bool) -> Option<Value> {
     let tiers: Vec<(&str, &str, &ResolvedModel)> = TIERS
         .iter()
         .filter_map(|(tier, title, _)| tier_model(models, tier).map(|m| (*tier, *title, m)))
@@ -139,7 +139,7 @@ fn picker_value(models: &[ResolvedModel], replace: bool) -> Option<Value> {
         }
         options.push(picker_row(&m.id, m, m.label.clone()));
     }
-    if replace {
+    if replace && tier_rows {
         for (tier, title, m) in &tiers {
             let mut label = m.label.clone();
             label.push_str(" (");
@@ -325,6 +325,7 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
     let mut v = vec![
         string(&["env", "ANTHROPIC_BASE_URL"], &gw.base),
         string(&["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1"),
+        string(&["env", "CLAUDE_CODE_AUTO_MODE_SERVER"], "0"),
         // 清理 env.ANTHROPIC_MODEL，改由顶层 "model" 写入，确保 Claude Code `/model` 切换生效
         entry(&["env", "ANTHROPIC_MODEL"], Value::Null),
     ];
@@ -379,7 +380,7 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
         // 用户自己加的那一行（ANTHROPIC_CUSTOM_MODEL_OPTION）会随内置列表一起被藏起来，这时只追加
         let custom_option = jsonc_str_at(&doc, &["env", "ANTHROPIC_CUSTOM_MODEL_OPTION"])
             .is_some_and(|v| !v.trim().is_empty());
-        match picker_value(&models, !custom_option) {
+        match picker_value(&models, !custom_option, !gw.picker_tiers_hidden) {
             Some(picker) => out.push(FileEdit::set(&["modelPicker"], picker)),
             None => {
                 if has_picker {
@@ -446,6 +447,7 @@ const ENV_OWNED: &[&[&str]] = &[
     &["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"],
     &["env", "ANTHROPIC_SMALL_FAST_MODEL"],
     &["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
+    &["env", "CLAUDE_CODE_AUTO_MODE_SERVER"],
     &["env", "CLAUDE_CODE_EFFORT_LEVEL"],
     &["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"],
     &["env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"],
@@ -674,6 +676,10 @@ mod tests {
             entry_value(&edits, &["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]),
             Some(&json!("1"))
         );
+        assert_eq!(
+            entry_value(&edits, &["env", "CLAUDE_CODE_AUTO_MODE_SERVER"]),
+            Some(&json!("0"))
+        );
         assert_eq!(entry_value(&edits, &["effortLevel"]), Some(&json!("high")));
         assert_eq!(
             entry_value(&edits, &["env", "CLAUDE_CODE_EFFORT_LEVEL"]),
@@ -885,6 +891,22 @@ mod tests {
         assert_eq!(
             picker["options"][1]["description"],
             "智谱 Coding · via ZenPie"
+        );
+    }
+
+    #[test]
+    fn picker_omits_tier_rows_when_host_hides_them() {
+        let mut input = sync_input(Some("high"));
+        input["gateway"]["picker_tiers_hidden"] = json!(true);
+        let edits = edits_over(&input, false, Some(r#"{"theme":"auto"}"#));
+        let picker = entry_value(&edits, &["modelPicker"]).expect("picker");
+        assert_eq!(picker["replaceBuiltInOptions"], json!(true));
+        assert_eq!(
+            picker["options"],
+            json!([
+                {"model": "k3.1-pro", "label": "K3.1 Pro (Kimi Code CN)", "description": "via ZenPie"},
+                {"model": "glm-5.4", "label": "glm-5.4 (智谱 Coding)", "description": "via ZenPie"}
+            ])
         );
     }
 

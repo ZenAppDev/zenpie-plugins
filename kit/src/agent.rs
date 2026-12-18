@@ -190,6 +190,8 @@ pub struct Gateway {
     pub sync_mcp: bool,
     /// 是否为全权接管模式（`mode == "full_takeover"`；缺省 `false` 即合并共管）。
     pub full_takeover: bool,
+    /// 是否隐藏模型选择器里的档位行（来自 `gateway.picker_tiers_hidden`，缺省 `false`）。
+    pub picker_tiers_hidden: bool,
 }
 
 impl Gateway {
@@ -596,6 +598,10 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
         "full_takeover" => true,
         other => return Err(invalid(format!("未知接管模式 {other}"))),
     };
+    let picker_tiers_hidden = gw
+        .get("picker_tiers_hidden")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(Gateway {
         v1: format!("{base}/v1"),
         mcp: format!("{base}/mcp"),
@@ -608,6 +614,7 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
         sync_models,
         sync_mcp,
         full_takeover,
+        picker_tiers_hidden,
     })
 }
 

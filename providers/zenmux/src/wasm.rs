@@ -135,6 +135,23 @@ fn acquire_plan_key(plan: &Plan, pool: &str) -> Result<(String, String), PluginE
     acquire_valid_key(pool, |secret| check_key(plan, secret))
 }
 
+/// 最近一次成功的模型详情响应落盘保存（非 `mem.` 前缀走持久存储），详情接口偶发失败时沿用，避免模型变体与搜索能力凭空消失。
+const DETAILS_STORAGE_KEY: &str = "zenmux.model_details";
+
+fn valid_model_details(body: &[u8]) -> Option<Value> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    if v.get("success") == Some(&Value::Bool(false)) || !v.get("data").is_some_and(Value::is_array)
+    {
+        return None;
+    }
+    Some(v)
+}
+
+fn cached_model_details() -> Option<Value> {
+    let body = host::storage_read(DETAILS_STORAGE_KEY).ok().flatten()?;
+    valid_model_details(&body)
+}
+
 /// 拉取公开模型详情接口（不发送 API Key）；失败或响应异常时返回 `None`，不影响基础模型目录。
 fn fetch_model_details(host: &str) -> Option<Value> {
     let (status, _, body) = http(
@@ -148,11 +165,8 @@ fn fetch_model_details(host: &str) -> Option<Value> {
     if !(200..300).contains(&status) {
         return None;
     }
-    let v: Value = serde_json::from_slice(&body).ok()?;
-    if v.get("success") == Some(&Value::Bool(false)) || !v.get("data").is_some_and(Value::is_array)
-    {
-        return None;
-    }
+    let v = valid_model_details(&body)?;
+    let _ = host::storage_write(DETAILS_STORAGE_KEY, &body);
     Some(v)
 }
 
@@ -205,7 +219,7 @@ fn load_models(
     if !v.get("data").is_some_and(Value::is_array) {
         return Err(PluginError::internal("ZenMux 模型列表缺少 data 数组"));
     }
-    let details = fetch_model_details(used_host);
+    let details = fetch_model_details(used_host).or_else(cached_model_details);
     Ok((v, details))
 }
 
