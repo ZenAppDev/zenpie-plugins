@@ -223,6 +223,7 @@ pub static PROFILE: Profile = Profile {
         skills: Some("$WORKSPACE/.omp/skills"),
     }),
     model_cleanups: OMP_MODEL_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

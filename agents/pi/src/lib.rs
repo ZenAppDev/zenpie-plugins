@@ -14,8 +14,8 @@
 //!   `pi-mcp-adapter` 扩展，在「覆盖本地（`full_takeover`）」且勾选 MCP 同步时，如该文件存在
 //!   则原样改名备份为同目录 `mcp-adapter.json.zenpie-bak` 并移除原文件，避免其中旧 MCP 继续生效；
 //!   关闭接管（`plan-unsync`）、切回合并共管或取消 MCP 同步时，若该备份存在且原文件不存在则自动还原；
-//! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本，以及按需动态技能自动合成的
-//!   `zenpie-skills` 渐进式披露路由技能（`SKILL.md` + `.skills/<name>/*`）。
+//! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本；按需技能不支持渐进式路由
+//!   （`Profile::progressive_skills = false`），按普通技能写入。
 
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{
@@ -295,6 +295,7 @@ pub static PROFILE: Profile = Profile {
     }),
     takeover_backups: PI_TAKEOVER_BACKUPS,
     model_cleanups: PI_MODEL_CLEANUPS,
+    progressive_skills: false,
     ..Profile::DEFAULTS
 };
 
@@ -874,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_clamped_mcp_description_and_dynamic_skills_router() {
+    fn writes_clamped_mcp_description_and_dynamic_skills_without_router() {
         let long_desc = format!(
             "ZenPie MCP hub: generate_image, generate_video, web_search, fetch — {}",
             "extra ".repeat(60)
@@ -897,7 +898,7 @@ mod tests {
             ],
             "remove_skills": ["zenpie-skills", "obsolete-skill"],
         });
-        let p = plan(&PROFILE, &input, false).expect("progressive disclosure plan");
+        let p = plan(&PROFILE, &input, false).expect("plain dynamic skills plan");
         let ops = p["operations"].as_array().expect("ops");
 
         let mcp_val = &ops[2]["edits"][0]["value"];
@@ -908,26 +909,17 @@ mod tests {
         assert_eq!(written_desc.chars().count(), PI_MCP_DESCRIPTION_MAX_CHARS);
         assert!(written_desc.ends_with('…'));
 
-        // Static skill + synthesized zenpie-skills router + obsolete-skill removal
-        // (zenpie-skills must NOT be removed while actively generated!)
+        // Static skill + dynamic skill written as a plain skill + stale router and obsolete-skill removal
         let skill_ops: Vec<&Value> = ops.iter().filter(|op| op["kind"] == "sync_skill").collect();
-        assert_eq!(skill_ops.len(), 3);
+        assert_eq!(skill_ops.len(), 4);
         assert_eq!(skill_ops[0]["name"], "static-one");
-        assert_eq!(skill_ops[1]["name"], "zenpie-skills");
+        assert_eq!(skill_ops[1]["name"], "media-helper");
         assert_eq!(skill_ops[1]["target"], "~/.pi/agent/skills");
-        assert_eq!(
-            skill_ops[1]["files"][".skills/media-helper/SKILL.md"],
-            "# media-helper\n"
-        );
-        let router_md = skill_ops[1]["files"]["SKILL.md"]
-            .as_str()
-            .expect("router SKILL.md");
-        assert!(router_md.contains("media-helper — Generate images and videos"));
-        assert!(
-            router_md.contains("~/.pi/agent/skills/zenpie-skills/.skills/media-helper/SKILL.md")
-        );
+        assert_eq!(skill_ops[1]["files"]["SKILL.md"], "# media-helper\n");
         assert_eq!(skill_ops[2]["name"], "obsolete-skill");
         assert!(skill_ops[2]["files"].as_object().expect("files").is_empty());
+        assert_eq!(skill_ops[3]["name"], "zenpie-skills");
+        assert!(skill_ops[3]["files"].as_object().expect("files").is_empty());
     }
 
     #[test]

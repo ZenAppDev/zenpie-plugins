@@ -98,6 +98,7 @@ pub static PROFILE: Profile = Profile {
         skills: Some("$WORKSPACE/.roo/skills"),
     }),
     model_cleanups: ROO_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

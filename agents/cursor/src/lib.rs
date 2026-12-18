@@ -43,6 +43,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/.cursor/rules/zenpie.mdc"),
         skills: Some("$WORKSPACE/.cursor/skills"),
     }),
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

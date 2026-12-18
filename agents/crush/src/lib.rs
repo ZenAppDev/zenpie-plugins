@@ -130,6 +130,7 @@ pub static PROFILE: Profile = Profile {
         skills: None,
     }),
     model_cleanups: CRUSH_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

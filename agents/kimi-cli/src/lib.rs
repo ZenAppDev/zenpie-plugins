@@ -105,6 +105,7 @@ pub static PROFILE: Profile = Profile {
     },
     workspace: None,
     model_cleanups: KIMI_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

@@ -33,6 +33,7 @@
 //! - `rules` 缺省时不碰规则文件，显式 `null` 时移除本插件的受管区块；`full_takeover` 下覆盖整份规则文件；
 //! - `skills` 包含静态模式（`static`）技能；可选 `dynamic_skills` 包含按需模式（`dynamic`）技能，
 //!   非空时自动合成为单个 `zenpie-skills` 路由技能（`SKILL.md` 索引 + `.skills/<name>/*` 隐藏正文）；
+//!   [`Profile::progressive_skills`] 为 `false` 的 Agent 不生成路由，改为把带 `files` 的按需技能逐个按普通技能写入；
 //! - `prune_files`：仅在 `full_takeover` 模式下清理目标技能目录内非 ZenPie 受管的私有文件（严格校验前缀）；
 //! - `plan-unsync` 只需要 `scope`、`skills`（要移除的技能名），删除本插件拥有的键、区块与技能副本。
 //! - [`Profile::file_edits`]：由 [`macro@agent_plugin_with_file_edits`] 导出的插件，在同步与解绑时先读目标文件的
@@ -391,6 +392,7 @@ pub struct Profile {
     pub model_cleanups: &'static [ModelCleanup],
     /// 同步与解绑时需要先读取目标文件现有内容的结构化编辑（键路径可含动态段）。
     pub file_edits: &'static [FileEdits],
+    pub progressive_skills: bool,
 }
 
 impl Profile {
@@ -415,6 +417,7 @@ impl Profile {
         owned_files: &[],
         model_cleanups: &[],
         file_edits: &[],
+        progressive_skills: true,
     };
 
     /// 返回该 Agent 支持的全部规则文件路径（全局 + 项目级去重）。
@@ -814,10 +817,25 @@ where
                 ops.push(skill_op(target, name, files.clone()));
             }
             let dynamic_skills = parse_dynamic_skills(input)?;
-            if !dynamic_skills.is_empty() && !active_names.iter().any(|n| n == ROUTER_SKILL_NAME) {
-                let router_files = build_dynamic_skills_router(target, &dynamic_skills);
-                active_names.push(ROUTER_SKILL_NAME.to_string());
-                ops.push(skill_op(target, ROUTER_SKILL_NAME, router_files));
+            if p.progressive_skills {
+                if !dynamic_skills.is_empty()
+                    && !active_names.iter().any(|n| n == ROUTER_SKILL_NAME)
+                {
+                    let router_files = build_dynamic_skills_router(target, &dynamic_skills);
+                    active_names.push(ROUTER_SKILL_NAME.to_string());
+                    ops.push(skill_op(target, ROUTER_SKILL_NAME, router_files));
+                }
+            } else {
+                for skill in dynamic_skills {
+                    let Some(files) = skill.files else {
+                        continue;
+                    };
+                    if active_names.contains(&skill.name) {
+                        continue;
+                    }
+                    active_names.push(skill.name.clone());
+                    ops.push(skill_op(target, &skill.name, files));
+                }
             }
         }
         removed.retain(|name| !active_names.iter().any(|active| active == name));
@@ -866,6 +884,7 @@ pub fn list_agents(p: &Profile) -> Value {
         "scopes": if p.workspace.is_some() { json!(["global", "workspace"]) } else { json!(["global"]) },
         "skills": p.global.skills.is_some(),
         "skills_dir": p.global.skills,
+        "progressive_skills": p.progressive_skills,
         "rules_paths": p.rules_paths(),
     });
     if let Some(delivery) = &p.auth_delivery {

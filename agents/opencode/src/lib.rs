@@ -229,6 +229,7 @@ pub static PROFILE: Profile = Profile {
         skills: Some("$WORKSPACE/.opencode/skills"),
     }),
     model_cleanups: OPENCODE_CLEANUPS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

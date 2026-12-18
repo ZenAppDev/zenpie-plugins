@@ -537,6 +537,7 @@ pub static PROFILE: Profile = Profile {
     }),
     model_cleanups: CLAUDE_CLEANUPS,
     file_edits: FILE_EDITS,
+    progressive_skills: true,
     ..Profile::DEFAULTS
 };
 

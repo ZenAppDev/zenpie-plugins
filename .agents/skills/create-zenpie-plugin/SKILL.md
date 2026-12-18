@@ -57,9 +57,10 @@ cargo xtask new provider provider-foo
 
 两处脚手架不够用、需要手工补：
 
-1. **agent**：骨架里 `Profile` 只填了 8 个字段且没有 `..Profile::DEFAULTS`，而 `Profile` 现在有 10 个字段（另有 `probe_paths`、`auth_delivery`），生成后直接编不过。立刻在 `workspace: None,` 之后补 `..Profile::DEFAULTS`，与 19 个现役 agent 插件的写法保持一致。
-2. **tools**：骨架导出的是空实现（`discover-tools` 返回 `{"tools": []}`，另两个返回 unsupported），要按 `tools/web-search` 换成真实逻辑。
-3. **provider**：骨架的 `list-providers` 只给了 `id`/`name`/`kind`/`protocols`/`auth`，缺 `default_base_url`、`brand_label`、`auth_methods` 和 `quota_supported`。一写 `assert_provider_stage4_contract!` 就会红，所以要在骨架基础上补齐，最好改用 `zenpie_plugins_kit::provider::ProviderDescriptor`。
+1. **tools**：骨架导出的是空实现（`discover-tools` 返回 `{"tools": []}`，另两个返回 unsupported），要按 `tools/web-search` 换成真实逻辑。
+2. **provider**：骨架的 `list-providers` 只给了 `id`/`name`/`kind`/`protocols`/`auth`，缺 `default_base_url`、`brand_label`、`auth_methods` 和 `quota_supported`。一写 `assert_provider_stage4_contract!` 就会红，所以要在骨架基础上补齐，最好改用 `zenpie_plugins_kit::provider::ProviderDescriptor`。
+
+**agent** 骨架的 `Profile` 带 `progressive_skills: true` 与 `..Profile::DEFAULTS`。`progressive_skills` 声明该 Agent 是否支持按需技能的渐进式路由，每个 agent 插件都要显式写出；不支持时写 `false`（如 Pi），按需技能会按普通技能写入。
 
 文件建好后，把新 crate 加进根 [`Cargo.toml`](../../../Cargo.toml) 的 `[workspace] members` 里，按分类就近插入，`xtask` 之前。新增依赖后 `Cargo.lock` 会变，要一并提交。
 
