@@ -5,7 +5,7 @@
 //! - `$WORKSPACE/.mcp.json`：工作区级 `mcpServers.zenpie`；
 //! - `settings.json`：写入顶层 `model`（清理 `env.ANTHROPIC_MODEL` 以保证 `/model` 切换可用）、
 //!   `env.ANTHROPIC_BASE_URL`、`env.ANTHROPIC_AUTH_TOKEN`、各档位默认模型、
-//!   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"`、主模型的真实上下文窗口与输出上限
+//!   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"`、顶层 `skipWebFetchPreflight: true`、主模型的真实上下文窗口与输出上限
 //!   （`CLAUDE_CODE_MAX_CONTEXT_TOKENS` / `CLAUDE_CODE_MAX_OUTPUT_TOKENS`）、各模型的思考档位
 //!   （`CLAUDE_CODE_MODEL_CAPABILITIES`）及思考强度；不再替用户定子代理模型，也不整表覆盖 `modelSettings`；
 //! - `~/.claude/settings.json` 的 `modelPicker`：把网关模型列进 Claude Code 的 `/model`，先读现有文件再决定
@@ -326,6 +326,7 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
         string(&["env", "ANTHROPIC_BASE_URL"], &gw.base),
         string(&["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1"),
         string(&["env", "CLAUDE_CODE_AUTO_MODE_SERVER"], "0"),
+        entry(&["skipWebFetchPreflight"], Value::Bool(true)),
         // 清理 env.ANTHROPIC_MODEL，改由顶层 "model" 写入，确保 Claude Code `/model` 切换生效
         entry(&["env", "ANTHROPIC_MODEL"], Value::Null),
     ];
@@ -448,6 +449,7 @@ const ENV_OWNED: &[&[&str]] = &[
     &["env", "ANTHROPIC_SMALL_FAST_MODEL"],
     &["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
     &["env", "CLAUDE_CODE_AUTO_MODE_SERVER"],
+    &["skipWebFetchPreflight"],
     &["env", "CLAUDE_CODE_EFFORT_LEVEL"],
     &["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"],
     &["env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"],
@@ -679,6 +681,10 @@ mod tests {
         assert_eq!(
             entry_value(&edits, &["env", "CLAUDE_CODE_AUTO_MODE_SERVER"]),
             Some(&json!("0"))
+        );
+        assert_eq!(
+            entry_value(&edits, &["skipWebFetchPreflight"]),
+            Some(&json!(true))
         );
         assert_eq!(entry_value(&edits, &["effortLevel"]), Some(&json!("high")));
         assert_eq!(
