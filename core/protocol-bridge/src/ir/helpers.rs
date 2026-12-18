@@ -399,17 +399,6 @@ pub fn parse_hybrid_usage(v: Option<&Value>, prefer_responses: bool) -> super::C
     }
 }
 
-/// 依次尝试多个候选键，返回首个合法 `i64`（避免 JSON `null` 短路）。
-pub fn get_i64_any(v: &Value, keys: &[&str]) -> Option<i64> {
-    let obj = v.as_object()?;
-    for key in keys {
-        if let Some(n) = obj.get(*key).and_then(Value::as_i64) {
-            return Some(n);
-        }
-    }
-    None
-}
-
 /// 在根 JSON Schema 内解析本地 `$ref`（支持 RFC 6901 JSON Pointer 含数组下标及 `$defs`/`definitions` 兜底）。
 pub fn resolve_local_ref<'a>(
     ref_str: &str,

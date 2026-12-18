@@ -385,11 +385,6 @@ pub fn calc_usage_percent(used: f64, limit: f64) -> Option<f64> {
     Some(((used.max(0.0) / limit) * 1000.0).round() / 10.0)
 }
 
-/// 将数值百分比四舍五入至 1 位小数。
-pub fn round_1dp(v: f64) -> f64 {
-    (v * 10.0).round() / 10.0
-}
-
 /// 按货币代码格式化金额展示字符串（2 位小数），如 `¥12.50`、`-$2.50`。
 pub fn format_currency_display(currency: &str, amount: f64) -> String {
     crate::format_money(amount, currency)

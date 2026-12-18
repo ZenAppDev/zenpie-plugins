@@ -107,15 +107,6 @@ impl EndpointDomain {
         }
     }
 
-    /// 显式锁定域名时返回主机名，自动模式返回 `None`。
-    pub const fn fixed_host(self) -> Option<&'static str> {
-        match self {
-            Self::Auto => None,
-            Self::Primary => Some(PRIMARY_DOMAIN),
-            Self::Fallback => Some(FALLBACK_DOMAIN),
-        }
-    }
-
     /// 展示给界面/默认描述的域名。
     pub const fn display_host(self) -> &'static str {
         match self {
@@ -174,8 +165,6 @@ pub fn is_connect_failover_error(err: &PluginError) -> bool {
 
 /// OpenAI 兼容接口的根地址（模型列表与管理接口也在它下面）。
 pub const API_BASE: &str = "https://zenmux.ai/api/v1";
-/// Anthropic 兼容接口的根地址。
-pub const ANTHROPIC_BASE: &str = "https://zenmux.ai/api/anthropic/v1";
 /// Google Gemini / Vertex AI 兼容接口的根地址。
 pub const GEMINI_BASE: &str = "https://zenmux.ai/api/vertex-ai/v1";
 
@@ -205,8 +194,6 @@ pub const RERANK_URL: &str = "https://zenmux.ai/api/v1/rerank";
 pub const SYSTEMONE_URL: &str = "https://zenmux.ai/api/v1/systemone";
 /// 推理模型列表接口。
 pub const MODELS_URL: &str = "https://zenmux.ai/api/v1/models";
-/// 前端模型详情接口（公开只读，不发 API Key；提供各端点 `suitable_api` 与单价元数据）。
-pub const MODEL_DETAILS_URL: &str = "https://zenmux.ai/api/frontend/model/available/list";
 /// 本插件支持的 ZenPie 协议集合。
 pub const PROTOCOLS: [&str; 4] = ["openai", "openai_responses", "anthropic", "gemini"];
 
@@ -244,8 +231,6 @@ pub const PLANS: [Plan; 2] = [BUILDER, PAYG];
 
 /// 存放管理 Key 的 KeyPool，两套计费方式共用，只用于 `quota`。
 pub const MANAGEMENT_POOL: &str = "zenmux-management";
-/// ZenMux 官方文档主推的管理 Key 前缀（个人账户创建于控制台 Management API Key 页面）。
-pub const MANAGEMENT_KEY_PREFIX: &str = "sk-mg-v1-";
 /// 支持的管理 Key 前缀集合（同时兼容官方文档 `sk-mg-v1-` 与 `sk-mgmt-`）。
 pub const MANAGEMENT_KEY_PREFIXES: &[&str] = &["sk-mg-v1-", "sk-mgmt-"];
 /// ZenMux Builder Plan 控制台地址。
@@ -334,24 +319,6 @@ pub fn quota_pool_of(args: &Value) -> String {
     } else {
         pool.to_string()
     }
-}
-
-/// 独立附加 KeyPool 通用声明：让 Core / 桌面端无需硬编码 `"zenmux"` 即可渲染第二把加密密钥入口。
-pub fn extra_pools_payload() -> Value {
-    json!([
-        {
-            "pool": MANAGEMENT_POOL,
-            "label": "Management Key（用量/配额查询）",
-            "description": format!(
-                "ZenMux 独立管理密钥（{} 开头），仅用于查询订阅额度与 PAYG 余额，不参与推理调用",
-                MANAGEMENT_KEY_PREFIXES.join(" 或 ")
-            ),
-            "purpose": "quota",
-            "optional": true,
-            "prefixes": MANAGEMENT_KEY_PREFIXES,
-            "console_url": MANAGEMENT_CONSOLE_URL,
-        }
-    ])
 }
 
 /// `provider.list-providers` 返回值（按指定主机生成 URL，供设置页选择 `zenmux.dev` 时对齐）。

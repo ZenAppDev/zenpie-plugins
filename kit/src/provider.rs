@@ -134,6 +134,81 @@ pub fn auth_headers_for_path(
     }
 }
 
+/// 校验网关路径可安全拼到上游地址后面：以 `/` 开头，不含 `#`、控制字符、空段、`.`/`..` 段与编码过的分隔符。
+pub fn is_safe_gateway_path(gateway_path: &str) -> bool {
+    if gateway_path.is_empty()
+        || !gateway_path.starts_with('/')
+        || gateway_path.contains('#')
+        || gateway_path.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    let path_only = gateway_path.split('?').next().unwrap_or(gateway_path);
+    if path_only.contains("//") {
+        return false;
+    }
+    let lower = path_only.to_ascii_lowercase();
+    if lower.contains("%2f..") || lower.contains("..%2f") {
+        return false;
+    }
+    !path_only.split('/').any(|seg| {
+        seg == "."
+            || seg == ".."
+            || seg.eq_ignore_ascii_case("%2e")
+            || seg.eq_ignore_ascii_case("%2e%2e")
+    })
+}
+
+/// 在 [`is_safe_gateway_path`] 基础上校验 Gemini 原生路径：不能以 `/` 结尾，`models/` 后必须紧跟非空且不以 `:` 开头的模型 ID。
+pub fn is_valid_gemini_gateway_path(gateway_path: &str) -> bool {
+    if !is_safe_gateway_path(gateway_path) || !is_gemini_native_path(gateway_path) {
+        return false;
+    }
+    let path_only = gateway_path.split('?').next().unwrap_or(gateway_path);
+    if path_only.ends_with('/') {
+        return false;
+    }
+    if let Some(rest) = path_only
+        .strip_prefix("/v1beta/models/")
+        .or_else(|| path_only.strip_prefix("/v1/models/"))
+    {
+        return !rest.is_empty() && !rest.starts_with(':');
+    }
+    true
+}
+
+/// Gemini 原生路径走 [`gemini_native_auth_headers`]，其余路径走 [`auth_headers_for_path`]。
+pub fn gemini_or_path_auth_headers(
+    client_headers: &Value,
+    api_key: &str,
+    gateway_path: &str,
+    anthropic_version: &str,
+) -> Vec<Value> {
+    if is_gemini_native_path(gateway_path) {
+        gemini_native_auth_headers(client_headers, api_key)
+    } else {
+        auth_headers_for_path(client_headers, api_key, gateway_path, anthropic_version)
+    }
+}
+
+/// 所有路径都带 `Bearer`；Anthropic 路径额外附带 `x-api-key` 与默认 `anthropic-version`。
+pub fn bearer_plus_anthropic_auth_headers(
+    client_headers: &Value,
+    api_key: &str,
+    gateway_path: &str,
+    anthropic_version: &str,
+) -> Vec<Value> {
+    let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
+    if is_anthropic_path(gateway_path) {
+        headers.push(header("x-api-key", api_key));
+        if header_value(client_headers, "anthropic-version").is_none() {
+            headers.push(header("anthropic-version", anthropic_version));
+        }
+    }
+    headers.push(header("authorization", &format!("Bearer {api_key}")));
+    headers
+}
+
 /// 上游状态码 → KeyPool 回报 `(outcome, retry_after_ms)`，在 429 缺少 `Retry-After` 时使用给定默认退避毫秒数。
 pub fn key_outcome_with_default_retry(
     status: u16,
@@ -843,5 +918,80 @@ mod optional_key_tests {
                 .expect_err("must propagate non-unconfigured keypool errors");
             assert_eq!(err.code, fatal);
         }
+    }
+}
+
+#[cfg(test)]
+mod gateway_path_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn gateway_path_safety_rejects_traversal_and_accepts_native_gemini() {
+        for bad in [
+            "",
+            "v1/chat/completions",
+            "/v1//chat",
+            "/a/../b",
+            "/a/./b",
+            "/a%2f..b",
+            "/x#f",
+            "/x y",
+        ] {
+            assert!(!is_safe_gateway_path(bad), "{bad}");
+        }
+        assert!(is_safe_gateway_path("/v1/chat/completions?x=1"));
+        assert!(is_valid_gemini_gateway_path(
+            "/v1beta/models/gemini-2.5-pro:generateContent"
+        ));
+        assert!(!is_valid_gemini_gateway_path("/v1beta/models/"));
+        assert!(!is_valid_gemini_gateway_path("/v1/chat/completions"));
+    }
+
+    #[test]
+    fn auth_header_variants_route_gemini_anthropic_and_bearer() {
+        let client = json!([]);
+        let gemini =
+            gemini_or_path_auth_headers(&client, "k", "/v1beta/models/g:generateContent", "v");
+        let gemini = Value::Array(gemini);
+        assert_eq!(
+            header_value(&gemini, "x-goog-api-key").as_deref(),
+            Some("k")
+        );
+        assert!(header_value(&gemini, "authorization").is_none());
+
+        let anthropic = Value::Array(gemini_or_path_auth_headers(
+            &client,
+            "k",
+            "/v1/messages",
+            "v",
+        ));
+        assert_eq!(header_value(&anthropic, "x-api-key").as_deref(), Some("k"));
+        assert!(header_value(&anthropic, "authorization").is_none());
+
+        let dual = Value::Array(bearer_plus_anthropic_auth_headers(
+            &client,
+            "k",
+            "/v1/messages",
+            "v",
+        ));
+        assert_eq!(
+            header_value(&dual, "authorization").as_deref(),
+            Some("Bearer k")
+        );
+        assert_eq!(header_value(&dual, "x-api-key").as_deref(), Some("k"));
+
+        let bearer = Value::Array(bearer_plus_anthropic_auth_headers(
+            &client,
+            "k",
+            "/v1/chat/completions",
+            "v",
+        ));
+        assert_eq!(
+            header_value(&bearer, "authorization").as_deref(),
+            Some("Bearer k")
+        );
+        assert!(header_value(&bearer, "x-api-key").is_none());
     }
 }
