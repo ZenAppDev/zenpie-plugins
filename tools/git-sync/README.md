@@ -26,7 +26,7 @@
 
 ## 清单与权限（`plugin.toml`）
 
-- 插件 ID：`tools-git-sync`（版本 `0.0.6`，要求宿主 `>= 0.1.6`）
+- 插件 ID：`tools-git-sync`（版本 `0.0.6`，要求宿主 `>= 0.1.6-rc.1`）
 - 槽位：`tools`（多例模块 `default`）
 - 最小权限：`http_allow_hosts = ["api.github.com"]`、`storage = true`
 - 超时限制：`call_timeout_ms = 60000`
