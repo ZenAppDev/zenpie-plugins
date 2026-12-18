@@ -236,29 +236,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-codex-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-codex-v0.0.6",
       "decl_version": "1.0",
       "description": "通过 ChatGPT OAuth（设备码或浏览器 PKCE）复用你的 ChatGPT Plus / Pro / Team 订阅模型（Codex Responses 接口），支持令牌自动刷新、动态模型目录与多窗口配额查询。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-codex-v0.0.5/provider-codex-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-codex-v0.0.6/provider-codex-0.0.6.zenpie-plugin",
       "id": "provider-codex",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "ChatGPT Codex",
       "path": "providers/codex",
-      "published_at": "2026-12-17T21:51:03Z",
-      "sha256": "4ffc5b272df50a95e6f489d899366e573fbb128a0a4159ebf564b7ccad761610",
+      "published_at": "2026-12-18T01:34:19Z",
+      "sha256": "4b2f487fd66fb55c84cf0fc0ac313783623edce9ee74c914d6279b0e974f0d2f",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-codex-v0.0.5",
+      "tag": "provider-codex-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -1071,29 +1071,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.6",
       "decl_version": "1.0",
       "description": "为 Claude Code 同步模型、MCP 工具、技能库与 CLAUDE.md 全局规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.5/agent-claude-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.6/agent-claude-0.0.6.zenpie-plugin",
       "id": "agent-claude",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Claude Code",
       "path": "agents/claude",
-      "published_at": "2026-12-16T13:21:56Z",
-      "sha256": "e57fc83506874fe910c907e3991dc356d628b3185e18cabb7a7668ea87966261",
+      "published_at": "2026-12-18T01:34:19Z",
+      "sha256": "3b1b3cbd8426d1221ee166f25d90d9fd04d73650c429b92134e4716491b39e62",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-claude-v0.0.5",
+      "tag": "agent-claude-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -1747,7 +1747,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 30,
+  "revision": 31,
   "schema_version": 1,
-  "updated_at": "2026-12-17T21:51:03Z"
+  "updated_at": "2026-12-18T01:34:19Z"
 }
