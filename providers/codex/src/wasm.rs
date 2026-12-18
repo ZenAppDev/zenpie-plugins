@@ -17,7 +17,7 @@ use zenpie_plugins_kit::{header_value, retry_after_ms, str_of};
 
 use super::*;
 use crate::oauth::{device_callback_uri, parse_credential_json};
-use crate::routing::{device_auth_headers, metadata_headers};
+use crate::routing::{device_auth_headers, metadata_headers, usage_headers};
 
 const CONTROL_TIMEOUT_MS: u32 = 20_000;
 const CALL_TIMEOUT_MS: u64 = 600_000;
@@ -40,8 +40,17 @@ fn next_entropy(label: &str, extra: &str) -> [u8; 32] {
     kit_next_entropy(INITIAL_ENTROPY_SEED, label, extra)
 }
 
-fn post_form_json(url: &str, body: &str) -> Result<(u16, Value, Value), PluginError> {
-    kit_post_form_json(url, Vec::new(), body, CONTROL_TIMEOUT_MS)
+fn post_form_json(
+    url: &str,
+    body: &str,
+    client_version: &str,
+) -> Result<(u16, Value, Value), PluginError> {
+    kit_post_form_json(
+        url,
+        device_auth_headers(client_version),
+        body,
+        CONTROL_TIMEOUT_MS,
+    )
 }
 
 fn acquire_credential(pool: &str) -> Result<(String, StoredCredential), PluginError> {
@@ -397,8 +406,11 @@ pub fn finish(args: Value) -> Option<Value> {
                             &device_callback_uri(&cfg.auth_base),
                             &code_verifier,
                         );
-                        let (tok_status, _, tok_resp) =
-                            post_form_json(&oauth_token_url(&cfg.auth_base), &exchange_body)?;
+                        let (tok_status, _, tok_resp) = post_form_json(
+                            &oauth_token_url(&cfg.auth_base),
+                            &exchange_body,
+                            &cfg.client_version,
+                        )?;
                         let cred =
                             interpret_token_exchange_with_now(tok_status, &tok_resp, None, now)?;
                         let _ = host::storage_delete(&key);
@@ -422,8 +434,11 @@ pub fn finish(args: Value) -> Option<Value> {
                     &redirect_uri,
                     &code_verifier,
                 );
-                let (tok_status, _, tok_resp) =
-                    post_form_json(&oauth_token_url(&cfg.auth_base), &exchange_body)?;
+                let (tok_status, _, tok_resp) = post_form_json(
+                    &oauth_token_url(&cfg.auth_base),
+                    &exchange_body,
+                    &cfg.client_version,
+                )?;
                 let cred = interpret_token_exchange_with_now(tok_status, &tok_resp, None, now)?;
                 let _ = host::storage_delete(&key);
                 Ok(cred.to_json())
@@ -537,7 +552,11 @@ pub fn models(args: Value) -> Option<Value> {
                     return Err(e);
                 }
             };
-            if status == 401 && !refreshed_once && active.refresh_token.is_some() {
+            if status == 401
+                && !refreshed_once
+                && active.refresh_token.is_some()
+                && !is_cloudflare_challenge(&raw)
+            {
                 active = try_refresh_for_pool(&cfg, &pool, &key_id, &base, &active, now)?;
                 refreshed_once = true;
                 continue;
@@ -554,9 +573,9 @@ pub fn models(args: Value) -> Option<Value> {
             }
             let v: Value = serde_json::from_slice(&raw)
                 .map_err(|_| PluginError::internal("ChatGPT Codex 模型列表不是合法 JSON"))?;
-            let instr_map = extract_base_instructions_map(&v);
-            if !instr_map.is_empty() {
-                let _ = save_json(BASE_INSTRUCTIONS_MEM_KEY, &json!(instr_map));
+            let instr_obj = extract_base_instructions_object(&v);
+            if !instr_obj.is_empty() {
+                let _ = save_json(BASE_INSTRUCTIONS_STORAGE_KEY, &Value::Object(instr_obj));
             }
             let list = catalog_models(&v, allowlist.as_deref());
             if list.is_empty() {
@@ -600,17 +619,12 @@ pub fn call(args: Value) -> Option<Value> {
         };
 
         let is_compact = gateway_path.ends_with("/compact");
+        let parsed_req_json = serde_json::from_slice::<Value>(&raw_body).ok();
         let prepared = if is_compact {
-            PreparedRequest {
-                body: raw_body,
-                client_wants_stream: true,
-                prompt_cache_key: None,
-                model: None,
-                service_tier: None,
-            }
+            normalize_compact_body(&raw_body)?
         } else {
-            let cached_instr = serde_json::from_slice::<Value>(&raw_body)
-                .ok()
+            let cached_instr = parsed_req_json
+                .as_ref()
                 .and_then(|v| {
                     v.get("model")
                         .and_then(Value::as_str)
@@ -618,13 +632,23 @@ pub fn call(args: Value) -> Option<Value> {
                 })
                 .filter(|m| !m.is_empty())
                 .and_then(|model_id| {
-                    load_json(BASE_INSTRUCTIONS_MEM_KEY)
-                        .get(&model_id)
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
+                    let stored = load_json(BASE_INSTRUCTIONS_STORAGE_KEY);
+                    let fallback = if stored.is_object() {
+                        stored
+                    } else {
+                        load_json(BASE_INSTRUCTIONS_MEM_KEY)
+                    };
+                    fallback
+                        .as_object()
+                        .and_then(|map| lookup_base_instructions(map, &model_id))
                 });
             normalize_responses_body_with_instructions(&raw_body, cached_instr.as_deref())?
         };
+
+        let turn_key = parsed_req_json.as_ref().and_then(|v| {
+            extract_turn_key(&req["headers"], v, prepared.prompt_cache_key.as_deref())
+        });
+        let client_turn_state = header_value(&req["headers"], "x-codex-turn-state");
 
         let pool = pool_of(&args);
         let (key_id, base) = acquire_credential(&pool)?;
@@ -638,6 +662,19 @@ pub fn call(args: Value) -> Option<Value> {
             .unwrap_or(CALL_TIMEOUT_MS);
 
         loop {
+            let scope = account_scope_hash(&pool, &key_id, active.account_id.as_deref());
+            let ts_key = turn_state_mem_key(&scope);
+            let ck_key = cookie_jar_mem_key(&scope);
+            let ts_store = load_json(&ts_key);
+            let ck_store = load_json(&ck_key);
+            let turn_state = resolve_turn_state(
+                &ts_store,
+                client_turn_state.as_deref(),
+                turn_key.as_deref(),
+                now,
+            );
+            let cookie_header = render_cookie_header(&ck_store, now);
+
             let headers = auth_headers_with_context(
                 &req["headers"],
                 &CodexHeaderCtx {
@@ -648,6 +685,8 @@ pub fn call(args: Value) -> Option<Value> {
                     prompt_cache_key: prepared.prompt_cache_key.as_deref(),
                     model: prepared.model.as_deref(),
                     service_tier: prepared.service_tier.as_deref(),
+                    turn_state: turn_state.as_deref(),
+                    cookie_header: cookie_header.as_deref(),
                 },
             );
             let resp = match host::http_send(&json!({
@@ -674,6 +713,19 @@ pub fn call(args: Value) -> Option<Value> {
                 continue;
             }
 
+            if let Some(new_ts) = header_value(&resp["headers"], "x-codex-turn-state")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                let updated = record_turn_state(&ts_store, turn_key.as_deref(), &new_ts, now);
+                let _ = save_json(&ts_key, &updated);
+            }
+            let cookie_updates = extract_allowed_set_cookies(&resp["headers"], now);
+            if !cookie_updates.is_empty() {
+                let merged = merge_cookie_jar(&ck_store, &cookie_updates, now);
+                let _ = save_json(&ck_key, &merged);
+            }
+
             let (outcome, retry) = key_outcome(status, retry_after_ms(&resp["headers"]));
             host::keypool_report(&pool, &key_id, outcome, retry);
 
@@ -686,8 +738,27 @@ pub fn call(args: Value) -> Option<Value> {
                     MAX_SSE_AGGREGATE_BYTES,
                     "ChatGPT Codex 非流式 SSE 响应体超过 32 MiB 上限",
                 )?;
-                let completed = extract_completed_response_from_sse(&sse_bytes)?;
+                let mut completed = extract_completed_response_from_sse(&sse_bytes)?;
+                restore_tool_names_in_value(&mut completed, &prepared.renamed_tools);
                 return Ok(json_response(status, &completed));
+            }
+            if prepared.client_wants_stream
+                && status < 400
+                && is_sse
+                && !prepared.renamed_tools.is_empty()
+            {
+                let body_handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let sse_bytes = read_body_bounded(
+                    body_handle,
+                    MAX_SSE_AGGREGATE_BYTES,
+                    "ChatGPT Codex 流式响应工具名还原超过 32 MiB 上限",
+                )?;
+                let restored = restore_tool_names_in_sse(&sse_bytes, &prepared.renamed_tools);
+                let mut patched = resp;
+                if let Some(obj) = patched.as_object_mut() {
+                    obj.insert("body".into(), Value::from(host::body_from_bytes(&restored)));
+                }
+                return Ok(patched);
             }
             return Ok(resp);
         }
@@ -720,7 +791,7 @@ pub fn quota(args: Value) -> Option<Value> {
         let url = cfg.resolved_usage_url();
 
         loop {
-            let hdrs = metadata_headers(
+            let hdrs = usage_headers(
                 &active.access_token,
                 active.account_id.as_deref(),
                 &cfg.client_version,
@@ -732,7 +803,11 @@ pub fn quota(args: Value) -> Option<Value> {
                     return Err(e);
                 }
             };
-            if status == 401 && !refreshed_once && active.refresh_token.is_some() {
+            if status == 401
+                && !refreshed_once
+                && active.refresh_token.is_some()
+                && !is_cloudflare_challenge(&raw)
+            {
                 active = try_refresh_for_pool(&cfg, &pool, &key_id, &base, &active, now)?;
                 refreshed_once = true;
                 continue;
@@ -740,12 +815,12 @@ pub fn quota(args: Value) -> Option<Value> {
             let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
             host::keypool_report(&pool, &key_id, outcome, retry);
             if status >= 400 {
-                let msg = format!("查询 ChatGPT Codex 配额失败：HTTP {status}");
+                let msg = format_usage_http_error(status, &raw);
                 return Err(http_status_error(outcome, retry, msg));
             }
             let v: Value = serde_json::from_slice(&raw)
                 .map_err(|_| PluginError::internal("ChatGPT Codex 配额响应不是合法 JSON"))?;
-            return parse_usage_response(&v);
+            return parse_usage_response_with_now(&v, now);
         }
     })())
 }
