@@ -993,29 +993,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v0.0.7",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v0.0.8",
       "decl_version": "1.0",
       "description": "接入 ZenMux Builder Plan 订阅与按量付费（Pay As You Go），自动同步对话、多模态生图及生视频模型目录、价格与账户额度，支持供应商 Slug 路由、手动添加与测试模型。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v0.0.7/provider-zenmux-0.0.7.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v0.0.8/provider-zenmux-0.0.8.zenpie-plugin",
       "id": "provider-zenmux",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "ZenMux",
       "path": "providers/zenmux",
-      "published_at": "2026-12-17T13:58:43Z",
-      "sha256": "f94c98699a3c9590f8946deabbe80132d4b2db34cddbd1341e63362a37524bde",
+      "published_at": "2026-12-18T08:19:38Z",
+      "sha256": "298a9bd9cec913e08efcfdb330d141f010ee3a103d044683c88fd5580b1e696e",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-zenmux-v0.0.7",
+      "tag": "provider-zenmux-v0.0.8",
       "targets": [
         "*"
       ],
-      "version": "0.0.7"
+      "version": "0.0.8"
     },
     {
       "abi_version": "1.0",
@@ -1071,29 +1071,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.6",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.7",
       "decl_version": "1.0",
       "description": "为 Claude Code 同步模型、MCP 工具、技能库与 CLAUDE.md 全局规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.6/agent-claude-0.0.6.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.7/agent-claude-0.0.7.zenpie-plugin",
       "id": "agent-claude",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Claude Code",
       "path": "agents/claude",
-      "published_at": "2026-12-18T01:34:19Z",
-      "sha256": "3b1b3cbd8426d1221ee166f25d90d9fd04d73650c429b92134e4716491b39e62",
+      "published_at": "2026-12-18T08:19:38Z",
+      "sha256": "333033615e27600dbd7bc02277dbf0c5930bc0c1b363cb9a38f1641cb019efaf",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-claude-v0.0.6",
+      "tag": "agent-claude-v0.0.7",
       "targets": [
         "*"
       ],
-      "version": "0.0.6"
+      "version": "0.0.7"
     },
     {
       "abi_version": "1.0",
@@ -1747,7 +1747,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 33,
+  "revision": 34,
   "schema_version": 1,
-  "updated_at": "2026-12-18T05:31:04Z"
+  "updated_at": "2026-12-18T08:19:38Z"
 }
