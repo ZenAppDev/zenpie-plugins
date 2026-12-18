@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-18T00:00:00Z",
+  "updated_at": "2026-12-14T00:00:00Z",
   "servers": [
     {
       "name": "io.github.github/github-mcp-server",
@@ -345,16 +345,6 @@
         }
       ],
       "keywords": ["huggingface", "hf", "models", "datasets", "papers", "ai", "search"]
-    },
-    {
-      "name": "com.healthvietnam/mcp",
-      "title": "HealthVietnam",
-      "category": "search",
-      "description": "HealthVietnam 官方远程 MCP（免密钥、只读）：检索循证医学指南与知识图谱，并调用 37 项临床与营养计算器（含 WHO 亚太标准 BMI、eGFR、HbA1c 等）；仅供信息参考，非医疗诊断，请勿发送可识别个人健康信息",
-      "url": "https://healthvietnam.com/mcp",
-      "host": "healthvietnam.com",
-      "headers": [],
-      "keywords": ["healthvietnam", "health", "medical", "nutrition", "calculators", "clinical", "search"]
     }
   ]
 }
