@@ -1,4 +1,5 @@
 use super::qualify_tool_name;
+use crate::codecs::extract_text_content;
 use crate::ir::{
     CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalThinking,
     CanonicalTool, CanonicalToolChoice, CanonicalUserLocation, CanonicalWebSearch, FileSource,
@@ -214,7 +215,7 @@ pub fn decode_request(
                         let role_str = item.get("role").and_then(Value::as_str).unwrap_or("user");
                         match role_str {
                             "system" | "developer" => {
-                                let t = extract_item_text(item.get("content"));
+                                let t = extract_text_content(item.get("content"));
                                 if !t.is_empty() {
                                     if replied {
                                         // 对话中段插入的 developer/system 留在原位，避免改写顶层 system 击穿 Prompt Cache
@@ -714,18 +715,6 @@ fn infer_media_type(filename: Option<&str>) -> String {
         "video/mp4".into()
     } else {
         "application/octet-stream".into()
-    }
-}
-
-fn extract_item_text(val: Option<&Value>) -> String {
-    match val {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
     }
 }
 

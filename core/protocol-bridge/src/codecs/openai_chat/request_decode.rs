@@ -1,3 +1,4 @@
+use crate::codecs::extract_text_content;
 use crate::ir::{
     CanonicalMessage, CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalThinking,
     CanonicalTool, CanonicalToolChoice, CanonicalUserLocation, CanonicalWebSearch, FileSource,
@@ -567,18 +568,6 @@ pub(super) fn extract_message_reasoning(msg: &Value) -> Option<String> {
         }
     }
     None
-}
-
-pub(super) fn extract_text_content(val: Option<&Value>) -> String {
-    match val {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
 }
 
 fn decode_tool_content(val: Option<&Value>) -> (String, Vec<ImageSource>) {

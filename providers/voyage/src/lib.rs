@@ -43,17 +43,12 @@ pub const EMBEDDING_MODELS: &[&str] = &[
 /// 内置 Voyage 文档重排模型列表。
 pub const RERANK_MODELS: &[&str] = &["rerank-3", "rerank-3-lite", "rerank-2.5", "rerank-2.5-lite"];
 
-/// 网关路径 → Voyage AI 上游 URL。
+/// 网关路径 → Voyage AI 上游地址。
 pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
-    if gateway_path.contains('#') {
-        return None;
-    }
-    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
-    match path {
-        EMBEDDINGS_PATH => Some(EMBEDDINGS_URL),
-        RERANK_PATH => Some(RERANK_URL),
-        _ => None,
-    }
+    zenpie_plugins_kit::provider::match_upstream_url(
+        gateway_path,
+        &[(EMBEDDINGS_PATH, EMBEDDINGS_URL), (RERANK_PATH, RERANK_URL)],
+    )
 }
 
 /// 组装转发给 Voyage AI 的鉴权头。

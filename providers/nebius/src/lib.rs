@@ -29,17 +29,15 @@ pub const CONSOLE_URL: &str = "https://tokenfactory.nebius.com/project/api-keys"
 /// 支持协议列表。
 pub const PROTOCOLS: [&str; 1] = ["openai"];
 
-/// 网关路径 → Nebius Token Factory 上游 URL。
+/// 网关路径 → Nebius Token Factory 上游地址。
 pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
-    if gateway_path.contains('#') {
-        return None;
-    }
-    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
-    match path {
-        "/v1/chat/completions" => Some(CHAT_URL),
-        EMBEDDINGS_PATH => Some(EMBEDDINGS_URL),
-        _ => None,
-    }
+    zenpie_plugins_kit::provider::match_upstream_url(
+        gateway_path,
+        &[
+            ("/v1/chat/completions", CHAT_URL),
+            (EMBEDDINGS_PATH, EMBEDDINGS_URL),
+        ],
+    )
 }
 
 /// 组装转发给 Nebius 的鉴权头。

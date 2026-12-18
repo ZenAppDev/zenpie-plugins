@@ -252,27 +252,29 @@ pub fn tokenize_shell_like(input: &str) -> Vec<String> {
     tokens
 }
 
+/// `application/x-www-form-urlencoded` 单段编码（空格编码为 `+`）。
+pub fn form_encode_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
 /// `application/x-www-form-urlencoded` 表单编码（空格编码为 `+`）。
 pub fn form_urlencoded(pairs: &[(&str, &str)]) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let enc = |input: &str| {
-        let mut out = String::with_capacity(input.len());
-        for &b in input.as_bytes() {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-                out.push(b as char);
-            } else if b == b' ' {
-                out.push('+');
-            } else {
-                out.push('%');
-                out.push(HEX[(b >> 4) as usize] as char);
-                out.push(HEX[(b & 0x0f) as usize] as char);
-            }
-        }
-        out
-    };
     pairs
         .iter()
-        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+        .map(|(k, v)| format!("{}={}", form_encode_component(k), form_encode_component(v)))
         .collect::<Vec<_>>()
         .join("&")
 }

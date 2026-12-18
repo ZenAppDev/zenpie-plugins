@@ -314,21 +314,12 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
 
 /// 当 Token Plan `/models` 不可用或为空时的 `alibabaPlanModels` 种子目录回退。
 pub fn alibaba_plan_models(allowlist: Option<&[String]>) -> Vec<Value> {
-    if allowlist.is_some_and(<[String]>::is_empty) {
-        return Vec::new();
-    }
-    let allowed: Option<BTreeSet<&str>> = allowlist.map(|l| l.iter().map(String::as_str).collect());
-    ALIBABA_PLAN_MODELS
-        .iter()
-        .filter(|m| allowed.as_ref().is_none_or(|s| s.contains(m.id)))
-        .map(|m| {
-            let mut obj = Map::new();
-            obj.insert("id".into(), json!(m.id));
-            obj.insert("object".into(), json!("model"));
-            obj.insert("owned_by".into(), json!("alibaba"));
-            enrich_entry(obj)
-        })
-        .collect()
+    zenpie_plugins_kit::catalog::seed_catalog_models(
+        ALIBABA_PLAN_MODELS.iter().map(|m| m.id),
+        "alibaba",
+        allowlist,
+        enrich_entry,
+    )
 }
 
 /// 合并上游 `/models` 响应并应用白名单过滤。

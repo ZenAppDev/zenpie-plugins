@@ -209,21 +209,12 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
 
 /// 返回内置 MiMo 种子模型目录（Token Plan `/v1/models` 返回空或 404 时使用）。
 pub fn seed_models(allowlist: Option<&[String]>) -> Vec<Value> {
-    if allowlist.is_some_and(<[String]>::is_empty) {
-        return Vec::new();
-    }
-    let allowed: Option<BTreeSet<&str>> = allowlist.map(|l| l.iter().map(String::as_str).collect());
-    SEED_MODELS
-        .iter()
-        .filter(|m| allowed.as_ref().is_none_or(|s| s.contains(m.id)))
-        .map(|m| {
-            let mut obj = Map::new();
-            obj.insert("id".into(), json!(m.id));
-            obj.insert("object".into(), json!("model"));
-            obj.insert("owned_by".into(), json!("xiaomi"));
-            enrich_entry(obj)
-        })
-        .collect()
+    zenpie_plugins_kit::catalog::seed_catalog_models(
+        SEED_MODELS.iter().map(|m| m.id),
+        "xiaomi",
+        allowlist,
+        enrich_entry,
+    )
 }
 
 /// 合并上游 `/v1/models` 响应与 MiMo 种子模型目录，应用白名单过滤。

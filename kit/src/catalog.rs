@@ -739,6 +739,29 @@ pub fn merge_models_catalog(
     out
 }
 
+/// 用种子模型 ID 列表构造回退目录，按白名单过滤后逐条交给 `enrich` 补全元数据。
+pub fn seed_catalog_models(
+    ids: impl IntoIterator<Item = &'static str>,
+    owned_by: &str,
+    allowlist: Option<&[String]>,
+    enrich: impl Fn(Map<String, Value>) -> Value,
+) -> Vec<Value> {
+    if allowlist.is_some_and(<[String]>::is_empty) {
+        return Vec::new();
+    }
+    let allowed: Option<BTreeSet<&str>> = allowlist.map(|l| l.iter().map(String::as_str).collect());
+    ids.into_iter()
+        .filter(|id| allowed.as_ref().is_none_or(|s| s.contains(id)))
+        .map(|id| {
+            let mut obj = Map::new();
+            obj.insert("id".into(), json!(id));
+            obj.insert("object".into(), json!("model"));
+            obj.insert("owned_by".into(), json!(owned_by));
+            enrich(obj)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

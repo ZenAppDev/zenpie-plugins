@@ -2,21 +2,13 @@
 
 use serde_json::Value;
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::net::is_bidi_or_invisible;
 use zenpie_plugins_kit::{percent_decode, percent_encode};
 
 use super::cache::{CacheStore, CacheSyncParams, DETAIL_TTL_SECS, HttpClient, cache_sync};
 
 fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{00ad}'
-                | '\u{061c}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{feff}'
-        )
+    c.is_control() || matches!(c, '\u{00ad}' | '\u{061c}') || is_bidi_or_invisible(c)
 }
 
 /// 拒绝可在任一支持平台解释为路径穿越、设备名或 NTFS 数据流的名称。

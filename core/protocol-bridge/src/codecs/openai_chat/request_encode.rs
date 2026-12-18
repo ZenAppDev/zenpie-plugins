@@ -1,3 +1,4 @@
+use super::super::extract_text_content;
 use super::models::{
     bare_model_lower, bound_chat_call_id, build_gemini_openai_thinking_config, clamp_chat_effort,
     is_adaptive_openai_reasoning_model, is_deepseek_always_thinking_model, is_deepseek_model,
@@ -7,7 +8,6 @@ use super::models::{
     is_minimax_model, is_non_reasoning_openai_model, is_qwen_model,
     rejects_request_reasoning_content, uses_max_completion_tokens, wants_tool_reasoning_fallback,
 };
-use super::request_decode::extract_text_content;
 use super::schema::{sanitize_deepseek_schema, sanitize_kimi_schema};
 use crate::ir::{
     CanonicalPart, CanonicalRequest, CanonicalResponseFormat, CanonicalToolChoice, FileSource,
