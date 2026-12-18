@@ -290,23 +290,16 @@ fn enrich_entry(spec: &ProviderSpec, mut obj: Map<String, Value>) -> Value {
 
 /// 返回 Coding / Agent Plan 种子目录（`arkPlanModels` + `arkPlanImages` + `arkPlanVideos`）。
 pub fn ark_plan_seed_models(spec: &ProviderSpec, allowlist: Option<&[String]>) -> Vec<Value> {
-    if allowlist.is_some_and(<[String]>::is_empty) {
-        return Vec::new();
-    }
-    let allowed: Option<BTreeSet<&str>> = allowlist.map(|l| l.iter().map(String::as_str).collect());
-    ARK_PLAN_MODELS
-        .iter()
-        .chain(ARK_PLAN_IMAGES.iter())
-        .chain(ARK_PLAN_VIDEOS.iter())
-        .filter(|m| allowed.as_ref().is_none_or(|s| s.contains(m.id)))
-        .map(|m| {
-            let mut obj = Map::new();
-            obj.insert("id".into(), json!(m.id));
-            obj.insert("object".into(), json!("model"));
-            obj.insert("owned_by".into(), json!("volcengine"));
-            enrich_entry(spec, obj)
-        })
-        .collect()
+    zenpie_plugins_kit::catalog::seed_catalog_models(
+        ARK_PLAN_MODELS
+            .iter()
+            .chain(ARK_PLAN_IMAGES.iter())
+            .chain(ARK_PLAN_VIDEOS.iter())
+            .map(|m| m.id),
+        "volcengine",
+        allowlist,
+        |obj| enrich_entry(spec, obj),
+    )
 }
 
 /// 合并上游 `/models` 响应（Plan 渠道同时补充缺失的 `arkPlanModels` + `arkPlanImages`）。

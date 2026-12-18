@@ -1,7 +1,5 @@
 //! StepFun 模型目录解析、能力元数据补全与种子目录回退。
 
-use std::collections::BTreeSet;
-
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{
@@ -164,21 +162,12 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
 
 /// 当 Step Plan `/models` 不可用或为空时的内置种子目录回退。
 pub fn seed_models(allowlist: Option<&[String]>) -> Vec<Value> {
-    if allowlist.is_some_and(<[String]>::is_empty) {
-        return Vec::new();
-    }
-    let allowed: Option<BTreeSet<&str>> = allowlist.map(|l| l.iter().map(String::as_str).collect());
-    SEED_MODELS
-        .iter()
-        .filter(|m| allowed.as_ref().is_none_or(|s| s.contains(m.id)))
-        .map(|m| {
-            let mut obj = Map::new();
-            obj.insert("id".into(), json!(m.id));
-            obj.insert("object".into(), json!("model"));
-            obj.insert("owned_by".into(), json!("stepfun"));
-            enrich_entry(obj)
-        })
-        .collect()
+    zenpie_plugins_kit::catalog::seed_catalog_models(
+        SEED_MODELS.iter().map(|m| m.id),
+        "stepfun",
+        allowlist,
+        enrich_entry,
+    )
 }
 
 /// 合并上游 `/models` 响应并应用白名单过滤。

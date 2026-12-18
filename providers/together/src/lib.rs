@@ -31,18 +31,16 @@ pub const CONSOLE_URL: &str = "https://api.together.ai/settings/api-keys";
 /// 支持协议列表。
 pub const PROTOCOLS: [&str; 1] = ["openai"];
 
-/// 网关路径 → Together AI 上游 URL。
+/// 网关路径 → Together AI 上游地址。
 pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
-    if gateway_path.contains('#') {
-        return None;
-    }
-    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
-    match path {
-        "/v1/chat/completions" => Some(CHAT_URL),
-        EMBEDDINGS_PATH => Some(EMBEDDINGS_URL),
-        RERANK_PATH => Some(RERANK_URL),
-        _ => None,
-    }
+    zenpie_plugins_kit::provider::match_upstream_url(
+        gateway_path,
+        &[
+            ("/v1/chat/completions", CHAT_URL),
+            (EMBEDDINGS_PATH, EMBEDDINGS_URL),
+            (RERANK_PATH, RERANK_URL),
+        ],
+    )
 }
 
 /// 组装转发给 Together AI 的鉴权头。

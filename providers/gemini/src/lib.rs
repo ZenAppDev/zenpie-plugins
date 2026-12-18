@@ -22,7 +22,7 @@ use zenpie_plugins_kit::{
     media::parse_media_route_with_operation_id,
     provider::{
         AuthMethodSpec, ProviderDescriptor, bearer_auth_headers, gemini_native_auth_headers,
-        parse_simple_allowlist,
+        is_safe_gateway_path, parse_simple_allowlist,
     },
 };
 
@@ -58,18 +58,6 @@ pub const PROTOCOLS: [&str; 2] = ["gemini", "openai"];
 /// 解析规范媒体路由（支持 URL 编码的 Veo 异步操作名）。
 pub fn parse_media_route(method: &str, gateway_path: &str) -> Option<MediaRoute> {
     parse_media_route_with_operation_id(method, gateway_path, true)
-}
-
-fn is_safe_gateway_path(gateway_path: &str) -> bool {
-    if gateway_path.is_empty()
-        || !gateway_path.starts_with('/')
-        || gateway_path.contains('#')
-        || gateway_path.bytes().any(|b| b <= 0x20 || b == 0x7f)
-    {
-        return false;
-    }
-    let path_only = gateway_path.split('?').next().unwrap_or(gateway_path);
-    !path_only.split('/').any(|seg| seg == "..")
 }
 
 /// 网关路径与 HTTP 方法 → Google Gemini 直通上游 URL（不含规范媒体转换路由）。

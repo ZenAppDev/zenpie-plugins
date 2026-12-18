@@ -20,6 +20,19 @@ pub struct SseFrame {
     pub data: String,
 }
 
+/// 提取消息 `content` 中的纯文本（字符串直接返回，分片数组拼接各段 `text`）。
+pub(crate) fn extract_text_content(val: Option<&Value>) -> String {
+    match val {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
 /// 裸 JSON 错误行最大缓冲字节数（1 MiB）。
 const BARE_JSON_LIMIT: usize = 1 << 20;
 

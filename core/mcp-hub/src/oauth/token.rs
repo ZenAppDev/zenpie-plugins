@@ -19,24 +19,7 @@ pub const RETRY_MAX_SECS: u64 = 15 * 60;
 /// `Retry-After` 单次等待上限（24 小时）。
 pub const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
 
-/// RFC 6749 §2.3.1 `application/x-www-form-urlencoded` 单段编码。
-#[inline(never)]
-pub fn form_encode_component(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for &b in input.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else if b == b' ' {
-            out.push('+');
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0f) as usize] as char);
-        }
-    }
-    out
-}
+pub use zenpie_plugins_kit::form_encode_component;
 
 #[inline(never)]
 fn push_form_param(body: &mut String, k: &str, v: &str) {

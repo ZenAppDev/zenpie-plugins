@@ -46,19 +46,17 @@ pub const ANTHROPIC_VERSION: &str = DEFAULT_ANTHROPIC_VERSION;
 /// 支持的对话协议列表。
 pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 
-/// 网关路径 → xAI 上游 URL。
+/// 网关路径 → xAI 上游地址。
 pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
-    if gateway_path.contains('#') {
-        return None;
-    }
-    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
-    match path {
-        "/v1/chat/completions" => Some(CHAT_URL),
-        "/v1/responses" => Some(RESPONSES_URL),
-        "/v1/messages" => Some(MESSAGES_URL),
-        p if p == EMBEDDINGS_PATH => Some(EMBEDDINGS_URL),
-        _ => None,
-    }
+    zenpie_plugins_kit::provider::match_upstream_url(
+        gateway_path,
+        &[
+            ("/v1/chat/completions", CHAT_URL),
+            ("/v1/responses", RESPONSES_URL),
+            ("/v1/messages", MESSAGES_URL),
+            (EMBEDDINGS_PATH, EMBEDDINGS_URL),
+        ],
+    )
 }
 
 /// 组装转发给 xAI 的请求头（剥离客户端凭据与逐跳头，保留原生 `User-Agent`）。

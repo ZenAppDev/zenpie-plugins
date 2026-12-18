@@ -33,12 +33,7 @@ pub enum MediaRoute {
 
 /// 校验单段视频/媒体任务 ID（禁止 `/`、`..`、`#`、`?` 与控制字符）。
 pub fn valid_media_segment_id(id: &str) -> bool {
-    !id.is_empty()
-        && !id.contains('/')
-        && !id.contains("..")
-        && !id.contains('#')
-        && !id.contains('?')
-        && !id.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    valid_media_operation_id(id) && !id.contains('/')
 }
 
 /// 校验允许包含内部 `/` 的媒体操作 ID（如 Veo `models/.../operations/...`，禁止首尾 `/`、`..`、`#`、`?` 与控制字符）。

@@ -1,7 +1,7 @@
 //! 四协议推理强度（Reasoning Effort）入站解析、跨协议安全注入、Token 上限钳制与 400 拒收自适应解析。
 
 use serde_json::{Map, Value, json};
-use zenpie_plugins_kit::catalog::{effort_rank, parse_two_part_version};
+use zenpie_plugins_kit::catalog::{bare_model_id, effort_rank, parse_two_part_version};
 
 use crate::codecs::anthropic::is_minimax_m3_base_model;
 use crate::codecs::openai_chat::models::{
@@ -11,33 +11,6 @@ use crate::codecs::openai_chat::models::{
 use crate::ir::ProtocolKind;
 
 pub use zenpie_plugins_kit::catalog::{EFFORT_ORDER, normalize_effort_list};
-
-fn strip_relay_and_bedrock_prefix(model_id: &str) -> String {
-    let mut s = model_id.trim().to_ascii_lowercase();
-    if s.starts_with('[')
-        && let Some(end) = s.find(']')
-    {
-        let tail = s[end + 1..].trim();
-        if !tail.is_empty() {
-            s = tail.to_string();
-        }
-    }
-    let tail = s.rsplit_once('/').map_or(s.as_str(), |(_, t)| t).trim();
-    for bedrock_prefix in [
-        "us.anthropic.",
-        "eu.anthropic.",
-        "apac.anthropic.",
-        "global.anthropic.",
-        "anthropic.",
-    ] {
-        if let Some(rest) = tail.strip_prefix(bedrock_prefix)
-            && !rest.is_empty()
-        {
-            return rest.to_string();
-        }
-    }
-    tail.to_string()
-}
 
 fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {
     if !bare.contains("claude") {
@@ -74,24 +47,24 @@ fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {
 }
 
 fn is_claude_4_6_model(model_id: &str) -> bool {
-    let bare = strip_relay_and_bedrock_prefix(model_id);
+    let bare = bare_model_id(model_id);
     parse_claude_version(&bare) == Some((4, 6))
 }
 
 fn is_claude_sonnet_5_5_model(model_id: &str) -> bool {
-    let bare = strip_relay_and_bedrock_prefix(model_id);
+    let bare = bare_model_id(model_id);
     bare.contains("sonnet") && parse_claude_version(&bare) == Some((5, 5))
 }
 
 fn is_claude_always_thinking_model(model_id: &str) -> bool {
-    let bare = strip_relay_and_bedrock_prefix(model_id);
+    let bare = bare_model_id(model_id);
     (bare.contains("opus") && parse_claude_version(&bare) == Some((5, 5)))
         || bare.starts_with("fable-5")
         || bare.starts_with("mythos-5")
 }
 
 fn is_gemini_3_or_newer(model_id: &str) -> bool {
-    let bare = strip_relay_and_bedrock_prefix(model_id);
+    let bare = bare_model_id(model_id);
     let Some(rest) = bare.strip_prefix("gemini-") else {
         return false;
     };
@@ -100,7 +73,7 @@ fn is_gemini_3_or_newer(model_id: &str) -> bool {
 }
 
 fn is_minimax_fixed_thinking_model(model_id: &str) -> bool {
-    let bare = strip_relay_and_bedrock_prefix(model_id);
+    let bare = bare_model_id(model_id);
     bare.starts_with("minimax-m2")
         || bare.starts_with("minimax-m3.1")
         || bare.starts_with("minimax-m3-1")
@@ -108,7 +81,7 @@ fn is_minimax_fixed_thinking_model(model_id: &str) -> bool {
 }
 
 fn is_anthropic_adaptive_model(model_id: &str) -> bool {
-    let bare = strip_relay_and_bedrock_prefix(model_id);
+    let bare = bare_model_id(model_id);
     if bare.starts_with("fable-5") || bare.starts_with("mythos-5") {
         return true;
     }
@@ -121,7 +94,7 @@ fn is_anthropic_adaptive_model(model_id: &str) -> bool {
 }
 
 fn is_openai_adaptive_none_model(model_id: &str) -> bool {
-    let bare = strip_relay_and_bedrock_prefix(model_id);
+    let bare = bare_model_id(model_id);
     let Some(rest) = bare.strip_prefix("gpt-") else {
         return false;
     };
@@ -853,7 +826,7 @@ fn inject_anthropic(
     let adaptive = is_anthropic_adaptive_model(model_id);
     let glm_effort = is_glm_effort_model(model_id);
     // MiniMax-M3 基础版（可开关、无档位）：开启时仅发送 `thinking: {type: "adaptive"}`，不带 effort 与 budget
-    let minimax_m3_base = is_minimax_m3_base_model(&strip_relay_and_bedrock_prefix(model_id));
+    let minimax_m3_base = is_minimax_m3_base_model(&bare_model_id(model_id));
     let max_tokens_too_small = !adaptive
         && !glm_effort
         && !minimax_m3_base

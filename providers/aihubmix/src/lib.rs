@@ -9,10 +9,10 @@ use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
     EMBEDDINGS_PATH,
     catalog::parse_openai_compatible_models,
-    check_non_blank_key, join_url,
+    check_non_blank_key,
     provider::{
         AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, gemini_or_path_auth_headers,
-        is_gemini_native_path, is_safe_gateway_path, is_valid_gemini_gateway_path,
+        is_gemini_native_path,
     },
 };
 
@@ -60,23 +60,19 @@ pub fn is_allowed_method(method: &str, gateway_path: &str) -> bool {
     }
 }
 
-/// 网关路径 → AIHubMix 上游 URL。
+/// 网关路径 → AIHubMix 上游地址。
 pub fn upstream_url(gateway_path: &str) -> Option<String> {
-    if !is_safe_gateway_path(gateway_path) {
-        return None;
-    }
-    if is_valid_gemini_gateway_path(gateway_path) {
-        return Some(join_url(GEMINI_API_BASE, gateway_path));
-    }
-    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
-    match path {
-        "/v1/chat/completions" => Some(CHAT_URL.to_string()),
-        "/v1/responses" => Some(RESPONSES_URL.to_string()),
-        "/v1/messages" => Some(MESSAGES_URL.to_string()),
-        "/v1/messages/count_tokens" => Some(COUNT_TOKENS_URL.to_string()),
-        EMBEDDINGS_PATH => Some(EMBEDDINGS_URL.to_string()),
-        _ => None,
-    }
+    zenpie_plugins_kit::provider::resolve_aggregator_url(
+        gateway_path,
+        GEMINI_API_BASE,
+        &[
+            ("/v1/chat/completions", CHAT_URL),
+            ("/v1/responses", RESPONSES_URL),
+            ("/v1/messages", MESSAGES_URL),
+            ("/v1/messages/count_tokens", COUNT_TOKENS_URL),
+            (EMBEDDINGS_PATH, EMBEDDINGS_URL),
+        ],
+    )
 }
 
 /// 校验 API Key。

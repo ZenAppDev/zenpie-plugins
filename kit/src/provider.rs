@@ -159,6 +159,33 @@ pub fn is_safe_gateway_path(gateway_path: &str) -> bool {
     })
 }
 
+/// 将网关路径（忽略查询串、拒绝 `#` 片段）按路由表映射到固定上游地址。
+pub fn match_upstream_url<'a>(gateway_path: &str, routes: &[(&str, &'a str)]) -> Option<&'a str> {
+    if gateway_path.contains('#') {
+        return None;
+    }
+    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
+    routes
+        .iter()
+        .find(|(route, _)| *route == path)
+        .map(|(_, url)| *url)
+}
+
+/// 聚合供应商通用路径路由：Gemini 原生路径拼接 `gemini_base`，其余按固定路由表映射。
+pub fn resolve_aggregator_url(
+    gateway_path: &str,
+    gemini_base: &str,
+    routes: &[(&str, &str)],
+) -> Option<String> {
+    if !is_safe_gateway_path(gateway_path) {
+        return None;
+    }
+    if is_valid_gemini_gateway_path(gateway_path) {
+        return Some(crate::join_url(gemini_base, gateway_path));
+    }
+    match_upstream_url(gateway_path, routes).map(str::to_string)
+}
+
 /// 在 [`is_safe_gateway_path`] 基础上校验 Gemini 原生路径：不能以 `/` 结尾，`models/` 后必须紧跟非空且不以 `:` 开头的模型 ID。
 pub fn is_valid_gemini_gateway_path(gateway_path: &str) -> bool {
     if !is_safe_gateway_path(gateway_path) || !is_gemini_native_path(gateway_path) {

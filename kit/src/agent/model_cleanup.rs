@@ -224,49 +224,7 @@ pub fn yaml_top_scalar(raw: &str, key: &str) -> Option<String> {
     None
 }
 
-/// 判断 YAML 顶层映射 `parent:` 下是否存在子键 `child:`。
-pub fn yaml_has_nested_key(raw: &str, parent: &str, child: &str) -> bool {
-    let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    let mut in_parent = false;
-    let mut child_indent: Option<usize> = None;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let indent = line
-            .bytes()
-            .take_while(|b| *b == b' ' || *b == b'\t')
-            .count();
-        if indent == 0 {
-            in_parent = false;
-            child_indent = None;
-            if let Some((lhs, rhs)) = line.split_once(':')
-                && unquote_ident(lhs) == parent
-                && strip_unquoted_hash_comment(rhs).is_empty()
-            {
-                in_parent = true;
-            }
-            continue;
-        }
-        if !in_parent {
-            continue;
-        }
-        let expected_indent = *child_indent.get_or_insert(indent);
-        if indent != expected_indent {
-            continue;
-        }
-        if let Some((lhs, _)) = trimmed.split_once(':')
-            && unquote_ident(lhs) == child
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// 读取 YAML 顶层映射 `parent:` 下直接子键 `child:` 的标量值。
-pub fn yaml_nested_scalar(raw: &str, parent: &str, child: &str) -> Option<String> {
+fn find_nested_yaml_value<'a>(raw: &'a str, parent: &str, child: &str) -> Option<&'a str> {
     let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut in_parent = false;
     let mut child_indent: Option<usize> = None;
@@ -300,8 +258,18 @@ pub fn yaml_nested_scalar(raw: &str, parent: &str, child: &str) -> Option<String
         if let Some((lhs, rhs)) = trimmed.split_once(':')
             && unquote_ident(lhs) == child
         {
-            return parse_quoted_or_bare_scalar(rhs);
+            return Some(rhs);
         }
     }
     None
+}
+
+/// 判断 YAML 顶层映射 `parent:` 下是否存在子键 `child:`。
+pub fn yaml_has_nested_key(raw: &str, parent: &str, child: &str) -> bool {
+    find_nested_yaml_value(raw, parent, child).is_some()
+}
+
+/// 读取 YAML 顶层映射 `parent:` 下直接子键 `child:` 的标量值。
+pub fn yaml_nested_scalar(raw: &str, parent: &str, child: &str) -> Option<String> {
+    find_nested_yaml_value(raw, parent, child).and_then(parse_quoted_or_bare_scalar)
 }
