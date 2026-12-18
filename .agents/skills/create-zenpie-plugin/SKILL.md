@@ -58,7 +58,7 @@ cargo xtask new provider provider-foo
 两处脚手架不够用、需要手工补：
 
 1. **tools**：骨架导出的是空实现（`discover-tools` 返回 `{"tools": []}`，另两个返回 unsupported），要按 `tools/web-search` 换成真实逻辑。
-2. **provider**：骨架的 `list-providers` 只给了 `id`/`name`/`kind`/`protocols`/`auth`，缺 `default_base_url`、`brand_label`、`auth_methods` 和 `quota_supported`。一写 `assert_provider_stage4_contract!` 就会红，所以要在骨架基础上补齐，最好改用 `zenpie_plugins_kit::provider::ProviderDescriptor`。
+2. **provider**：骨架的 `list-providers` 只给了 `id`/`name`/`kind`/`protocols`/`auth`，缺 `default_base_url`、`brand_label`、`auth_methods` 和 `quota_supported`。要在骨架基础上补齐，最好改用 `zenpie_plugins_kit::provider::ProviderDescriptor`。
 
 **agent** 骨架的 `Profile` 带 `progressive_skills: true` 与 `..Profile::DEFAULTS`。`progressive_skills` 声明该 Agent 是否支持按需技能的渐进式路由，每个 agent 插件都要显式写出；不支持时写 `false`（如 Pi），按需技能会按普通技能写入。
 
@@ -81,9 +81,8 @@ cargo xtask new provider provider-foo
 5. 写原生桩。`#[cfg(not(target_arch = "wasm32"))]` 下同名 handler 直接返回 `None`，保证 `cargo test` 能在原生目标上编译。
 6. 写单测。用 `#[cfg(test)] mod tests` 覆盖纯函数层。需要验证宿主能力交互时，在 `tests/wasm.rs` 里复用 `zenpie_plugins_test_support::define_fixture!()`。不要新建 `tests/support/mod.rs`。
 
-`tests/wasm.rs` 的两条捷径（都定义在 [test-support/src/lib.rs](../../../test-support/src/lib.rs)）：
+`tests/wasm.rs` 的现成捷径（都定义在 [test-support/src/lib.rs](../../../test-support/src/lib.rs)）：
 
-- `assert_provider_stage4_contract!(fx, ["provider-foo"])`：断言 ABI 代与 world、`list-providers` 的 id 顺序，以及每项的 `default_base_url`、`brand_label`、`auth_methods` 非空，再验证 `render-view` 与 `describe` 一致、未知动作被 `unsupported` 拒绝。
 - `assert_agent_stage4_contract!(fx, "agent-id", "agent-plugin-id")`：断言 ABI、`list-agents`、`ui-decl#describe`、`plan-sync` 与 `plan-unsync`。另有 `define_agent_fixture!` 等价于 `define_fixture!`。
 
 handler 的写法有几条固定约定：

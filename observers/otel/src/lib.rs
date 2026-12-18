@@ -739,12 +739,17 @@ mod wasm {
         dropped_total
     }
 
-    pub fn on_event(args: Value) -> Option<Value> {
+    pub fn on_event(mut args: Value) -> Option<Value> {
         result((|| {
             let cfg = current_settings();
+            let event_type = str_of(&args, "event-type").to_string();
+            let payload = args
+                .get_mut("payload")
+                .map(std::mem::take)
+                .unwrap_or(Value::Null);
             let ev = QueuedEvent {
-                event_type: str_of(&args, "event-type").to_string(),
-                payload: args.get("payload").cloned().unwrap_or(Value::Null),
+                event_type,
+                payload,
             };
             let endpoint_ready = cfg.valid_endpoint().ok().flatten().is_some();
             // 阶段 1：CAS 入队并在达到批大小时原子取出待发送批次（闭包内不做网络 IO）。

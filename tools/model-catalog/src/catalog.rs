@@ -174,7 +174,6 @@ pub trait CatalogIo {
 /// 持久化目录元信息（轻量级 JSON，状态检查无需加载全量索引）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CatalogMeta {
-    pub schema_version: u32,
     pub fetched_at: u64,
     pub etag: Option<String>,
     pub last_attempt_at: u64,
@@ -234,7 +233,6 @@ impl CatalogMeta {
         // 旧索引没有名称。保留离线能力数据，但下次刷新不发送旧 ETag，避免 304 永久跳过迁移。
         let current = version == u64::from(META_SCHEMA_VERSION);
         Some(Self {
-            schema_version: META_SCHEMA_VERSION,
             fetched_at: obj
                 .get("fetched_at")
                 .filter(|_| current)
@@ -277,10 +275,7 @@ pub fn load_meta(io: &dyn CatalogIo) -> CatalogMeta {
     io.storage_read(META_STORAGE_KEY)
         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
         .and_then(|v| CatalogMeta::from_json(&v))
-        .unwrap_or(CatalogMeta {
-            schema_version: META_SCHEMA_VERSION,
-            ..CatalogMeta::default()
-        })
+        .unwrap_or_default()
 }
 
 fn save_meta(io: &dyn CatalogIo, meta: &CatalogMeta) -> Result<(), PluginError> {
@@ -306,7 +301,6 @@ pub fn save_catalog_snapshot(
     let encoded = catalog.encode_storage_bytes();
     io.storage_write(INDEX_STORAGE_KEY, &encoded)?;
     let meta = CatalogMeta {
-        schema_version: META_SCHEMA_VERSION,
         fetched_at,
         etag,
         last_attempt_at: fetched_at,

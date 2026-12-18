@@ -1,4 +1,4 @@
-//! Open Design 推理请求路由、请求头清理、SSE thinking 兼容改写与 KeyPool 健康判定。
+//! Open Design 推理请求路由、请求头清理与 SSE thinking 兼容改写。
 //!
 //! `amr-link.open-design.ai/v1` 对所有模型同时提供三条协议入口：
 //! - OpenAI Chat Completions：`/v1/chat/completions` → `{api_base}/chat/completions`（`Authorization: Bearer`）
@@ -17,9 +17,9 @@ pub const CHAT_PATH: &str = "/v1/chat/completions";
 /// 网关 OpenAI Responses 入口。
 pub const RESPONSES_PATH: &str = "/v1/responses";
 /// 网关 Anthropic Messages 入口。
-pub const MESSAGES_PATH: &str = "/v1/messages";
+pub const MESSAGES_PATH: &str = zenpie_plugins_kit::provider::MESSAGES_PATH;
 /// 网关 Anthropic Count Tokens 入口。
-pub const MESSAGES_COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
+pub const MESSAGES_COUNT_TOKENS_PATH: &str = zenpie_plugins_kit::provider::COUNT_TOKENS_PATH;
 /// 网关向量嵌入透传入口。
 pub const EMBEDDINGS_PATH: &str = zenpie_plugins_kit::EMBEDDINGS_PATH;
 /// 网关文档重排透传入口。
@@ -28,7 +28,7 @@ pub const RERANK_PATH: &str = zenpie_plugins_kit::RERANK_PATH;
 pub const SYSTEMONE_PATH: &str = zenpie_plugins_kit::SYSTEMONE_PATH;
 
 /// 客户端未传 `anthropic-version` 时的默认版本。
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub const ANTHROPIC_VERSION: &str = zenpie_plugins_kit::provider::DEFAULT_ANTHROPIC_VERSION;
 
 /// 不透传给上游的请求头：客户端自带凭据与宿主保留/逐跳头（其余包括 `User-Agent` 一律原样透传）。
 /// 不转发给上游的客户端凭据头与宿主保留 / 逐跳头（复用 `zenpie-plugins-kit`）。
@@ -38,11 +38,11 @@ pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 const MAX_SSE_EVENT_BYTES: usize = 2 * 1024 * 1024;
 
 /// 网关图像生成入口。
-pub const IMAGES_GENERATIONS_PATH: &str = "/v1/images/generations";
+pub const IMAGES_GENERATIONS_PATH: &str = zenpie_plugins_kit::media::IMAGES_GENERATIONS_PATH;
 /// 网关图像编辑入口。
-pub const IMAGES_EDITS_PATH: &str = "/v1/images/edits";
+pub const IMAGES_EDITS_PATH: &str = zenpie_plugins_kit::media::IMAGES_EDITS_PATH;
 /// 网关视频创建入口。
-pub const VIDEOS_PATH: &str = "/v1/videos";
+pub const VIDEOS_PATH: &str = zenpie_plugins_kit::media::VIDEOS_PATH;
 
 /// 已解析的推理与媒体目标端点。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,7 +167,7 @@ pub fn auth_headers(client_headers: &Value, runtime_key: &str, endpoint: Endpoin
     headers
 }
 
-/// 判断响应是否为需要走 `plain_thinking_sse` 改写的 Anthropic Messages SSE 流。
+/// 判断响应是否为需要走 `ThinkingSseRewriter` 增量改写（修正 `redacted_thinking` 块）的 Anthropic Messages SSE 流。
 pub fn should_rewrite_messages_sse(endpoint: Endpoint, status: u16, headers: &Value) -> bool {
     endpoint == Endpoint::Messages
         && (200..300).contains(&status)
@@ -178,23 +178,6 @@ pub fn should_rewrite_messages_sse(endpoint: Endpoint, status: u16, headers: &Va
 /// 改写 SSE 响应时去掉可能失效的 `content-length` 与 `content-encoding`。
 pub fn rewritten_sse_headers(headers: &Value) -> Vec<Value> {
     without_headers(headers, &["content-length", "content-encoding"])
-}
-
-/// 推理与模型接口状态码 → KeyPool 回报 `(outcome, retry_after_ms)`。
-///
-/// - `401` / `403`：运行时 Key 无效或被吊销，立即摘除；
-/// - `402`：Design Plan 额度或钱包余额耗尽，上报 `quota-exhausted` 冷却让池里下一把 Key / 下一个账号接手；
-/// - `429`：瞬时限流，上报 `rate-limited` + `Retry-After`（宿主仅记录指标，不拉黑 Key）；
-/// - `5xx`：上游暂时性故障（`transient-error`，不拉黑 Key）；
-/// - 其余（`2xx`、`400`、`404`、`422` 等）：与 Key 本身健康无关，回报 `ok`。
-pub fn key_outcome(status: u16, retry_after_ms: Option<u64>) -> (&'static str, Option<u64>) {
-    match status {
-        401 | 403 => ("unauthorized", None),
-        402 => ("quota-exhausted", retry_after_ms),
-        429 => ("rate-limited", retry_after_ms),
-        500..=599 => ("transient-error", None),
-        _ => ("ok", None),
-    }
 }
 
 /// 增量式 Anthropic Messages SSE 改写器（修正 `redacted_thinking` 流式块）。

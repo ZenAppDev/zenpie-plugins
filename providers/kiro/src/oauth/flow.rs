@@ -1,39 +1,17 @@
-//! Kiro 登录流程与令牌响应解释：Kiro Portal 浏览器 PKCE、AWS OIDC 设备码授权，
+//! Kiro 登录流程与令牌响应解释：Kiro Portal 回调解析、AWS OIDC 设备码授权，
 //! 以及令牌交换和三类凭据（Builder ID / IdC、社交登录、External IdP）的刷新结果。
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::provider::oauth::percent_decode_form;
-use zenpie_plugins_kit::{b64url_encode, percent_encode, sha256_digest};
 
 use crate::{DEFAULT_REGION, DEFAULT_START_URL};
 
 use super::{
-    AuthKind, DevicePollOutcome, DeviceStart, KIRO_PKCE_PORT, KIRO_PORTAL_URL, KiroCredential,
-    KiroPkceSession, KiroPortalCallback, OidcClient, default_profile_arn,
-    extract_region_from_profile_arn, normalize_kiro_region, normalize_login_provider, pick_str,
-    sanitize_profile_arn,
+    AuthKind, DevicePollOutcome, DeviceStart, KiroCredential, KiroPortalCallback, OidcClient,
+    default_profile_arn, extract_region_from_profile_arn, normalize_kiro_region,
+    normalize_login_provider, pick_str, sanitize_profile_arn,
 };
-
-/// 构造 Kiro Portal 浏览器 PKCE 登录会话（Google / GitHub 社交登录）。
-pub fn build_kiro_portal_pkce(verifier_seed: &[u8], state_seed: &[u8]) -> KiroPkceSession {
-    let code_verifier = b64url_encode(verifier_seed);
-    let challenge = b64url_encode(&sha256_digest(code_verifier.as_bytes()));
-    let state = b64url_encode(state_seed);
-    let redirect_origin = format!("http://localhost:{KIRO_PKCE_PORT}");
-    let authorize_url = format!(
-        "{KIRO_PORTAL_URL}/signin?state={}&code_challenge={}&code_challenge_method=S256&redirect_uri={}&redirect_from=KiroIDE",
-        percent_encode(&state),
-        percent_encode(&challenge),
-        percent_encode(&redirect_origin),
-    );
-    KiroPkceSession {
-        state,
-        code_verifier,
-        redirect_origin,
-        authorize_url,
-    }
-}
 
 /// 解析 Kiro Portal 回调 URL（由桌面端本地监听捕获或用户手动粘贴）。
 pub fn parse_kiro_portal_callback(

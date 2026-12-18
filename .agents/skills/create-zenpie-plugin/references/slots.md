@@ -60,7 +60,7 @@ ABI `1.1` 插件直接调 `zenpie_plugin::guest::v1_1::host`，不要绕 kit 的
 
 宏同时生成 wasm32 与原生桩两侧，所以 `models`/`call` 只传 wasm 函数路径即可。用法见 `providers/deepseek`（第二 arm）与 `providers/ollama`（第一 arm）。
 
-**描述符字段**：`list-providers` 至少要给 `id`、`name`、`kind`、`protocols`、`auth`、`quota_supported`，再加 `default_base_url`、`brand_label`、`auth_methods`——[test-support](../../../../test-support) 的 `assert_provider_stage4_contract!` 逐项断言这三个扩展字段非空，漏了测试就红。完整字段集（`short_label`、`aliases`、`region`、`plan`/`plan_label`、`key_prefixes`、`console_url`、`quota_pool`、`extra_pools`、`supports_custom_endpoints`）由 `zenpie_plugins_kit::provider::ProviderDescriptor` 的 builder 逐项生成，不要手拼 JSON。
+**描述符字段**：`list-providers` 至少要给 `id`、`name`、`kind`、`protocols`、`auth`、`quota_supported`，再加 `default_base_url`、`brand_label`、`auth_methods`（三者都不能为空）。完整字段集（`short_label`、`aliases`、`region`、`plan`/`plan_label`、`key_prefixes`、`console_url`、`quota_pool`、`extra_pools`、`supports_custom_endpoints`）由 `zenpie_plugins_kit::provider::ProviderDescriptor` 的 builder 逐项生成，不要手拼 JSON。
 
 **宿主注入时钟**：宿主对 `interface == "provider"` 的每次调用都往 args 里塞 `now-unix-secs`（主仓 `crates/zenpie-host/src/wasm.rs` 的 `inject_provider_now`），覆盖插件自己传的值。过期判断只读这个字段，并且要容忍旧宿主没有它。
 

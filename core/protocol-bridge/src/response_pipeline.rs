@@ -208,16 +208,7 @@ pub fn translate_non_stream_to_sse_pure(
     ctx: &Value,
     raw_body: &[u8],
 ) -> Result<(Vec<u8>, Vec<String>), PluginError> {
-    let from = ProtocolKind::parse(
-        ctx.get("from_protocol")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )?;
-    let to = ProtocolKind::parse(
-        ctx.get("to_protocol")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )?;
+    let (from, to) = ir::protocols_from_ctx(ctx)?;
     let lossy = LossyMode::parse(ctx.get("lossy_mode").and_then(Value::as_str));
     let mut warnings = WarningSink::new(lossy);
     let fallback_model = ctx
@@ -233,7 +224,7 @@ pub fn translate_non_stream_to_sse_pure(
         .map_err(|e| PluginError::internal(format!("invalid upstream JSON response: {e}")))?;
     let canonical = codecs::decode_response(from, &body_json, &meta, &mut warnings)?;
 
-    let mut encoder = StreamEncoder::new(to, meta.clone());
+    let mut encoder = StreamEncoder::new(to, meta);
     let mut out = Vec::new();
     let mut push_ev = |ev: ir::CanonicalStreamEvent| {
         for frame in encoder.encode_event(ev) {
@@ -289,18 +280,9 @@ pub fn translate_non_stream_to_sse_pure(
                     push_ev(ir::CanonicalStreamEvent::TextDelta(t));
                 }
             }
-            ir::CanonicalPart::Image(src) => match src {
-                ir::ImageSource::Base64 { media_type, data } => {
-                    push_ev(ir::CanonicalStreamEvent::TextDelta(format!(
-                        "![image](data:{media_type};base64,{data})"
-                    )));
-                }
-                ir::ImageSource::Url(u) => {
-                    push_ev(ir::CanonicalStreamEvent::TextDelta(format!(
-                        "![image]({u})"
-                    )));
-                }
-            },
+            ir::CanonicalPart::Image(src) => {
+                push_ev(ir::CanonicalStreamEvent::TextDelta(src.to_markdown()))
+            }
             ir::CanonicalPart::ToolCall {
                 id,
                 name,
@@ -359,16 +341,7 @@ pub fn translate_response_non_stream_pure(
     status: u16,
     raw_body: &[u8],
 ) -> Result<(Vec<u8>, Vec<String>), PluginError> {
-    let from = ProtocolKind::parse(
-        ctx.get("from_protocol")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )?;
-    let to = ProtocolKind::parse(
-        ctx.get("to_protocol")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )?;
+    let (from, to) = ir::protocols_from_ctx(ctx)?;
     if status >= 400 {
         let err = codecs::decode_error(from, status, raw_body);
         let encoded = codecs::encode_error(to, &err);
@@ -421,16 +394,7 @@ pub fn translate_response_stream_pure(
     ctx: &Value,
     chunks: &[&[u8]],
 ) -> Result<Vec<Vec<u8>>, PluginError> {
-    let from = ProtocolKind::parse(
-        ctx.get("from_protocol")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )?;
-    let to = ProtocolKind::parse(
-        ctx.get("to_protocol")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )?;
+    let (from, to) = ir::protocols_from_ctx(ctx)?;
     let fallback_model = ctx
         .get("inbound_model")
         .and_then(Value::as_str)

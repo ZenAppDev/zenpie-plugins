@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::affinity::{JsonState, StorageBackend, cas_update_json, fnv1a_64, read_cas_json};
+use crate::affinity::{JsonState, StorageBackend, cas_update_json, read_cas_json};
 use crate::config::DecisionConfig;
 
 /// 滑动延迟窗口样本容量。
@@ -32,7 +32,10 @@ pub fn latency_storage_key(group_name: &str) -> String {
             .take(32)
             .map(char::from)
             .collect();
-        format!("mem.lat.{prefix}_{:016x}", fnv1a_64(group_name.as_bytes()))
+        format!(
+            "mem.lat.{prefix}_{:016x}",
+            zenpie_plugins_kit::fnv1a_64(group_name.as_bytes())
+        )
     }
 }
 

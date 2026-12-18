@@ -1240,7 +1240,6 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",
@@ -1388,7 +1387,6 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",
@@ -1402,7 +1400,6 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",
@@ -1417,7 +1414,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",
@@ -2717,7 +2713,6 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",
@@ -2731,7 +2726,6 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",
@@ -2746,7 +2740,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",
@@ -2760,7 +2753,6 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "tokio",
- "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
  "zenpie-plugin",

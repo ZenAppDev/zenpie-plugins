@@ -11,12 +11,12 @@ use zenpie_plugin::PluginError;
 
 /// 大容量默认分片数。
 pub const SHARD_COUNT_LARGE: usize = 64;
-/// 宿主 `DirStorage` 乐观 CAS 帧魔数（与 `zenpie-host` 对齐）。
-pub const CAS_MAGIC: &[u8; 8] = b"\x00ZPCAS01";
+/// 宿主 `DirStorage` 乐观 CAS 帧魔数（复用 kit，与 `zenpie-host` 对齐）。
+pub use zenpie_plugins_kit::net::CAS_MAGIC;
 /// 并发冲突最大重试次数。
 pub const CAS_MAX_RETRIES: usize = 16;
 
-/// 抽象存储后端：Wasm 目标下委托 `host::storage_*`，原生单测下挂载线程安全 `MemCasBackend`。
+/// 抽象存储后端：Wasm 目标下委托 `host::storage_*`，原生单测下挂载线程安全 `MockEnv`（见 `src/tests.rs`）。
 pub trait StorageBackend {
     fn read(&self, key: &str) -> Result<Option<Vec<u8>>, PluginError>;
     fn write(&self, key: &str, data: &[u8]) -> Result<(), PluginError>;
@@ -34,20 +34,11 @@ pub fn read_cas_json<S: StorageBackend, T: JsonState>(storage: &S, key: &str) ->
     let Ok(Some(raw)) = storage.read(key) else {
         return (0, T::default());
     };
-    if raw.len() >= 16 && &raw[..8] == CAS_MAGIC {
-        let mut ver_bytes = [0u8; 8];
-        ver_bytes.copy_from_slice(&raw[8..16]);
-        let ver = u64::from_le_bytes(ver_bytes);
-        let val = serde_json::from_slice::<Value>(&raw[16..])
-            .map(|v| T::from_json(&v))
-            .unwrap_or_default();
-        (ver, val)
-    } else {
-        let val = serde_json::from_slice::<Value>(&raw)
-            .map(|v| T::from_json(&v))
-            .unwrap_or_default();
-        (0, val)
-    }
+    let (ver, payload) = zenpie_plugins_kit::net::cas_unpack(&raw);
+    let val = serde_json::from_slice::<Value>(payload)
+        .map(|v| T::from_json(&v))
+        .unwrap_or_default();
+    (ver, val)
 }
 
 /// 乐观 CAS 读改写循环：冲突收到 `state-mismatch` 时自动重读重放；闭包内严禁执行网络 IO。
@@ -64,10 +55,7 @@ where
             return out;
         }
         let payload = serde_json::to_vec(&state.to_json()).unwrap_or_default();
-        let mut framed = Vec::with_capacity(16 + payload.len());
-        framed.extend_from_slice(CAS_MAGIC);
-        framed.extend_from_slice(&ver.to_le_bytes());
-        framed.extend_from_slice(&payload);
+        let framed = zenpie_plugins_kit::net::cas_pack(ver, &payload);
         match storage.write(key, &framed) {
             Ok(()) => return out,
             Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
@@ -76,11 +64,6 @@ where
     }
     let (_, mut state) = read_cas_json::<S, T>(storage, key);
     f(&mut state).1
-}
-
-/// 确定性 64 位 FNV-1a 哈希（跨平台、跨实例 100% 稳定）。
-pub fn fnv1a_64(bytes: &[u8]) -> u64 {
-    zenpie_plugins_kit::fnv1a_64(bytes)
 }
 
 /// 仅当配置容量严格小于 64 时退化为单分片精确 LRU；默认 10,000 维持 64 分片。
@@ -98,7 +81,7 @@ pub fn shard_for_session(session_key: &str, total_capacity: usize) -> (usize, St
     let idx = if n == 1 {
         0
     } else {
-        (fnv1a_64(session_key.as_bytes()) as usize) % n
+        (zenpie_plugins_kit::fnv1a_64(session_key.as_bytes()) as usize) % n
     };
     (idx, format!("mem.aff.{idx:02}"))
 }
@@ -486,11 +469,7 @@ pub fn summarize_all_shards<S: StorageBackend>(
         let Ok(Some(raw)) = storage.read(&key) else {
             continue;
         };
-        let payload = if raw.len() >= 16 && &raw[..8] == CAS_MAGIC {
-            &raw[16..]
-        } else {
-            &raw[..]
-        };
+        let (_, payload) = zenpie_plugins_kit::net::cas_unpack(&raw);
         let shard = serde_json::from_slice::<Value>(payload)
             .map(|v| AffinityShard::from_json(&v))
             .unwrap_or_default();

@@ -41,7 +41,7 @@ fn config(gw: &Gateway) -> Vec<Entry> {
             settings["apiKey"] = json!(k);
         }
         let resolved = gw.unique_resolved_models();
-        let mut default_efforts: Vec<String> = Vec::new();
+        let mut default_has_efforts = false;
         let models: Map<String, Value> = resolved
             .iter()
             .enumerate()
@@ -54,7 +54,7 @@ fn config(gw: &Gateway) -> Vec<Entry> {
                     }
                 }
                 if idx == 0 {
-                    default_efforts = normalized_efforts.clone();
+                    default_has_efforts = !normalized_efforts.is_empty();
                 }
                 let input = if m.supports_images == Some(true) {
                     json!(["text", "image"])
@@ -125,7 +125,7 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         }
         if let Some(default_model) = resolved.first() {
             let model_ref = match &gw.reasoning_effort {
-                Some(effort) if !default_efforts.is_empty() => {
+                Some(effort) if default_has_efforts => {
                     match clamp_agent_thinking_level(
                         effort,
                         &default_model.reasoning_efforts,

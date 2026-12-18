@@ -377,14 +377,6 @@ impl QuotaReply {
     }
 }
 
-/// 计算使用率百分比（四舍五入至 1 位小数）；分母非正或非有限值时返回 `None`。
-pub fn calc_usage_percent(used: f64, limit: f64) -> Option<f64> {
-    if !used.is_finite() || !limit.is_finite() || limit <= 0.0 {
-        return None;
-    }
-    Some(((used.max(0.0) / limit) * 1000.0).round() / 10.0)
-}
-
 /// 按货币代码格式化金额展示字符串（2 位小数），如 `¥12.50`、`-$2.50`。
 pub fn format_currency_display(currency: &str, amount: f64) -> String {
     crate::format_money(amount, currency)
@@ -481,7 +473,7 @@ mod tests {
                     .used(Some(25.0))
                     .limit(Some(100.0))
                     .remaining(Some(75.0))
-                    .usage_percent(calc_usage_percent(25.0, 100.0))
+                    .usage_percent(Some(25.0))
                     .resets_at(Some("2026-10-18T00:00:00Z".into())),
             )
             .extra("custom_note", json!("ok"))

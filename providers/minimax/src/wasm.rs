@@ -1,14 +1,13 @@
 use serde_json::{Value, json};
 use zenpie_plugin::{guest::host, result};
 use zenpie_plugins_kit::{
-    media::MAX_MEDIA_REQ_BYTES,
     provider::{AuthMethodSpec, ProviderDescriptor},
     retry_after_ms, str_of,
     wasm::{
         acquire_key as acquire, acquire_valid_key as kit_acquire_valid_key,
         bearer_json_headers as bearer, drop_req_body, forward_video_content_download, http,
-        http_status_error, json_response, pool_of as kit_pool_of,
-        read_req_json as kit_read_req_json, report_send_failure, run_test_connection, settings,
+        http_status_error, json_response, pool_of as kit_pool_of, read_media_req_json,
+        report_send_failure, run_test_connection, settings,
     },
 };
 
@@ -163,15 +162,6 @@ fn inspect_body(mut resp: Value) -> Result<(Value, Option<i64>, Option<String>),
     Ok((resp, base_code, err_ty))
 }
 
-fn read_req_json(req: &Value) -> Result<Value, PluginError> {
-    kit_read_req_json(
-        req,
-        MAX_MEDIA_REQ_BYTES,
-        "媒体请求体超过 32 MiB 上限",
-        "媒体请求体必须是合法 JSON",
-    )
-}
-
 fn send_minimax_json(
     method: &str,
     url: &str,
@@ -242,7 +232,7 @@ fn call_media(
     match route {
         MediaRoute::ImageGenerations | MediaRoute::ImageEdits => {
             let is_edit = matches!(route, MediaRoute::ImageEdits);
-            let req_json = read_req_json(req)?;
+            let req_json = read_media_req_json(req)?;
             let model = req_json
                 .get("model")
                 .and_then(Value::as_str)
@@ -259,7 +249,7 @@ fn call_media(
             Ok(json_response(200, &normalized))
         }
         MediaRoute::VideoCreate => {
-            let req_json = read_req_json(req)?;
+            let req_json = read_media_req_json(req)?;
             let model = req_json
                 .get("model")
                 .and_then(Value::as_str)

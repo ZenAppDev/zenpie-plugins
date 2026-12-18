@@ -62,13 +62,7 @@ const SCHEMA_CHILD_KEYWORDS: &[&str] = &[
     "contentSchema",
 ];
 
-pub(super) fn sanitize_deepseek_schema(schema: &Value) -> Value {
-    let mut cloned = schema.clone();
-    sanitize_deepseek_schema_in_place(&mut cloned);
-    cloned
-}
-
-fn sanitize_deepseek_schema_in_place(node: &mut Value) {
+pub(super) fn sanitize_deepseek_schema_in_place(node: &mut Value) {
     match node {
         Value::Array(arr) => {
             for item in arr {
@@ -141,13 +135,13 @@ fn infer_kimi_literal_type(vals: &[Value]) -> Option<&'static str> {
 /// 1. `enum` / `const` 缺少 `"type"` 时按字面量自动推断（忽略与单一非空类型混排的 `null`）；
 /// 2. 本地 `$ref` 指向缺少直接 `"type"` 的定义（如 `anyOf` 联合）时安全内联展开（带环检测与深度上限）；
 /// 3. 同级并存 `"type"` 与 `"anyOf"`（或 `"type"` 与 `"$ref"`）时移除并列 `"type"`。
-pub(super) fn sanitize_kimi_schema(schema: &Value) -> Value {
-    let mut normalized = schema.clone();
-    normalize_kimi_types_in_place(&mut normalized);
+///
+/// 原地清洗（规则同上）。`snapshot` 是前半程清洗后的副本，保留给本地 `$ref` 内联展开使用。
+pub(super) fn sanitize_kimi_schema_in_place(normalized: &mut Value) {
+    normalize_kimi_types_in_place(normalized);
     let snapshot = normalized.clone();
     let mut visited = BTreeSet::new();
-    inline_kimi_untyped_refs(&mut normalized, &snapshot, &mut visited, 0);
-    normalized
+    inline_kimi_untyped_refs(normalized, &snapshot, &mut visited, 0);
 }
 
 fn has_direct_kimi_type(obj: &Map<String, Value>) -> bool {

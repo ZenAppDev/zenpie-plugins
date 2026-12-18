@@ -19,8 +19,6 @@ pub const PROACTIVE_REFRESH_LEAD_SECS: u64 = 300;
 pub const REFRESH_REASON_PROACTIVE: &str = "proactive_expiry";
 /// `refresh_reason`：上游返回 401 触发的恢复刷新。
 pub const REFRESH_REASON_UNAUTHORIZED: &str = "unauthorized_recovery";
-/// `refresh_reason`：宿主后台保活按周期触发的定时刷新。
-pub const REFRESH_REASON_SCHEDULED: &str = "scheduled";
 /// `refresh_reason`：显式调用 `refresh` 未指定原因时的默认值。
 pub const REFRESH_REASON_FORCED: &str = "forced";
 
@@ -327,8 +325,6 @@ pub struct DeviceStart {
     pub device_auth_id: String,
     /// 展示给用户的一次性设备验证码。
     pub user_code: String,
-    /// 建议轮询间隔（秒）。
-    pub interval: u64,
     /// 返回给宿主登录弹窗的公开载荷。
     pub public_payload: Value,
 }
@@ -367,7 +363,6 @@ pub fn interpret_device_start(
     Ok(DeviceStart {
         device_auth_id,
         user_code,
-        interval,
         public_payload,
     })
 }
@@ -443,8 +438,6 @@ pub struct PkceAuthRequest {
     pub state: String,
     /// PKCE `code_verifier`。
     pub code_verifier: String,
-    /// PKCE `code_challenge`（S256）。
-    pub code_challenge: String,
     /// 回调地址。
     pub redirect_uri: String,
     /// 完整浏览器登录 URL。
@@ -489,7 +482,6 @@ pub fn build_pkce_authorize_url(
     PkceAuthRequest {
         state,
         code_verifier,
-        code_challenge,
         redirect_uri,
         authorize_url,
     }
@@ -638,13 +630,4 @@ pub fn interpret_token_exchange_with_now(
         expires_at,
         last_refresh,
     })
-}
-
-/// 解释 `POST /oauth/token` 响应（无宿主时钟快捷入口）。
-pub fn interpret_token_exchange(
-    status: u16,
-    body: &Value,
-    fallback: Option<&StoredCredential>,
-) -> Result<StoredCredential, PluginError> {
-    interpret_token_exchange_with_now(status, body, fallback, 0)
 }

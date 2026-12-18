@@ -147,11 +147,6 @@ pub fn is_rate_limit_error(base_code: Option<i64>, err_type: Option<&str>) -> bo
     ) || matches!(err_type, Some("rate_limit_error" | "rate_limit"))
 }
 
-/// 判断错误码或类型是否代表限流、余额不足或套餐额度用尽。
-pub fn is_rate_or_quota_error(base_code: Option<i64>, err_type: Option<&str>) -> bool {
-    is_quota_exhausted_error(base_code, err_type) || is_rate_limit_error(base_code, err_type)
-}
-
 /// 判断错误码或类型是否属于内容安全拦截（与 Key 健康无关）。
 pub fn is_safety_error(base_code: Option<i64>, err_type: Option<&str>) -> bool {
     matches!(

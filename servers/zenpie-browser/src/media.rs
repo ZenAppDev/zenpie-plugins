@@ -231,8 +231,13 @@ pub fn encode_mp4(frames: &[RgbaImage]) -> Result<Vec<u8>, String> {
     let mut encoded_samples: Vec<(Vec<u8>, bool, u32)> = Vec::with_capacity(frames.len());
 
     for (idx, img) in frames.iter().enumerate() {
-        let normalized = normalize_frame_size(img, width as u32, height as u32);
-        let yuv = rgba_to_yuv420(&normalized);
+        // Borrow the frame as-is when its size already matches: `normalize_frame_size` would clone
+        // the whole frame only for `rgba_to_yuv420` to read it.
+        let yuv = if img.width() as usize == width && img.height() as usize == height {
+            rgba_to_yuv420(img)
+        } else {
+            rgba_to_yuv420(&normalize_frame_size(img, width as u32, height as u32))
+        };
         let mut annex_b = encoder.encode(&yuv);
         if idx + 1 == frames.len() {
             annex_b.extend_from_slice(&encoder.flush());

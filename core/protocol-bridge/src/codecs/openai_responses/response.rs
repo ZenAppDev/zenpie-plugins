@@ -2,9 +2,9 @@ use super::qualify_tool_name;
 use super::request_decode::{extract_custom_tool_input_from_value, extract_reasoning_text};
 use crate::ir::{
     CanonicalCitation, CanonicalPart, CanonicalResponse, CanonicalSearchHit, CanonicalUsage,
-    FinishReason, ImageSource, ProtocolKind, RequestMeta, SealedThinking, WarningSink,
-    arguments_to_string, bound_call_id, ensure_id_prefix, get_non_empty_str_val,
-    parse_arguments_object, wrap_foreign_signature,
+    FinishReason, ProtocolKind, RequestMeta, SealedThinking, WarningSink, arguments_to_string,
+    bound_call_id, ensure_id_prefix, get_non_empty_str_val, parse_arguments_object,
+    wrap_foreign_signature,
 };
 use crate::web_search::match_text_citations;
 use serde_json::{Value, json};
@@ -451,12 +451,7 @@ pub fn encode_response(
                     .push(json!({"type": "output_text", "text": t, "annotations": annotations}));
             }
             CanonicalPart::Image(src) => {
-                let md = match src {
-                    ImageSource::Base64 { media_type, data } => {
-                        format!("![image](data:{media_type};base64,{data})")
-                    }
-                    ImageSource::Url(u) => format!("![image]({u})"),
-                };
+                let md = src.to_markdown();
                 full_text.push_str(&md);
                 text_parts.push(json!({"type": "output_text", "text": md, "annotations": []}));
             }

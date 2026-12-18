@@ -168,16 +168,7 @@ pub fn translate_request_pure(
     req_headers: &Value,
     raw_body: &[u8],
 ) -> Result<PureRequestOut, PluginError> {
-    let from = ProtocolKind::parse(
-        ctx.get("from_protocol")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )?;
-    let to = ProtocolKind::parse(
-        ctx.get("to_protocol")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )?;
+    let (from, to) = ir::protocols_from_ctx(ctx)?;
     let lossy = LossyMode::parse(ctx.get("lossy_mode").and_then(Value::as_str));
     let mut warnings = WarningSink::new(lossy);
     let web_search_mode = WebSearchMode::parse(ctx.get("web_search_mode").and_then(Value::as_str));
@@ -491,12 +482,12 @@ pub fn format_models_catalog_pure(ctx: &Value, raw_body: &[u8]) -> Result<Vec<u8
     let target = ProtocolKind::parse(target_raw)?;
     let input: Value = serde_json::from_slice(raw_body)
         .map_err(|e| PluginError::invalid_input(format!("invalid models catalog JSON: {e}")))?;
-    let items = input
+    let items: &[Value] = input
         .get("models")
         .or_else(|| input.get("data"))
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let out = match target {
         ProtocolKind::Gemini => {
             let models: Vec<Value> = items

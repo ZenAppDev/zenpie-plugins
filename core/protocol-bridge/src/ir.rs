@@ -91,6 +91,21 @@ impl ProtocolKind {
     }
 }
 
+/// 从调用上下文读取并解析 `from_protocol` / `to_protocol`。
+pub(crate) fn protocols_from_ctx(ctx: &Value) -> Result<(ProtocolKind, ProtocolKind), PluginError> {
+    let from = ProtocolKind::parse(
+        ctx.get("from_protocol")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )?;
+    let to = ProtocolKind::parse(
+        ctx.get("to_protocol")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )?;
+    Ok((from, to))
+}
+
 /// URL 路径段编码（严格编码 `/`，保留 Gemini 模型名常见安全字符）。
 fn encode_path_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -302,6 +317,28 @@ pub enum Role {
 pub enum ImageSource {
     Url(String),
     Base64 { media_type: String, data: String },
+}
+
+impl ImageSource {
+    /// 转 `data:` URL；`Url` 直接借用，避免多余分配。
+    pub fn to_data_url(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Url(u) => std::borrow::Cow::Borrowed(u),
+            Self::Base64 { media_type, data } => {
+                std::borrow::Cow::Owned(format!("data:{media_type};base64,{data}"))
+            }
+        }
+    }
+
+    /// 转 Markdown 图片语法（Base64 内联为 data URL）。
+    pub fn to_markdown(&self) -> String {
+        match self {
+            Self::Url(u) => format!("![image]({u})"),
+            Self::Base64 { media_type, data } => {
+                format!("![image](data:{media_type};base64,{data})")
+            }
+        }
+    }
 }
 
 /// 非图片附件来源（PDF / 音频 / 视频 / 通用文件）。

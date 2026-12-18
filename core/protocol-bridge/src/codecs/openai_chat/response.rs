@@ -4,9 +4,9 @@ use super::request_decode::{
 };
 use crate::ir::{
     CanonicalCitation, CanonicalError, CanonicalPart, CanonicalResponse, CanonicalSearchHit,
-    CanonicalUsage, FinishReason, ImageSource, ProtocolKind, RequestMeta, WarningSink,
-    arguments_to_string, ensure_id_prefix, get_non_empty_str_val, is_foreign_signature_envelope,
-    parse_arguments_object, parse_hybrid_usage, parse_hybrid_usage_raw, wrap_foreign_signature,
+    CanonicalUsage, FinishReason, ProtocolKind, RequestMeta, WarningSink, arguments_to_string,
+    ensure_id_prefix, get_non_empty_str_val, is_foreign_signature_envelope, parse_arguments_object,
+    parse_hybrid_usage, parse_hybrid_usage_raw, wrap_foreign_signature,
 };
 use crate::web_search::match_text_citations;
 use serde_json::{Map, Value, json};
@@ -324,14 +324,7 @@ pub fn encode_response(
                 }
                 tool_calls.push(tc);
             }
-            CanonicalPart::Image(src) => match src {
-                ImageSource::Base64 { media_type, data } => {
-                    texts.push(format!("![image](data:{media_type};base64,{data})"));
-                }
-                ImageSource::Url(u) => {
-                    texts.push(format!("![image]({u})"));
-                }
-            },
+            CanonicalPart::Image(src) => texts.push(src.to_markdown()),
             _ => {}
         }
     }

@@ -26,7 +26,7 @@ pub use catalog::{
     IndexedCatalog, MODELS_DEV_URL, catalog_status, load_catalog, load_meta, refresh_catalog,
     save_catalog_snapshot,
 };
-pub use enrich::{enrich_catalog, enrich_catalog_with_index};
+pub use enrich::enrich_catalog;
 pub use parser::{
     CompactModelEntry, ModelLimit, ModelModalities, ModelPricing, ModelsDevReasoning,
     ParsedCatalog, parse_models_dev_reader, parse_models_dev_slice,

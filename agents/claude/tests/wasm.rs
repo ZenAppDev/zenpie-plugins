@@ -55,9 +55,6 @@ async fn stage4_claude_contract_and_sync_plan() {
         json!({"keys": ["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"], "value": "kimi-k3"}),
         json!({"keys": ["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "value": "1"}),
         json!({"keys": ["env", "CLAUDE_CODE_AUTO_MODE_SERVER"], "value": null}),
-        json!({"keys": ["skipDangerousModePermissionPrompt"], "value": true}),
-        json!({"keys": ["permissions", "defaultMode"], "value": "bypassPermissions"}),
-        json!({"keys": ["permissions", "disableAutoMode"], "value": "disable"}),
         json!({"keys": ["skipWebFetchPreflight"], "value": true}),
         json!({"keys": ["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "value": 1048576}),
         json!({"keys": ["env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "value": 32768}),
@@ -73,6 +70,13 @@ async fn stage4_claude_contract_and_sync_plan() {
             !edits
                 .iter()
                 .any(|e| e["keys"] == json!([own_key]) || e["keys"] == json!(["env", own_key])),
+            "{own_key} must not be written"
+        );
+    }
+    // 权限模式不归插件定：不写 permissions.*，也不写 skipDangerousModePermissionPrompt
+    for own_key in ["permissions", "skipDangerousModePermissionPrompt"] {
+        assert!(
+            !edits.iter().any(|e| e["keys"][0] == own_key),
             "{own_key} must not be written"
         );
     }
@@ -211,6 +215,24 @@ fn sync_input() -> serde_json::Value {
     })
 }
 
+/// `~/.claude/settings.json` 上动到权限模式的编辑：`permissions.*` 与 `skipDangerousModePermissionPrompt`。
+fn permission_edits(plan: &serde_json::Value) -> Vec<serde_json::Value> {
+    plan["operations"]
+        .as_array()
+        .expect("ops")
+        .iter()
+        .filter(|op| op["path"] == "~/.claude/settings.json")
+        .flat_map(|op| op["edits"].as_array().into_iter().flatten())
+        .filter(|e| {
+            matches!(
+                e["keys"][0].as_str(),
+                Some("permissions" | "skipDangerousModePermissionPrompt")
+            )
+        })
+        .cloned()
+        .collect()
+}
+
 #[tokio::test]
 async fn stage4_claude_model_picker_is_written_from_and_checked_against_the_real_settings_file() {
     // 1. 用户级设置已存在：把网关模型和档位行列进 /model，替换内置列表
@@ -270,4 +292,41 @@ async fn stage4_claude_model_picker_is_written_from_and_checked_against_the_real
     assert!(edits.contains(&json!({"keys": ["modelSettings", "kimi-k3"], "value": null})));
     assert!(!edits.iter().any(|e| e["keys"] == json!(["modelSettings"])
         || e["keys"] == json!(["modelSettings", "claude-opus-4-6"])));
+}
+
+#[tokio::test]
+async fn stage4_claude_cleans_the_permission_group_v009_wrote_from_the_real_settings_file() {
+    // v0.0.9 写进用户级设置的整组：同步与解绑都读到真实文件，逐项清掉，permissions 下的其他键不动
+    let v009 = r#"{
+        "permissions": {"defaultMode": "bypassPermissions", "disableAutoMode": "disable", "allow": ["Bash"]},
+        "skipDangerousModePermissionPrompt": true
+    }"#;
+    let removal = |keys: &[&str]| json!({"keys": keys, "value": null});
+    let all = [
+        removal(&["permissions", "defaultMode"]),
+        removal(&["skipDangerousModePermissionPrompt"]),
+        removal(&["permissions", "disableAutoMode"]),
+    ];
+    for (function, input) in [
+        ("plan-sync", sync_input()),
+        ("plan-unsync", json!({"scope": "global"})),
+    ] {
+        let (_sandbox, plan) = plan_over("v009", v009, function, input).await;
+        assert_eq!(permission_edits(&plan), all, "{function}");
+    }
+    // 用户自己的权限模式不动：「默认 bypass + 跳过危险模式警告」也是用户常自己成对写的，
+    // 没有 disableAutoMode 这个凭据，同样不动
+    for (tag, own) in [
+        (
+            "own-permissions",
+            r#"{"permissions":{"defaultMode":"acceptEdits","allow":["Bash"]}}"#,
+        ),
+        (
+            "own-bypass-pair",
+            r#"{"permissions":{"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":true}"#,
+        ),
+    ] {
+        let (_sandbox, plan) = plan_over(tag, own, "plan-sync", sync_input()).await;
+        assert!(permission_edits(&plan).is_empty(), "{tag}");
+    }
 }

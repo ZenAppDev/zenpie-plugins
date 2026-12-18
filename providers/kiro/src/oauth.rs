@@ -16,10 +16,10 @@ use crate::{BUILDER_ID_PROFILE_ARN, DEFAULT_REGION, DEFAULT_START_URL};
 
 pub use flow::{
     apply_refresh_expiry, build_device_authorization_body, build_device_token_poll_body,
-    build_kiro_portal_pkce, build_oidc_refresh_body, build_oidc_register_body,
-    build_social_token_exchange_body, interpret_device_poll, interpret_device_start,
-    interpret_external_idp_refresh, interpret_idc_token, interpret_oidc_register,
-    interpret_social_refresh, interpret_social_token_exchange, parse_kiro_portal_callback,
+    build_oidc_refresh_body, build_oidc_register_body, build_social_token_exchange_body,
+    interpret_device_poll, interpret_device_start, interpret_external_idp_refresh,
+    interpret_idc_token, interpret_oidc_register, interpret_social_refresh,
+    interpret_social_token_exchange, parse_kiro_portal_callback,
 };
 pub use parse::{
     build_local_import_descriptor, parse_credential, parse_credential_json, parse_import_input,
@@ -27,8 +27,6 @@ pub use parse::{
 
 /// Kiro Portal 浏览器 PKCE 回调端口（Kiro IDE 白名单高端口，避开 3128/8008 常见代理冲突）。
 pub const KIRO_PKCE_PORT: u16 = 49153;
-/// Kiro Portal 登录页根地址。
-pub const KIRO_PORTAL_URL: &str = "https://app.kiro.dev";
 
 /// Kiro 认证类型，决定请求头 `tokentype` 与令牌刷新路径。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,19 +217,6 @@ pub enum DevicePollOutcome {
     Transient(String),
     /// 授权完成，返回新凭据。
     Authorized(Box<KiroCredential>),
-}
-
-/// Kiro Portal 浏览器 PKCE 登录会话参数。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KiroPkceSession {
-    /// 随机 `state`（兼作 `auth_id`）。
-    pub state: String,
-    /// PKCE `code_verifier`。
-    pub code_verifier: String,
-    /// 本地回调源地址（如 `http://localhost:49153`）。
-    pub redirect_origin: String,
-    /// Kiro Portal 授权页完整 URL。
-    pub authorize_url: String,
 }
 
 /// Kiro Portal 回调解析结果。

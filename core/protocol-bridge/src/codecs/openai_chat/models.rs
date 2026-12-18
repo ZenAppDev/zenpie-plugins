@@ -2,10 +2,20 @@ use crate::ir::CanonicalThinking;
 pub(super) use crate::ir::bound_chat_call_id;
 use serde_json::{Value, json};
 
+/// 模型名去首尾空白并转 ASCII 小写。
+fn model_lower(model: &str) -> String {
+    model.trim().to_ascii_lowercase()
+}
+
+/// 从已转小写的模型名里去掉 `<owner>/` 前缀。
+fn bare_of_lower(lower: &str) -> &str {
+    lower.rsplit('/').next().unwrap_or(lower)
+}
+
 /// 判断目标模型是否使用 `max_completion_tokens`（OpenAI o1/o3/o4/gpt-5+ 等模型在 Chat API 拒绝 `max_tokens`）。
 pub(super) fn uses_max_completion_tokens(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     bare.starts_with("o1")
         || bare.starts_with("o3")
         || bare.starts_with("o4")
@@ -15,8 +25,8 @@ pub(super) fn uses_max_completion_tokens(model: &str) -> bool {
 
 /// 判断目标模型是否为非推理 OpenAI 模型（gpt-4o / gpt-4.1 / gpt-4 / gpt-3.5 / gpt-5*-chat* 拒绝 `reasoning_effort`）。
 pub(super) fn is_non_reasoning_openai_model(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     bare.starts_with("gpt-4")
         || bare.starts_with("gpt-3.5")
         || bare.starts_with("chatgpt-4o")
@@ -25,8 +35,8 @@ pub(super) fn is_non_reasoning_openai_model(model: &str) -> bool {
 
 /// 判断目标模型是否为固定推理模型（o1/o3/o4、codex-mini、初代 gpt-5 及 codex/pro 变体拒绝采样参数与 `reasoning_effort: "none"`）。
 pub(super) fn is_fixed_reasoning_model(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     bare.starts_with("o1")
         || bare.starts_with("o3")
         || bare.starts_with("o4")
@@ -41,8 +51,8 @@ pub(super) fn is_fixed_reasoning_model(model: &str) -> bool {
 /// 判断目标模型是否为自适应推理 OpenAI 模型（gpt-5.1 / gpt-5.2 / gpt-5.3 / gpt-6+）：
 /// 开启推理时拒绝 `temperature` / `top_p`。
 pub(super) fn is_adaptive_openai_reasoning_model(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     let gpt_major_ge_5 = bare
         .strip_prefix("gpt-")
         .and_then(|rest| {
@@ -56,8 +66,8 @@ pub(super) fn is_adaptive_openai_reasoning_model(model: &str) -> bool {
 }
 
 fn is_openai_family_model(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     bare.starts_with("gpt-")
         || bare.starts_with("o1")
         || bare.starts_with("o3")
@@ -67,19 +77,18 @@ fn is_openai_family_model(model: &str) -> bool {
 }
 
 pub(super) fn is_gemini_family_model(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     bare.starts_with("gemini") || lower.starts_with("google/")
 }
 
 pub(super) fn bare_model_lower(model: &str) -> String {
-    let lower = model.trim().to_ascii_lowercase();
-    lower.rsplit('/').next().unwrap_or(&lower).to_string()
+    bare_of_lower(&model_lower(model)).to_string()
 }
 
 pub(super) fn is_deepseek_model(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     bare.contains("deepseek") || lower.starts_with("deepseek/") || lower.starts_with("deepseek-ai/")
 }
 
@@ -126,14 +135,14 @@ pub(crate) fn is_glm_effort_model(model: &str) -> bool {
 }
 
 pub(super) fn is_minimax_model(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     bare.starts_with("minimax") || lower.starts_with("minimax/")
 }
 
 pub(super) fn is_kimi_or_moonshot_model(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     bare == "kimi"
         || bare.starts_with("kimi-")
         || bare.starts_with("moonshot-")
@@ -215,8 +224,8 @@ pub(super) fn is_qwen_model(model: &str) -> bool {
     if is_deepseek_model(model) {
         return false;
     }
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     bare.starts_with("qwen")
         || bare.starts_with("qwq")
         || bare.starts_with("qvq")
@@ -381,8 +390,8 @@ pub(crate) fn is_known_effort_family(bare: &str) -> bool {
 }
 
 pub(crate) fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     let stripped_glm = bare.strip_prefix("zai-").unwrap_or(bare);
     let norm = effort.trim().to_ascii_lowercase();
     if !is_known_effort_family(bare) {
@@ -516,8 +525,8 @@ pub(crate) fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
 
 /// 判断目标模型在 Chat 请求历史中是否应避免附带非标准 `reasoning_content` 字段（OpenAI / Mistral / Claude / Grok / Gemini 严格校验消息字段）。
 pub(super) fn rejects_request_reasoning_content(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = model_lower(model);
+    let bare = bare_of_lower(&lower);
     is_openai_family_model(model)
         || is_gemini_family_model(model)
         || bare.starts_with("claude-")

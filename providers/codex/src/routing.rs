@@ -903,20 +903,20 @@ pub fn extract_completed_response_from_sse(raw_sse: &[u8]) -> Result<Value, Plug
             ev.clear();
             return;
         }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        if let Ok(mut val) = serde_json::from_str::<Value>(trimmed) {
             let kind = val
                 .get("type")
                 .and_then(Value::as_str)
                 .unwrap_or(ev.as_str());
             match kind {
                 "response.output_item.done" => {
-                    if let Some(item) = val.get("item").filter(|i| i.is_object()) {
-                        collected_items.push(item.clone());
+                    if let Some(item) = val.get_mut("item").filter(|i| i.is_object()) {
+                        collected_items.push(std::mem::take(item));
                     }
                 }
                 "response.completed" | "response.incomplete" | "response.failed" => {
-                    if let Some(resp) = val.get("response").filter(|r| r.is_object()) {
-                        *done = Some(resp.clone());
+                    if let Some(resp) = val.get_mut("response").filter(|r| r.is_object()) {
+                        *done = Some(std::mem::take(resp));
                     }
                 }
                 "error" => {

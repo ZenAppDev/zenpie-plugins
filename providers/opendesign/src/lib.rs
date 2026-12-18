@@ -53,10 +53,19 @@ pub use quota::{
 pub use routing::{
     ANTHROPIC_VERSION, CHAT_PATH, EMBEDDINGS_PATH, Endpoint, MESSAGES_COUNT_TOKENS_PATH,
     MESSAGES_PATH, RERANK_PATH, RESPONSES_PATH, STRIPPED_HEADERS, SYSTEMONE_PATH,
-    ThinkingSseRewriter, auth_headers, is_allowed_inference_method, key_outcome,
-    rewritten_sse_headers, should_rewrite_messages_sse,
+    ThinkingSseRewriter, auth_headers, is_allowed_inference_method, rewritten_sse_headers,
+    should_rewrite_messages_sse,
 };
 pub use ui::describe;
+
+/// 推理与模型接口状态码 → KeyPool 回报 `(outcome, retry_after_ms)`（复用 kit 的 `key_outcome`）。
+///
+/// - `401` / `403`：运行时 Key 无效或被吊销，立即摘除；
+/// - `402`：Design Plan 额度或钱包余额耗尽，上报 `quota-exhausted` 冷却让池里下一把 Key / 下一个账号接手；
+/// - `429`：瞬时限流，上报 `rate-limited` + `Retry-After`（宿主仅记录指标，不拉黑 Key）；
+/// - `5xx`：上游暂时性故障（`transient-error`，不拉黑 Key）；
+/// - 其余（`2xx`、`400`、`404`、`422` 等）：与 Key 本身健康无关，回报 `ok`。
+pub use zenpie_plugins_kit::key_outcome;
 
 /// 导出的 provider id，也是缺省 KeyPool 名称。
 pub const PROVIDER_ID: &str = "opendesign";

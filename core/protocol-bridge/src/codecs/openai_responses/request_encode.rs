@@ -21,12 +21,7 @@ fn encode_tool_output_value(content: &str, images: &[ImageSource]) -> Value {
         parts.push(json!({"type": "input_text", "text": content}));
     }
     for im in images {
-        let url = match im {
-            ImageSource::Url(u) => u.clone(),
-            ImageSource::Base64 { media_type, data } => {
-                format!("data:{media_type};base64,{data}")
-            }
-        };
+        let url = im.to_data_url();
         parts.push(json!({"type": "input_image", "image_url": url}));
     }
     Value::Array(parts)
@@ -172,12 +167,7 @@ pub fn encode_request(
                             content_parts.push(json!({"type": "input_text", "text": t}));
                         }
                         CanonicalPart::Image(src) => {
-                            let url = match src {
-                                ImageSource::Url(u) => u.clone(),
-                                ImageSource::Base64 { media_type, data } => {
-                                    format!("data:{media_type};base64,{data}")
-                                }
-                            };
+                            let url = src.to_data_url();
                             content_parts.push(json!({"type": "input_image", "image_url": url}));
                         }
                         CanonicalPart::File(src) => match src {
@@ -529,12 +519,7 @@ fn pair_tool_items(mut items: Vec<Value>) -> Vec<Value> {
                             parts.push(json!({"type": "input_text", "text": txt}));
                         }
                         for im in imgs {
-                            let url = match im {
-                                ImageSource::Url(u) => u,
-                                ImageSource::Base64 { media_type, data } => {
-                                    format!("data:{media_type};base64,{data}")
-                                }
-                            };
+                            let url = im.to_data_url();
                             parts.push(json!({"type": "input_image", "image_url": url}));
                         }
                         if parts.is_empty() {

@@ -284,14 +284,12 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        header, key_outcome,
-        media::MAX_MEDIA_REQ_BYTES,
-        retry_after_ms, str_of,
+        header, key_outcome, retry_after_ms, str_of,
         wasm::{
             ForwardCall, KeyedJsonReq, acquire_valid_key, bearer_json_headers, drop_req_body,
             fetch_json_with_keypool, forward_inference_call, forward_video_content_download,
-            json_response, pool_of as kit_pool_of, read_req_json as kit_read_req_json,
-            report_send_failure, run_test_connection, settings,
+            json_response, pool_of as kit_pool_of, read_media_req_json, report_send_failure,
+            run_test_connection, settings,
         },
     };
 
@@ -319,15 +317,6 @@ mod wasm {
             })?;
             Ok(Value::Array(parse_models(&v, allowlist.as_deref())))
         })())
-    }
-
-    fn read_req_json(req: &Value) -> Result<Value, PluginError> {
-        kit_read_req_json(
-            req,
-            MAX_MEDIA_REQ_BYTES,
-            "媒体请求体超过 32 MiB 上限",
-            "媒体请求体必须是合法 JSON",
-        )
     }
 
     fn send_xai_json(
@@ -372,7 +361,7 @@ mod wasm {
         match route {
             MediaRoute::ImageGenerations | MediaRoute::ImageEdits => {
                 let is_edit = matches!(route, MediaRoute::ImageEdits);
-                let req_json = read_req_json(req)?;
+                let req_json = read_media_req_json(req)?;
                 let model = req_json
                     .get("model")
                     .and_then(Value::as_str)
@@ -391,7 +380,7 @@ mod wasm {
                 ))
             }
             MediaRoute::VideoCreate => {
-                let req_json = read_req_json(req)?;
+                let req_json = read_media_req_json(req)?;
                 let model = req_json
                     .get("model")
                     .and_then(Value::as_str)
