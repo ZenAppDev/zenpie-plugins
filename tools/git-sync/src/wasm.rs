@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::wasm::{http_json, settings};
+use zenpie_plugins_kit::wasm::http_json;
 use zenpie_plugins_kit::{action_call, b64_decode, b64_encode, str_of};
 
 use crate::{
@@ -41,31 +41,8 @@ impl GitHubIo for WasmGitHubIo {
     }
 }
 
-fn resolve_target_from_call(
-    call: &Value,
-    mod_settings: &Value,
-) -> Result<GitHubTarget, PluginError> {
-    let owner = str_of(call, "owner");
-    let repo = str_of(call, "repo");
-    let remote_url = str_of(call, "remote_url");
-    let branch = str_of(call, "branch");
-
-    let eff_owner = if owner.trim().is_empty() {
-        str_of(mod_settings, "github_owner")
-    } else {
-        owner
-    };
-    let eff_repo = if repo.trim().is_empty() {
-        str_of(mod_settings, "github_repo")
-    } else {
-        repo
-    };
-    let eff_branch = if branch.trim().is_empty() {
-        str_of(mod_settings, "branch")
-    } else {
-        branch
-    };
-    resolve_github_target(eff_owner, eff_repo, remote_url, eff_branch)
+fn resolve_target_from_call(call: &Value) -> Result<GitHubTarget, PluginError> {
+    resolve_github_target(str_of(call, "target"), str_of(call, "branch"))
 }
 
 fn resolve_token_from_call(call: &Value) -> Result<String, PluginError> {
@@ -128,13 +105,12 @@ pub fn call_tool(args: Value) -> Option<Value> {
 }
 
 pub fn ui_describe(_args: Value) -> Option<Value> {
-    let desc = describe_ui(&settings("default"));
+    let desc = describe_ui();
     result(serde_json::to_value(desc).map_err(|e| PluginError::internal(e.to_string())))
 }
 
 pub fn invoke_action(args: Value) -> Option<Value> {
     let (call, action) = action_call(&args);
-    let mod_settings = settings("default");
     let io = WasmGitHubIo;
 
     match action {
@@ -143,7 +119,7 @@ pub fn invoke_action(args: Value) -> Option<Value> {
         "sync-plan-merge" => result(crate::planner::plan_merge(call)),
         "sync-remote-check" | "test_connection" => {
             let res = (|| -> Result<Value, PluginError> {
-                let target = resolve_target_from_call(call, &mod_settings)?;
+                let target = resolve_target_from_call(call)?;
                 let token = resolve_token_from_call(call)?;
                 let checked = verify_private_repo(&io, &target, &token)?;
                 let branch_desc = match &checked.head_commit {
@@ -171,7 +147,7 @@ pub fn invoke_action(args: Value) -> Option<Value> {
         }
         "sync-remote-fetch" => {
             let res = (|| -> Result<Value, PluginError> {
-                let target = resolve_target_from_call(call, &mod_settings)?;
+                let target = resolve_target_from_call(call)?;
                 let token = resolve_token_from_call(call)?;
                 let commit = fetch_head(&io, &target, &token)?;
                 Ok(json!({
@@ -189,13 +165,13 @@ pub fn invoke_action(args: Value) -> Option<Value> {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let target = if cache_only {
-                    resolve_target_from_call(call, &mod_settings).unwrap_or(GitHubTarget {
+                    resolve_target_from_call(call).unwrap_or(GitHubTarget {
                         owner: "cached".into(),
                         repo: "cached".into(),
                         branch: "main".into(),
                     })
                 } else {
-                    resolve_target_from_call(call, &mod_settings)?
+                    resolve_target_from_call(call)?
                 };
                 let token = if cache_only {
                     String::new()
@@ -212,7 +188,7 @@ pub fn invoke_action(args: Value) -> Option<Value> {
         }
         "sync-remote-commit-push" => {
             let res = (|| -> Result<Value, PluginError> {
-                let target = resolve_target_from_call(call, &mod_settings)?;
+                let target = resolve_target_from_call(call)?;
                 let token = resolve_token_from_call(call)?;
                 let base_commit = call
                     .get("base_commit")

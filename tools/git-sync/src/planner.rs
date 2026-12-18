@@ -1,7 +1,7 @@
 //! 纯三方哈希合并规划与仓库目标规范化（零明文、零秘钥接触）。
 //!
 //! 宿主机通过 `ui-decl#invoke-action` 调用：
-//! - `sync-normalize-target`：解析 `owner` / `repo` / `remote_url` / `branch`，输出规范仓库标识与远端地址；
+//! - `sync-normalize-target`：解析仓库地址原文 `target` 与 `branch`，输出规范仓库标识与远端地址；
 //! - `sync-plan-merge`：仅接收 `{base_hashes, local_hashes, remote_hashes, local_updated_at, remote_updated_at, remote_default_updated_at, policy, resolutions}`，
 //!   返回三方分类（`clean` / `remote_ahead` / `local_ahead` / `converged` / `conflict`）、`latest_wins` 自动裁决与冲突摘要。
 
@@ -13,13 +13,9 @@ use zenpie_plugins_kit::str_of;
 
 use crate::resolve_github_target;
 
-/// 解析并规范化远端同步目标（`owner/repo`、规范 slug 与 HTTPS 远端 URL）。
+/// 解析并规范化远端同步目标（`target` 原文 → `owner/repo`、规范 slug 与 HTTPS 远端 URL）。
 pub fn normalize_target(call: &Value) -> Result<Value, PluginError> {
-    let owner = str_of(call, "owner");
-    let repo = str_of(call, "repo");
-    let remote_url = str_of(call, "remote_url");
-    let branch = str_of(call, "branch");
-    let target = resolve_github_target(owner, repo, remote_url, branch)?;
+    let target = resolve_github_target(str_of(call, "target"), str_of(call, "branch"))?;
     let slug = target.slug();
     Ok(json!({
         "owner": target.owner,
@@ -260,31 +256,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_target_handles_slug_urls_and_rejects_invalid() {
-        let from_url = normalize_target(&json!({
-            "remote_url": "git@github.com:Alice/zenpie-cfg.git",
-            "branch": "work"
-        }))
-        .expect("url");
-        assert_eq!(from_url["owner"], "Alice");
-        assert_eq!(from_url["repo"], "zenpie-cfg");
-        assert_eq!(from_url["slug"], "Alice/zenpie-cfg");
-        assert_eq!(
-            from_url["remote_url"],
-            "https://github.com/Alice/zenpie-cfg.git"
-        );
-        assert_eq!(from_url["branch"], "work");
-        assert_eq!(from_url["backend"], "github-api");
+    fn normalize_target_accepts_pasted_addresses_and_rejects_invalid() {
+        for raw in [
+            "git@github.com:Alice/zenpie-cfg.git",
+            "github.com/Alice/zenpie-cfg",
+            "https://github.com/Alice/zenpie-cfg",
+            "Alice/zenpie-cfg",
+        ] {
+            let out = normalize_target(&json!({ "target": raw, "branch": "work" })).expect(raw);
+            assert_eq!(out["owner"], "Alice");
+            assert_eq!(out["repo"], "zenpie-cfg");
+            assert_eq!(out["slug"], "Alice/zenpie-cfg");
+            assert_eq!(out["remote_url"], "https://github.com/Alice/zenpie-cfg.git");
+            assert_eq!(out["branch"], "work");
+            assert_eq!(out["backend"], "github-api");
+        }
 
-        let from_fields = normalize_target(&json!({
-            "owner": "Bob",
-            "repo": "sync-priv"
-        }))
-        .expect("owner+repo");
-        assert_eq!(from_fields["slug"], "Bob/sync-priv");
-        assert_eq!(from_fields["branch"], "main");
+        let default_branch =
+            normalize_target(&json!({ "target": "Bob/sync-priv" })).expect("default branch");
+        assert_eq!(default_branch["slug"], "Bob/sync-priv");
+        assert_eq!(default_branch["branch"], "main");
 
-        assert!(normalize_target(&json!({"remote_url": "https://gitlab.com/a/b"})).is_err());
+        assert!(normalize_target(&json!({ "target": "https://gitlab.com/a/b" })).is_err());
+        assert!(normalize_target(&json!({})).is_err());
     }
 
     #[test]
