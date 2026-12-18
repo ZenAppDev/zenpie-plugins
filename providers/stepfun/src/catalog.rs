@@ -1,6 +1,6 @@
 //! StepFun 模型目录解析、能力元数据补全与种子目录回退。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
@@ -183,42 +183,5 @@ pub fn seed_models(allowlist: Option<&[String]>) -> Vec<Value> {
 
 /// 合并上游 `/models` 响应并应用白名单过滤。
 pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
-    if allowlist.is_some_and(<[String]>::is_empty) {
-        return Vec::new();
-    }
-    let allowed: Option<BTreeSet<&str>> = allowlist.map(|l| l.iter().map(String::as_str).collect());
-    let Some(items) = models_body.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-
-    let mut order = Vec::new();
-    let mut by_id: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
-    for item in items {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let Some(id) = obj.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if !is_model_id(id) {
-            continue;
-        }
-        if !by_id.contains_key(id) {
-            order.push(id.to_string());
-        }
-        by_id.insert(id.to_string(), obj.clone());
-    }
-
-    let mut out = Vec::with_capacity(order.len());
-    for id in order {
-        if let Some(set) = &allowed
-            && !set.contains(id.as_str())
-        {
-            continue;
-        }
-        if let Some(obj) = by_id.remove(&id) {
-            out.push(enrich_entry(obj));
-        }
-    }
-    out
+    zenpie_plugins_kit::catalog::merge_models_catalog(models_body, allowlist, enrich_entry)
 }

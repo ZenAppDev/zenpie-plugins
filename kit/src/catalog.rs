@@ -1,13 +1,13 @@
 //! 多模型供应商共用的模型目录解析、推理档位推断、联网搜索能力声明与媒体模型分类纯函数。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
 use crate::{
     extract_model_protocols_and_apis, infer_passthrough_protocol_from_id, is_passthrough_protocol,
-    provider::normalize_efforts,
+    provider::{is_valid_model_id, normalize_efforts},
 };
 
 /// 专用媒体模型类别（图像生成或视频生成）。
@@ -691,4 +691,84 @@ pub fn parse_gemini_native_models(
         out.push(Value::Object(entry));
     }
     Ok(out)
+}
+
+/// 合并上游 `/models` 响应：按 `id` 去重保序、套用可选白名单，再逐条交给 `enrich` 补全元数据。
+pub fn merge_models_catalog(
+    models_body: &Value,
+    allowlist: Option<&[String]>,
+    mut enrich: impl FnMut(Map<String, Value>) -> Value,
+) -> Vec<Value> {
+    if allowlist.is_some_and(<[String]>::is_empty) {
+        return Vec::new();
+    }
+    let allowed: Option<BTreeSet<&str>> = allowlist.map(|l| l.iter().map(String::as_str).collect());
+    let Some(items) = models_body.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    let mut order = Vec::new();
+    let mut by_id: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(id) = obj.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !is_valid_model_id(id) {
+            continue;
+        }
+        if !by_id.contains_key(id) {
+            order.push(id.to_string());
+        }
+        by_id.insert(id.to_string(), obj.clone());
+    }
+
+    let mut out = Vec::with_capacity(order.len());
+    for id in order {
+        if let Some(set) = &allowed
+            && !set.contains(id.as_str())
+        {
+            continue;
+        }
+        if let Some(obj) = by_id.remove(&id) {
+            out.push(enrich(obj));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_models_catalog_dedupes_filters_and_enriches_in_order() {
+        let body = json!({"data": [
+            {"id": "b", "n": 1},
+            {"id": "a"},
+            {"id": "b", "n": 2},
+            {"id": ""},
+            {"x": 1}
+        ]});
+        let enrich = |mut obj: Map<String, Value>| {
+            obj.insert("seen".into(), json!(true));
+            Value::Object(obj)
+        };
+        let out = merge_models_catalog(&body, None, enrich);
+        let ids: Vec<&str> = out.iter().filter_map(|v| v["id"].as_str()).collect();
+        assert_eq!(ids, ["b", "a"]);
+        assert_eq!(
+            out[0]["n"], 2,
+            "duplicate id keeps first position but last payload"
+        );
+        assert_eq!(out[0]["seen"], json!(true));
+        let only_a = vec!["a".to_string()];
+        let out = merge_models_catalog(&body, Some(&only_a), enrich);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["id"], "a");
+        assert!(merge_models_catalog(&body, Some(&[]), enrich).is_empty());
+        assert!(merge_models_catalog(&json!({}), None, enrich).is_empty());
+    }
 }

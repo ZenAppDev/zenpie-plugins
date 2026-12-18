@@ -8,11 +8,13 @@
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
-    EMBEDDINGS_PATH, RERANK_PATH, STRIPPED_HEADERS,
+    EMBEDDINGS_PATH, RERANK_PATH,
     catalog::parse_openai_compatible_models,
-    check_non_blank_key, header, header_value,
-    provider::{AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, is_anthropic_path},
-    without_headers,
+    check_non_blank_key,
+    provider::{
+        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor,
+        bearer_plus_anthropic_auth_headers,
+    },
 };
 
 /// 支持协议列表。
@@ -155,17 +157,14 @@ pub fn upstream_url(spec: &PlanSpec, gateway_path: &str) -> Option<String> {
     }
 }
 
-/// 组装转发给百度千帆的鉴权头（保留原生 `User-Agent`，Anthropic 路径同时附带 `x-api-key` 与 `Bearer`）。
+/// 组装转发给 百度千帆 的请求头：保留原生 `User-Agent`，所有路径带 `Bearer`，Anthropic 路径同时附带 `x-api-key` 与 `anthropic-version`。
 pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -> Vec<Value> {
-    let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
-    if is_anthropic_path(gateway_path) {
-        headers.push(header("x-api-key", api_key));
-        if header_value(client_headers, "anthropic-version").is_none() {
-            headers.push(header("anthropic-version", DEFAULT_ANTHROPIC_VERSION));
-        }
-    }
-    headers.push(header("authorization", &format!("Bearer {api_key}")));
-    headers
+    bearer_plus_anthropic_auth_headers(
+        client_headers,
+        api_key,
+        gateway_path,
+        DEFAULT_ANTHROPIC_VERSION,
+    )
 }
 
 /// 校验千帆 API Key 非空且无空白/控制字符。
@@ -458,6 +457,8 @@ mod wasm {
 
 #[cfg(test)]
 mod tests {
+    use zenpie_plugins_kit::{header, header_value};
+
     use super::*;
     use zenpie_decl::{
         PluginUiDescribe, validate_actions, validate_config_schema, validate_status_view,

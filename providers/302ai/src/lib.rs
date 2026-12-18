@@ -11,8 +11,8 @@ use zenpie_plugins_kit::{
     catalog::parse_openai_compatible_models,
     check_non_blank_key, join_url,
     provider::{
-        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, auth_headers_for_path,
-        gemini_native_auth_headers, is_gemini_native_path,
+        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, gemini_or_path_auth_headers,
+        is_gemini_native_path, is_safe_gateway_path, is_valid_gemini_gateway_path,
     },
 };
 
@@ -43,45 +43,14 @@ pub const CONSOLE_URL: &str = "https://302.ai/api-keys/list";
 /// 支持协议列表。
 pub const PROTOCOLS: [&str; 4] = ["openai", "openai_responses", "anthropic", "gemini"];
 
-fn is_safe_gateway_path(gateway_path: &str) -> bool {
-    if gateway_path.is_empty()
-        || !gateway_path.starts_with('/')
-        || gateway_path.contains('#')
-        || gateway_path.bytes().any(|b| b <= 0x20 || b == 0x7f)
-    {
-        return false;
-    }
-    let path_only = gateway_path.split('?').next().unwrap_or(gateway_path);
-    if path_only.contains("//") {
-        return false;
-    }
-    let lower = path_only.to_ascii_lowercase();
-    if lower.contains("%2f..") || lower.contains("..%2f") {
-        return false;
-    }
-    !path_only.split('/').any(|seg| {
-        seg == "."
-            || seg == ".."
-            || seg.eq_ignore_ascii_case("%2e")
-            || seg.eq_ignore_ascii_case("%2e%2e")
-    })
-}
-
-fn is_valid_gemini_gateway_path(gateway_path: &str) -> bool {
-    if !is_safe_gateway_path(gateway_path) || !is_gemini_native_path(gateway_path) {
-        return false;
-    }
-    let path_only = gateway_path.split('?').next().unwrap_or(gateway_path);
-    if path_only.ends_with('/') {
-        return false;
-    }
-    if let Some(rest) = path_only
-        .strip_prefix("/v1beta/models/")
-        .or_else(|| path_only.strip_prefix("/v1/models/"))
-    {
-        return !rest.is_empty() && !rest.starts_with(':');
-    }
-    true
+/// 组装转发给 302.AI 的请求头：Gemini 原生路径用 `x-goog-api-key`，Anthropic 路径用 `x-api-key` + `anthropic-version`，其余用 `Bearer`。
+pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -> Vec<Value> {
+    gemini_or_path_auth_headers(
+        client_headers,
+        api_key,
+        gateway_path,
+        DEFAULT_ANTHROPIC_VERSION,
+    )
 }
 
 /// 判断给定 HTTP 方法是否允许访问指定网关路径（Gemini 原生路径允许 `POST` / `GET`，其余仅允许 `POST`）。
@@ -110,23 +79,6 @@ pub fn upstream_url(gateway_path: &str) -> Option<String> {
         EMBEDDINGS_PATH => Some(EMBEDDINGS_URL.to_string()),
         RERANK_PATH => Some(RERANK_URL.to_string()),
         _ => None,
-    }
-}
-
-/// 组装转发给 302.AI 的请求头：
-/// - Gemini 原生路径使用 `x-goog-api-key`；
-/// - Anthropic 路径使用 `x-api-key` + `anthropic-version`；
-/// - OpenAI Chat / Responses / Embeddings / Rerank 使用 `Authorization: Bearer`。
-pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -> Vec<Value> {
-    if is_gemini_native_path(gateway_path) {
-        gemini_native_auth_headers(client_headers, api_key)
-    } else {
-        auth_headers_for_path(
-            client_headers,
-            api_key,
-            gateway_path,
-            DEFAULT_ANTHROPIC_VERSION,
-        )
     }
 }
 

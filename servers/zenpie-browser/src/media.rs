@@ -60,12 +60,6 @@ pub fn downscale_decoded_jpeg(img: &DynamicImage) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD.encode(out))
 }
 
-/// Decodes a base64 PNG/JPEG screenshot, downscales it to at most `1024px` wide, and re-encodes as JPEG.
-pub fn downscale_screenshot_jpeg(b64_data: &str) -> Option<String> {
-    let img = decode_screenshot_image(b64_data).ok()?;
-    downscale_decoded_jpeg(&img)
-}
-
 /// Returns `true` when an extension tool call can mutate visible page state and warrants a recording frame.
 pub fn is_recording_worthy(tool: &str, tabs_action: &str) -> bool {
     if tool == "browser_tabs" {
@@ -138,12 +132,6 @@ pub fn render_recording_frame_from_image(
     image::imageops::replace(&mut canvas, &scaled, 0, 0);
     draw_caption_strip(&mut canvas, content_h, caption);
     Ok(canvas)
-}
-
-/// Renders one `800px`-wide RGBA recording frame (even dimensions `>= 16`) with its bottom caption strip.
-pub fn render_recording_frame(b64_data: &str, caption: &str) -> Result<RgbaImage, String> {
-    let src = decode_screenshot_image(b64_data)?;
-    render_recording_frame_from_image(&src, caption)
 }
 
 /// Active recording session snapshot returned by [`RecordingBook::stop`].
