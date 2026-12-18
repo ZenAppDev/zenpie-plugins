@@ -13,18 +13,25 @@ pub mod catalog;
 pub mod oauth;
 pub mod quota;
 pub mod routing;
+pub mod sticky;
+pub mod tool_compat;
 mod ui;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_compat;
 
 use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
 
-pub use catalog::{catalog_models, extract_base_instructions_map, parse_allowlist, seed_models};
+pub use catalog::{
+    catalog_models, extract_base_instructions_map, extract_base_instructions_object,
+    lookup_base_instructions, parse_allowlist, seed_models,
+};
 pub use oauth::{
     DeviceStart, DeviceTokenPoll, JwtClaims, OAuthMethod, PROACTIVE_REFRESH_LEAD_SECS,
     PkceAuthRequest, REFRESH_REASON_FORCED, REFRESH_REASON_PROACTIVE, REFRESH_REASON_SCHEDULED,
@@ -35,11 +42,26 @@ pub use oauth::{
     oauth_token_url, parse_credential, parse_pkce_callback_input, resolve_oauth_method,
     resolve_refresh_reason,
 };
-pub use quota::parse_usage_response;
+pub use quota::{
+    codex_goes_on_credits, extract_codex_error_detail, format_usage_http_error,
+    is_cloudflare_challenge, is_codex_held, normalize_spend_unit, parse_usage_response,
+    parse_usage_response_with_now,
+};
 pub use routing::{
     CodexHeaderCtx, PreparedRequest, auth_headers, auth_headers_with_context, codex_user_agent,
-    extract_completed_response_from_sse, is_allowed_inference_method, key_outcome,
-    normalize_responses_body, normalize_responses_body_with_instructions, upstream_url,
+    extract_completed_response_from_sse, instructions_after_input, is_allowed_inference_method,
+    key_outcome, normalize_compact_body, normalize_responses_body,
+    normalize_responses_body_with_instructions, upstream_url, usage_headers,
+};
+pub use sticky::{
+    account_scope_hash, cookie_jar_mem_key, extract_allowed_set_cookies, extract_turn_key,
+    is_allowed_codex_cookie, merge_cookie_jar, record_turn_state, render_cookie_header,
+    resolve_turn_state, turn_state_mem_key,
+};
+pub use tool_compat::{
+    codex_tool_name, ensure_cached_web_search, is_responses_lite, is_valid_codex_tool_name,
+    normalize_input_audio, normalize_tool_strict, restore_tool_names_in_sse,
+    restore_tool_names_in_value, sanitize_tool_names, sanitize_tool_names_with_map,
 };
 pub use ui::describe;
 
@@ -57,9 +79,11 @@ pub const DEFAULT_CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub const DEFAULT_PKCE_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
 /// Codex `originator` 请求头默认值。
 pub const DEFAULT_ORIGINATOR: &str = "codex_cli_rs";
-/// 拉取 `/models` 及请求头携带的默认客户端版本。
-pub const DEFAULT_CLIENT_VERSION: &str = "0.169.1";
-/// 易失存储键：按模型缓存上游 `/codex/models` 返回的 `base_instructions`。
+/// 拉取 `/models` 及请求头携带的固定默认客户端稳定版本（对齐 `@openai/codex` 稳定发布版，不做运行时动态探测）。
+pub const DEFAULT_CLIENT_VERSION: &str = "0.179.0";
+/// 持久化存储键：按模型缓存上游 `/codex/models` 返回的官方指令（冷启动直接 `call` 也可命中）。
+pub const BASE_INSTRUCTIONS_STORAGE_KEY: &str = "codex.base_instructions";
+/// 兼容旧版易失存储键：读取回退使用。
 pub const BASE_INSTRUCTIONS_MEM_KEY: &str = "mem.codex.base_instructions";
 /// `429` 缺少 `Retry-After` 时的缺省退避毫秒数。
 pub const RATE_LIMIT_RETRY_MS: u64 = 5_000;

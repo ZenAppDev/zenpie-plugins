@@ -11,12 +11,17 @@
 
 ## 用量信息
 
-能看到 5 小时主窗口、7 天次窗口、代码评审窗口，还有额外 Credits 的余额。
+能看到 5 小时主窗口、7 天次窗口、代码评审窗口、工作区消费限额（`spend_control.individual_limit`），还有额外 Credits 的剩余额度（含 Credits 抵扣与工作区超额配额健康度判定，以及 Cloudflare 校验拦截诊断）。
 
 ## 兼容性与限制
 
-- 自动携带 `codex_cli_rs` 版本头（默认 `0.169.1`）、`session-id`/`thread-id` 缓存键头与 `X-Codex-Routing-Hint`，提升提示词缓存命中率并兼容最新模型。
-- 自动清洗 `input[]`（剥离不支持的 `id`/`status`/`item_reference`、将残留 `system` 角色转为 `developer`、对超长 `call_id` 做一致性哈希、将孤儿工具输出转为文本，并缓存上游 `base_instructions`），避免跨工具多轮对话触发 `400`。
+- 自动携带 `codex_cli_rs` 版本头（默认固定稳定版 `0.179.0`）、`session-id`/`thread-id` 缓存键头与 `X-Codex-Routing-Hint`（`X-Codex-Guardian: reviewer` 时自动豁免）；遇到官方 Codex 客户端请求时按对保留 `originator`/`User-Agent` 并升级版本号；授权码换令牌与刷新均携带一致客户端头。
+- 通过易失存储 `mem.*` 按账号隔离缓存并回传 `X-Codex-Turn-State` 与 Cloudflare/负载均衡白名单 Cookie（`__oailb`、`__cflb`、`__cf_bm`、`cf_clearance` 等），提升同轮多步工具调用的节点粘性并降低高负载 `529`。
+- 自动清洗请求载荷与工具定义：
+  - 清洗 `/v1/responses` 与 `/v1/responses/compact` 的 `input[]`（剥离不支持的 `id`/`status`/`item_reference` 与压缩请求中跨厂商明文 `reasoning`、放行无 `call_id` 的独立 `function_call_output`/`custom_tool_call_output` 通知、将残留 `system` 角色转为 `developer`、对超长 `call_id` 做一致性哈希、将孤儿工具输出安全截断至 16 KiB 转为文本，并将 Chat 形态 `input_audio` 规整为 Codex 原生 `audio_url`）；
+  - 规整工具与搜索兼容：按 `^[a-zA-Z0-9_.-]+$` 清洗非法工具名并在响应侧（非流式聚合与流式 SSE）将改名声明工具自动还原为客户端原名；为未声明 `strict` 的函数工具默认补 `strict: false` 并对不兼容的 `strict: true`（如 `oneOf` / lookaround 正则）执行 `oneOf -> anyOf` 改写或安全降级；当历史回放 `web_search_call` 且未声明搜索工具时自动注入缓存模式 `web_search`；
+  - 补齐 `parallel_tool_calls: true`、`text.verbosity` 与 `reasoning`（映射 `ultra -> max` / `persistent -> disabled`，非 `none` 时补 `summary: "auto"` 与 `include: ["reasoning.encrypted_content"]`），识别 Responses Lite 避免重复拼接提示词，并对 GPT-6.2+ 模型将顶层 `instructions` 下沉至 `input[0]` 以保持 Prompt Cache 命中；
+  - 模型目录按上游 `priority` 升序排列，提取 `max_context_window`、`service_tiers` 与 `audio` 模态，提取官方指令时优先采用 `model_messages.instructions_template` 并持久化缓存且支持最长前缀匹配。
 - 令牌续期与并发保护：
   - 基于宿主注入时钟 `now-unix-secs` 与 JWT `exp` 在过期前 5 分钟提前主动刷新（`refresh_reason = "proactive_expiry"`），遇到上游 `401` 时自动恢复刷新（`unauthorized_recovery`），并配合宿主 `provider#refresh` 保活接口支持定时续期（`scheduled`）与显式刷新（`forced`）；
   - 刷新请求对齐 `codex-rs`：向 `POST /oauth/token` 发送 JSON 载荷（`client_id`、`grant_type`、`refresh_token`、`refresh_reason`）并携带 `originator`/`user-agent`/`version` 客户端头；

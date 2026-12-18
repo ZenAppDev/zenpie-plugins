@@ -257,12 +257,12 @@ async fn stage4_call_refresh_models_and_quota_end_to_end() {
     assert_eq!(sent[1].url, "https://auth.openai.com/oauth/token");
     assert_eq!(sent[1].header("content-type"), Some("application/json"));
     assert_eq!(sent[1].header("originator"), Some("codex_cli_rs"));
-    assert_eq!(sent[1].header("version"), Some("0.169.1"));
+    assert_eq!(sent[1].header("version"), Some("0.179.0"));
     assert!(
         sent[1]
             .header("user-agent")
             .unwrap()
-            .starts_with("codex_cli_rs/0.169.1")
+            .starts_with("codex_cli_rs/0.179.0")
     );
     let refresh_body = sent[1].json();
     assert_eq!(refresh_body["grant_type"], "refresh_token");
@@ -277,12 +277,12 @@ async fn stage4_call_refresh_models_and_quota_end_to_end() {
         sent[2].header("authorization"),
         Some(format!("Bearer {new_jwt}").as_str())
     );
-    assert_eq!(sent[2].header("version"), Some("0.169.1"));
+    assert_eq!(sent[2].header("version"), Some("0.179.0"));
     assert!(
         sent[2]
             .header("user-agent")
             .unwrap()
-            .starts_with("codex_cli_rs/0.169.1")
+            .starts_with("codex_cli_rs/0.179.0")
     );
     assert!(sent[2].header("session-id").is_some());
     assert_eq!(sent[2].header("session-id"), sent[2].header("thread-id"));
@@ -298,7 +298,7 @@ async fn stage4_call_refresh_models_and_quota_end_to_end() {
     assert!(sent_payload.get("max_output_tokens").is_none());
     assert_eq!(
         sent[3].url,
-        "https://chatgpt.com/backend-api/codex/models?client_version=0.169.1"
+        "https://chatgpt.com/backend-api/codex/models?client_version=0.179.0"
     );
     assert_eq!(
         sent[3].header("authorization"),
@@ -413,12 +413,12 @@ async fn stage4_proactive_refresh_at_5min_lead_with_json_and_codex_headers() {
     assert_eq!(sent[0].url, "https://auth.openai.com/oauth/token");
     assert_eq!(sent[0].header("content-type"), Some("application/json"));
     assert_eq!(sent[0].header("originator"), Some("codex_cli_rs"));
-    assert_eq!(sent[0].header("version"), Some("0.169.1"));
+    assert_eq!(sent[0].header("version"), Some("0.179.0"));
     assert!(
         sent[0]
             .header("user-agent")
             .unwrap()
-            .starts_with("codex_cli_rs/0.169.1")
+            .starts_with("codex_cli_rs/0.179.0")
     );
     let body = sent[0].json();
     assert_eq!(body["grant_type"], "refresh_token");

@@ -21,7 +21,7 @@ fn settings_and_ui_schema_validate() {
     );
     assert_eq!(
         d.models_url(),
-        "https://chatgpt.com/backend-api/codex/models?client_version=0.169.1"
+        "https://chatgpt.com/backend-api/codex/models?client_version=0.179.0"
     );
 
     let custom = Settings::from_value(&json!({
@@ -268,6 +268,8 @@ fn normalize_responses_body_and_sse_aggregation() {
             prompt_cache_key: Some(cache_key),
             model: Some("gpt-5.4"),
             service_tier: Some("priority"),
+            turn_state: None,
+            cookie_header: None,
         },
     );
     let hval = serde_json::Value::Array(headers);
@@ -286,9 +288,9 @@ fn normalize_responses_body_and_sse_aggregation() {
     assert!(
         header_value(&hval, "user-agent")
             .unwrap()
-            .starts_with("codex_cli_rs/0.169.1")
+            .starts_with("codex_cli_rs/0.179.0")
     );
-    assert_eq!(header_value(&hval, "version").as_deref(), Some("0.169.1"));
+    assert_eq!(header_value(&hval, "version").as_deref(), Some("0.179.0"));
     assert_eq!(
         header_value(&hval, "session-id").as_deref(),
         Some(cache_key)

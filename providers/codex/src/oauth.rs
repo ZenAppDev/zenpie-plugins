@@ -177,25 +177,28 @@ impl StoredCredential {
     /// 序列化为写入 KeyPool 的规范 JSON。
     pub fn to_json(&self) -> Value {
         let mut obj = Map::new();
-        obj.insert("auth_type".into(), json!("oauth"));
-        obj.insert("access_token".into(), json!(self.access_token));
+        obj.insert("auth_type".into(), Value::String("oauth".into()));
+        obj.insert(
+            "access_token".into(),
+            Value::String(self.access_token.clone()),
+        );
         if let Some(rt) = &self.refresh_token {
-            obj.insert("refresh_token".into(), json!(rt));
+            obj.insert("refresh_token".into(), Value::String(rt.clone()));
         }
         if let Some(aid) = &self.account_id {
-            obj.insert("account_id".into(), json!(aid));
+            obj.insert("account_id".into(), Value::String(aid.clone()));
         }
         if let Some(email) = &self.email {
-            obj.insert("email".into(), json!(email));
+            obj.insert("email".into(), Value::String(email.clone()));
         }
         if let Some(plan) = &self.plan_type {
-            obj.insert("plan_type".into(), json!(plan));
+            obj.insert("plan_type".into(), Value::String(plan.clone()));
         }
         if let Some(exp) = self.effective_exp() {
-            obj.insert("expires_at".into(), json!(exp));
+            obj.insert("expires_at".into(), Value::from(exp));
         }
         if let Some(lr) = self.last_refresh.filter(|&t| t > 0) {
-            obj.insert("last_refresh".into(), json!(lr));
+            obj.insert("last_refresh".into(), Value::from(lr));
         }
         Value::Object(obj)
     }
@@ -464,7 +467,10 @@ pub fn build_pkce_authorize_url(
         ("response_type", "code"),
         ("client_id", client_id),
         ("redirect_uri", redirect_uri.as_str()),
-        ("scope", "openid profile email offline_access"),
+        (
+            "scope",
+            "openid profile email offline_access api.connectors.read api.connectors.invoke",
+        ),
         ("code_challenge", code_challenge.as_str()),
         ("code_challenge_method", "S256"),
         ("id_token_add_organizations", "true"),
@@ -520,7 +526,7 @@ pub fn resolve_refresh_reason(args: &Value) -> String {
         .unwrap_or_else(|| REFRESH_REASON_FORCED.to_string())
 }
 
-/// 构造 `refresh_token` 刷新 OAuth Token 的 JSON 请求载荷（对齐 `codex-rs` / `magpie`，不传 `scope`）。
+/// 构造 `refresh_token` 刷新 OAuth Token 的 JSON 请求载荷（对齐 `codex-rs`，不传 `scope`）。
 pub fn build_refresh_payload(client_id: &str, refresh_token: &str, reason: &str) -> Value {
     let reason = {
         let trimmed = reason.trim();
@@ -551,7 +557,7 @@ pub fn extract_token_error_code(body: &Value) -> String {
 
 /// 判断 `/oauth/token` 错误响应是否属于 OpenAI 永久拒签（需要用户重新登录）。
 ///
-/// 对齐 `codex-rs` / `magpie`：仅永久错误码（`refresh_token_expired`、`refresh_token_reused`、
+/// 对齐 `codex-rs`：仅永久错误码（`refresh_token_expired`、`refresh_token_reused`、
 /// `refresh_token_invalidated`、`invalid_token`、`access_denied`）、`400` + `invalid_grant`，
 /// 或带非空错误码的 `401` 才视为永久失效；无错误码的裸 `401`（如代理 HTML 页）、`403`、`429`、`5xx` 均为临时错误。
 pub fn is_permanent_token_error(status: u16, body: &Value) -> bool {
