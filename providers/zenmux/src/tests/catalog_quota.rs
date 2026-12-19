@@ -173,15 +173,20 @@ fn catalog_merges_models_with_frontend_details_and_plan_pricing() {
     assert_eq!(
         ids,
         [
-            "google/gemini-4-neon",
-            "openai/gpt-5.3-codex",
             "alibaba/happywan",
             "bfl/flux-3-image",
             "google/gemini-3-pro-image",
+            "google/gemini-4-neon",
+            "openai/gpt-5.3-codex",
         ]
     );
+    let by_id = |id: &str| {
+        payg.iter()
+            .find(|m| m["id"].as_str() == Some(id))
+            .expect("model")
+    };
 
-    let gemini = &payg[0];
+    let gemini = by_id("google/gemini-4-neon");
     assert_eq!(gemini["preferred_api"], "gemini");
     assert_eq!(gemini["preferred_protocol"], "gemini");
     assert_eq!(
@@ -201,7 +206,7 @@ fn catalog_merges_models_with_frontend_details_and_plan_pricing() {
     );
 
     // 从前端详情补齐 max_tokens、display_name、supports_reasoning 与扁平单价
-    let codex = &payg[1];
+    let codex = by_id("openai/gpt-5.3-codex");
     assert_eq!(codex["display_name"], "OpenAI: GPT-5.3 Codex");
     assert_eq!(codex["preferred_api"], "responses");
     assert_eq!(codex["preferred_protocol"], "openai_responses");
@@ -217,20 +222,20 @@ fn catalog_merges_models_with_frontend_details_and_plan_pricing() {
     );
 
     // 纯视频与纯图像模型分别上报 videos / images 协议与对应输出模态
-    let wan = &payg[2];
+    let wan = by_id("alibaba/happywan");
     assert_eq!(wan["protocols"], json!(["videos"]));
     assert_eq!(wan["preferred_protocol"], "videos");
     assert_eq!(wan["capabilities"]["output_modalities"], json!(["video"]));
     assert_eq!(wan["capabilities"]["output"]["video"], true);
 
-    let flux = &payg[3];
+    let flux = by_id("bfl/flux-3-image");
     assert_eq!(flux["protocols"], json!(["images"]));
     assert_eq!(flux["preferred_protocol"], "images");
     assert_eq!(flux["capabilities"]["output_modalities"], json!(["image"]));
     assert_eq!(flux["capabilities"]["output"]["image"], true);
 
     // 仅在前端详情里的 Gemini 图像对话模型：支持 gemini 协议、无 tool_call、因含媒体费不输出 cost，且上报 image 输出模态
-    let img = &payg[4];
+    let img = by_id("google/gemini-3-pro-image");
     assert_eq!(img["protocols"], json!(["gemini"]));
     assert_eq!(img["capabilities"]["tool_call"], false);
     assert_eq!(img["capabilities"]["output"]["image"], true);
@@ -522,32 +527,49 @@ fn passthrough_paths_and_catalog_metadata_are_preserved() {
 
     let out = catalog_models(&models_body, Some(&details_body), &PAYG, None);
     assert_eq!(out.len(), 4);
-    assert_eq!(out[0]["id"], "openai/text-embedding-3-large");
-    assert_eq!(out[0]["protocols"], json!(["embeddings"]));
-    assert_eq!(out[0]["supported_apis"], json!(["embeddings"]));
-    assert_eq!(out[0]["preferred_protocol"], "embeddings");
-    assert_eq!(out[0]["capabilities"]["reasoning"], false);
-    assert!(out[0].get("reasoning_efforts").is_none());
+    fn find<'a>(list: &'a [Value], id: &str) -> &'a Value {
+        list.iter()
+            .find(|m| m["id"].as_str() == Some(id))
+            .expect("model")
+    }
+    let embedding = find(&out, "openai/text-embedding-3-large");
+    assert_eq!(embedding["protocols"], json!(["embeddings"]));
+    assert_eq!(embedding["supported_apis"], json!(["embeddings"]));
+    assert_eq!(embedding["preferred_protocol"], "embeddings");
+    assert_eq!(embedding["capabilities"]["reasoning"], false);
+    assert!(embedding.get("reasoning_efforts").is_none());
 
-    assert_eq!(out[1]["id"], "baai/bge-reranker-v2-m3");
-    assert_eq!(out[1]["protocols"], json!(["rerank"]));
-    assert_eq!(out[1]["supported_apis"], json!(["rerank"]));
+    let rerank = find(&out, "baai/bge-reranker-v2-m3");
+    assert_eq!(rerank["protocols"], json!(["rerank"]));
+    assert_eq!(rerank["supported_apis"], json!(["rerank"]));
 
-    assert_eq!(out[2]["id"], "typesafe/jev-router-v1");
-    assert_eq!(out[2]["protocols"], json!(["systemone"]));
-    assert_eq!(out[2]["supported_apis"], json!(["decisions"]));
+    let systemone = find(&out, "typesafe/jev-router-v1");
+    assert_eq!(systemone["protocols"], json!(["systemone"]));
+    assert_eq!(systemone["supported_apis"], json!(["decisions"]));
 
-    assert_eq!(out[3]["id"], "alibaba/happywan");
-    assert_eq!(out[3]["protocols"], json!(["videos"]));
-    assert_eq!(out[3]["capabilities"]["output"]["video"], true);
+    let video = find(&out, "alibaba/happywan");
+    assert_eq!(video["protocols"], json!(["videos"]));
+    assert_eq!(video["capabilities"]["output"]["video"], true);
 
     // 详情接口离线时仍保留 `/api/v1/models` 中的透传与媒体模型
     let offline = catalog_models(&models_body, None, &BUILDER, None);
     assert_eq!(offline.len(), 4);
-    assert_eq!(offline[0]["protocols"], json!(["embeddings"]));
-    assert_eq!(offline[1]["protocols"], json!(["rerank"]));
-    assert_eq!(offline[2]["protocols"], json!(["systemone"]));
-    assert_eq!(offline[3]["protocols"], json!(["videos"]));
+    assert_eq!(
+        find(&offline, "openai/text-embedding-3-large")["protocols"],
+        json!(["embeddings"])
+    );
+    assert_eq!(
+        find(&offline, "baai/bge-reranker-v2-m3")["protocols"],
+        json!(["rerank"])
+    );
+    assert_eq!(
+        find(&offline, "typesafe/jev-router-v1")["protocols"],
+        json!(["systemone"])
+    );
+    assert_eq!(
+        find(&offline, "alibaba/happywan")["protocols"],
+        json!(["videos"])
+    );
 }
 
 #[test]

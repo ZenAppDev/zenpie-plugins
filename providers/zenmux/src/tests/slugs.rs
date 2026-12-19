@@ -215,14 +215,16 @@ fn single_provider_models_do_not_duplicate_variants_and_custom_models_are_append
         ids,
         [
             "acme/chat-one",
-            "openai/gpt-5",
             "acme/chat-one:partner",
+            "openai/gpt-5",
             "newvendor/future-model:beta",
         ]
     );
-    let partner = &out[2];
+    let partner = &out[1];
     assert_eq!(partner["display_name"], "Chat One · partner");
     assert_eq!(partner["preferred_protocol"], "openai");
+    assert_eq!(partner["provider_slug"], "partner");
+    assert_eq!(partner["provider_name"], "partner");
 
     let future = &out[3];
     assert_eq!(future["display_name"], "newvendor/future-model · beta");

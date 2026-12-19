@@ -24,6 +24,9 @@ use crate::pricing::{FlatPrices, model_cost, parse_flat_price};
 use crate::slug::{ModelSpec, is_provider_slug};
 use crate::{BUILDER, PAYG, Plan};
 
+mod custom;
+use self::custom::build_custom_entry;
+
 /// 本插件支持的规范协议顺序（对话协议 + 透传协议）。
 const SERVED_PROTOCOL_ORDER: &[&str] = &[
     "openai",
@@ -644,7 +647,8 @@ pub fn catalog_models_with_custom(
         }
     }
 
-    let mut out = Vec::new();
+    let mut groups: Vec<ModelGroup> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     for id in order {
         let detail = details.remove(&id);
         let merged = match (detail.as_ref(), by_id.remove(&id)) {
@@ -661,16 +665,23 @@ pub fn catalog_models_with_custom(
         };
         let template = merged.clone();
         let base_entry = finalize_entry(&id, merged, detail.as_ref().map(|d| &d.meta), plan);
-        if let Some(entry) = &base_entry
+        let mut group = ModelGroup {
+            id: id.clone(),
+            base: None,
+            variants: Vec::new(),
+        };
+        if let Some(entry) = base_entry
             && allowed.as_ref().is_none_or(|set| set.contains(id.as_str()))
         {
-            out.push(entry.clone());
+            seen.insert(id.clone());
+            group.base = Some(entry);
         }
 
         if let Some(d) = detail.as_ref()
             && d.providers.len() > 1
         {
-            let base_display = base_entry
+            let base_display = group
+                .base
                 .as_ref()
                 .and_then(|e| e.get("display_name"))
                 .and_then(Value::as_str)
@@ -684,15 +695,15 @@ pub fn catalog_models_with_custom(
                     continue;
                 }
                 let name = if provider.name.trim().is_empty() {
-                    &provider.slug
+                    provider.slug.as_str()
                 } else {
-                    &provider.name
+                    provider.name.as_str()
                 };
                 let mut variant = template.clone();
-                variant.insert("id".into(), json!(variant_id));
+                variant.insert("id".into(), Value::String(variant_id.clone()));
                 variant.insert(
                     "display_name".into(),
-                    json!(format!("{base_display} · {name}")),
+                    Value::String(format!("{base_display} · {name}")),
                 );
                 let mut meta = provider.meta.clone();
                 if meta.supported_apis.is_empty() {
@@ -702,33 +713,104 @@ pub fn catalog_models_with_custom(
                     meta.variable_pricings = d.meta.variable_pricings.clone();
                 }
                 merge_flat_prices(&mut meta.flat_prices, &d.meta.flat_prices);
-                if let Some(entry) = finalize_entry(&variant_id, variant, Some(&meta), plan) {
-                    out.push(entry);
+                if let Some(mut entry) = finalize_entry(&variant_id, variant, Some(&meta), plan) {
+                    stamp_provider(&mut entry, &provider.slug, name);
+                    seen.insert(variant_id);
+                    group.variants.push(entry);
                 }
             }
+        }
+        if group.base.is_some() || !group.variants.is_empty() {
+            groups.push(group);
         }
     }
 
     for spec in custom {
-        if out
-            .iter()
-            .any(|m| m.get("id").and_then(Value::as_str) == Some(spec.id.as_str()))
-        {
+        if seen.contains(&spec.id) {
             continue;
         }
-        let base = out
+        let base = groups
             .iter()
-            .find(|m| m.get("id").and_then(Value::as_str) == Some(spec.base_id.as_str()))
+            .find(|g| g.id == spec.base_id)
+            .and_then(|g| g.base.as_ref())
             .cloned();
         let provider_name = spec
             .provider_slug
             .as_deref()
             .and_then(|slug| provider_names.get(slug))
             .map(String::as_str);
-        out.push(build_custom_entry(spec, base.as_ref(), provider_name));
+        let mut entry = build_custom_entry(spec, base.as_ref(), provider_name);
+        let group_id = if spec.provider_slug.is_some() {
+            spec.base_id.clone()
+        } else {
+            spec.id.clone()
+        };
+        if let Some(slug) = &spec.provider_slug {
+            stamp_provider(&mut entry, slug, provider_name.unwrap_or(slug.as_str()));
+        }
+        if let Some(group) = groups.iter_mut().find(|g| g.id == group_id) {
+            if spec.provider_slug.is_some() {
+                group.variants.push(entry);
+            } else {
+                group.base = Some(entry);
+            }
+        } else {
+            let is_variant = spec.provider_slug.is_some();
+            groups.push(ModelGroup {
+                id: group_id,
+                base: (!is_variant).then_some(entry.clone()),
+                variants: if is_variant { vec![entry] } else { Vec::new() },
+            });
+        }
+        seen.insert(spec.id.clone());
     }
 
+    for group in &mut groups {
+        group.variants.sort_by_key(variant_sort_key);
+    }
+    groups.sort_by_key(ModelGroup::sort_key);
+    let mut out = Vec::with_capacity(seen.len());
+    for group in groups {
+        if let Some(base) = group.base {
+            out.push(base);
+        }
+        out.extend(group.variants);
+    }
     out
+}
+
+struct ModelGroup {
+    id: String,
+    base: Option<Value>,
+    variants: Vec<Value>,
+}
+
+impl ModelGroup {
+    fn sort_key(&self) -> (String, String) {
+        let anchor = self.base.as_ref().or_else(|| self.variants.first());
+        let display = anchor
+            .and_then(|e| e.get("display_name").and_then(Value::as_str))
+            .unwrap_or(self.id.as_str());
+        let base_display = display.split(" · ").next().unwrap_or_default();
+        (base_display.trim().to_lowercase(), self.id.to_lowercase())
+    }
+}
+
+fn stamp_provider(entry: &mut Value, slug: &str, name: &str) {
+    entry["provider_slug"] = Value::String(slug.to_string());
+    entry["provider_name"] = Value::String(name.to_string());
+}
+
+fn variant_sort_key(entry: &Value) -> (String, String, String) {
+    let text = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase()
+    };
+    (text("provider_name"), text("provider_slug"), text("id"))
 }
 
 fn finalize_entry(
@@ -974,68 +1056,6 @@ fn finalize_entry(
     }
 
     Some(Value::Object(merged))
-}
-
-fn build_custom_entry(
-    spec: &ModelSpec,
-    base: Option<&Value>,
-    provider_name: Option<&str>,
-) -> Value {
-    let label = spec
-        .provider_slug
-        .as_deref()
-        .map(|slug| provider_name.unwrap_or(slug));
-    if let Some(base) = base {
-        let mut entry = base.clone();
-        entry["id"] = json!(spec.id);
-        let display = base
-            .get("display_name")
-            .and_then(Value::as_str)
-            .unwrap_or(&spec.base_id)
-            .to_string();
-        entry["display_name"] = json!(match label {
-            Some(provider) => format!("{display} · {provider}"),
-            None => display,
-        });
-        return entry;
-    }
-    let preferred = family_preferred_api(&spec.base_id);
-    let preferred_proto = api_to_protocol(preferred).unwrap_or("openai");
-    let protocols: Vec<&str> = if preferred_proto == "openai_responses" {
-        vec!["openai", "openai_responses"]
-    } else {
-        vec![preferred_proto]
-    };
-    let mut display = spec.base_id.clone();
-    if let Some(provider) = label {
-        display = format!("{display} · {provider}");
-    }
-    let mut merged = Map::new();
-    merged.insert("id".into(), json!(spec.id));
-    merged.insert("display_name".into(), json!(display));
-    merged.insert("preferred_api".into(), json!(preferred));
-    merged.insert("preferred_protocol".into(), json!(preferred_proto));
-    merged.insert("supported_apis".into(), json!([preferred]));
-    merged.insert("protocols".into(), json!(protocols));
-    merged.insert(
-        "limit".into(),
-        json!({"context": DEFAULT_CONTEXT_LIMIT, "output": DEFAULT_OUTPUT_LIMIT}),
-    );
-    let mut caps = Map::new();
-    caps.insert(
-        "reasoning".into(),
-        json!(is_known_reasoning_model_override(&spec.base_id)),
-    );
-    caps.insert("tool_call".into(), json!(true));
-    caps.insert("attachment".into(), json!(false));
-    let mut input_map = Map::new();
-    for &modality in INPUT_MODALITIES {
-        input_map.insert(modality.into(), json!(modality == "text"));
-    }
-    caps.insert("input".into(), Value::Object(input_map));
-    write_output_modalities(&mut merged, &mut caps, true, false, false);
-    merged.insert("capabilities".into(), Value::Object(caps));
-    Value::Object(merged)
 }
 
 /// 仅从 `/api/v1/models` 提取可对话模型（过滤纯透传模型，兼容旧单参调用与单元测试）。

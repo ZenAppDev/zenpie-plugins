@@ -20,7 +20,7 @@ Builder Plan 控制台：<https://zenmux.ai/platform/subscription>。按量付�
 
 ## 供应商 Slug、手动模型与测试
 
-模型目录同时读取 ZenMux 的 `/api/v1/models` 与 `/api/frontend/model/available/list`。前端详情按 `endpoints[].provider_slug` 给出同一模型的多个供应商时，插件会为每个供应商自动生成 `:provider_slug` 模型变体（名称带供应商名）；原始模型 ID 不带后缀，按 ZenMux 默认策略优先走原厂。插件会持久化最近一次成功的详情响应，详情接口偶发失败时沿用上次结果，模型变体与搜索能力不会消失。
+模型目录同时读取 ZenMux 的 `/api/v1/models` 与 `/api/frontend/model/available/list`。前端详情按 `endpoints[].provider_slug` 给出同一模型的多个供应商时，插件会为每个供应商自动生成 `:provider_slug` 模型变体（名称带供应商名，并附带 `provider_slug` 与 `provider_name` 字段）；原始模型 ID 不带后缀，按 ZenMux 默认策略优先走原厂。模型列表按显示名称排序，每个基础模型后紧跟其供应商变体（按供应商名称排序）。插件会持久化最近一次成功的详情响应，详情接口偶发失败时沿用上次结果，模型变体与搜索能力不会消失。
 
 设置页的「手动添加的模型（`custom_models`）」可填写 `vendor/model` 或 `vendor/model:provider_slug`，每行或逗号分隔；不在目录里的模型也会以最小元数据出现在模型列表，未写 Slug 时默认走原厂。
 

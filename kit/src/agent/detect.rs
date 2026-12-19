@@ -12,9 +12,9 @@ use super::Profile;
 pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
     use std::collections::BTreeSet;
 
-    use serde_json::json;
     use zenpie_plugin::guest::host;
 
+    use super::ui::{object, string};
     use super::{BackupScope, extract_private_mcp_servers};
 
     const MAX_INSPECT_BYTES: u32 = 256 * 1024;
@@ -62,16 +62,22 @@ pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
         configs.push(path);
     }
     let private_mcp_servers: Vec<String> = private_mcp.into_iter().collect();
-    Ok(json!({
-        "agent": p.agent_id,
-        "installed": binary.is_some(),
-        "binary": binary,
-        "probe_paths": p.probe_paths,
-        "configs": configs,
-        "private_mcp_servers": private_mcp_servers,
-        "rules_paths": p.rules_paths(),
-        "skills_dir": p.global.skills,
-    }))
+    Ok(object(vec![
+        ("agent", string(p.agent_id)),
+        ("installed", Value::Bool(binary.is_some())),
+        ("binary", binary.unwrap_or(Value::Null)),
+        ("probe_paths", serde_json::json!(p.probe_paths)),
+        ("configs", serde_json::json!(configs)),
+        (
+            "private_mcp_servers",
+            serde_json::json!(private_mcp_servers),
+        ),
+        ("rules_paths", serde_json::json!(p.rules_paths())),
+        (
+            "skills_dir",
+            p.global.skills.map_or(Value::Null, Value::from),
+        ),
+    ]))
 }
 
 /// 原生目标没有宿主探测。

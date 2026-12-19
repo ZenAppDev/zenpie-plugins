@@ -4,15 +4,21 @@
 //!   `hasCompletedOnboarding: true`（取消接管时不删除，避免回退登录引导）；
 //! - `$WORKSPACE/.mcp.json`：工作区级 `mcpServers.zenpie`；
 //! - `settings.json`：写入顶层 `model`（清理 `env.ANTHROPIC_MODEL` 以保证 `/model` 切换可用）、
-//!   `env.ANTHROPIC_BASE_URL`、`env.ANTHROPIC_AUTH_TOKEN`、各档位默认模型、
+//!   `env.ANTHROPIC_BASE_URL`、`env.ANTHROPIC_AUTH_TOKEN`、各档位模型（仅显式指定档位时写 `ANTHROPIC_DEFAULT_*_MODEL`，
+//!   否则清空，避免 Claude Code 恢复会话时丢弃会话保存的模型）、
 //!   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"`、顶层 `skipWebFetchPreflight: true`、主模型的真实上下文窗口与输出上限
 //!   （`CLAUDE_CODE_MAX_CONTEXT_TOKENS` / `CLAUDE_CODE_MAX_OUTPUT_TOKENS`）、各模型的思考档位
-//!   （`CLAUDE_CODE_MODEL_CAPABILITIES`）及思考强度；不再替用户定子代理模型，也不整表覆盖 `modelSettings`；
+//!   （`CLAUDE_CODE_MODEL_CAPABILITIES`）及思考强度；`gateway.tier_models` 可按档位与子代理单独指定模型，
+//!   未指定时跟随主模型；同步保留 `settings.json` 里已有的合法 `model`（用户在 `/model` 选的模型 ID、
+//!   带供应商前缀的模型 ID，或显式指定了档位模型的档位名），不整表覆盖 `modelSettings`；
 //! - `~/.claude/settings.json` 的 `modelPicker`：把网关模型列进 Claude Code 的 `/model`，先读现有文件再决定
 //!   （用户自己写的列表不动），与 magpie 的 `writePicker` 对齐；
-//! - 权限模式不归插件定：不写 `permissions.defaultMode` / `permissions.disableAutoMode` /
-//!   `skipDangerousModePermissionPrompt`，只把 0.0.9 版整组写进用户级设置的这三项清掉（认
-//!   `permissions.disableAutoMode = "disable"` 这个凭据，用户自己设的不动）；
+//! - 权限模式由 `gateway.yolo_mode`（缺省 `true`）控制：开启时写入
+//!   `permissions.defaultMode = "bypassPermissions"`、`permissions.disableAutoMode = "disable"` 与
+//!   `skipDangerousModePermissionPrompt: true`，关闭、解绑或关闭「同步模型配置」时清掉 0.0.9 版
+//!   或当前版本写下的整组（认 `permissions.disableAutoMode = "disable"` 这个凭据，用户自己设的不动）；
+//! - Git 提交署名由 `gateway.commit_attribution` 控制：宿主传入完整的 `attribution` JSON 对象，
+//!   插件原样写入 `settings.json` 的 `attribution` 键；`null` 表示删除该键；
 //! - `CLAUDE.md`：受管区块；`skills/`：静态模式技能的受管副本。
 
 use serde_json::{Map, Value};
@@ -47,55 +53,75 @@ const CLAUDE_CAPS_MAX: usize = 8000;
 /// `modelPicker` 每行描述的结尾标记，同时是「这张列表是 ZenPie 写的」的凭据。
 const VIA: &str = "via ZenPie";
 
-/// `text[at..]` 开头的数字段及其结束位置。
-fn digits(text: &str, at: usize) -> (&str, usize) {
-    let end = at
-        + text[at..]
-            .bytes()
-            .position(|b| !b.is_ascii_digit())
-            .unwrap_or(text.len() - at);
-    (&text[at..end], end)
+fn text(keys: &'static [&'static str], value: &str) -> Entry {
+    entry(keys, Value::String(value.to_string()))
 }
 
 /// 模型 ID 点名的 Claude 模型（`relay/claude-opus-5-5` 里的 `claude-opus-5-5`）；别家模型为 `None`。
 /// 版本里的小数点与短横是同一个模型的两种写法，小版本最多两位。
 fn claude_name(id: &str) -> Option<String> {
     let lower = id.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let start = lower.find("claude-")? + "claude-".len();
-    let family_end = start + lower[start..].find('-')?;
-    let family = &lower[start..family_end];
+    let tail = &lower[lower.find("claude-")? + 7..];
+    let (family, rest) = tail.split_once('-')?;
     if !matches!(family, "opus" | "sonnet" | "haiku" | "fable") {
         return None;
     }
-    let (major, after_major) = digits(&lower, family_end + 1);
-    let mut name = String::with_capacity(24);
-    name.push_str("claude-");
+    let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let major_len = digits(rest);
+    if major_len == 0 {
+        return None;
+    }
+    let mut name = String::from("claude-");
     name.push_str(family);
     name.push('-');
-    name.push_str(major);
-    if matches!(bytes.get(after_major), Some(&b'-') | Some(&b'.')) {
-        let (minor, after_minor) = digits(&lower, after_major + 1);
-        if minor.is_empty()
-            || minor.len() > 2
-            || bytes.get(after_minor).is_some_and(u8::is_ascii_digit)
+    name.push_str(&rest[..major_len]);
+    if let Some(minor_src) = rest[major_len..].strip_prefix(['-', '.']) {
+        let minor_len = digits(minor_src);
+        if minor_len == 0
+            || minor_len > 2
+            || minor_src[minor_len..].starts_with(|c: char| c.is_ascii_digit())
         {
             return None;
         }
         name.push('-');
-        name.push_str(minor);
+        name.push_str(&minor_src[..minor_len]);
     }
     Some(name)
 }
 
-/// 档位 `tier` 用的模型：名字里带档位词的那个，没有就跟随主模型。
-fn tier_model<'a>(models: &'a [ResolvedModel], tier: &str) -> Option<&'a ResolvedModel> {
-    let main = models.first()?;
-    Some(
-        models
-            .iter()
-            .find(|m| m.id.to_ascii_lowercase().contains(tier))
-            .unwrap_or(main),
+/// 用户在策略里为档位 `tier` 单独指定的模型（缺省为空）。
+fn tier_override<'a>(gw: &'a Gateway, tier: &str) -> Option<&'a str> {
+    gw.tier_models
+        .iter()
+        .find(|(key, _)| key == tier)
+        .map(|(_, value)| value.trim())
+        .filter(|s| !s.is_empty())
+}
+
+/// 是否在策略里显式指定了任一档位模型；只有这时才写 `ANTHROPIC_DEFAULT_*_MODEL`，
+/// 否则 Claude Code 恢复会话时不再保留会话里保存的模型。
+fn has_tier_overrides(gw: &Gateway) -> bool {
+    TIERS
+        .iter()
+        .any(|(tier, _, _)| tier_override(gw, tier).is_some())
+}
+
+/// 档位 `tier` 实际生效的模型：策略里单独指定时用指定模型，否则跟随主模型。
+fn tier_effective(
+    models: &[ResolvedModel],
+    gw: &Gateway,
+    tier: &str,
+    main: &ResolvedModel,
+) -> ResolvedModel {
+    tier_override(gw, tier).map_or_else(
+        || main.clone(),
+        |id| {
+            models
+                .iter()
+                .find(|m| m.id == id)
+                .cloned()
+                .unwrap_or_else(|| ResolvedModel::bare(id.to_string()))
+        },
     )
 }
 
@@ -129,11 +155,21 @@ fn picker_row(model: &str, m: &ResolvedModel, label: String) -> Value {
 
 /// `/model` 列表：先列全部模型；替换内置列表时按需在每个档位再留一行（以档位词为模型名），
 /// 让按名字匹配列表的外壳仍找得到 `sonnet` 这样的词。
-fn picker_value(models: &[ResolvedModel], replace: bool, tier_rows: bool) -> Option<Value> {
-    let tiers: Vec<(&str, &str, &ResolvedModel)> = TIERS
-        .iter()
-        .filter_map(|(tier, title, _)| tier_model(models, tier).map(|m| (*tier, *title, m)))
-        .collect();
+fn picker_value(
+    models: &[ResolvedModel],
+    gw: &Gateway,
+    main: &ResolvedModel,
+    replace: bool,
+    tier_rows: bool,
+) -> Option<Value> {
+    let tiers: Vec<(&str, &str, ResolvedModel)> = if has_tier_overrides(gw) {
+        TIERS
+            .iter()
+            .map(|(tier, title, _)| (*tier, *title, tier_effective(models, gw, tier, main)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut options = Vec::new();
     for m in models {
         // 不替换时 Claude Code 自己会略去与档位同模型的那一行
@@ -142,7 +178,7 @@ fn picker_value(models: &[ResolvedModel], replace: bool, tier_rows: bool) -> Opt
         }
         options.push(picker_row(&m.id, m, m.label.clone()));
     }
-    if replace && tier_rows {
+    if replace && tier_rows && !tiers.is_empty() {
         for (tier, title, m) in &tiers {
             let mut label = m.label.clone();
             label.push_str(" (");
@@ -162,11 +198,6 @@ fn picker_value(models: &[ResolvedModel], replace: bool, tier_rows: bool) -> Opt
     Some(Value::Object(picker))
 }
 
-/// 对象里 `key` 处的字符串。
-fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
-
 /// 文件里的 `modelPicker` 是否 ZenPie 写的：有行，且每行都带 `via ZenPie` 标记。
 fn picker_ours(doc: &Value) -> bool {
     doc.get("modelPicker")
@@ -175,8 +206,13 @@ fn picker_ours(doc: &Value) -> bool {
         .is_some_and(|rows| {
             !rows.is_empty()
                 && rows.iter().all(|row| {
-                    str_at(row, "model").is_some_and(|m| !m.is_empty())
-                        && str_at(row, "description").is_some_and(|d| d.ends_with(VIA))
+                    row.get("model")
+                        .and_then(Value::as_str)
+                        .is_some_and(|m| !m.is_empty())
+                        && row
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .is_some_and(|d| d.ends_with(VIA))
                 })
         })
 }
@@ -207,7 +243,6 @@ fn effort(gw: &Gateway) -> Vec<Entry> {
     else {
         return Vec::new();
     };
-    let string = |keys: &'static [&'static str], v: &str| entry(keys, Value::String(v.to_string()));
     if matches!(norm.as_str(), "off" | "none") {
         // Claude Code 不认 `effortLevel: "off"`，用 alwaysThinkingEnabled 关闭思考
         return vec![
@@ -218,14 +253,14 @@ fn effort(gw: &Gateway) -> Vec<Entry> {
     }
     if let Some(level) = top_effort(gw) {
         return vec![
-            string(&["effortLevel"], level),
+            text(&["effortLevel"], level),
             entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], Value::Null),
         ];
     }
     if norm == "max" {
         // Claude Code 的 settings.json 不收 `effortLevel: "max"`
         return vec![
-            string(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], "max"),
+            text(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], "max"),
             entry(&["effortLevel"], Value::Null),
         ];
     }
@@ -234,12 +269,10 @@ fn effort(gw: &Gateway) -> Vec<Entry> {
 
 /// Claude Code 对不认识的模型一律按 1M 估算窗口。主模型是别家模型且窗口已知时告诉它真实窗口；
 /// 这一个值对所有别家模型生效，所以取主模型的。主模型是 Claude 模型时它自己知道。
-fn context_window(models: &[ResolvedModel]) -> Vec<Entry> {
-    let window = models
-        .first()
-        .filter(|m| claude_name(&m.id).is_none())
-        .and_then(|m| m.max_tokens)
-        .filter(|&w| w > 0);
+fn context_window(main: &ResolvedModel) -> Vec<Entry> {
+    let window = main
+        .max_tokens
+        .filter(|&w| w > 0 && claude_name(&main.id).is_none());
     vec![entry(
         &["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"],
         window.map_or(Value::Null, Value::from),
@@ -248,14 +281,17 @@ fn context_window(models: &[ResolvedModel]) -> Vec<Entry> {
 
 /// Claude Code 对不认识的模型最多请求 32000 输出。主模型与各档位模型的输出上限都已知、
 /// 且最小值超过 32000 时才告诉它；主模型是 Claude 模型时它自己知道。
-fn output_limit(models: &[ResolvedModel]) -> Vec<Entry> {
-    let mut used: Vec<&ResolvedModel> = models.first().into_iter().collect();
+fn output_limit(models: &[ResolvedModel], gw: &Gateway, main: &ResolvedModel) -> Vec<Entry> {
+    let mut used = vec![main.clone()];
     for (tier, _, _) in TIERS {
-        if let Some(t) = tier_model(models, tier)
-            && !used.iter().any(|u| u.id == t.id)
-        {
+        let t = tier_effective(models, gw, tier, main);
+        if !used.iter().any(|u| u.id == t.id) {
             used.push(t);
         }
+    }
+    let sub = tier_effective(models, gw, "subagent", main);
+    if !used.iter().any(|u| u.id == sub.id) {
+        used.push(sub);
     }
     let limit = used
         .first()
@@ -278,9 +314,9 @@ fn output_limit(models: &[ResolvedModel]) -> Vec<Entry> {
 /// 告诉 Claude Code 各别家模型会哪些思考档位（`<model>=effort[,xhigh_effort][,max_effort]`）。
 /// 有 `max` 没有 `xhigh` 的模型也声明 `xhigh`：网关会把 `xhigh` 就近落到 `max`，
 /// 而 Claude Code 没有 `xhigh_effort` 就不开 Ultracode。主模型排最前，总长不超过 8000。
-fn capabilities(models: &[ResolvedModel]) -> Vec<Entry> {
+fn capabilities(models: &[ResolvedModel], main: &ResolvedModel) -> Vec<Entry> {
     let mut text = String::new();
-    for m in models {
+    for m in std::iter::once(main).chain(models.iter().filter(|m| m.id != main.id)) {
         let id =
             m.id.strip_suffix("[1m]")
                 .unwrap_or(m.id.as_str())
@@ -324,17 +360,16 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
         return Vec::new();
     }
     let models = gw.unique_resolved_models();
-    let string = |keys: &'static [&'static str], v: &str| entry(keys, Value::String(v.to_string()));
     let mut v = vec![
-        string(&["env", "ANTHROPIC_BASE_URL"], &gw.base),
-        string(&["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1"),
+        text(&["env", "ANTHROPIC_BASE_URL"], &gw.base),
+        text(&["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1"),
         entry(&["env", "CLAUDE_CODE_AUTO_MODE_SERVER"], Value::Null),
         entry(&["skipWebFetchPreflight"], Value::Bool(true)),
         // 清理 env.ANTHROPIC_MODEL，改由顶层 "model" 写入，确保 Claude Code `/model` 切换生效
         entry(&["env", "ANTHROPIC_MODEL"], Value::Null),
     ];
     if let Some(k) = &gw.key {
-        v.push(string(&["env", "ANTHROPIC_AUTH_TOKEN"], k));
+        v.push(text(&["env", "ANTHROPIC_AUTH_TOKEN"], k));
     }
     if gw.full_takeover {
         for keys in [
@@ -347,25 +382,92 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
         }
     }
     if let Some(m) = models.first() {
-        let tier_id =
-            |tier: &str| tier_model(&models, tier).map_or(m.id.as_str(), |t| t.id.as_str());
-        v.push(string(&["model"], &m.id));
-        for (tier, _, keys) in TIERS {
-            v.push(string(keys, tier_id(tier)));
+        v.extend(model_entries(&models, gw, &m.id, m));
+    } else {
+        for keys in [
+            &["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"][..],
+            &["env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"][..],
+            &["env", "CLAUDE_CODE_MODEL_CAPABILITIES"][..],
+        ] {
+            v.push(entry(keys, Value::Null));
         }
-        v.push(string(
-            &["env", "ANTHROPIC_SMALL_FAST_MODEL"],
-            tier_id("haiku"),
-        ));
     }
-    v.extend(context_window(&models));
-    v.extend(output_limit(&models));
-    v.extend(capabilities(&models));
     v.extend(effort(gw));
     v
 }
 
-/// 0.0.9 版替用户写进用户级设置的权限组涉及的三个键，顺序即 [`v009_permission_edits`] 里期望值的顺序，
+fn model_entries(
+    models: &[ResolvedModel],
+    gw: &Gateway,
+    main_word: &str,
+    main: &ResolvedModel,
+) -> Vec<Entry> {
+    let mut v = vec![text(&["model"], main_word)];
+    if has_tier_overrides(gw) {
+        for (tier, _, keys) in TIERS {
+            v.push(text(keys, &tier_effective(models, gw, tier, main).id));
+        }
+        v.push(text(
+            &["env", "ANTHROPIC_SMALL_FAST_MODEL"],
+            &tier_effective(models, gw, "haiku", main).id,
+        ));
+    } else {
+        for (_, _, keys) in TIERS {
+            v.push(entry(keys, Value::Null));
+        }
+        v.push(entry(&["env", "ANTHROPIC_SMALL_FAST_MODEL"], Value::Null));
+    }
+    if let Some(sub) = tier_override(gw, "subagent") {
+        v.push(text(&["env", "CLAUDE_CODE_SUBAGENT_MODEL"], sub));
+    }
+    v.extend(context_window(main));
+    v.extend(output_limit(models, gw, main));
+    v.extend(capabilities(models, main));
+    v
+}
+
+fn main_choice(
+    models: &[ResolvedModel],
+    gw: &Gateway,
+    doc: &Value,
+) -> Option<(String, ResolvedModel)> {
+    let raw = jsonc_str_at(doc, &["model"])?.trim();
+    if let Some((tier, _, _)) = TIERS.iter().find(|(tier, _, _)| *tier == raw)
+        && let Some(id) = tier_override(gw, tier)
+    {
+        let model = models
+            .iter()
+            .find(|m| m.id == id)
+            .cloned()
+            .unwrap_or_else(|| ResolvedModel::bare(id.to_string()));
+        return Some((raw.to_string(), model));
+    }
+    models
+        .iter()
+        .find(|m| m.id == raw || m.id.strip_suffix(raw).is_some_and(|p| p.ends_with('/')))
+        .map(|m| (m.id.clone(), m.clone()))
+}
+
+fn global_settings(gw: &Gateway) -> Vec<Entry> {
+    let mut v = settings(gw);
+    if gw.sync_models && gw.yolo_mode {
+        v.push(entry(
+            &["skipDangerousModePermissionPrompt"],
+            Value::Bool(true),
+        ));
+        v.push(text(&["permissions", "defaultMode"], "bypassPermissions"));
+        v.push(text(&["permissions", "disableAutoMode"], "disable"));
+    }
+    if gw.sync_models {
+        v.push(entry(
+            &["attribution"],
+            gw.commit_attribution.clone().unwrap_or(Value::Null),
+        ));
+    }
+    v
+}
+
+/// 权限组涉及的三个键，顺序即 [`v009_permission_edits`] 里期望值的顺序，
 /// 也是生成的删除编辑的顺序。
 const V009_KEYS: [&[&str]; 3] = [
     &["permissions", "defaultMode"],
@@ -403,7 +505,12 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
     let Some(doc) = parse_jsonc(raw) else {
         return Vec::new();
     };
-    let mut out = v009_permission_edits(&doc);
+    let yolo_active = gw.is_some_and(|gw| gw.sync_models && gw.yolo_mode);
+    let mut out = if yolo_active {
+        Vec::new()
+    } else {
+        v009_permission_edits(&doc)
+    };
     let Some(gw) = gw.filter(|gw| gw.sync_models) else {
         // 解绑或关闭「同步模型配置」：只删 ZenPie 自己写下的列表
         if picker_ours(&doc) {
@@ -412,12 +519,27 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
         return out;
     };
     let models = gw.unique_resolved_models();
+    let chosen = main_choice(&models, gw, &doc);
+    let main = chosen
+        .as_ref()
+        .map(|(_, m)| m.clone())
+        .or_else(|| models.first().cloned());
+    if let (Some((word, model)), Some(first)) = (chosen.as_ref(), models.first())
+        && (word.as_str() != first.id.as_str() || model.id != first.id)
+    {
+        for (keys, value) in model_entries(&models, gw, word, model) {
+            out.push(FileEdit::set(keys, value));
+        }
+    }
+    let picker_main = main.as_ref();
     let has_picker = doc.get("modelPicker").is_some();
     if !has_picker || picker_ours(&doc) {
         // 用户自己加的那一行（ANTHROPIC_CUSTOM_MODEL_OPTION）会随内置列表一起被藏起来，这时只追加
         let custom_option = jsonc_str_at(&doc, &["env", "ANTHROPIC_CUSTOM_MODEL_OPTION"])
             .is_some_and(|v| !v.trim().is_empty());
-        match picker_value(&models, !custom_option, !gw.picker_tiers_hidden) {
+        match picker_main.and_then(|main| {
+            picker_value(&models, gw, main, !custom_option, !gw.picker_tiers_hidden)
+        }) {
             Some(picker) => out.push(FileEdit::set(&["modelPicker"], picker)),
             None => {
                 if has_picker {
@@ -443,17 +565,15 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
             out.push(FileEdit::remove(&path));
         }
     }
-    // 旧版替用户定过子代理模型
+    // 旧版替用户定过子代理模型；当前策略指定了子代理模型时保留
+    let sub_override = tier_override(gw, "subagent");
     if jsonc_str_at(&doc, &["env", "CLAUDE_CODE_SUBAGENT_MODEL"])
-        .is_some_and(|v| models.iter().any(|m| m.id == v))
+        .is_some_and(|v| sub_override != Some(v) && models.iter().any(|m| m.id == v))
     {
         out.push(FileEdit::remove(&["env", "CLAUDE_CODE_SUBAGENT_MODEL"]));
     }
     // 新款 Claude 模型只读 modelSettings.<模型名>.effortLevel
-    if let (Some(level), Some(name)) = (
-        top_effort(gw),
-        models.first().and_then(|m| claude_name(&m.id)),
-    ) {
+    if let (Some(level), Some(name)) = (top_effort(gw), main.and_then(|m| claude_name(&m.id))) {
         out.push(FileEdit::set(
             &["modelSettings", name.as_str(), "effortLevel"],
             Value::String(level.to_string()),
@@ -492,6 +612,7 @@ const ENV_OWNED: &[&[&str]] = &[
     &["env", "CLAUDE_CODE_MODEL_CAPABILITIES"],
     &["effortLevel"],
     &["alwaysThinkingEnabled"],
+    &["attribution"],
 ];
 
 fn cleanup_settings(raw: &str, gw: &Gateway) -> Vec<&'static [&'static str]> {
@@ -550,7 +671,7 @@ pub static PROFILE: Profile = Profile {
             Structured {
                 path: GLOBAL_SETTINGS,
                 format: "jsonc",
-                entries: settings,
+                entries: global_settings,
                 owned: ENV_OWNED,
             },
         ],

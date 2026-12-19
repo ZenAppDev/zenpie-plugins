@@ -125,13 +125,13 @@ fn syncs_onboarding_main_model_following_tiers_and_top_level_effort() {
         let keys = ["env", tier_key.as_str()];
         assert_eq!(
             entry_value(&edits, &keys),
-            Some(&json!("k3.1-pro")),
-            "{tier} follows the main model when no model names the tier"
+            Some(&Value::Null),
+            "{tier} alias env stays unset so resumed sessions keep their saved model"
         );
     }
     assert_eq!(
         entry_value(&edits, &["env", "ANTHROPIC_SMALL_FAST_MODEL"]),
-        Some(&json!("k3.1-pro"))
+        Some(&Value::Null)
     );
     assert_eq!(
         entry_value(&edits, &["env", "ANTHROPIC_MODEL"]),
@@ -145,8 +145,19 @@ fn syncs_onboarding_main_model_following_tiers_and_top_level_effort() {
         entry_value(&edits, &["skipWebFetchPreflight"]),
         Some(&json!(true))
     );
-    // 权限模式不归插件定：编辑里不出现 permissions.*，也不出现 skipDangerousModePermissionPrompt
-    assert!(permission_edits(&edits).is_empty());
+    // YOLO 模式缺省开启：写入 bypass 权限组
+    assert_eq!(
+        entry_value(&edits, &["skipDangerousModePermissionPrompt"]),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        entry_value(&edits, &["permissions", "defaultMode"]),
+        Some(&json!("bypassPermissions"))
+    );
+    assert_eq!(
+        entry_value(&edits, &["permissions", "disableAutoMode"]),
+        Some(&json!("disable"))
+    );
     assert_eq!(entry_value(&edits, &["effortLevel"]), Some(&json!("high")));
     assert_eq!(
         entry_value(&edits, &["env", "CLAUDE_CODE_EFFORT_LEVEL"]),
@@ -159,8 +170,8 @@ fn syncs_onboarding_main_model_following_tiers_and_top_level_effort() {
 }
 
 #[test]
-fn tiers_take_models_named_after_them_and_otherwise_follow_the_main_model() {
-    let gw = gateway_of(&[
+fn tier_overrides_take_the_given_model_and_others_follow_the_main_model() {
+    let mut gw = gateway_of(&[
         ("glm-5.4", 1_000_000, 8192, &["low", "high", "max"]),
         (
             "relay/claude-haiku-4-5",
@@ -169,21 +180,24 @@ fn tiers_take_models_named_after_them_and_otherwise_follow_the_main_model() {
             &["low", "high", "max"],
         ),
     ]);
+    gw.tier_models
+        .push(("opus".into(), "relay/claude-haiku-4-5".into()));
+    let models = gw.unique_resolved_models();
     let tiers: Vec<_> = super::TIERS
         .iter()
         .map(|(tier, _, _)| {
             (
                 *tier,
-                super::tier_model(&gw.unique_resolved_models(), tier).map(|m| m.id.clone()),
+                Some(super::tier_effective(&models, &gw, tier, &models[0]).id),
             )
         })
         .collect();
     assert_eq!(
         tiers,
         vec![
-            ("opus", Some("glm-5.4".into())),
+            ("opus", Some("relay/claude-haiku-4-5".into())),
             ("sonnet", Some("glm-5.4".into())),
-            ("haiku", Some("relay/claude-haiku-4-5".into())),
+            ("haiku", Some("glm-5.4".into())),
         ]
     );
 }
@@ -330,18 +344,16 @@ fn claude_name_matches_the_model_an_id_names() {
 
 #[test]
 fn picker_lists_every_model_then_a_row_per_tier_and_replaces_the_builtin_lineup() {
-    let edits = edits_over(
-        &sync_input(Some("high")),
-        false,
-        Some(r#"{"theme":"auto"}"#),
-    );
+    let mut input = sync_input(Some("high"));
+    input["gateway"]["tier_models"] = json!({"opus": "glm-5.4"});
+    let edits = edits_over(&input, false, Some(r#"{"theme":"auto"}"#));
     assert_eq!(
         entry_value(&edits, &["modelPicker"]),
         Some(&json!({
             "options": [
                 {"model": "k3.1-pro", "label": "K3.1 Pro (Kimi Code CN)", "description": "via ZenPie"},
                 {"model": "glm-5.4", "label": "glm-5.4 (智谱 Coding)", "description": "via ZenPie"},
-                {"model": "opus", "label": "K3.1 Pro (Kimi Code CN) (Opus)", "description": "via ZenPie"},
+                {"model": "opus", "label": "glm-5.4 (智谱 Coding) (Opus)", "description": "via ZenPie"},
                 {"model": "sonnet", "label": "K3.1 Pro (Kimi Code CN) (Sonnet)", "description": "via ZenPie"},
                 {"model": "haiku", "label": "K3.1 Pro (Kimi Code CN) (Haiku)", "description": "via ZenPie"}
             ],
@@ -362,6 +374,7 @@ fn picker_lists_every_model_then_a_row_per_tier_and_replaces_the_builtin_lineup(
 #[test]
 fn picker_omits_tier_rows_when_host_hides_them() {
     let mut input = sync_input(Some("high"));
+    input["gateway"]["tier_models"] = json!({"opus": "glm-5.4"});
     input["gateway"]["picker_tiers_hidden"] = json!(true);
     let edits = edits_over(&input, false, Some(r#"{"theme":"auto"}"#));
     let picker = entry_value(&edits, &["modelPicker"]).expect("picker");
@@ -409,7 +422,10 @@ fn users_own_picker_and_custom_option_are_left_alone() {
     assert!(picker.get("replaceBuiltInOptions").is_none());
     assert_eq!(
         picker["options"],
-        json!([{"model": "glm-5.4", "label": "glm-5.4 (智谱 Coding)", "description": "via ZenPie"}])
+        json!([
+            {"model": "k3.1-pro", "label": "K3.1 Pro (Kimi Code CN)", "description": "via ZenPie"},
+            {"model": "glm-5.4", "label": "glm-5.4 (智谱 Coding)", "description": "via ZenPie"}
+        ])
     );
     // 没有模型可列：ZenPie 自己的旧列表撤掉，用户的留着
     let mut input = sync_input(None);
@@ -516,11 +532,14 @@ fn cleans_the_permission_group_v009_wrote_as_a_whole_but_never_the_users_own() {
         removal(&["skipDangerousModePermissionPrompt"]),
         removal(&["permissions", "disableAutoMode"]),
     ];
-    // 同步、解绑、关闭「同步模型配置」都会读到这个文件：整组逐项清掉
+    // 关闭 YOLO、解绑、关闭「同步模型配置」都会读到这个文件：整组逐项清掉
+    let mut yolo_off = sync_input(Some("high"));
+    yolo_off["gateway"]["yolo_mode"] = json!(false);
     let mut off = sync_input(None);
+    off["gateway"]["yolo_mode"] = json!(false);
     off["sync_models"] = json!(false);
     for (input, unsync) in [
-        (sync_input(Some("high")), false),
+        (yolo_off.clone(), false),
         (json!({"scope": "global"}), true),
         (off, false),
     ] {
@@ -529,7 +548,7 @@ fn cleans_the_permission_group_v009_wrote_as_a_whole_but_never_the_users_own() {
     }
     // 用户改过其中一项：只清剩下原样的两项
     let mixed = r#"{"permissions":{"defaultMode":"acceptEdits","disableAutoMode":"disable"},"skipDangerousModePermissionPrompt":true}"#;
-    let edits = edits_over(&sync_input(Some("high")), false, Some(mixed));
+    let edits = edits_over(&yolo_off, false, Some(mixed));
     assert_eq!(
         permission_edits(&edits),
         [
@@ -544,7 +563,7 @@ fn cleans_the_permission_group_v009_wrote_as_a_whole_but_never_the_users_own() {
         r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
         r#"{"permissions":{"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":true}"#,
     ] {
-        let edits = edits_over(&sync_input(Some("high")), false, Some(own));
+        let edits = edits_over(&yolo_off, false, Some(own));
         assert!(permission_edits(&edits).is_empty(), "{own}");
     }
 }

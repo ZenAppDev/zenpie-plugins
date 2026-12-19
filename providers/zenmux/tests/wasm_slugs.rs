@@ -55,10 +55,10 @@ async fn provider_slug_variants_custom_models_and_test_model_action_work_end_to_
             .map(|m| m["id"].as_str().expect("id"))
             .collect::<Vec<_>>(),
         [
+            "acme/future-model:partner",
             "anthropic/claude-sonnet-4.5",
             "anthropic/claude-sonnet-4.5:anthropic",
             "anthropic/claude-sonnet-4.5:google-vertex",
-            "acme/future-model:partner",
         ]
     );
 
