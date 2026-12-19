@@ -219,13 +219,19 @@ fn run_single_source(
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchOutcome {
+    pub payload: Value,
+    pub cached: bool,
+}
+
 /// 完整执行 `web_search`（含缓存、域名过滤、Mix 融合去重与按状态码冷却）。
 pub fn execute_search(
     io: &dyn SearchIo,
     settings: &Value,
     args: &Value,
     now_unix_secs: u64,
-) -> Result<Value, (&'static str, String)> {
+) -> Result<SearchOutcome, (&'static str, String)> {
     let query = str_of(args, "query").trim().to_string();
     if query.is_empty() {
         return Err(("invalid-input", "query 不能为空".into()));
@@ -249,7 +255,10 @@ pub fn execute_search(
     let mix_active = mix_sources.len() >= 2;
     let cache_key = search_cache_key(&query, max, &scope, &list, mix_active);
     if let Some(cached) = read_search_cache(io.store(), &cache_key, now_unix_secs) {
-        return Ok(cached);
+        return Ok(SearchOutcome {
+            payload: cached,
+            cached: true,
+        });
     }
 
     let mut failures: Vec<String> = Vec::new();
@@ -284,14 +293,20 @@ pub fn execute_search(
                 "results": results,
             });
             write_search_cache(io.store(), &cache_key, &out, now_unix_secs);
-            return Ok(out);
+            return Ok(SearchOutcome {
+                payload: out,
+                cached: false,
+            });
         }
         for src in list.iter().filter(|s| !s.mix) {
             match run_single_source(io, src, &query, max, &scope, now_unix_secs) {
                 Ok(hits) => {
                     let out = json!({"source": src.id, "query": query, "results": hits});
                     write_search_cache(io.store(), &cache_key, &out, now_unix_secs);
-                    return Ok(out);
+                    return Ok(SearchOutcome {
+                        payload: out,
+                        cached: false,
+                    });
                 }
                 Err((code, msg, can_retry)) => {
                     if !can_retry {
@@ -313,7 +328,10 @@ pub fn execute_search(
             Ok(hits) => {
                 let out = json!({"source": src.id, "query": query, "results": hits});
                 write_search_cache(io.store(), &cache_key, &out, now_unix_secs);
-                return Ok(out);
+                return Ok(SearchOutcome {
+                    payload: out,
+                    cached: false,
+                });
             }
             Err((code, msg, can_retry)) => {
                 if !can_retry {

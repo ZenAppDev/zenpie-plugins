@@ -9,6 +9,7 @@ use zenpie_decl::{
     StatusItem, StatusTone, StatusView, VisibleWhen,
 };
 
+use crate::telemetry::{SearchCallStats, format_recent_call};
 use crate::{Source, default_base, global_mix_enabled, sources};
 
 /// 供宿主或桌面端查询的声明式搜索源规格元数据（`invoke-action: "source-specs"`）。
@@ -97,8 +98,14 @@ pub fn source_specs_json() -> Value {
     json!({ "sources": sources })
 }
 
-/// 构造完整的声明式界面描述（配置表 + 密钥池 + 动作 + 运行状态）。
 pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
+    describe_ui_with_stats(settings, None)
+}
+
+pub fn describe_ui_with_stats(
+    settings: &Value,
+    call_stats: Option<&SearchCallStats>,
+) -> PluginUiDescribe {
     let active = sources(settings);
     let mix = global_mix_enabled(settings);
     let extract_count = active.iter().filter(|s| s.supports_extract()).count();
@@ -435,6 +442,62 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         notices.push("「SearXNG 实例地址」需以 https:// 或 http:// 开头。".into());
     }
 
+    let mut items = vec![
+        StatusItem {
+            label: "已启用搜索源".into(),
+            value: active_names,
+            tone: if active.is_empty() {
+                StatusTone::Warn
+            } else {
+                StatusTone::Ok
+            },
+            mono: true,
+        },
+        StatusItem {
+            label: "导出 MCP 工具".into(),
+            value: "web_search, fetch".into(),
+            tone: StatusTone::Neutral,
+            mono: true,
+        },
+        StatusItem {
+            label: "多源 Mix 融合".into(),
+            value: if mix {
+                "已开启".into()
+            } else {
+                "按顺序自动切换".into()
+            },
+            tone: StatusTone::Neutral,
+            mono: false,
+        },
+    ];
+    if let Some(st) = call_stats.filter(|s| s.total > 0) {
+        items.push(StatusItem {
+            label: "调用统计".into(),
+            value: format!(
+                "{} 次（MCP 模拟 {} / MCP 直调 {} / 缓存命中 {} / 失败 {}）",
+                st.total, st.emulated, st.mcp, st.cache_hits, st.errors
+            ),
+            tone: if st.errors > 0 {
+                StatusTone::Warn
+            } else {
+                StatusTone::Ok
+            },
+            mono: false,
+        });
+        if let Some(latest) = st.recent.first() {
+            items.push(StatusItem {
+                label: "最近调用".into(),
+                value: format_recent_call(latest),
+                tone: if latest.ok {
+                    StatusTone::Neutral
+                } else {
+                    StatusTone::Warn
+                },
+                mono: false,
+            });
+        }
+    }
+
     let status = StatusView {
         summary: Some(if active.is_empty() {
             "尚未启用任何搜索源".into()
@@ -450,34 +513,7 @@ pub fn describe_ui(settings: &Value) -> PluginUiDescribe {
         } else {
             StatusTone::Ok
         },
-        items: vec![
-            StatusItem {
-                label: "已启用搜索源".into(),
-                value: active_names,
-                tone: if active.is_empty() {
-                    StatusTone::Warn
-                } else {
-                    StatusTone::Ok
-                },
-                mono: true,
-            },
-            StatusItem {
-                label: "导出 MCP 工具".into(),
-                value: "web_search, fetch".into(),
-                tone: StatusTone::Neutral,
-                mono: true,
-            },
-            StatusItem {
-                label: "多源 Mix 融合".into(),
-                value: if mix {
-                    "已开启".into()
-                } else {
-                    "按顺序自动切换".into()
-                },
-                tone: StatusTone::Neutral,
-                mono: false,
-            },
-        ],
+        items,
         notices,
     };
 

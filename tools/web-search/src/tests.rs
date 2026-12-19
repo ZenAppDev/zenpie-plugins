@@ -324,14 +324,16 @@ fn execute_search_handles_mix_cache_and_cooldowns() {
         ],
     );
     let out = execute_search(&io, &settings, &json!({"query": "rust"}), 1000).expect("mix search");
-    assert_eq!(out["source"], "mix:anysearch+tavily");
-    assert_eq!(out["results"].as_array().map(Vec::len), Some(2));
+    assert_eq!(out.payload["source"], "mix:anysearch+tavily");
+    assert_eq!(out.payload["results"].as_array().map(Vec::len), Some(2));
+    assert!(!out.cached);
     assert_eq!(io.calls.borrow().len(), 2);
 
     // Cache hit within 600s
     let cached =
         execute_search(&io, &settings, &json!({"query": "  RUST  "}), 1200).expect("cached");
-    assert_eq!(cached["results"], out["results"]);
+    assert_eq!(cached.payload["results"], out.payload["results"]);
+    assert!(cached.cached);
     assert_eq!(io.calls.borrow().len(), 2);
 
     // Rate-limit clamping & Tavily 432 quota cooldown

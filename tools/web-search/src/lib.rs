@@ -6,6 +6,7 @@
 
 pub mod exec;
 pub mod providers;
+pub mod telemetry;
 #[cfg(test)]
 mod tests;
 pub mod ui;
@@ -18,11 +19,15 @@ use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::net::{parse_http_url, percent_encode};
 
-pub use exec::{SearchIo, execute_search, is_source_cooling};
+pub use exec::{SearchIo, SearchOutcome, execute_search, is_source_cooling};
 pub use providers::{
     build_extract, build_search, build_search_scoped, check_fetch_url, effective_search_status,
     error_code_for, mixed_pages, normalize, normalize_extract, parse_search, retryable_for,
     search_key_outcome_for, should_fallback_anonymous,
+};
+pub use telemetry::{
+    CALL_STATS_STORAGE_KEY, CallContextInfo, META_TELEMETRY, SearchCallRecord, SearchCallStats,
+    apply_call_record, attach_telemetry, build_telemetry, load_call_stats, source_of,
 };
 pub use ui::{describe_ui, source_specs_json};
 
