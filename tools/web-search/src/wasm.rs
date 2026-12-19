@@ -1,5 +1,3 @@
-//! Wasm 运行期绑定：`tools`（`discover-tools` / `load-tool-schema` / `call-tool`）与 `ui-decl`。
-
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
@@ -9,42 +7,60 @@ use zenpie_plugins_kit::wasm::settings;
 use zenpie_plugins_kit::{action_call, retry_after_ms, str_of};
 
 use crate::exec::COOLDOWN_STORAGE_KEY;
+use crate::ui::describe_ui_with_stats;
 use crate::{
-    FETCH, SearchIo, Source, WEB_SEARCH, build_extract, check_fetch_url, describe_ui,
-    discover_tools_response, error_code_for, execute_search, is_source_cooling, mcp_error_result,
-    mcp_text_result, normalize_extract, retryable_for, search_key_outcome_for,
-    should_fallback_anonymous, source_specs_json, sources, tool_descriptor,
+    CALL_STATS_STORAGE_KEY, CallContextInfo, FETCH, SearchCallRecord, SearchCallStats, SearchIo,
+    SearchOutcome, Source, WEB_SEARCH, apply_call_record, attach_telemetry, build_extract,
+    build_telemetry, check_fetch_url, discover_tools_response, error_code_for, execute_search,
+    is_source_cooling, load_call_stats, mcp_error_result, mcp_text_result, normalize_extract,
+    retryable_for, search_key_outcome_for, should_fallback_anonymous, source_of, source_specs_json,
+    sources, tool_descriptor,
 };
 
 const CAS_MAX_RETRIES: usize = 8;
 
-/// Wasm 侧对 `mem.search.cool` 执行乐观 CAS 冷却写入，避免并发 `web_search` / `fetch` 互相覆盖。
-fn record_cooldown_cas(source_id: &str, cooldown_ms: u64, now_unix_secs: u64) {
-    if now_unix_secs == 0 || cooldown_ms == 0 {
-        return;
-    }
-    let until = now_unix_secs.saturating_add(cooldown_ms.div_ceil(1000));
+fn update_cas_bytes(key: &str, mut update: impl FnMut(&[u8]) -> Option<Vec<u8>>) {
     for attempt in 0..CAS_MAX_RETRIES {
-        let (ver, mut map) = match host::storage_read(COOLDOWN_STORAGE_KEY) {
+        let (ver, body) = match host::storage_read(key) {
             Ok(Some(raw)) => {
-                let (v, body) = cas_unpack(&raw);
-                let m = serde_json::from_slice::<Value>(body)
-                    .ok()
-                    .and_then(|val| val.as_object().cloned())
-                    .unwrap_or_default();
-                (v, m)
+                let (v, b) = cas_unpack(&raw);
+                (v, b.to_vec())
             }
-            _ => (0, serde_json::Map::new()),
+            _ => (0, Vec::new()),
         };
-        map.retain(|_, v| v.as_u64().is_some_and(|u| u > now_unix_secs));
-        map.insert(source_id.to_string(), json!(until));
-        let payload = serde_json::to_vec(&Value::Object(map)).unwrap_or_default();
-        match host::storage_write(COOLDOWN_STORAGE_KEY, &cas_pack(ver, &payload)) {
+        let Some(next) = update(&body) else {
+            return;
+        };
+        match host::storage_write(key, &cas_pack(ver, &next)) {
             Ok(()) => return,
             Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
             Err(_) => return,
         }
     }
+}
+
+fn record_cooldown_cas(source_id: &str, cooldown_ms: u64, now_unix_secs: u64) {
+    if now_unix_secs == 0 || cooldown_ms == 0 {
+        return;
+    }
+    let until = now_unix_secs.saturating_add(cooldown_ms.div_ceil(1000));
+    update_cas_bytes(COOLDOWN_STORAGE_KEY, |body| {
+        let mut map = serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|val| val.as_object().cloned())
+            .unwrap_or_default();
+        map.retain(|_, v| v.as_u64().is_some_and(|u| u > now_unix_secs));
+        map.insert(source_id.to_string(), json!(until));
+        serde_json::to_vec(&Value::Object(map)).ok()
+    });
+}
+
+fn record_call_stat_cas(rec: SearchCallRecord) {
+    update_cas_bytes(CALL_STATS_STORAGE_KEY, |body| {
+        let mut stats = SearchCallStats::from_bytes(body);
+        apply_call_record(&mut stats, rec.clone());
+        stats.to_bytes()
+    });
 }
 
 struct WasmSearchIo {
@@ -80,7 +96,7 @@ fn run_search(
     module_settings: &Value,
     args: &Value,
     now_unix_secs: u64,
-) -> Result<Value, PluginError> {
+) -> Result<SearchOutcome, PluginError> {
     let io = WasmSearchIo { store: DirStore };
     execute_search(&io, module_settings, args, now_unix_secs)
         .map_err(|(code, msg)| PluginError::new(code, msg))
@@ -177,6 +193,31 @@ fn run_fetch(
     ))
 }
 
+fn finalize_tool_call(
+    tool: &str,
+    ctx: &CallContextInfo,
+    now_unix_secs: u64,
+    outcome: Result<(Value, Option<String>, bool, Option<usize>), PluginError>,
+) -> Value {
+    let (res, source, cached, ok, results_count) = match outcome {
+        Ok((out, src, cached, count)) => (mcp_text_result(&out), src, cached, true, count),
+        Err(e) => (mcp_error_result(e.message), None, false, false, None),
+    };
+    record_call_stat_cas(SearchCallRecord {
+        tool: tool.to_string(),
+        mode: ctx.mode().to_string(),
+        source: source.clone(),
+        cached,
+        agent: ctx.agent.clone(),
+        caller_key_id: ctx.caller_key_id.clone(),
+        ok,
+        results_count,
+        at_unix_secs: now_unix_secs,
+    });
+    let tel = build_telemetry(tool, ctx, source.as_deref(), cached, ok, results_count);
+    attach_telemetry(res, tel)
+}
+
 pub fn discover_tools(_args: Value) -> Option<Value> {
     result(Ok(discover_tools_response()))
 }
@@ -194,16 +235,33 @@ pub fn call_tool(args: Value) -> Option<Value> {
         .or_else(|| arguments.get("now_unix_secs"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let ctx = CallContextInfo::from_args(&args);
     let s = settings("default");
     match tool {
-        WEB_SEARCH => match run_search(&s, arguments, now_unix_secs) {
-            Ok(out) => result(Ok(mcp_text_result(&out))),
-            Err(e) => result(Ok(mcp_error_result(e.message))),
-        },
-        FETCH => match run_fetch(&s, arguments, now_unix_secs) {
-            Ok(out) => result(Ok(mcp_text_result(&out))),
-            Err(e) => result(Ok(mcp_error_result(e.message))),
-        },
+        WEB_SEARCH => {
+            let outcome = run_search(&s, arguments, now_unix_secs).map(|o| {
+                let src = source_of(&o.payload);
+                let count = o
+                    .payload
+                    .get("results")
+                    .and_then(Value::as_array)
+                    .map(Vec::len);
+                (o.payload, src, o.cached, count)
+            });
+            result(Ok(finalize_tool_call(
+                WEB_SEARCH,
+                &ctx,
+                now_unix_secs,
+                outcome,
+            )))
+        }
+        FETCH => {
+            let outcome = run_fetch(&s, arguments, now_unix_secs).map(|out| {
+                let src = source_of(&out);
+                (out, src, false, None)
+            });
+            result(Ok(finalize_tool_call(FETCH, &ctx, now_unix_secs, outcome)))
+        }
         other => result(Err(PluginError::invalid_input(format!(
             "tools-web-search 未知工具 `{other}`"
         )))),
@@ -211,7 +269,8 @@ pub fn call_tool(args: Value) -> Option<Value> {
 }
 
 pub fn ui_describe(_args: Value) -> Option<Value> {
-    let desc = describe_ui(&settings("default"));
+    let stats = load_call_stats(&DirStore);
+    let desc = describe_ui_with_stats(&settings("default"), Some(&stats));
     result(serde_json::to_value(desc).map_err(|e| PluginError::internal(e.to_string())))
 }
 
@@ -231,14 +290,15 @@ pub fn invoke_action(args: Value) -> Option<Value> {
             match run_search(&s, &json!({"query": query, "max_results": 3}), 0) {
                 Ok(out) => {
                     let count = out
+                        .payload
                         .get("results")
                         .and_then(Value::as_array)
                         .map_or(0, Vec::len);
                     result(Ok(json!({
                         "ok": true,
-                        "source": out["source"],
+                        "source": out.payload["source"],
                         "results_count": count,
-                        "message": format!("搜索连通成功（源：{}，返回 {count} 条结果）。", str_of(&out, "source")),
+                        "message": format!("搜索连通成功（源：{}，返回 {count} 条结果）。", str_of(&out.payload, "source")),
                     })))
                 }
                 Err(e) => result(Err(e)),
