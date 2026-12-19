@@ -1721,33 +1721,33 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-web-search-v0.0.7",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-web-search-v0.0.8",
       "decl_version": "1.0",
       "description": "提供联网搜索（web_search）与网页正文抓取（fetch）MCP 工具，支持 AnySearch、Tavily、Brave、Exa、Firecrawl、You.com、DeepSeek、Ollama、豆包搜索、元宝搜索、TinyFish、Jina、Context.dev 与自建 SearXNG 按顺序自动切换或混合融合。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-web-search-v0.0.7/tools-web-search-0.0.7.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-web-search-v0.0.8/tools-web-search-0.0.8.zenpie-plugin",
       "id": "tools-web-search",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "联网搜索与正文抓取",
       "path": "tools/web-search",
-      "published_at": "2026-12-17T13:58:43Z",
-      "sha256": "5c849673efb1eeebf975f15c2bb4193ecf46834e7d342a17cac28ffea9562258",
+      "published_at": "2026-12-19T05:30:38Z",
+      "sha256": "3699566a18f210535ebac9d926b0f443aeb2e332f5fc0490762beec238f75c49",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-web-search-v0.0.7",
+      "tag": "tools-web-search-v0.0.8",
       "targets": [
         "*"
       ],
-      "version": "0.0.7"
+      "version": "0.0.8"
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 39,
+  "revision": 40,
   "schema_version": 1,
-  "updated_at": "2026-12-19T04:49:04Z"
+  "updated_at": "2026-12-19T05:30:38Z"
 }
