@@ -47,6 +47,7 @@ mod helpers;
 mod launch;
 mod model_cleanup;
 mod owned;
+mod ui;
 
 use std::collections::BTreeSet;
 
@@ -67,6 +68,9 @@ pub use model_cleanup::{
     toml_has_table, toml_top_string, yaml_has_nested_key, yaml_nested_scalar, yaml_top_scalar,
 };
 pub use owned::{OwnedFile, OwnedFileAction};
+pub use ui::{describe, list_agents};
+
+use self::ui::{object, string};
 
 use crate::agent_skills::{
     ROUTER_SKILL_NAME, build_dynamic_skills_router, collapse_whitespace, parse_dynamic_skills,
@@ -151,7 +155,7 @@ impl ResolvedModel {
         }
     }
 
-    fn bare(id: String) -> Self {
+    pub fn bare(id: String) -> Self {
         Self {
             label: id.clone(),
             id,
@@ -192,6 +196,12 @@ pub struct Gateway {
     pub full_takeover: bool,
     /// 是否隐藏模型选择器里的档位行（来自 `gateway.picker_tiers_hidden`，缺省 `false`）。
     pub picker_tiers_hidden: bool,
+    /// 是否开启 YOLO 免确认模式（来自 `gateway.yolo_mode`，缺省 `true`）。
+    pub yolo_mode: bool,
+    /// 各档位与子代理单独指定的模型（来自 `gateway.tier_models`，键为档位名）。
+    pub tier_models: Vec<(String, String)>,
+    /// Git 提交署名覆盖（来自 `gateway.commit_attribution`）：宿主给出要写入的 `attribution` 值，`null` 表示删除。
+    pub commit_attribution: Option<Value>,
 }
 
 impl Gateway {
@@ -353,11 +363,11 @@ pub struct AuthDeliverySpec {
 impl AuthDeliverySpec {
     /// 转为规范 JSON 对象。
     pub fn to_json(&self) -> Value {
-        json!({
-            "kind": self.kind,
-            "agent_key_id": self.agent_key_id,
-            "notice": self.notice,
-        })
+        object(vec![
+            ("kind", string(self.kind)),
+            ("agent_key_id", string(self.agent_key_id)),
+            ("notice", string(self.notice)),
+        ])
     }
 }
 
@@ -602,6 +612,20 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
         .get("picker_tiers_hidden")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let yolo_mode = gw.get("yolo_mode").and_then(Value::as_bool).unwrap_or(true);
+    let tier_models = gw
+        .get("tier_models")
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let commit_attribution = gw
+        .get("commit_attribution")
+        .filter(|v| !v.is_null())
+        .cloned();
     Ok(Gateway {
         v1: format!("{base}/v1"),
         mcp: format!("{base}/mcp"),
@@ -615,6 +639,9 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
         sync_mcp,
         full_takeover,
         picker_tiers_hidden,
+        yolo_mode,
+        tier_models,
+        commit_attribution,
     })
 }
 
@@ -877,56 +904,6 @@ where
         }
     }
     Ok(json!({"agent": p.plugin_id, "operations": ops}))
-}
-
-/// `list-agents`。
-pub fn list_agents(p: &Profile) -> Value {
-    let mut entry = json!({
-        "id": p.agent_id,
-        "label": p.label,
-        "short_label": p.effective_short_label(),
-        "aliases": p.normalized_aliases(),
-        "binary": p.binary,
-        "probe_paths": p.probe_paths,
-        "scopes": if p.workspace.is_some() { json!(["global", "workspace"]) } else { json!(["global"]) },
-        "skills": p.global.skills.is_some(),
-        "skills_dir": p.global.skills,
-        "progressive_skills": p.progressive_skills,
-        "rules_paths": p.rules_paths(),
-    });
-    if let Some(delivery) = &p.auth_delivery {
-        entry["auth_delivery"] = delivery.to_json();
-    }
-    if let Some(launch) = &p.launch {
-        entry["launch"] = launch.to_json();
-    }
-    Value::Array(vec![entry])
-}
-
-/// 设置页声明（GridCards 卡片抽屉）。
-pub fn describe(p: &Profile) -> Value {
-    let files: Vec<Value> = p
-        .owned_files
-        .iter()
-        .filter(|o| o.scope == BackupScope::Global)
-        .map(|o| json!([o.path, o.format]))
-        .chain(
-            p.global
-                .structured
-                .iter()
-                .map(|s| json!([s.path, s.format])),
-        )
-        .chain(p.global.rules.map(|r| json!([r, "markdown"])))
-        .collect();
-    json!({
-        "layout": "grid_cards",
-        "nodes": [{"type": "section", "title": p.label, "children": [
-            {"type": "key_value", "label": "工具标识", "value": p.agent_id},
-            {"type": "key_value", "label": "检测命令", "value": p.binary},
-            {"type": "table", "columns": ["配置文件", "格式"], "rows": files},
-            {"type": "key_value", "label": "适用范围", "value": if p.workspace.is_some() { "全局 / 项目目录" } else { "全局" }}
-        ]}]
-    })
 }
 
 fn manifest_agent_paths(manifest: &str) -> Vec<String> {

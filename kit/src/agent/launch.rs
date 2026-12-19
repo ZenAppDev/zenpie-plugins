@@ -4,7 +4,9 @@
 //! 绝不提供可执行 Shell 代码；宿主在核验 `capabilities.shell_wrapper = true` 与路径白名单后，
 //! 按固定模板安装受管 Shell 包装并在启动时按需注入配置与密钥。
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
+
+use super::ui::{object, string, strings};
 
 /// Agent 声明式启动规格（序列化至 `list-agents` 的 `launch` 字段）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,19 +32,20 @@ impl LaunchSpec {
         for (k, v) in self.env {
             env_map.insert((*k).to_string(), Value::String((*v).to_string()));
         }
-        let mut obj = Map::new();
-        obj.insert("env".to_string(), Value::Object(env_map));
-        obj.insert("args".to_string(), json!(self.args));
+        let mut fields = vec![
+            ("env", Value::Object(env_map)),
+            ("args", strings(self.args)),
+        ];
         if let Some(config_path) = self.config_path {
-            obj.insert("config_path".to_string(), json!(config_path));
+            fields.push(("config_path", string(config_path)));
         }
         if let Some(model_field) = self.model_field {
-            obj.insert("model_field".to_string(), json!(model_field));
+            fields.push(("model_field", string(model_field)));
         }
         if let Some(model_flag) = self.model_flag {
-            obj.insert("model_flag".to_string(), json!(model_flag));
+            fields.push(("model_flag", string(model_flag)));
         }
-        obj.insert("plain_args".to_string(), json!(self.plain_args));
-        Value::Object(obj)
+        fields.push(("plain_args", strings(self.plain_args)));
+        object(fields)
     }
 }

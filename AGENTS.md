@@ -17,7 +17,7 @@
 | Stage 0 清单校验（含 `license`）、Stage 4 `wasmi` ABI 校验、导入白名单、`id` 去重、目录和槽位是否匹配、Wasm 体积上限、SVG 图标安全 | `cargo xtask check`（它复用主仓 `zenpie-host` 的校验代码） |
 | 打包结果是确定的，两次打包的 SHA-256 应该一致 | `validate.yml` 里的双次 `cargo xtask pack` 比对 |
 | `registry.json` 的结构要对得上，而且和清单里同版本条目的关键字段（地址、标签、`abi_version`、说明、`min_host_version`、`decl_version`、`license`、槽位、`replaces`）一致；`name` 不参与比对 | `cargo xtask verify-registry` |
-| Rust 工具链固定为 `1.100.1`，Wasm 目标固定为 `wasm32-unknown-unknown` | [rust-toolchain.toml](rust-toolchain.toml) |
+| Rust 工具链跟随 `stable` 渠道，Wasm 目标固定为 `wasm32-unknown-unknown` | [rust-toolchain.toml](rust-toolchain.toml) |
 
 提交前按 [SKILL.md 第 4 步](.agents/skills/create-zenpie-plugin/SKILL.md) 的命令跑一遍（顺序和 [.github/workflows/validate.yml](.github/workflows/validate.yml) 一样）。
 

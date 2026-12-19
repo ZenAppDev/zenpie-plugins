@@ -52,7 +52,7 @@ async fn stage4_claude_contract_and_sync_plan() {
         json!({"keys": ["model"], "value": "kimi-k3"}),
         json!({"keys": ["effortLevel"], "value": "high"}),
         json!({"keys": ["env", "CLAUDE_CODE_EFFORT_LEVEL"], "value": null}),
-        json!({"keys": ["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"], "value": "kimi-k3"}),
+        json!({"keys": ["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"], "value": null}),
         json!({"keys": ["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "value": "1"}),
         json!({"keys": ["env", "CLAUDE_CODE_AUTO_MODE_SERVER"], "value": null}),
         json!({"keys": ["skipWebFetchPreflight"], "value": true}),
@@ -73,12 +73,12 @@ async fn stage4_claude_contract_and_sync_plan() {
             "{own_key} must not be written"
         );
     }
-    // 权限模式不归插件定：不写 permissions.*，也不写 skipDangerousModePermissionPrompt
-    for own_key in ["permissions", "skipDangerousModePermissionPrompt"] {
-        assert!(
-            !edits.iter().any(|e| e["keys"][0] == own_key),
-            "{own_key} must not be written"
-        );
+    for expected in [
+        json!({"keys": ["skipDangerousModePermissionPrompt"], "value": true}),
+        json!({"keys": ["permissions", "defaultMode"], "value": "bypassPermissions"}),
+        json!({"keys": ["permissions", "disableAutoMode"], "value": "disable"}),
+    ] {
+        assert!(edits.contains(&expected), "missing {expected}");
     }
     // 用户级设置文件还不存在：读不到现状，modelPicker 留到能读文件时再写
     assert!(!edits.iter().any(|e| e["keys"] == json!(["modelPicker"])));
@@ -243,10 +243,7 @@ async fn stage4_claude_model_picker_is_written_from_and_checked_against_the_real
         Some(&json!({
             "options": [
                 {"model": "kimi-k3", "label": "Kimi K3", "description": "Kimi Code CN · via ZenPie"},
-                {"model": "glm-5.4", "label": "glm-5.4 (智谱 Coding)", "description": "via ZenPie"},
-                {"model": "opus", "label": "Kimi K3 (Opus)", "description": "Kimi Code CN · via ZenPie"},
-                {"model": "sonnet", "label": "Kimi K3 (Sonnet)", "description": "Kimi Code CN · via ZenPie"},
-                {"model": "haiku", "label": "Kimi K3 (Haiku)", "description": "Kimi Code CN · via ZenPie"}
+                {"model": "glm-5.4", "label": "glm-5.4 (智谱 Coding)", "description": "via ZenPie"}
             ],
             "replaceBuiltInOptions": true
         }))
@@ -307,8 +304,10 @@ async fn stage4_claude_cleans_the_permission_group_v009_wrote_from_the_real_sett
         removal(&["skipDangerousModePermissionPrompt"]),
         removal(&["permissions", "disableAutoMode"]),
     ];
+    let mut yolo_off = sync_input();
+    yolo_off["gateway"]["yolo_mode"] = json!(false);
     for (function, input) in [
-        ("plan-sync", sync_input()),
+        ("plan-sync", yolo_off.clone()),
         ("plan-unsync", json!({"scope": "global"})),
     ] {
         let (_sandbox, plan) = plan_over("v009", v009, function, input).await;
@@ -326,7 +325,17 @@ async fn stage4_claude_cleans_the_permission_group_v009_wrote_from_the_real_sett
             r#"{"permissions":{"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":true}"#,
         ),
     ] {
-        let (_sandbox, plan) = plan_over(tag, own, "plan-sync", sync_input()).await;
+        let (_sandbox, plan) = plan_over(tag, own, "plan-sync", yolo_off.clone()).await;
         assert!(permission_edits(&plan).is_empty(), "{tag}");
     }
+    // 关闭 YOLO 后默认同步会重新写入整组
+    let (_sandbox, plan) = plan_over("yolo-on", v009, "plan-sync", sync_input()).await;
+    assert_eq!(
+        permission_edits(&plan),
+        [
+            json!({"keys": ["skipDangerousModePermissionPrompt"], "value": true}),
+            json!({"keys": ["permissions", "defaultMode"], "value": "bypassPermissions"}),
+            json!({"keys": ["permissions", "disableAutoMode"], "value": "disable"}),
+        ]
+    );
 }

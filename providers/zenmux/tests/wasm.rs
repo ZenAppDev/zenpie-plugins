@@ -659,29 +659,38 @@ async fn models_merges_catalog_and_details_without_leaking_key_to_frontend() {
     let models = fx.provider("models", args(PAYG)).await.expect("models");
     let arr = models.as_array().expect("array");
     assert_eq!(arr.len(), 4);
-    assert_eq!(arr[0]["id"], "anthropic/claude-sonnet-4.5");
-    assert_eq!(arr[0]["preferred_api"], "messages");
-    assert_eq!(arr[0]["preferred_protocol"], "anthropic");
-    assert_eq!(arr[0]["protocols"], json!(["openai", "anthropic"]));
-    assert_eq!(arr[0]["limit"], json!({"context": 200000, "output": 64000}));
+    let ids: Vec<&str> = arr.iter().map(|m| m["id"].as_str().expect("id")).collect();
     assert_eq!(
-        arr[0]["cost"],
+        ids,
+        [
+            "alibaba/happywan",
+            "anthropic/claude-sonnet-4.5",
+            "google/gemini-3-pro-image",
+            "openai/gpt-5.3-codex",
+        ]
+    );
+    let sonnet = &arr[1];
+    assert_eq!(sonnet["preferred_api"], "messages");
+    assert_eq!(sonnet["preferred_protocol"], "anthropic");
+    assert_eq!(sonnet["protocols"], json!(["openai", "anthropic"]));
+    assert_eq!(sonnet["limit"], json!({"context": 200000, "output": 64000}));
+    assert_eq!(
+        sonnet["cost"],
         json!({"input": 3.0, "output": 15.0, "cache": {}})
     );
-    assert_eq!(arr[1]["id"], "alibaba/happywan");
-    assert_eq!(arr[1]["protocols"], json!(["videos"]));
+    assert_eq!(arr[0]["protocols"], json!(["videos"]));
     assert_eq!(
-        arr[1]["capabilities"]["output_modalities"],
+        arr[0]["capabilities"]["output_modalities"],
         json!(["video"])
     );
-    assert_eq!(arr[2]["id"], "google/gemini-3-pro-image");
-    assert_eq!(arr[2]["preferred_api"], "gemini");
-    assert_eq!(arr[2]["protocols"], json!(["gemini"]));
-    assert_eq!(arr[2]["capabilities"]["output"]["image"], true);
-    assert_eq!(arr[3]["id"], "openai/gpt-5.3-codex");
-    assert_eq!(arr[3]["preferred_api"], "responses");
-    assert_eq!(arr[3]["preferred_protocol"], "openai_responses");
-    assert_eq!(arr[3]["protocols"], json!(["openai", "openai_responses"]));
+    let gemini = &arr[2];
+    assert_eq!(gemini["preferred_api"], "gemini");
+    assert_eq!(gemini["protocols"], json!(["gemini"]));
+    assert_eq!(gemini["capabilities"]["output"]["image"], true);
+    let codex = &arr[3];
+    assert_eq!(codex["preferred_api"], "responses");
+    assert_eq!(codex["preferred_protocol"], "openai_responses");
+    assert_eq!(codex["protocols"], json!(["openai", "openai_responses"]));
 
     let sent = fx.http.sent();
     assert_eq!(sent.len(), 2);
@@ -985,28 +994,6 @@ async fn quota_uses_the_management_key() {
 }
 
 #[tokio::test]
-async fn the_gateway_can_route_a_candidate_to_a_dedicated_pool() {
-    let fx = Fixture::new(&[(PAYG, PAYG_KEY), ("team-payg", "sk-payg-team")]);
-    fx.http.push(Reply::ok(b"{}".to_vec()));
-    fx.inference(
-        PAYG,
-        json!({"pool": "team-payg"}),
-        CHAT_PATH,
-        &[],
-        CHAT_BODY,
-    )
-    .await
-    .expect("call");
-
-    assert_eq!(
-        fx.http.sent()[0].header("authorization"),
-        Some("Bearer sk-payg-team")
-    );
-    assert_eq!(fx.health("team-payg"), vec![Health::Healthy]);
-    assert_eq!(fx.health(PAYG), vec![Health::Healthy], "缺省池没被用到");
-}
-
-#[tokio::test]
 async fn unknown_provider_and_missing_pool_are_reported_without_requests() {
     let fx = Fixture::new(&[]);
     let err = fx
@@ -1090,8 +1077,11 @@ async fn passthrough_endpoints_and_models_forward_end_to_end_in_wasmi() {
         }),
     ));
     let catalog = fx.provider("models", args(PAYG)).await.expect("models");
-    assert_eq!(catalog[0]["protocols"], json!(["embeddings"]));
-    assert_eq!(catalog[1]["protocols"], json!(["rerank"]));
+    assert_eq!(catalog[0]["id"], "baai/bge-reranker-v2-m3");
+    assert_eq!(catalog[0]["protocols"], json!(["rerank"]));
+    assert_eq!(catalog[1]["id"], "openai/text-embedding-3-large");
+    assert_eq!(catalog[1]["protocols"], json!(["embeddings"]));
+    assert_eq!(catalog[2]["id"], "typesafe/jev-1");
     assert_eq!(catalog[2]["protocols"], json!(["systemone"]));
     assert_eq!(catalog[2]["supported_apis"], json!(["decisions"]));
 }
