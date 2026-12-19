@@ -539,10 +539,9 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
         out.push(FileEdit::remove(&["env", "CLAUDE_CODE_SUBAGENT_MODEL"]));
     }
     // 新款 Claude 模型只读 modelSettings.<模型名>.effortLevel
-    if let (Some(level), Some(name)) = (
-        top_effort(gw),
-        picker_main.and_then(|m| claude_name(&m.id)),
-    ) {
+    if let (Some(level), Some(name)) =
+        (top_effort(gw), picker_main.and_then(|m| claude_name(&m.id)))
+    {
         out.push(FileEdit::set(
             &["modelSettings", name.as_str(), "effortLevel"],
             Value::String(level.to_string()),
