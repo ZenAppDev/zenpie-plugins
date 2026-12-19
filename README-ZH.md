@@ -166,7 +166,7 @@ ZenPie 把插件分成两类：
 
 ### 本地构建与校验
 
-通过 `rustup` 安装 Rust。[`rust-toolchain.toml`](rust-toolchain.toml) 固定 Rust 1.100.1，包含 `rustfmt`、`clippy` 和 `wasm32-unknown-unknown`。
+通过 `rustup` 安装 Rust。[`rust-toolchain.toml`](rust-toolchain.toml) 跟随 Rust `stable` 渠道，包含 `rustfmt`、`clippy` 和 `wasm32-unknown-unknown`。
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie-plugins.git

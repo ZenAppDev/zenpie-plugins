@@ -166,7 +166,7 @@ Do not add crates that need `cc`, `cmake`, or native C libraries, such as `opens
 
 ### Build and verify locally
 
-Install Rust through `rustup`. [`rust-toolchain.toml`](rust-toolchain.toml) pins Rust `1.100.1` with `rustfmt`, `clippy`, and `wasm32-unknown-unknown`.
+Install Rust through `rustup`. [`rust-toolchain.toml`](rust-toolchain.toml) tracks Rust `stable` with `rustfmt`, `clippy`, and `wasm32-unknown-unknown`.
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie-plugins.git
