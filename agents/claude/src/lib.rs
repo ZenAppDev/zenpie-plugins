@@ -426,28 +426,6 @@ fn model_entries(
     v
 }
 
-fn main_choice(
-    models: &[ResolvedModel],
-    gw: &Gateway,
-    doc: &Value,
-) -> Option<(String, ResolvedModel)> {
-    let raw = jsonc_str_at(doc, &["model"])?.trim();
-    if let Some((tier, _, _)) = TIERS.iter().find(|(tier, _, _)| *tier == raw)
-        && let Some(id) = tier_override(gw, tier)
-    {
-        let model = models
-            .iter()
-            .find(|m| m.id == id)
-            .cloned()
-            .unwrap_or_else(|| ResolvedModel::bare(id.to_string()));
-        return Some((raw.to_string(), model));
-    }
-    models
-        .iter()
-        .find(|m| m.id == raw || m.id.strip_suffix(raw).is_some_and(|p| p.ends_with('/')))
-        .map(|m| (m.id.clone(), m.clone()))
-}
-
 fn global_settings(gw: &Gateway) -> Vec<Entry> {
     let mut v = settings(gw);
     if gw.sync_models && gw.yolo_mode {
@@ -519,19 +497,7 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
         return out;
     };
     let models = gw.unique_resolved_models();
-    let chosen = main_choice(&models, gw, &doc);
-    let main = chosen
-        .as_ref()
-        .map(|(_, m)| m.clone())
-        .or_else(|| models.first().cloned());
-    if let (Some((word, model)), Some(first)) = (chosen.as_ref(), models.first())
-        && (word.as_str() != first.id.as_str() || model.id != first.id)
-    {
-        for (keys, value) in model_entries(&models, gw, word, model) {
-            out.push(FileEdit::set(keys, value));
-        }
-    }
-    let picker_main = main.as_ref();
+    let picker_main = models.first();
     let has_picker = doc.get("modelPicker").is_some();
     if !has_picker || picker_ours(&doc) {
         // 用户自己加的那一行（ANTHROPIC_CUSTOM_MODEL_OPTION）会随内置列表一起被藏起来，这时只追加
@@ -573,7 +539,10 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
         out.push(FileEdit::remove(&["env", "CLAUDE_CODE_SUBAGENT_MODEL"]));
     }
     // 新款 Claude 模型只读 modelSettings.<模型名>.effortLevel
-    if let (Some(level), Some(name)) = (top_effort(gw), main.and_then(|m| claude_name(&m.id))) {
+    if let (Some(level), Some(name)) = (
+        top_effort(gw),
+        picker_main.and_then(|m| claude_name(&m.id)),
+    ) {
         out.push(FileEdit::set(
             &["modelSettings", name.as_str(), "effortLevel"],
             Value::String(level.to_string()),
