@@ -993,29 +993,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v0.0.8",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/provider-zenmux-v0.0.9",
       "decl_version": "1.0",
       "description": "接入 ZenMux Builder Plan 订阅与按量付费（Pay As You Go），自动同步对话、多模态生图及生视频模型目录、价格与账户额度，支持供应商 Slug 路由、手动添加与测试模型。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v0.0.8/provider-zenmux-0.0.8.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-zenmux-v0.0.9/provider-zenmux-0.0.9.zenpie-plugin",
       "id": "provider-zenmux",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "ZenMux",
       "path": "providers/zenmux",
-      "published_at": "2026-12-18T08:19:38Z",
-      "sha256": "298a9bd9cec913e08efcfdb330d141f010ee3a103d044683c88fd5580b1e696e",
+      "published_at": "2026-12-19T01:51:29Z",
+      "sha256": "ce42ab7a688198c7d8702001800af9fd308b3cb6376bdc968b2a7a5d77ba05ab",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "provider"
         }
       ],
-      "tag": "provider-zenmux-v0.0.8",
+      "tag": "provider-zenmux-v0.0.9",
       "targets": [
         "*"
       ],
-      "version": "0.0.8"
+      "version": "0.0.9"
     },
     {
       "abi_version": "1.0",
@@ -1071,29 +1071,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.10",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.11",
       "decl_version": "1.0",
-      "description": "为 Claude Code 同步模型、MCP 工具、技能库与 CLAUDE.md 全局规则（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.10/agent-claude-0.0.10.zenpie-plugin",
+      "description": "为 Claude Code 同步模型、档位与子代理模型、MCP 工具、技能库与 CLAUDE.md 全局规则，默认开启 YOLO 免确认模式，并支持关闭或自定义 Git 提交署名（写入前可预览变更并自动备份）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.11/agent-claude-0.0.11.zenpie-plugin",
       "id": "agent-claude",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Claude Code",
       "path": "agents/claude",
-      "published_at": "2026-12-18T21:49:41Z",
-      "sha256": "0d1447aedce8955300161d8ecbf8bf38705e6de3300bbfdbdbfba51993d5a2f7",
+      "published_at": "2026-12-19T01:51:29Z",
+      "sha256": "497aa85c04f1b15bc20491c0914fcf950a9b5e10656b9665b6fd686e5fd94e3c",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-claude-v0.0.10",
+      "tag": "agent-claude-v0.0.11",
       "targets": [
         "*"
       ],
-      "version": "0.0.10"
+      "version": "0.0.11"
     },
     {
       "abi_version": "1.0",
@@ -1747,7 +1747,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 37,
+  "revision": 38,
   "schema_version": 1,
-  "updated_at": "2026-12-18T21:49:41Z"
+  "updated_at": "2026-12-19T01:51:29Z"
 }
