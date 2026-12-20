@@ -1,0 +1,22 @@
+[package]
+name = "router-auto"
+description = "ZenPie 独占路由插件：自动组合多个供应商的同名模型"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+router-core = { path = "../router-core", default-features = false }
+serde_json.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[dev-dependencies]
+zenpie-decl.workspace = true
+
+[lints]
+workspace = true

@@ -4,6 +4,7 @@ members = [
   "kit",
   "test-support",
   "core/router-core",
+  "core/router-auto",
   "core/protocol-bridge",
   "core/mcp-hub",
   "core/skills-hub",

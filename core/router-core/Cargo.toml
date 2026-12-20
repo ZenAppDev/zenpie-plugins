@@ -9,6 +9,11 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# 默认导出 wasm ABI 符号；`router-auto` 以 default-features = false 复用选路实现并自行导出。
+default = ["wasm-exports"]
+wasm-exports = []
+
 [dependencies]
 serde_json.workspace = true
 zenpie-plugin.workspace = true

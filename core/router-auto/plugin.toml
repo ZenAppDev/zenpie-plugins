@@ -1,0 +1,27 @@
+schema_version = 1
+id = "router-auto"
+name = "模型路由 · 自动组合"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "eager"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "独占路由插件：复用 router-core 的选路、熔断与连续会话保持，额外把多个供应商的同名模型自动组合成 auto/<model> 派生路由组。与 router-core 二选一启用。"
+
+[[modules]]
+slot = "router"
+name = "default"
+cardinality = "exclusive"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "模型路由"
+
+[capabilities]
+storage = true
+# 自动组合需要调用各 provider 插件的 models 拉取模型目录。
+use_slots = ["provider"]
