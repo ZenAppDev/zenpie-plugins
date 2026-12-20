@@ -6,8 +6,8 @@ use std::sync::{Mutex, PoisonError};
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 
-use router_core::affinity::StorageBackend;
-use router_core::{NoopEnv, State, select_with_env};
+use router_shared::affinity::StorageBackend;
+use router_shared::{NoopEnv, State, select_with_env};
 
 use crate::auto::{CatalogEnv, Source, augment_settings, normalize_models};
 

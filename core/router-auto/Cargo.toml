@@ -10,7 +10,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-router-core = { path = "../router-core", default-features = false }
+router-shared = { path = "../router-shared" }
 serde_json.workspace = true
 zenpie-plugin.workspace = true
 zenpie-plugins-kit.workspace = true

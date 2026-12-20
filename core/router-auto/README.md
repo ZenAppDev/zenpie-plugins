@@ -2,7 +2,7 @@
 
 > 版本：`0.0.1` · 最低宿主版本：`0.0.6`
 
-`router-auto` 是 ZenPie 的独占路由插件（`router` 槽位，`cardinality = "exclusive"`，eager 启用），**与 `router-core` 二选一启用**。选路、协议分层、分配策略、熔断与连续会话保持完整复用 `router-core` 的实现（以 `default-features = false` 依赖，本插件自行导出 ABI 符号），额外提供一件事：
+`router-auto` 是 ZenPie 的独占路由插件（`router` 槽位，`cardinality = "exclusive"`，eager 启用），**与 `router-core` 二选一启用**。选路、协议分层、分配策略、熔断与连续会话保持完整复用 `router-shared` 的实现（本插件自行导出 ABI 符号），额外提供一件事：
 
 **把多个供应商提供的同一个模型自动组合成一条路由**，模型名为 `auto/<model>`，无需手工建组。
 

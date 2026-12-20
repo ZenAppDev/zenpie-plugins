@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
-use router_core::affinity::StorageBackend;
-use router_core::normalize_protocol;
+use router_shared::affinity::StorageBackend;
+use router_shared::normalize_protocol;
 
 /// 目录缓存键（易失内存，不写盘）。
 pub const CATALOG_KEY: &str = "mem.auto.catalog.v1";

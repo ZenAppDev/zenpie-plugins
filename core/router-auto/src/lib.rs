@@ -1,7 +1,7 @@
 //! `router-auto`：ZenPie 独占路由插件（`router` 槽位）。
 //!
-//! 选路、协议分层、熔断与连续会话保持完整复用 [`router_core`]（`default-features = false`，
-//! 由本插件自行导出 ABI 符号）；在此之上提供 `auto/<model>` 派生路由组，把多个供应商的
+//! 选路、协议分层、熔断与连续会话保持完整复用 [`router_shared`]，由本插件自行导出 ABI 符号；
+//! 在此之上提供 `auto/<model>` 派生路由组，把多个供应商的
 //! 同名模型自动组合成一条路由，详见 [`auto`]。
 
 pub mod auto;
@@ -10,9 +10,9 @@ use serde_json::Value;
 use zenpie_plugin::result;
 
 #[cfg(target_arch = "wasm32")]
-use router_core::affinity::{self, StorageBackend};
+use router_shared::affinity::{self, StorageBackend};
 #[cfg(target_arch = "wasm32")]
-use router_core::{BREAKER_THRESHOLD, DecisionEnv, HttpCallResult, State};
+use router_shared::{BREAKER_THRESHOLD, DecisionEnv, HttpCallResult, State};
 #[cfg(target_arch = "wasm32")]
 use serde_json::json;
 #[cfg(target_arch = "wasm32")]
@@ -113,7 +113,7 @@ fn wasm_select(args: Value) -> Option<Value> {
     let cfg = augmented.as_ref().unwrap_or(&cfg);
     let (_, mut state) = affinity::read_cas_json::<WasmEnv, State>(&WasmEnv, ROUTER_STATE_KEY);
     let before = state.clone();
-    let out = router_core::select_with_env(cfg, &mut state, &args["route-ctx"], &WasmEnv);
+    let out = router_shared::select_with_env(cfg, &mut state, &args["route-ctx"], &WasmEnv);
     if state != before {
         let next_cursor = state.cursor;
         let next_failures = state.failures;
@@ -145,7 +145,7 @@ fn wasm_on_outcome(args: Value) -> Option<Value> {
     // 熔断计数按 `plugin/provider/model` 记录，不查路由表，派生组无需目录即可正确计数。
     affinity::cas_update_json::<WasmEnv, State, _, _>(&WasmEnv, ROUTER_STATE_KEY, |state| {
         let before = state.clone();
-        router_core::record_with_env(&cfg, state, outcome, &WasmEnv);
+        router_shared::record_with_env(&cfg, state, outcome, &WasmEnv);
         (*state != before, ())
     });
     None
@@ -168,13 +168,13 @@ fn wasm_describe(args: Value) -> Option<Value> {
         &WasmEnv,
     );
     let cfg = augmented.as_ref().unwrap_or(&cfg);
-    let rt_status = router_core::select_with_env(
+    let rt_status = router_shared::select_with_env(
         cfg,
         &mut state,
         &json!({"op": "status", "now_ms": now_ms}),
         &WasmEnv,
     );
-    result(Ok(router_core::describe_with_status(
+    result(Ok(router_shared::describe_with_status(
         cfg,
         Some(&rt_status),
         demoted,
@@ -182,7 +182,7 @@ fn wasm_describe(args: Value) -> Option<Value> {
 }
 
 fn wasm_invoke_action(args: Value) -> Option<Value> {
-    result(router_core::invoke_action(&args))
+    result(router_shared::invoke_action(&args))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
