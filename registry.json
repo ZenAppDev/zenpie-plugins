@@ -54,29 +54,55 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.0.7",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-auto-v0.0.1",
       "decl_version": "1.0",
-      "description": "可选的模型路由增强插件：管理多供应商备用线路、故障自动切换、模型别名、智能选路与连续会话保持（不安装时仍可直接按 供应商/模型 调用并同步 AI 工具）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.0.7/router-core-0.0.7.zenpie-plugin",
-      "id": "router-core",
+      "description": "独占路由插件：复用 router-core 的选路、熔断与连续会话保持，额外把多个供应商的同名模型自动组合成 auto/<model> 派生路由组。与 router-core 二选一启用。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-auto-v0.0.1/router-auto-0.0.1.zenpie-plugin",
+      "id": "router-auto",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
-      "name": "模型路由",
-      "path": "core/router-core",
-      "published_at": "2026-12-16T16:15:36Z",
-      "sha256": "6ed8c580dcb160333a2c527d2031203653e141a3c0fdcd63543c04c675f14755",
+      "name": "模型路由 · 自动组合",
+      "path": "core/router-auto",
+      "published_at": "2026-12-20T14:48:21Z",
+      "sha256": "fb0a8ca2d39c4a8daab6191e1387209cdf2485f6e72e78860d3cf30f067ea8e2",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "router"
         }
       ],
-      "tag": "router-core-v0.0.7",
+      "tag": "router-auto-v0.0.1",
       "targets": [
         "*"
       ],
-      "version": "0.0.7"
+      "version": "0.0.1"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.0.8",
+      "decl_version": "1.0",
+      "description": "可选的模型路由增强插件：管理多供应商备用线路、故障自动切换、模型别名、智能选路与连续会话保持（不安装时仍可直接按 供应商/模型 调用并同步 AI 工具）。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.0.8/router-core-0.0.8.zenpie-plugin",
+      "id": "router-core",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.6",
+      "name": "模型路由",
+      "path": "core/router-core",
+      "published_at": "2026-12-20T14:48:21Z",
+      "sha256": "956442a148ee428a4676272aaf2257b9b25b82d0060668bae315306d134477a0",
+      "slots": [
+        {
+          "cardinality": "exclusive",
+          "slot": "router"
+        }
+      ],
+      "tag": "router-core-v0.0.8",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.8"
     },
     {
       "abi_version": "1.0",
@@ -1747,7 +1773,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 40,
+  "revision": 41,
   "schema_version": 1,
-  "updated_at": "2026-12-19T05:30:38Z"
+  "updated_at": "2026-12-20T14:48:21Z"
 }
