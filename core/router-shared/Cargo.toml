@@ -1,0 +1,18 @@
+[package]
+name = "router-shared"
+description = "ZenPie 路由插件的共享实现：选路、协议分层、熔断、连续会话保持与设置页（不含 wasm 导出）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[dev-dependencies]
+zenpie-decl.workspace = true
+
+[lints]
+workspace = true

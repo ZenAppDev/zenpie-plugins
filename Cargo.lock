@@ -2089,7 +2089,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "router-auto"
+version = "0.0.1"
+dependencies = [
+ "router-shared",
+ "serde_json",
+ "zenpie-decl",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
 name = "router-core"
+version = "0.0.1"
+dependencies = [
+ "router-shared",
+ "serde_json",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
+name = "router-shared"
 version = "0.0.1"
 dependencies = [
  "serde_json",
