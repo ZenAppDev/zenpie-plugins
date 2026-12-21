@@ -54,29 +54,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-auto-v0.0.1",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-auto-v0.0.2",
       "decl_version": "1.0",
       "description": "独占路由插件：复用 router-core 的选路、熔断与连续会话保持，额外把多个供应商的同名模型自动组合成 auto/<model> 派生路由组。与 router-core 二选一启用。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-auto-v0.0.1/router-auto-0.0.1.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-auto-v0.0.2/router-auto-0.0.2.zenpie-plugin",
       "id": "router-auto",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "模型路由 · 自动组合",
       "path": "core/router-auto",
-      "published_at": "2026-12-20T14:48:21Z",
-      "sha256": "fb0a8ca2d39c4a8daab6191e1387209cdf2485f6e72e78860d3cf30f067ea8e2",
+      "published_at": "2026-12-21T08:11:40Z",
+      "sha256": "ad2c5398ca8b4b9f8f754e109eeaec7d438ac9e8746f4bfa6c77c4acd96cb217",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "router"
         }
       ],
-      "tag": "router-auto-v0.0.1",
+      "tag": "router-auto-v0.0.2",
       "targets": [
         "*"
       ],
-      "version": "0.0.1"
+      "version": "0.0.2"
     },
     {
       "abi_version": "1.0",
@@ -1773,7 +1773,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 42,
+  "revision": 43,
   "schema_version": 1,
-  "updated_at": "2026-12-21T02:12:10Z"
+  "updated_at": "2026-12-21T08:11:40Z"
 }
