@@ -186,6 +186,7 @@ pub struct Gateway {
     pub model_details: Vec<ModelDetail>,
     /// 为该 Agent 配置的默认思考强度（可选，来自 `gateway.reasoning_effort`，缺省不写入）。
     pub reasoning_effort: Option<String>,
+    pub reasoning_effort_changed: bool,
     /// 可选的 MCP 能力摘要描述（来自 `gateway.mcp_description`，供 Pi 等支持服务器描述的 Agent 写入 `mcp.json`）。
     pub mcp_description: Option<String>,
     /// 是否同步模型与路由配置（缺省 `true`）。
@@ -581,6 +582,10 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
     {
         return Err(invalid("gateway.reasoning_effort 含控制字符"));
     }
+    let reasoning_effort_changed = gw
+        .get("reasoning_effort_changed")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let mcp_description = match gw.get("mcp_description") {
         None | Some(Value::Null) => None,
         Some(Value::String(raw)) => {
@@ -634,6 +639,7 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
         models,
         model_details,
         reasoning_effort,
+        reasoning_effort_changed,
         mcp_description,
         sync_models,
         sync_mcp,

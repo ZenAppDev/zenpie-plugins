@@ -236,10 +236,14 @@ fn top_effort(gw: &Gateway) -> Option<&'static str> {
 
 /// 思考强度：其余档位写顶层 `effortLevel`（别家模型只读它）；`max` 只能经环境变量持久。
 fn effort(gw: &Gateway) -> Vec<Entry> {
+    if !gw.reasoning_effort_changed {
+        return Vec::new();
+    }
     let Some(norm) = gw
         .reasoning_effort
         .as_deref()
         .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty())
     else {
         return Vec::new();
     };
@@ -258,11 +262,7 @@ fn effort(gw: &Gateway) -> Vec<Entry> {
         ];
     }
     if norm == "max" {
-        // Claude Code 的 settings.json 不收 `effortLevel: "max"`
-        return vec![
-            text(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], "max"),
-            entry(&["effortLevel"], Value::Null),
-        ];
+        return vec![text(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], "max")];
     }
     Vec::new()
 }
@@ -514,23 +514,6 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
             }
         }
     }
-    // 旧版把 effortLevel 整表写进 modelSettings.<模型>：别家模型只读顶层 effortLevel，逐项清掉。
-    // 那一项只剩 effortLevel 时（旧版写下的样子）连整个模型项一起清，不留空对象
-    for m in &models {
-        if claude_name(&m.id).is_none()
-            && let Some(entry) = jsonc_value_at(&doc, &["modelSettings", m.id.as_str()])
-            && entry.get("effortLevel").is_some()
-        {
-            let whole = entry
-                .as_object()
-                .is_some_and(|o| o.keys().all(|k| k == "effortLevel"));
-            let mut path = vec!["modelSettings", m.id.as_str()];
-            if !whole {
-                path.push("effortLevel");
-            }
-            out.push(FileEdit::remove(&path));
-        }
-    }
     // 旧版替用户定过子代理模型；当前策略指定了子代理模型时保留
     let sub_override = tier_override(gw, "subagent");
     if jsonc_str_at(&doc, &["env", "CLAUDE_CODE_SUBAGENT_MODEL"])
@@ -539,8 +522,9 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
         out.push(FileEdit::remove(&["env", "CLAUDE_CODE_SUBAGENT_MODEL"]));
     }
     // 新款 Claude 模型只读 modelSettings.<模型名>.effortLevel
-    if let (Some(level), Some(name)) =
-        (top_effort(gw), picker_main.and_then(|m| claude_name(&m.id)))
+    if gw.reasoning_effort_changed
+        && let (Some(level), Some(name)) =
+            (top_effort(gw), picker_main.and_then(|m| claude_name(&m.id)))
     {
         out.push(FileEdit::set(
             &["modelSettings", name.as_str(), "effortLevel"],

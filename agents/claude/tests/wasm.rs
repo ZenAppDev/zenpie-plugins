@@ -105,7 +105,11 @@ async fn stage4_claude_contract_and_sync_plan() {
     assert!(
         max_edits.contains(&json!({"keys": ["env", "CLAUDE_CODE_EFFORT_LEVEL"], "value": "max"}))
     );
-    assert!(max_edits.contains(&json!({"keys": ["effortLevel"], "value": null})));
+    assert!(
+        !max_edits
+            .iter()
+            .any(|e| e["keys"] == json!(["effortLevel"]))
+    );
 
     let unsync = fx
         .agent("plan-unsync", json!({"input": {"scope": "global"}}))
@@ -271,7 +275,7 @@ async fn stage4_claude_model_picker_is_written_from_and_checked_against_the_real
     .await;
     assert_eq!(picker_edit(&plan), Some(&serde_json::Value::Null));
 
-    // 3. 旧版留下的 CLAUDE_CODE_SUBAGENT_MODEL 与 modelSettings.<模型> 被逐项清掉
+    // 3. 旧版留下的 CLAUDE_CODE_SUBAGENT_MODEL 被清掉，modelSettings 不动
     let legacy = r#"{
         "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "kimi-k3"},
         "modelSettings": {"kimi-k3": {"effortLevel": "high"}, "claude-opus-4-6": {"effortLevel": "low"}}
@@ -286,9 +290,7 @@ async fn stage4_claude_model_picker_is_written_from_and_checked_against_the_real
         .cloned()
         .collect();
     assert!(edits.contains(&json!({"keys": ["env", "CLAUDE_CODE_SUBAGENT_MODEL"], "value": null})));
-    assert!(edits.contains(&json!({"keys": ["modelSettings", "kimi-k3"], "value": null})));
-    assert!(!edits.iter().any(|e| e["keys"] == json!(["modelSettings"])
-        || e["keys"] == json!(["modelSettings", "claude-opus-4-6"])));
+    assert!(!edits.iter().any(|e| e["keys"][0] == json!("modelSettings")));
 }
 
 #[tokio::test]

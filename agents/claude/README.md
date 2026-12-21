@@ -23,4 +23,4 @@ Claude Code 在自定义 `ANTHROPIC_BASE_URL` 下默认只列内置档位，看�
 - 你自己写的 `modelPicker` 不会被覆盖，解绑时也不会被删除；
 - 设置了 `ANTHROPIC_CUSTOM_MODEL_OPTION` 时只追加、不替换，保留你自己加的那一行；
 - 未在「档位模型」里单独指定子代理模型时，插件不写 `CLAUDE_CODE_SUBAGENT_MODEL`（子代理跟随会话模型或各自定义里的 `model`）；指定后会写入该变量，并在取消指定、解绑或关闭「同步模型配置」时清理旧值。
-- 插件不整表覆盖或删除 `modelSettings`；旧版本写下的整表 `effortLevel` 项会在下次同步时逐项清理。
+- 插件不整表覆盖或删除 `modelSettings`，也不清理其中已有的 `effortLevel`；思考强度只在宿主经 `gateway.reasoning_effort_changed = true` 标记用户改动时按 `gateway.reasoning_effort` 写入，其余同步不触碰 `effortLevel`、`CLAUDE_CODE_EFFORT_LEVEL` 与 `modelSettings` 中已有的值。

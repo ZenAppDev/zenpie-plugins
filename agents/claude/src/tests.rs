@@ -302,7 +302,7 @@ fn max_effort_goes_through_the_environment_and_off_disables_thinking() {
         entry_value(&edits, &["env", "CLAUDE_CODE_EFFORT_LEVEL"]),
         Some(&json!("max"))
     );
-    assert_eq!(entry_value(&edits, &["effortLevel"]), Some(&Value::Null));
+    assert!(entry_value(&edits, &["effortLevel"]).is_none());
     let edits = edits_over(&sync_input(Some("off")), false, None);
     assert_eq!(
         entry_value(&edits, &["alwaysThinkingEnabled"]),
@@ -495,20 +495,7 @@ fn cleans_what_older_versions_left_behind_without_touching_the_users_settings() 
     }"#;
     let edits = edits_over(&sync_input(Some("high")), false, Some(existing));
     assert!(edits.contains(&json!({"keys": ["env", "CLAUDE_CODE_SUBAGENT_MODEL"], "value": null})));
-    // 旧版写下的那一项只剩 effortLevel：整个模型项一起清；用户加过别的键就只清 effortLevel
-    assert!(edits.contains(&json!({"keys": ["modelSettings", "k3.1-pro"], "value": null})));
-    assert!(
-        edits
-            .contains(&json!({"keys": ["modelSettings", "glm-5.4", "effortLevel"], "value": null}))
-    );
-    // 不整表删除，其他模型的设置不动
-    assert!(!edits.iter().any(|e| e["keys"] == json!(["modelSettings"])));
-    assert!(
-        !edits
-            .iter()
-            .any(|e| e["keys"] == json!(["modelSettings", "glm-5.4"])
-                || e["keys"] == json!(["modelSettings", "claude-sonnet-4-5"]))
-    );
+    assert!(!edits.iter().any(|e| e["keys"][0] == json!("modelSettings")));
     // 用户自己的子代理模型不动
     let existing = r#"{"env":{"CLAUDE_CODE_SUBAGENT_MODEL":"my-own-model"}}"#;
     let edits = edits_over(&sync_input(Some("high")), false, Some(existing));
