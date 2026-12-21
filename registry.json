@@ -1097,29 +1097,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.12",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/agent-claude-v0.0.13",
       "decl_version": "1.0",
       "description": "为 Claude Code 同步模型、档位与子代理模型、MCP 工具、技能库与 CLAUDE.md 全局规则，默认开启 YOLO 免确认模式，并支持关闭或自定义 Git 提交署名（写入前可预览变更并自动备份）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.12/agent-claude-0.0.12.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/agent-claude-v0.0.13/agent-claude-0.0.13.zenpie-plugin",
       "id": "agent-claude",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "Claude Code",
       "path": "agents/claude",
-      "published_at": "2026-12-19T04:49:04Z",
-      "sha256": "21f3ec402b6d481c9432b41e4a786b36c8a6c382965b0b46df24ca666e75c99b",
+      "published_at": "2026-12-21T02:12:10Z",
+      "sha256": "e69c4ded02c5bd65c681d8847e393012d6ac7b2307cda7e564606bcea780227f",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "agent"
         }
       ],
-      "tag": "agent-claude-v0.0.12",
+      "tag": "agent-claude-v0.0.13",
       "targets": [
         "*"
       ],
-      "version": "0.0.12"
+      "version": "0.0.13"
     },
     {
       "abi_version": "1.0",
@@ -1773,7 +1773,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 41,
+  "revision": 42,
   "schema_version": 1,
-  "updated_at": "2026-12-20T14:48:21Z"
+  "updated_at": "2026-12-21T02:12:10Z"
 }
