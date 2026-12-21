@@ -7,6 +7,8 @@
 pub mod auto;
 
 use serde_json::Value;
+#[cfg(any(test, target_arch = "wasm32"))]
+use serde_json::json;
 use zenpie_plugin::result;
 
 #[cfg(target_arch = "wasm32")]
@@ -14,9 +16,18 @@ use router_shared::affinity::{self, StorageBackend};
 #[cfg(target_arch = "wasm32")]
 use router_shared::{BREAKER_THRESHOLD, DecisionEnv, HttpCallResult, State};
 #[cfg(target_arch = "wasm32")]
-use serde_json::json;
-#[cfg(target_arch = "wasm32")]
 use zenpie_plugin::PluginError;
+
+/// 设置页描述的选路上下文：宿主不传 `now_ms` 时不得把 `0` 当时间戳，
+/// 否则缓存时间戳为 0 的来源会在每次 describe 都被重新拉取。
+#[cfg(any(test, target_arch = "wasm32"))]
+fn describe_route_ctx(now_ms: u64) -> Value {
+    if now_ms == 0 {
+        json!({"op": "list-models"})
+    } else {
+        json!({"op": "list-models", "now_ms": now_ms})
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 const ROUTER_STATE_KEY: &str = "mem.router-auto.state";
@@ -162,11 +173,7 @@ fn wasm_describe(args: Value) -> Option<Value> {
         .filter(|v| v.as_u64().unwrap_or(0) >= BREAKER_THRESHOLD)
         .count();
     let now_ms = args.get("now_ms").and_then(Value::as_u64).unwrap_or(0);
-    let augmented = auto::augment_settings(
-        &cfg,
-        &json!({"op": "list-models", "now_ms": now_ms}),
-        &WasmEnv,
-    );
+    let augmented = auto::augment_settings(&cfg, &describe_route_ctx(now_ms), &WasmEnv);
     let cfg = augmented.as_ref().unwrap_or(&cfg);
     let rt_status = router_shared::select_with_env(
         cfg,

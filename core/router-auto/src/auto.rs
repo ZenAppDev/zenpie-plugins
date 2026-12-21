@@ -157,26 +157,24 @@ impl AutoConfig {
 
     /// 本次选路需要派生的模型 key（不含前缀）：模型名本身、别名目标或默认路由指向派生组。
     fn wanted_key<'a>(&self, settings: &'a Value, ctx: &'a Value) -> Option<&'a str> {
-        let model = ctx.get("model").and_then(Value::as_str).unwrap_or_default();
-        if let Some(key) = self.strip(model) {
-            return Some(key);
-        }
-        if let Some(key) = settings
-            .get("aliases")
-            .and_then(Value::as_object)
-            .and_then(|m| m.get(model))
-            .and_then(Value::as_str)
-            .and_then(|target| self.strip(target))
-        {
-            return Some(key);
-        }
+        // `default_only` 时选路只看 `default_route`，忽略模型名与别名：
+        // 原始模型可能是另一个 `auto/` 名，不能让它抢占派生目标。
         if ctx.get("default_only").and_then(Value::as_bool) == Some(true) {
             return settings
                 .get("default_route")
                 .and_then(Value::as_str)
                 .and_then(|def| self.strip(def));
         }
-        None
+        let model = ctx.get("model").and_then(Value::as_str).unwrap_or_default();
+        if let Some(key) = self.strip(model) {
+            return Some(key);
+        }
+        settings
+            .get("aliases")
+            .and_then(Value::as_object)
+            .and_then(|m| m.get(model))
+            .and_then(Value::as_str)
+            .and_then(|target| self.strip(target))
     }
 }
 
@@ -449,9 +447,11 @@ pub fn augment_settings<E: StorageBackend + CatalogEnv>(
     env: &E,
 ) -> Option<Value> {
     let cfg = AutoConfig::from_settings(settings);
-    if !cfg.enabled || cfg.sources.is_empty() {
+    if !cfg.enabled {
         return None;
     }
+    // 注意：`sources` 为空时不能提前返回——只有走到 `refresh_catalog` 才会清理已移除来源的缓存；
+    // 此时不会拉取任何上游，派生结果为空。非派生组请求仍在下方 `op` 匹配处提前返回，零缓存读写。
     let now_ms = ctx.get("now_ms").and_then(Value::as_u64);
     let only = match ctx.get("op").and_then(Value::as_str) {
         Some("status") => return None,
