@@ -101,7 +101,7 @@ handler 的写法有几条固定约定：
 
 ## 第 4 步：校验
 
-先确认工具链。在仓库根目录跑 `rustc --version`，输出应该来自 [rust-toolchain.toml](../../../rust-toolchain.toml) 指定的 `stable` 渠道。版本不对，说明 PATH 里有别的 cargo 或 rustc 排在 rustup 前面，把 rustup 的目录挪到 PATH 最前面。
+先确认工具链。在仓库根目录跑 `rustc --version`，输出应该来自 [rust-toolchain.toml](../../../rust-toolchain.toml) 指定的 `nightly` 渠道。版本不对，说明 PATH 里有别的 cargo 或 rustc 排在 rustup 前面，把 rustup 的目录挪到 PATH 最前面。
 
 下面按 [.github/workflows/validate.yml](../../../.github/workflows/validate.yml) 里步骤的实际顺序跑，步骤名就写在每条命令前面：
 

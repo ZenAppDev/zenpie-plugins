@@ -166,7 +166,7 @@ Do not add crates that need `cc`, `cmake`, or native C libraries, such as `opens
 
 ### Build and verify locally
 
-Install Rust through `rustup`. [`rust-toolchain.toml`](rust-toolchain.toml) tracks Rust `stable` with `rustfmt`, `clippy`, and `wasm32-unknown-unknown`.
+Install Rust through `rustup`. [`rust-toolchain.toml`](rust-toolchain.toml) tracks Rust `nightly` with `rustfmt`, `clippy`, and `wasm32-unknown-unknown`. Builds pass `-Zunstable-options --jobs-frontend=8` to `rustc` through [`.cargo/config.toml`](.cargo/config.toml).
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie-plugins.git
