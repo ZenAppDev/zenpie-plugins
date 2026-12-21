@@ -673,7 +673,7 @@ fn learned_usernames_are_cached_and_capped() {
     .unwrap();
     assert_eq!(users.len(), MAX_KNOWN_USERS);
     assert_eq!(users.last().map(String::as_str), Some("quellyn"));
-    assert!(!users.contains(&"olduser0".to_string()));
+    assert!(!users.iter().any(|u| u == "olduser0"));
     assert_eq!(r.counts["username"], 1);
 }
 

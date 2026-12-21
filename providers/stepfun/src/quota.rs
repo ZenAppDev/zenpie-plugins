@@ -103,7 +103,7 @@ pub fn parse_plan_usage(spec: &ProviderSpec, body: &Value) -> Result<Value, Plug
             });
             let usage_percent = parse_num(w.get("usage_percent"))
                 .or_else(|| parse_num(w.get("percent")))
-                .or_else(|| match (used, limit) {
+                .or(match (used, limit) {
                     (Some(u), Some(l)) if l > 0.0 => Some((u / l) * 100.0),
                     _ => None,
                 });

@@ -1,2 +1,5 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+[target."cfg(all())"]
+rustflags = ["-Zunstable-options", "--jobs-frontend=8"]
