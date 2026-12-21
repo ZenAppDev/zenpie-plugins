@@ -336,6 +336,102 @@ fn list_models_force_refresh() {
 }
 
 #[test]
+fn default_only_derives_default_route_not_requested_model() {
+    let env = Env::default()
+        .with_models("pa/a/a-pool", json!(["m"]))
+        .with_models("pb/b/b-pool", json!(["m"]));
+    let cfg = json!({
+        "default_route": "auto/m",
+        "auto_groups": {"enabled": true, "sources": [src("pa", "a"), src("pb", "b")]},
+    });
+    // 原始模型是另一个 `auto/` 名：选路只看 default_route，必须派生 auto/m。
+    let ctx = json!({
+        "op": "route", "model": "auto/other", "default_only": true,
+        "protocol": "openai_chat", "canonical_protocol": "openai_chat", "now_ms": 1_000,
+    });
+    let out = augment_settings(&cfg, &ctx, &env).expect("default_only 应派生默认组");
+    let mut state = State::default();
+    let reply = select_with_env(&out, &mut state, &ctx, &NoopEnv);
+    assert_eq!(reply["candidates"].as_array().map(Vec::len), Some(2));
+
+    // 默认路由不是派生组：不读目录、不拉取。
+    let env = Env::default().with_models("pa/a/a-pool", json!(["m"]));
+    let cfg = json!({
+        "default_route": "code-model",
+        "auto_groups": {"enabled": true, "sources": [src("pa", "a")]},
+    });
+    let ctx = json!({"op": "route", "model": "auto/m", "default_only": true, "now_ms": 1_000});
+    assert!(augment_settings(&cfg, &ctx, &env).is_none());
+    assert!(env.calls().is_empty());
+}
+
+#[test]
+fn empty_sources_prunes_cache_and_requires_refetch() {
+    let env = Env::default()
+        .with_models("pa/a/a-pool", json!(["m"]))
+        .with_models("pb/b/b-pool", json!(["m"]));
+    let both = json!({"auto_groups": {
+        "enabled": true, "sources": [src("pa", "a"), src("pb", "b")],
+    }});
+    assert!(augment_settings(&both, &route_ctx("auto/m", 1_000), &env).is_some());
+
+    // 清空 sources：不派生，且缓存中的来源全部清除。
+    let emptied = json!({"auto_groups": {"enabled": true, "sources": []}});
+    assert!(augment_settings(&emptied, &route_ctx("auto/m", 2_000), &env).is_none());
+    let cached = env
+        .read(crate::auto::CATALOG_KEY)
+        .ok()
+        .flatten()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .expect("目录缓存");
+    assert_eq!(
+        cached["sources"].as_object().map(serde_json::Map::len),
+        Some(0)
+    );
+
+    // 重新加入来源：必须重新拉取，不能复用被清掉的旧缓存。
+    let before = env.calls().len();
+    assert!(augment_settings(&both, &route_ctx("auto/m", 3_000), &env).is_some());
+    assert_eq!(env.calls().len(), before + 2);
+}
+
+#[test]
+fn min_providers_counts_distinct_providers_not_pools() {
+    // 同一 plugin/provider 的两个 KeyPool 不构成「多供应商」。
+    let mut two_pools = src("pa", "a");
+    two_pools["pool"] = json!("a-pool-2");
+    let env = Env::default()
+        .with_models("pa/a/a-pool", json!(["m"]))
+        .with_models("pa/a/a-pool-2", json!(["m"]));
+    let cfg = json!({"auto_groups": {"enabled": true, "sources": [src("pa", "a"), two_pools]}});
+    assert!(augment_settings(&cfg, &route_ctx("auto/m", 1_000), &env).is_none());
+
+    // 加上第二家供应商后成组，候选包含同供应商的两个池。
+    let env = Env::default()
+        .with_models("pa/a/a-pool", json!(["m"]))
+        .with_models("pa/a/a-pool-2", json!(["m"]))
+        .with_models("pb/b/b-pool", json!(["m"]));
+    let mut two_pools = src("pa", "a");
+    two_pools["pool"] = json!("a-pool-2");
+    let cfg = json!({"auto_groups": {
+        "enabled": true,
+        "sources": [src("pa", "a"), two_pools, src("pb", "b")],
+    }});
+    let out = augment_settings(&cfg, &route_ctx("auto/m", 1_000), &env).expect("应成组");
+    assert_eq!(
+        out["routes"][0]["candidates"].as_array().map(Vec::len),
+        Some(3)
+    );
+}
+
+#[test]
+fn describe_ctx_omits_zero_timestamp() {
+    assert!(crate::describe_route_ctx(0).get("now_ms").is_none());
+    assert_eq!(crate::describe_route_ctx(42)["now_ms"], json!(42));
+    assert_eq!(crate::describe_route_ctx(0)["op"], json!("list-models"));
+}
+
+#[test]
 fn protocols_fall_back_to_source_then_openai_chat() {
     let source = Source {
         plugin: "p".into(),
