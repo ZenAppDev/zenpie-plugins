@@ -10,17 +10,15 @@ use super::Profile;
 
 #[cfg(target_arch = "wasm32")]
 pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
-    use std::collections::BTreeSet;
-
     use zenpie_plugin::guest::host;
 
     use super::ui::{object, string};
-    use super::{BackupScope, extract_private_mcp_servers};
+    use super::{BackupScope, extract_private_mcp_servers, sort_dedup_strings};
 
     const MAX_INSPECT_BYTES: u32 = 256 * 1024;
     let binary = host::probe_binary(p.binary)?;
     let mut configs = Vec::new();
-    let mut private_mcp = BTreeSet::new();
+    let mut private_mcp_servers: Vec<String> = Vec::new();
     for o in p
         .owned_files
         .iter()
@@ -36,7 +34,7 @@ pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
         if host::path_exists(s.path)? {
             configs.push(s.path);
             if let Ok(Some(raw)) = host::read_text_file(s.path, MAX_INSPECT_BYTES) {
-                private_mcp.extend(extract_private_mcp_servers(s.format, &raw));
+                private_mcp_servers.extend(extract_private_mcp_servers(s.format, &raw));
             }
         }
     }
@@ -52,7 +50,7 @@ pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
             if let Some(fmt) = b.inspect_format
                 && let Ok(Some(raw)) = host::read_text_file(b.path, MAX_INSPECT_BYTES)
             {
-                private_mcp.extend(extract_private_mcp_servers(fmt, &raw));
+                private_mcp_servers.extend(extract_private_mcp_servers(fmt, &raw));
             }
         }
     }
@@ -61,7 +59,7 @@ pub fn detect(p: &Profile, _args: &Value) -> Result<Value, PluginError> {
     {
         configs.push(path);
     }
-    let private_mcp_servers: Vec<String> = private_mcp.into_iter().collect();
+    sort_dedup_strings(&mut private_mcp_servers);
     Ok(object(vec![
         ("agent", string(p.agent_id)),
         ("installed", Value::Bool(binary.is_some())),

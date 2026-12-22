@@ -1,8 +1,6 @@
 //! Shared pure helpers for agent plugins: thinking-level clamping, HTTP MCP entry
 //! generation, Pi-family model base entries, and JSONC/TOML private MCP server detection.
 
-use std::collections::BTreeSet;
-
 use serde_json::{Map, Value, json};
 
 use super::model_cleanup::{split_toml_table_path, toml_table_headers};
@@ -205,7 +203,7 @@ fn strip_jsonc(raw: &str) -> String {
     out
 }
 
-fn push_mcp_map_keys(out: &mut BTreeSet<String>, val: Option<&Value>, skip_servers_key: bool) {
+fn push_mcp_map_keys(out: &mut Vec<String>, val: Option<&Value>, skip_servers_key: bool) {
     let Some(map) = val.and_then(Value::as_object) else {
         return;
     };
@@ -214,7 +212,7 @@ fn push_mcp_map_keys(out: &mut BTreeSet<String>, val: Option<&Value>, skip_serve
             continue;
         }
         if entry.is_object() && !name.trim().is_empty() {
-            out.insert(name.clone());
+            out.push(name.clone());
         }
     }
 }
@@ -242,7 +240,7 @@ pub fn parse_jsonc(raw: &str) -> Option<Value> {
 
 /// Extract non-`zenpie` private MCP server names from a native JSONC or TOML config file.
 pub fn extract_private_mcp_servers(format: &str, raw: &str) -> Vec<String> {
-    let mut out = BTreeSet::new();
+    let mut out = Vec::new();
     match format.trim().to_ascii_lowercase().as_str() {
         "json" | "jsonc" => {
             let Some(doc) = parse_jsonc(raw) else {
@@ -258,11 +256,12 @@ pub fn extract_private_mcp_servers(format: &str, raw: &str) -> Vec<String> {
         "toml" => {
             for header in toml_table_headers(raw) {
                 if let Some(name) = parse_toml_header_server(header) {
-                    out.insert(name);
+                    out.push(name);
                 }
             }
         }
         _ => {}
     }
-    out.into_iter().collect()
+    super::sort_dedup_strings(&mut out);
+    out
 }
