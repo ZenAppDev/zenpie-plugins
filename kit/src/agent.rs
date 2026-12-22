@@ -48,10 +48,9 @@ mod helpers;
 mod launch;
 mod model_cleanup;
 mod owned;
+#[cfg(not(target_arch = "wasm32"))]
 mod self_check;
 mod ui;
-
-use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
@@ -73,6 +72,7 @@ pub use model_cleanup::{
     yaml_top_scalar,
 };
 pub use owned::{OwnedFile, OwnedFileAction};
+#[cfg(not(target_arch = "wasm32"))]
 pub use self_check::self_check;
 pub use ui::{describe, list_agents};
 
@@ -270,11 +270,13 @@ impl Gateway {
 
     /// 按首次出现顺序去重归一化后的模型列表，防止重复模型 ID 污染 Agent 模型选择器。
     pub fn unique_resolved_models(&self) -> Vec<ResolvedModel> {
-        let mut seen = BTreeSet::new();
-        self.resolved_models()
-            .into_iter()
-            .filter(|m| seen.insert(m.id.clone()))
-            .collect()
+        let mut out: Vec<ResolvedModel> = Vec::new();
+        for m in self.resolved_models() {
+            if !out.iter().any(|existing| existing.id == m.id) {
+                out.push(m);
+            }
+        }
+        out
     }
 }
 
@@ -579,7 +581,7 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
         || base.chars().any(char::is_whitespace)
     {
         return Err(invalid(format!(
-            "gateway.base_url {base:?} 不是 http(s) 地址"
+            "gateway.base_url {base} 不是 http(s) 地址"
         )));
     }
     let key = gw
@@ -896,7 +898,7 @@ where
             (false, None) | (false, Some(Value::String(_))) => {
                 ops.push(json!({"kind": "edit_managed_markdown", "path": path, "body": null}));
             }
-            (false, Some(other)) => return Err(invalid(format!("rules 必须是字符串：{other}"))),
+            (false, Some(_)) => return Err(invalid("rules 必须是字符串")),
         }
     }
     if let Some(target) = scope.skills {
@@ -946,8 +948,7 @@ where
             }
         }
         removed.retain(|name| !active_names.iter().any(|active| active == name));
-        removed.sort();
-        removed.dedup();
+        sort_dedup_strings(&mut removed);
         for name in removed {
             ops.push(skill_op(target, &name, Map::new()));
         }
@@ -969,14 +970,25 @@ where
                 })
                 .map(str::to_string)
                 .collect();
-            prune.sort();
-            prune.dedup();
+            sort_dedup_strings(&mut prune);
             for path in prune {
                 ops.push(json!({"kind": "manage_owned_file", "path": path, "content": null}));
             }
         }
     }
     Ok(json!({"agent": p.plugin_id, "operations": ops}))
+}
+
+#[inline(never)]
+pub(super) fn sort_dedup_strings(items: &mut Vec<String>) {
+    for i in 1..items.len() {
+        let mut j = i;
+        while j > 0 && items[j - 1] > items[j] {
+            items.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    items.dedup();
 }
 
 #[cfg(test)]

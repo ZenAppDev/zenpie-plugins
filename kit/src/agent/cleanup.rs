@@ -12,13 +12,12 @@ use super::{Gateway, MAX_TAKEOVER_BACKUP_BYTES, Scope, Structured};
 type ReadFile<'a> = dyn FnMut(&str) -> Result<Option<String>, PluginError> + 'a;
 
 fn written_keys(entries: Vec<super::Entry>) -> Vec<&'static [&'static str]> {
-    let mut keys: Vec<_> = entries
-        .into_iter()
-        .filter(|(_, value)| !value.is_null())
-        .map(|(keys, _)| keys)
-        .collect();
-    keys.sort_unstable();
-    keys.dedup();
+    let mut keys: Vec<&'static [&'static str]> = Vec::new();
+    for (k, value) in entries {
+        if !value.is_null() && !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
     keys
 }
 
@@ -90,7 +89,7 @@ pub(super) fn mcp_owned_keys(s: &Structured, gw: &Gateway) -> Vec<&'static [&'st
 
     let mut targets: Vec<&'static [&'static str]> = Vec::new();
     for k in on_keys {
-        if off_keys.binary_search(&k).is_ok() {
+        if off_keys.contains(&k) {
             continue;
         }
         let matched = s

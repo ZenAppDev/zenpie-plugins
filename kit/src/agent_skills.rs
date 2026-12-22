@@ -6,8 +6,6 @@
 //! - 隐藏子目录 `.skills/<name>/...`：存放各动态技能完整 `SKILL.md` 与附属素材，避免 Agent 启动时
 //!   递归全量加载所有动态技能，仅在命中任务时由模型按路径按需读取。
 
-use std::collections::BTreeMap;
-
 use serde_json::{Map, Value};
 use zenpie_plugin::PluginError;
 
@@ -301,7 +299,7 @@ pub fn parse_dynamic_skills(input: &Value) -> Result<Vec<DynamicSkill>, PluginEr
     let arr = raw
         .as_array()
         .ok_or_else(|| invalid("dynamic_skills 必须是数组"))?;
-    let mut by_name: BTreeMap<String, DynamicSkill> = BTreeMap::new();
+    let mut out: Vec<DynamicSkill> = Vec::with_capacity(arr.len());
     for item in arr {
         let obj = item
             .as_object()
@@ -313,7 +311,7 @@ pub fn parse_dynamic_skills(input: &Value) -> Result<Vec<DynamicSkill>, PluginEr
             .filter(|s| !s.is_empty())
             .ok_or_else(|| invalid("dynamic_skills[].name 缺失"))?;
         if !is_safe_skill_token(name) || name == ROUTER_SKILL_NAME {
-            return Err(invalid(format!("dynamic_skills[].name {name:?} 不合法")));
+            return Err(invalid(format!("dynamic_skills[].name {name} 不合法")));
         }
         let files = match obj.get("files") {
             None | Some(Value::Null) => None,
@@ -326,7 +324,7 @@ pub fn parse_dynamic_skills(input: &Value) -> Result<Vec<DynamicSkill>, PluginEr
                     })?;
                 for rel in map.keys() {
                     if !is_safe_rel_path(rel) {
-                        return Err(invalid(format!("动态技能 {name} 包含非法文件路径 {rel:?}")));
+                        return Err(invalid(format!("动态技能 {name} 包含非法文件路径 {rel}")));
                     }
                 }
                 Some(map.clone())
@@ -350,17 +348,26 @@ pub fn parse_dynamic_skills(input: &Value) -> Result<Vec<DynamicSkill>, PluginEr
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
             .map(str::to_string);
-        by_name.insert(
-            name.to_string(),
-            DynamicSkill {
-                name: name.to_string(),
-                description,
-                path,
-                files,
-            },
-        );
+        let entry = DynamicSkill {
+            name: name.to_string(),
+            description,
+            path,
+            files,
+        };
+        if let Some(slot) = out.iter_mut().find(|existing| existing.name == name) {
+            *slot = entry;
+        } else {
+            out.push(entry);
+        }
     }
-    Ok(by_name.into_values().collect())
+    for i in 1..out.len() {
+        let mut j = i;
+        while j > 0 && out[j - 1].name > out[j].name {
+            out.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    Ok(out)
 }
 
 /// 自适应打包路由技能 frontmatter `description`（严格 `<= 1024` 字符）。
