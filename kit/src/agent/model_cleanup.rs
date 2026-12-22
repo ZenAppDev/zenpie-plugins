@@ -109,7 +109,7 @@ pub fn is_zenpie_key(raw: &str, gw_key: Option<&str>) -> bool {
     trimmed.starts_with("zpk_") || gw_key.is_some_and(|k| k == trimmed)
 }
 
-fn unquote_ident(raw: &str) -> &str {
+pub(super) fn unquote_ident(raw: &str) -> &str {
     let t = raw.trim();
     if t.len() >= 2
         && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
@@ -158,6 +158,21 @@ fn parse_quoted_or_bare_scalar(raw: &str) -> Option<String> {
     (!bare.is_empty()).then(|| bare.to_string())
 }
 
+pub(super) fn toml_table_headers(raw: &str) -> impl Iterator<Item = &str> {
+    raw.lines().filter_map(|line| {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('[') || trimmed.starts_with("[[") {
+            return None;
+        }
+        let end = trimmed.rfind(']')?;
+        let after = trimmed[end + 1..].trim();
+        if !after.is_empty() && !after.starts_with('#') {
+            return None;
+        }
+        Some(trimmed[1..end].trim())
+    })
+}
+
 /// 判断 TOML 文本中是否存在指定表（或其子表），如 `table = "model_providers.zenpie"`。
 pub fn toml_has_table(raw: &str, table: &str) -> bool {
     let target: Vec<&str> = table.split('.').collect();
@@ -165,19 +180,7 @@ pub fn toml_has_table(raw: &str, table: &str) -> bool {
         return false;
     }
     let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('[') || trimmed.starts_with("[[") {
-            continue;
-        }
-        let Some(end) = trimmed.rfind(']') else {
-            continue;
-        };
-        let after = trimmed[end + 1..].trim();
-        if !after.is_empty() && !after.starts_with('#') {
-            continue;
-        }
-        let header = trimmed[1..end].trim();
+    for header in toml_table_headers(content) {
         let segs: Vec<&str> = header.split('.').map(unquote_ident).collect();
         if segs.len() >= target.len() && segs[..target.len()] == target[..] {
             return true;

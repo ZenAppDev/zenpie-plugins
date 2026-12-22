@@ -10,7 +10,7 @@
 
 ## 清单与权限（`plugin.toml`）
 
-- 插件 ID：`observer-budget`（版本 `0.0.3`，要求宿主 `>= 0.0.6`）
+- 插件 ID：`observer-budget`（版本 `0.0.4`，要求宿主 `>= 0.0.6`）
 - 槽位：`observer`（多例模块 `default`）
 - 最小权限：`storage = true`（Webhook 域名由用户在设置页通过 `granted_hosts` 动态放行，密钥存于 `observer-budget-webhook` 密钥池）
 - 超时限制：`call_timeout_ms = 10000`

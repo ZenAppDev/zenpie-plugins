@@ -55,7 +55,8 @@ pub fn percent_decode(input: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+            && let (Some(hi), Some(lo)) =
+                (crate::hex_val(bytes[i + 1]), crate::hex_val(bytes[i + 2]))
         {
             out.push((hi << 4) | lo);
             i += 3;
@@ -67,27 +68,13 @@ pub fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
 /// 严格解析单段任务 ID 形式的规范媒体路径（拒绝包含 `?` 或 `#` 的路径）。
 pub fn parse_media_route(method: &str, gateway_path: &str) -> Option<MediaRoute> {
     if gateway_path.contains('#') || gateway_path.contains('?') {
         return None;
     }
     if method.eq_ignore_ascii_case("POST") {
-        return match gateway_path {
-            IMAGES_GENERATIONS_PATH => Some(MediaRoute::ImageGenerations),
-            IMAGES_EDITS_PATH => Some(MediaRoute::ImageEdits),
-            VIDEOS_PATH => Some(MediaRoute::VideoCreate),
-            _ => None,
-        };
+        return parse_media_post_route(gateway_path);
     }
     if method.eq_ignore_ascii_case("GET")
         && let Some(rest) = gateway_path.strip_prefix("/v1/videos/")
@@ -98,6 +85,15 @@ pub fn parse_media_route(method: &str, gateway_path: &str) -> Option<MediaRoute>
         return valid_media_segment_id(rest).then(|| MediaRoute::VideoStatus(rest.to_string()));
     }
     None
+}
+
+fn parse_media_post_route(path: &str) -> Option<MediaRoute> {
+    match path {
+        IMAGES_GENERATIONS_PATH => Some(MediaRoute::ImageGenerations),
+        IMAGES_EDITS_PATH => Some(MediaRoute::ImageEdits),
+        VIDEOS_PATH => Some(MediaRoute::VideoCreate),
+        _ => None,
+    }
 }
 
 /// 解析允许内部 `/` 的规范媒体路径（剥离 `?query`，按需做百分号解码，供 Gemini Veo / ZenMux 等使用）。
@@ -111,12 +107,7 @@ pub fn parse_media_route_with_operation_id(
     }
     let path = gateway_path.split('?').next().unwrap_or(gateway_path);
     if method.eq_ignore_ascii_case("POST") {
-        return match path {
-            IMAGES_GENERATIONS_PATH => Some(MediaRoute::ImageGenerations),
-            IMAGES_EDITS_PATH => Some(MediaRoute::ImageEdits),
-            VIDEOS_PATH => Some(MediaRoute::VideoCreate),
-            _ => None,
-        };
+        return parse_media_post_route(path);
     }
     if method.eq_ignore_ascii_case("GET")
         && let Some(rest) = path.strip_prefix("/v1/videos/")

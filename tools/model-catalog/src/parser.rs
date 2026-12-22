@@ -296,6 +296,8 @@ macro_rules! ignore_other_types {
     };
 }
 
+pub(crate) use ignore_other_types;
+
 pub(super) struct OptU64(pub(super) Option<u64>);
 
 impl<'de> Deserialize<'de> for OptU64 {

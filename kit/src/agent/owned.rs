@@ -4,8 +4,7 @@
 //! 且可选只读参考用户主配置文件（`base_path`，如 `settings.json`）的 Agent：
 //! - 同步时按需只读读取 `base_path`（绝不写入或删除 `base_path`），将内容传给 `render`：
 //!   - [`OwnedFileAction::Write`]：追加 `manage_owned_file` 写入操作；
-//!   - [`OwnedFileAction::DeleteIfExists`]：若目标文件已存在，追加 `manage_owned_file`（`content: null`）清理；
-//!   - [`OwnedFileAction::Skip`]：本次跳过，不触碰该文件；
+//!   - [`OwnedFileAction::DeleteIfExists`]：若目标文件已存在，追加 `manage_owned_file`（`content: null`）清理。
 //! - 解绑（`plan-unsync`）时直接追加 `manage_owned_file`（`content: null`）清理伴随文件。
 
 use serde_json::{Value, json};
@@ -20,8 +19,6 @@ pub enum OwnedFileAction {
     Write(String),
     /// 若目标文件当前存在，则删除（适用于取消勾选对应同步维度后清理此前写入的伴随文件）。
     DeleteIfExists,
-    /// 本次同步跳过，不触碰该文件。
-    Skip,
 }
 
 /// 插件独立管理的整文件静态声明。
@@ -79,7 +76,6 @@ where
                             }));
                         }
                     }
-                    OwnedFileAction::Skip => {}
                 }
             }
             None => {

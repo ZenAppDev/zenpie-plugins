@@ -393,23 +393,6 @@ pub trait Store {
 #[derive(Default)]
 pub struct MemStore(RefCell<BTreeMap<String, Vec<u8>>>);
 
-impl MemStore {
-    /// Create an empty in-memory store.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Number of stored keys (for test assertions).
-    pub fn len(&self) -> usize {
-        self.0.borrow().len()
-    }
-
-    /// True if no keys are stored.
-    pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
-    }
-}
-
 impl Store for MemStore {
     fn read(&self, key: &str) -> Option<Vec<u8>> {
         self.0.borrow().get(key).cloned()

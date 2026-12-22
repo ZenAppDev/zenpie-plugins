@@ -66,10 +66,10 @@ pub fn percent_decode_form(input: &str) -> String {
                 i += 1;
             }
             b'%' if i + 2 < bytes.len() => {
-                let hi = (bytes[i + 1] as char).to_digit(16);
-                let lo = (bytes[i + 2] as char).to_digit(16);
+                let hi = crate::hex_val(bytes[i + 1]);
+                let lo = crate::hex_val(bytes[i + 2]);
                 if let (Some(h), Some(l)) = (hi, lo) {
-                    out.push(((h << 4) | l) as u8);
+                    out.push((h << 4) | l);
                     i += 3;
                 } else {
                     out.push(bytes[i]);

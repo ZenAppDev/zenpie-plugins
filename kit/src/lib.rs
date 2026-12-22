@@ -15,6 +15,7 @@ pub mod media;
 pub mod net;
 pub mod provider;
 pub mod quota;
+pub mod scrub;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
@@ -167,11 +168,17 @@ pub fn uuid_v4_from_seed(seed: &[u8]) -> String {
 
 /// RFC 3986 percent-encoding for URI components and query parameters.
 pub fn percent_encode(input: &str) -> String {
+    percent_encode_impl(input, false)
+}
+
+fn percent_encode_impl(input: &str, space_plus: bool) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(input.len());
     for &b in input.as_bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
+        } else if space_plus && b == b' ' {
+            out.push('+');
         } else {
             out.push('%');
             out.push(HEX[(b >> 4) as usize] as char);
@@ -181,16 +188,17 @@ pub fn percent_encode(input: &str) -> String {
     out
 }
 
+pub(crate) fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Strict RFC 3986 percent-decoding; returns `None` on malformed `%XX` or non-UTF-8 bytes.
 pub fn percent_decode(input: &str) -> Option<String> {
-    let hex_val = |b: u8| -> Option<u8> {
-        match b {
-            b'0'..=b'9' => Some(b - b'0'),
-            b'a'..=b'f' => Some(b - b'a' + 10),
-            b'A'..=b'F' => Some(b - b'A' + 10),
-            _ => None,
-        }
-    };
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -254,20 +262,7 @@ pub fn tokenize_shell_like(input: &str) -> Vec<String> {
 
 /// `application/x-www-form-urlencoded` 单段编码（空格编码为 `+`）。
 pub fn form_encode_component(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for &b in input.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else if b == b' ' {
-            out.push('+');
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0f) as usize] as char);
-        }
-    }
-    out
+    percent_encode_impl(input, true)
 }
 
 /// `application/x-www-form-urlencoded` 表单编码（空格编码为 `+`）。
@@ -590,26 +585,7 @@ pub fn currency_symbol(currency: &str) -> &'static str {
 
 /// 将金额与货币代码格式化为展示字符串（如 `"$12.34"`、`"-¥5.00"`）。
 pub fn format_money(amount: f64, currency: &str) -> String {
-    if !amount.is_finite() {
-        return String::new();
-    }
-    let abs_fmt = format!("{:.2}", amount.abs());
-    let sign = if amount < 0.0 && abs_fmt != "0.00" {
-        "-"
-    } else {
-        ""
-    };
-    let sym = currency_symbol(currency);
-    if !sym.is_empty() {
-        format!("{sign}{sym}{abs_fmt}")
-    } else {
-        let code = currency.trim().to_ascii_uppercase();
-        if code.is_empty() {
-            format!("{sign}{abs_fmt}")
-        } else {
-            format!("{sign}{abs_fmt} {code}")
-        }
-    }
+    crate::quota::format_currency_display_dp(currency, amount, 2)
 }
 
 /// 校验 API Key 非空且只包含可见 ASCII 字符（拒绝空白、换行与控制字符）。
@@ -800,9 +776,6 @@ pub const EMBEDDINGS_PATH: &str = "/v1/embeddings";
 pub const RERANK_PATH: &str = "/v1/rerank";
 /// 网关结构化判定（TypeSafe Jev `systemone`）透传入口。
 pub const SYSTEMONE_PATH: &str = "/v1/systemone";
-
-/// 非对话透传协议规范 ID 列表。
-pub const PASSTHROUGH_PROTOCOLS: [&str; 3] = ["embeddings", "rerank", "systemone"];
 
 /// 将上游 `supported_apis` / `protocols` / `type` / `output_modalities` 字符串映射为插件目录协议名。
 ///

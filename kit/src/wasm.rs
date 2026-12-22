@@ -127,6 +127,49 @@ pub fn http_json(
     Ok((status, h, v))
 }
 
+pub fn http_post_json_with_optional_pool(
+    url: &str,
+    payload: &Value,
+    pool: &str,
+    auth_header: &str,
+    bearer_prefix: bool,
+    timeout_ms: u32,
+) -> Result<u16, String> {
+    let mut headers = Vec::new();
+    if let Ok((key_id, secret)) = host::keypool_acquire(pool) {
+        let trimmed = secret.trim();
+        let val = if bearer_prefix {
+            format!("Bearer {trimmed}")
+        } else {
+            trimmed.to_string()
+        };
+        headers.push(crate::header(auth_header, &val));
+        match http_json("POST", url, headers, Some(payload), timeout_ms) {
+            Ok((status, hdrs, _)) => {
+                let (outcome, retry_ms) = crate::key_outcome(status, crate::retry_after_ms(&hdrs));
+                host::keypool_report(pool, &key_id, outcome, retry_ms);
+                if (200..300).contains(&status) {
+                    Ok(status)
+                } else {
+                    Err(format!("HTTP {status}"))
+                }
+            }
+            Err(e) => {
+                host::keypool_report(pool, &key_id, "transient-error", None);
+                Err(e.message)
+            }
+        }
+    } else {
+        let (status, _, _) =
+            http_json("POST", url, headers, Some(payload), timeout_ms).map_err(|e| e.message)?;
+        if (200..300).contains(&status) {
+            Ok(status)
+        } else {
+            Err(format!("HTTP {status}"))
+        }
+    }
+}
+
 /// 读本插件某个模块的设置。
 pub fn settings(module: &str) -> Value {
     host::settings(module, None).unwrap_or_else(|_| json!({}))

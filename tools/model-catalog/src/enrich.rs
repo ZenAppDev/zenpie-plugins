@@ -64,46 +64,30 @@ fn extract_modalities_from_caps(caps: Option<&Value>) -> (Vec<String>, Vec<Strin
     let Some(obj) = caps.and_then(Value::as_object) else {
         return (input, output);
     };
-    if let Some(arr) = obj.get("input_modalities").and_then(Value::as_array) {
-        for v in arr.iter().filter_map(Value::as_str) {
-            push_uniq(&mut input, v);
-        }
-    }
-    match obj.get("input") {
-        Some(Value::Array(arr)) => {
+    let collect = |list_key: &str, map_key: &str, dst: &mut Vec<String>| {
+        if let Some(arr) = obj.get(list_key).and_then(Value::as_array) {
             for v in arr.iter().filter_map(Value::as_str) {
-                push_uniq(&mut input, v);
+                push_uniq(dst, v);
             }
         }
-        Some(Value::Object(map)) => {
-            for (k, v) in map {
-                if v.as_bool() == Some(true) {
-                    push_uniq(&mut input, k);
+        match obj.get(map_key) {
+            Some(Value::Array(arr)) => {
+                for v in arr.iter().filter_map(Value::as_str) {
+                    push_uniq(dst, v);
                 }
             }
-        }
-        _ => {}
-    }
-    if let Some(arr) = obj.get("output_modalities").and_then(Value::as_array) {
-        for v in arr.iter().filter_map(Value::as_str) {
-            push_uniq(&mut output, v);
-        }
-    }
-    match obj.get("output") {
-        Some(Value::Array(arr)) => {
-            for v in arr.iter().filter_map(Value::as_str) {
-                push_uniq(&mut output, v);
-            }
-        }
-        Some(Value::Object(map)) => {
-            for (k, v) in map {
-                if v.as_bool() == Some(true) {
-                    push_uniq(&mut output, k);
+            Some(Value::Object(map)) => {
+                for (k, v) in map {
+                    if v.as_bool() == Some(true) {
+                        push_uniq(dst, k);
+                    }
                 }
             }
+            _ => {}
         }
-        _ => {}
-    }
+    };
+    collect("input_modalities", "input", &mut input);
+    collect("output_modalities", "output", &mut output);
     (input, output)
 }
 
