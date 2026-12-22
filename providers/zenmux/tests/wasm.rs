@@ -81,7 +81,7 @@ async fn stage4_accepts_the_real_manifest_and_lists_both_plans() {
     ] {
         assert_eq!(item["id"], id);
         assert_eq!(item["name"], name);
-        assert_eq!(item["kind"], "zenmux");
+        assert_eq!(item["kind"], "aggregator");
         assert_eq!(
             item["protocols"],
             json!(["openai", "openai_responses", "anthropic", "gemini"])

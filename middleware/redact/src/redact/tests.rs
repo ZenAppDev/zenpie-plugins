@@ -24,7 +24,7 @@ fn redact_str(
         cache: None,
     };
     let mut s = s.to_string();
-    r.redact(&mut s);
+    r.redact(&mut s, false);
     (s, r.map)
 }
 
@@ -40,7 +40,7 @@ fn kinds(s: &str) -> Vec<(String, Kind)> {
         item_index: HashMap::new(),
         cache: None,
     };
-    r.hits(s)
+    r.hits(s, false)
         .into_iter()
         .map(|h| (s[h.start..h.end].to_string(), h.kind))
         .collect()

@@ -32,7 +32,7 @@ use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 use zenpie_plugin::{PluginError, result};
 
 /// 插件自身版本（与 `plugin.toml` 的 `version` 保持同步）。
-pub const PLUGIN_VERSION: &str = "0.0.5";
+pub const PLUGIN_VERSION: &str = "0.0.6";
 
 /// 只读技能库虚拟根（由 `zenpie-agent` 的 `FsLocalProbe` 映射至 `<data>/skills/`）。
 pub const SKILLS_VIRTUAL_ROOT: &str = "$ZENPIE_SKILLS";
@@ -45,16 +45,21 @@ const MAX_STATIC_SKILL_FILES: usize = 256;
 /// 静态技能目录最大递归深度。
 const MAX_DIR_DEPTH: usize = 8;
 
-/// 只读本地探测抽象：wasm32 走 `host-local-probe`，原生单测可注入内存假实现。
 pub trait SkillProbe {
-    /// 列出虚拟目录下的直接子项名称。
     fn list_dir(&self, virtual_path: &str) -> Result<Vec<String>, PluginError>;
-    /// 读取虚拟路径文本文件（不存在返回 `Ok(None)`）。
     fn read_text_file(
         &self,
         virtual_path: &str,
         max_bytes: u32,
     ) -> Result<Option<String>, PluginError>;
+    fn read_bytes(
+        &self,
+        virtual_path: &str,
+        max_bytes: u32,
+    ) -> Result<Option<Vec<u8>>, PluginError> {
+        self.read_text_file(virtual_path, max_bytes)
+            .map(|opt| opt.map(String::into_bytes))
+    }
 }
 
 /// 空探测实现（仅使用内联 `files`，供纯内联单测和兼容旧调用方使用）。
@@ -96,7 +101,10 @@ pub struct Skill {
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
+        && id.len() <= 128
         && !id.starts_with('.')
+        && !id.ends_with('.')
+        && !id.contains("..")
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
@@ -345,7 +353,6 @@ pub fn load_skill(settings: &Value, id: &str) -> Result<Value, PluginError> {
     load_skill_with(settings, id, &NoopProbe)
 }
 
-/// L3 附属文件（Base64 文本，对应 WIT `list<u8>`；缺省内联时经 `$ZENPIE_SKILLS/<path>/<rel>` 懒读）。
 pub fn load_asset_with(
     settings: &Value,
     id: &str,
@@ -357,20 +364,20 @@ pub fn load_asset_with(
         .into_iter()
         .find(|s| s.id == id)
         .ok_or_else(|| PluginError::invalid_input(format!("技能 {id} 不存在")))?;
-    let text = if let Some(inline) = s
+    let bytes = if let Some(inline) = s
         .files
         .get(&norm_rel)
         .or_else(|| s.files.get(rel))
         .and_then(Value::as_str)
     {
-        inline.to_string()
+        inline.as_bytes().to_vec()
     } else {
         let vpath = virtual_skill_file(&s, &norm_rel)?;
         probe
-            .read_text_file(&vpath, MAX_SKILL_FILE_BYTES)?
+            .read_bytes(&vpath, MAX_SKILL_FILE_BYTES)?
             .ok_or_else(|| PluginError::invalid_input(format!("技能 {id} 没有文件 {norm_rel}")))?
     };
-    Ok(json!(zenpie_plugins_kit::b64_encode(text.as_bytes())))
+    Ok(json!(zenpie_plugins_kit::b64_encode(&bytes)))
 }
 
 /// L3 附属文件（纯函数，仅读取设置内联 `files`）。

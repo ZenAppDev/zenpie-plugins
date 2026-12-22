@@ -13,6 +13,7 @@ struct FakeMediaIo {
     calls: RefCell<Vec<(String, Value)>>,
     sleeps: RefCell<Vec<u64>>,
     store: RefCell<BTreeMap<String, Vec<u8>>>,
+    clock_ms: RefCell<u64>,
 }
 
 impl FakeMediaIo {
@@ -22,6 +23,7 @@ impl FakeMediaIo {
             calls: RefCell::new(Vec::new()),
             sleeps: RefCell::new(Vec::new()),
             store: RefCell::new(BTreeMap::new()),
+            clock_ms: RefCell::new(0),
         }
     }
 }
@@ -39,6 +41,8 @@ impl MediaIo for FakeMediaIo {
 
     fn sleep_ms(&self, ms: u64) {
         self.sleeps.borrow_mut().push(ms);
+        let mut c = self.clock_ms.borrow_mut();
+        *c = c.saturating_add(ms);
     }
 
     fn storage_read(&self, key: &str) -> Option<Vec<u8>> {
@@ -49,6 +53,14 @@ impl MediaIo for FakeMediaIo {
         self.store
             .borrow_mut()
             .insert(key.to_string(), data.to_vec());
+    }
+
+    fn storage_delete(&self, key: &str) {
+        self.store.borrow_mut().remove(key);
+    }
+
+    fn now_ms(&self) -> Option<u64> {
+        Some(*self.clock_ms.borrow())
     }
 }
 
@@ -165,11 +177,9 @@ fn generate_image_sync_blobs_edits_and_ref_validation() {
 #[test]
 fn generate_video_pending_at_20s_then_completed_via_generation_result() {
     let ctx = sample_ctx();
-    // 1 POST submit + 5 GET polls (waits 4x5s = 20s -> returns pending), then generation_result gets completed
     let io = FakeMediaIo::new(vec![
         Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "queued"}})),
         Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "queued"}})),
-        Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "in_progress"}})),
         Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "in_progress"}})),
         Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "in_progress"}})),
         Ok(json!({"status": 200, "body": {"id": "cgt-2026-abc.v1", "status": "in_progress"}})),
@@ -209,8 +219,8 @@ fn generate_video_pending_at_20s_then_completed_via_generation_result() {
         .as_str()
         .expect("pending id")
         .to_string();
-    assert_eq!(vid_id, "vid_volcengine.cgt-2026-abc.v1.1700000100");
-    assert_eq!(io.sleeps.borrow().as_slice(), &[5_000, 5_000, 5_000, 5_000]);
+    assert!(vid_id.starts_with("vid_volcengine.cgt-2026-abc.v1.1700000100."));
+    assert_eq!(io.sleeps.borrow().as_slice(), &[5_000, 5_000, 5_000]);
 
     let parsed = parse_video_job_id(&vid_id).expect("parse stateless id");
     assert!(parsed.is_video);
@@ -269,27 +279,18 @@ fn video_poll_handles_429_retry_after_and_failed_status() {
         "headers": [header("Retry-After", "30")],
         "body": {"error": {"message": "slow down"}}
     }))]);
-    let res = execute_generation_result(
-        &io_429,
-        &json!({"id": "vid_volcengine.task-429.1700000100"}),
-        &ctx,
-    );
+    let id_429 = mint_job_id(&io_429, true, "volcengine", "task-429", 1700000100, &ctx);
+    let res = execute_generation_result(&io_429, &json!({"id": id_429}), &ctx);
     assert_eq!(res["isError"], false);
-    assert_eq!(
-        res["_meta"][META_PENDING],
-        json!("vid_volcengine.task-429.1700000100")
-    );
+    assert_eq!(res["_meta"][META_PENDING], json!(id_429));
     assert!(io_429.sleeps.borrow().is_empty());
 
     let io_fail = FakeMediaIo::new(vec![Ok(json!({
         "status": 200,
         "body": {"id": "task-bad", "status": "failed", "error": {"message": "safety filter"}}
     }))]);
-    let failed = execute_generation_result(
-        &io_fail,
-        &json!({"id": "vid_volcengine.task-bad.1700000100"}),
-        &ctx,
-    );
+    let id_bad = mint_job_id(&io_fail, true, "volcengine", "task-bad", 1700000100, &ctx);
+    let failed = execute_generation_result(&io_fail, &json!({"id": id_bad}), &ctx);
     assert_eq!(failed["isError"], true);
     assert!(
         failed["content"][0]["text"]

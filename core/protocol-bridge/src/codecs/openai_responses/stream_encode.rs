@@ -45,7 +45,6 @@ struct PendingTool {
     ended: bool,
 }
 
-/// OpenAI Responses API 增量 SSE 编码器（完整遵循 Responses 生命周期与 `sequence_number` 规范）。
 pub struct StreamEncoder {
     id: String,
     model: String,
@@ -55,8 +54,9 @@ pub struct StreamEncoder {
     finished: bool,
     next_output_index: usize,
     active: Option<ActiveItem>,
-    /// 交错到达但暂未激活的并行工具调用缓冲（按 tool_idx 索引）
     queued_tools: BTreeMap<usize, PendingTool>,
+    pending_anth_sig: String,
+    pending_citations: Vec<CanonicalCitation>,
     completed_output: Vec<Value>,
     all_text: String,
     had_tool: bool,
@@ -77,12 +77,58 @@ impl StreamEncoder {
             next_output_index: 0,
             active: None,
             queued_tools: BTreeMap::new(),
+            pending_anth_sig: String::new(),
+            pending_citations: Vec::new(),
             completed_output: Vec::new(),
             all_text: String::new(),
             had_tool: false,
             citer: LineCiter::default(),
             usage: CanonicalUsage::default(),
         }
+    }
+
+    fn flush_pending_anth_sig(&mut self, out: &mut Vec<Vec<u8>>) {
+        if self.pending_anth_sig.is_empty() {
+            return;
+        }
+        if matches!(self.active, Some(ActiveItem::Thinking { .. })) {
+            self.close_active(out);
+            return;
+        }
+        let raw_sig = std::mem::take(&mut self.pending_anth_sig);
+        let enc = wrap_foreign_signature(ProtocolKind::Anthropic, &raw_sig);
+        self.ensure_created(out);
+        self.close_active(out);
+        self.flush_queued_tools(out);
+        let output_index = self.next_output_index;
+        self.next_output_index += 1;
+        let item_id = format!("rs_{output_index}");
+        self.emit_event(
+            out,
+            "response.output_item.added",
+            json!({
+                "output_index": output_index,
+                "item": {
+                    "id": item_id,
+                    "type": "reasoning",
+                    "status": "in_progress",
+                    "summary": [],
+                }
+            }),
+        );
+        let done_item = json!({
+            "id": item_id,
+            "type": "reasoning",
+            "status": "completed",
+            "summary": [],
+            "encrypted_content": enc,
+        });
+        self.emit_event(
+            out,
+            "response.output_item.done",
+            json!({"output_index": output_index, "item": done_item}),
+        );
+        self.completed_output.push(done_item);
     }
 
     fn emit_message_text(
@@ -97,6 +143,7 @@ impl StreamEncoder {
         self.ensure_created(out);
         if !matches!(self.active, Some(ActiveItem::Message { .. })) {
             self.close_active(out);
+            self.flush_pending_anth_sig(out);
             self.flush_queued_tools(out);
             let output_index = self.next_output_index;
             self.next_output_index += 1;
@@ -132,6 +179,8 @@ impl StreamEncoder {
                 annotations: Vec::new(),
             });
         }
+        let mut all_cits = std::mem::take(&mut self.pending_citations);
+        all_cits.extend(cits);
         self.all_text.push_str(&chunk);
         let (oi, iid, added_anns) = if let Some(ActiveItem::Message {
             output_index,
@@ -142,7 +191,7 @@ impl StreamEncoder {
         {
             text.push_str(&chunk);
             let mut added = Vec::new();
-            for c in &cits {
+            for c in &all_cits {
                 let idx = annotations.len();
                 let ann = encode_responses_annotation(c);
                 annotations.push(ann.clone());
@@ -242,8 +291,13 @@ impl StreamEncoder {
                 output_index,
                 item_id,
                 text,
-                encrypted_content,
+                mut encrypted_content,
             } => {
+                if encrypted_content.is_none() && !self.pending_anth_sig.is_empty() {
+                    let raw_sig = std::mem::take(&mut self.pending_anth_sig);
+                    encrypted_content =
+                        Some(wrap_foreign_signature(ProtocolKind::Anthropic, &raw_sig));
+                }
                 self.emit_event(
                     out,
                     "response.reasoning_summary_text.done",
@@ -563,6 +617,10 @@ impl StreamEncoder {
                 if t.is_empty() {
                     return out;
                 }
+                self.flush_citer(&mut out);
+                if !self.pending_anth_sig.is_empty() {
+                    self.flush_pending_anth_sig(&mut out);
+                }
                 self.ensure_created(&mut out);
                 if !matches!(self.active, Some(ActiveItem::Thinking { .. })) {
                     self.close_active(&mut out);
@@ -626,6 +684,14 @@ impl StreamEncoder {
                 protocol,
                 signature,
             } => {
+                if signature.is_empty() {
+                    return out;
+                }
+                if protocol == ProtocolKind::Anthropic {
+                    self.pending_anth_sig.push_str(&signature);
+                    return out;
+                }
+                self.flush_pending_anth_sig(&mut out);
                 if signature.trim().is_empty() {
                     return out;
                 }
@@ -700,6 +766,7 @@ impl StreamEncoder {
                     self.completed_output.push(done_item);
                 }
             }
+            CanonicalStreamEvent::RedactedThinking { .. } => {}
             CanonicalStreamEvent::TextDelta(t) => {
                 if t.is_empty() {
                     return out;
@@ -717,6 +784,7 @@ impl StreamEncoder {
                 self.flush_citer(&mut out);
                 self.ensure_created(&mut out);
                 self.close_active(&mut out);
+                self.flush_pending_anth_sig(&mut out);
                 self.flush_queued_tools(&mut out);
                 self.citer.arm(&hits);
                 let output_index = self.next_output_index;
@@ -780,6 +848,8 @@ impl StreamEncoder {
                             "annotation": ann,
                         }),
                     );
+                } else {
+                    self.pending_citations.push(cit);
                 }
             }
             CanonicalStreamEvent::ToolCallStart {
@@ -788,6 +858,8 @@ impl StreamEncoder {
                 name,
                 thought_signature,
             } => {
+                self.flush_citer(&mut out);
+                self.flush_pending_anth_sig(&mut out);
                 self.ensure_created(&mut out);
                 if let Some(gem_sig) = thought_signature.as_deref().filter(|s| !s.is_empty())
                     && !matches!(self.active, Some(ActiveItem::ToolCall { .. }))
@@ -913,6 +985,7 @@ impl StreamEncoder {
                     self.finished = true;
                     self.ensure_created(&mut out);
                     self.close_active(&mut out);
+                    self.flush_pending_anth_sig(&mut out);
                     self.flush_queued_tools(&mut out);
                     let (status, ev_name, incomplete_details) = match reason {
                         FinishReason::Length => (
@@ -944,8 +1017,9 @@ impl StreamEncoder {
             } => {
                 self.finished = true;
                 self.ensure_created(&mut out);
-                // 出错中断时直接废弃半成品 active/queued，避免发出伪造的 status: completed 尾帧
                 self.active = None;
+                self.pending_anth_sig.clear();
+                self.pending_citations.clear();
                 self.queued_tools.clear();
                 let err_val = json!({"code": error_type, "message": message});
                 let resp_obj = self.response_envelope(

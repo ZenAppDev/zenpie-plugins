@@ -10,7 +10,8 @@ use crate::breaker::{BreakerFeedback, CallPermit};
 use crate::config::{DecisionConfig, ResolvedCandidate};
 use crate::protocol::ParsedDecision;
 use crate::routing::{
-    PartitionParams, is_candidate_healthy, partition_and_order_candidates, promote_to_front,
+    PartitionParams, advance_route_cursor, is_candidate_healthy, partition_and_order_candidates,
+    promote_to_front,
 };
 use crate::{DecisionEnv, State, affinity, breaker, protocol};
 
@@ -208,6 +209,7 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
             preserve_order: false,
             strategy,
             route_name,
+            advance_cursor: false,
         },
         state,
     );
@@ -252,6 +254,7 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
                     dec_cfg.affinity_ttl_ms(),
                 );
                 let ordered = promote_to_front(&compat_cands, &matched.key);
+                advance_route_cursor(state, strategy, route_name);
                 let trace = build_decision_trace(&DecisionTrace {
                     status: "affinity_hit",
                     affinity: Some("hit"),
@@ -306,6 +309,7 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
             },
         );
         let ordered = promote_to_front(&compat_cands, &only.key);
+        advance_route_cursor(state, strategy, route_name);
         let trace = build_decision_trace(&DecisionTrace {
             status: "single_candidate",
             affinity: Some(affinity_state_str),
@@ -321,10 +325,9 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
         );
     }
 
-    // Step C: Step 1（尚未提供 prompt_digest）
     if !has_prompt_digest {
         if breaker::is_open_readonly(env, route_name, now_ms) {
-            // 熔断冷却中：0ms 短路回落，不请求摘要、不外呼，默认首位健康候选记入亲和
+            advance_route_cursor(state, strategy, route_name);
             return finalize_fallback(
                 env,
                 &run_ctx,
@@ -339,6 +342,8 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
         }
         return json!({"need_prompt_digest": true});
     }
+
+    advance_route_cursor(state, strategy, route_name);
 
     // Step D: Step 2（已拿到脱敏 prompt_digest，申请熔断器单探测/常规许可并调用决策后端）
     let permit = breaker::acquire_call_slot(env, route_name, dec_cfg, now_ms);
@@ -511,14 +516,13 @@ pub(crate) fn select_decision_route<E: DecisionEnv>(
             )
         }
         Err(_) => {
-            // 传输层故障只计入决策熔断器，绝不向 KeyPool 上报 transient-error（防单 Key 池被误锁）
             breaker::record_feedback(
                 env,
                 route_name,
                 dec_cfg,
                 now_ms,
                 is_probe,
-                BreakerFeedback::FailureLatency(0),
+                BreakerFeedback::FailureLatency(eff_timeout_ms),
             );
             finalize_fallback(
                 env,

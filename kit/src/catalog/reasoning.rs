@@ -114,7 +114,7 @@ pub fn offline_reasoning_profile(model_id: &str) -> Option<OfflineReasoningProfi
         return None;
     }
     if bare.contains("non-reasoning")
-        || bare.ends_with("-chat")
+        || (bare.ends_with("-chat") && bare != "deepseek-chat")
         || bare.ends_with("-chat-latest")
         || bare.contains("embedding")
         || bare.contains("tts")
@@ -262,9 +262,21 @@ pub fn offline_reasoning_profile(model_id: &str) -> Option<OfflineReasoningProfi
                 ));
             }
             let is_pro = bare.contains("pro");
+            let is_minor_ge_1 = bare
+                .strip_prefix("gemini-3.")
+                .and_then(|r| {
+                    r.chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect::<String>()
+                        .parse::<u32>()
+                        .ok()
+                })
+                .is_some_and(|m| m >= 1);
             let is_late_flash = bare.starts_with("gemini-3.7") || bare.starts_with("gemini-3.8");
             return Some(OfflineReasoningProfile::Reasoning(
-                if is_pro || is_late_flash {
+                if is_pro && !is_minor_ge_1 {
+                    &["low", "high"]
+                } else if is_pro || is_late_flash {
                     &["low", "medium", "high"]
                 } else {
                     &["minimal", "low", "medium", "high"]
@@ -292,14 +304,16 @@ pub fn offline_reasoning_profile(model_id: &str) -> Option<OfflineReasoningProfi
         return Some(OfflineReasoningProfile::NonReasoning);
     }
 
-    // DeepSeek
     if bare.starts_with("deepseek-") {
         if bare.starts_with("deepseek-v4") || bare.starts_with("deepseek-flash") {
             return Some(OfflineReasoningProfile::Reasoning(&[
                 "none", "low", "high", "max",
             ]));
         }
-        if bare.starts_with("deepseek-v3.2") || bare.starts_with("deepseek-v3-2") {
+        if bare == "deepseek-chat"
+            || bare.starts_with("deepseek-v3.2")
+            || bare.starts_with("deepseek-v3-2")
+        {
             return Some(OfflineReasoningProfile::Reasoning(&["none", "high"]));
         }
         if bare.starts_with("deepseek-r1") || bare.starts_with("deepseek-reasoner") {
@@ -308,17 +322,16 @@ pub fn offline_reasoning_profile(model_id: &str) -> Option<OfflineReasoningProfi
         return Some(OfflineReasoningProfile::NonReasoning);
     }
 
-    // Z.ai / GLM
     if let Some(rest) = bare.strip_prefix("glm-")
         && let Some((maj, min)) = parse_two_part_version(rest)
     {
         if maj > 5 || (maj == 5 && min >= 3) {
             return Some(OfflineReasoningProfile::Reasoning(&["low", "high", "max"]));
         }
-        if maj == 5 && min == 2 {
+        if maj == 5 && (min == 1 || min == 2) {
             return Some(OfflineReasoningProfile::Reasoning(&["none", "high", "max"]));
         }
-        if (maj == 5 && min <= 1) || (maj == 4 && min >= 5) {
+        if (maj == 5 && min == 0) || (maj == 4 && min >= 5) {
             return Some(OfflineReasoningProfile::Reasoning(&["none", "high"]));
         }
         return Some(OfflineReasoningProfile::NonReasoning);

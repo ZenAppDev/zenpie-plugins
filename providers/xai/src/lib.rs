@@ -9,11 +9,9 @@ use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
     EMBEDDINGS_PATH,
-    catalog::{MediaKind, apply_media_metadata},
-    extract_model_protocols_and_apis, is_passthrough_protocol,
+    catalog::{MediaKind, apply_media_metadata, parse_openai_compatible_models},
     provider::{
-        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor,
-        apply_pure_passthrough_metadata, auth_headers_for_path,
+        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, auth_headers_for_path,
     },
 };
 
@@ -27,6 +25,7 @@ pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "xai";
+pub const API_HOST: &str = "api.x.ai";
 /// xAI API 根地址。
 pub const API_BASE: &str = "https://api.x.ai/v1";
 /// OpenAI Chat 上游地址。
@@ -99,84 +98,25 @@ pub fn is_allowed_inference_method(method: &str) -> bool {
 }
 
 /// 解析 xAI `/v1/models` 响应，为对话模型填充 `web_search` 元数据，为 Grok Imagine 生图/视频模型标注媒体协议。
-pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
-    let Some(data) = body.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in data {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let Some(id) = obj
-            .get("id")
+pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Value>, PluginError> {
+    let mut out = parse_openai_compatible_models(body, &PROTOCOLS, API_HOST, false, allowlist)?;
+    out.retain(|item| {
+        item.get("id")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+            .is_none_or(|id| !is_non_chat_media_model(id))
+    });
+    for item in &mut out {
+        let Some(obj) = item.as_object_mut() else {
             continue;
         };
-        if is_non_chat_media_model(id) {
+        let Some(id) = obj.get("id").and_then(Value::as_str).map(str::to_string) else {
             continue;
+        };
+        if let Some(media_kind) = classify_media_model(&id) {
+            apply_media_metadata(obj, media_kind);
         }
-        if let Some(allow) = allowlist
-            && !allow.iter().any(|a| a == id)
-        {
-            continue;
-        }
-        if let Some(media_kind) = classify_media_model(id) {
-            let mut map = serde_json::Map::new();
-            map.insert("id".into(), json!(id));
-            map.insert(
-                "name".into(),
-                json!(obj.get("name").and_then(Value::as_str).unwrap_or(id)),
-            );
-            apply_media_metadata(&mut map, media_kind);
-            out.push(Value::Object(map));
-            continue;
-        }
-        let (mut protocols, supported_apis) = extract_model_protocols_and_apis(id, obj);
-        let pure_passthrough =
-            !protocols.is_empty() && protocols.iter().all(|p| is_passthrough_protocol(p));
-        if pure_passthrough {
-            let mut map = serde_json::Map::new();
-            map.insert("id".into(), json!(id));
-            map.insert(
-                "name".into(),
-                json!(obj.get("name").and_then(Value::as_str).unwrap_or(id)),
-            );
-            apply_pure_passthrough_metadata(&mut map, &protocols, &supported_apis);
-            out.push(Value::Object(map));
-            continue;
-        }
-        if protocols.is_empty() {
-            protocols = PROTOCOLS.iter().map(|p| (*p).to_string()).collect();
-        }
-        let lower = id.to_ascii_lowercase();
-        let is_reasoning =
-            lower.contains("mini") || lower.contains("reasoning") || lower.contains("grok-4");
-        let supports_images = lower.contains("vision") || lower.contains("grok-4");
-        let mut entry = json!({
-            "id": id,
-            "name": obj.get("name").and_then(Value::as_str).unwrap_or(id),
-            "protocols": protocols,
-            "capabilities": {
-                "reasoning": is_reasoning,
-                "supports_images": supports_images,
-                "tool_call": true,
-            },
-            "web_search": {
-                "protocols": ["openai_responses"],
-                "with_function_tools": true,
-                "quirks": ["omit_include_sources"],
-            },
-        });
-        if !supported_apis.is_empty() {
-            entry["supported_apis"] = json!(supported_apis);
-        }
-        out.push(entry);
     }
-    out
+    Ok(out)
 }
 
 /// 声明式设置页（`zenpie-decl 1.1`）。
@@ -284,7 +224,9 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        header, key_outcome, retry_after_ms, str_of,
+        header, key_outcome, key_outcome_for_response,
+        net::parse_http_url,
+        retry_after_ms, str_of,
         wasm::{
             ForwardCall, KeyedJsonReq, acquire_valid_key, bearer_json_headers, drop_req_body,
             fetch_json_with_keypool, forward_inference_call, forward_video_content_download,
@@ -315,7 +257,7 @@ mod wasm {
                 key_id: &key_id,
                 error_prefix: "获取 xAI 模型列表失败",
             })?;
-            Ok(Value::Array(parse_models(&v, allowlist.as_deref())))
+            Ok(Value::Array(parse_models(&v, allowlist.as_deref())?))
         })())
     }
 
@@ -341,7 +283,8 @@ mod wasm {
                 return Err(e);
             }
         };
-        let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
+        let (outcome, retry) =
+            key_outcome_for_response(status, retry_after_ms(&headers), Some(&parsed));
         host::keypool_report(pool, key_id, outcome, retry);
         Ok((status, parsed))
     }
@@ -434,8 +377,8 @@ mod wasm {
                     return Err(PluginError::internal("xAI 返回了非 HTTPS 视频地址"));
                 }
                 let bearer = format!("Bearer {key}");
-                let auth = video_url
-                    .starts_with("https://api.x.ai/")
+                let auth = parse_http_url(video_url)
+                    .is_ok_and(|u| u.scheme == "https" && u.host_lower() == API_HOST)
                     .then_some(("authorization", bearer.as_str()));
                 forward_video_content_download(
                     req,
@@ -547,7 +490,8 @@ mod tests {
                 ]
             }),
             None,
-        );
+        )
+        .expect("models");
         assert_eq!(catalog.len(), 5);
         assert_eq!(
             catalog[0]["web_search"],

@@ -444,7 +444,28 @@ pub struct PkceAuthRequest {
     pub authorize_url: String,
 }
 
-/// 根据 32 字节 verifier 种子与 16 字节 state 种子构造 PKCE 浏览器授权 URL。
+pub fn build_host_pkce_authorization_url(auth_base: &str, client_id: &str) -> String {
+    let query = [
+        ("response_type", "code"),
+        ("client_id", client_id),
+        (
+            "scope",
+            "openid profile email offline_access api.connectors.read api.connectors.invoke",
+        ),
+        ("id_token_add_organizations", "true"),
+        ("codex_cli_simplified_flow", "true"),
+        ("originator", DEFAULT_ORIGINATOR),
+    ]
+    .iter()
+    .map(|(k, v)| format!("{k}={}", percent_encode(v)))
+    .collect::<Vec<_>>()
+    .join("&");
+    format!(
+        "{}/oauth/authorize?{query}",
+        auth_base.trim_end_matches('/')
+    )
+}
+
 pub fn build_pkce_authorize_url(
     auth_base: &str,
     client_id: &str,

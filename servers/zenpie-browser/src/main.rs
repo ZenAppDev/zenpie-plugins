@@ -1,9 +1,3 @@
-//! CLI entrypoint for `zenpie-browser`:
-//! - `zenpie-browser serve`: runs the persistent HTTP/WebSocket browser relay & MCP server.
-//! - `zenpie-browser mcp`: runs the concurrent stdio MCP bridge (auto-starting `serve` if needed).
-//! - `zenpie-browser setup`: unpacks the Chromium MV3 extension to `~/ZenPie Browser Extension` or a `.zip`.
-//! - `zenpie-browser status`: prints daemon and connected-browser status.
-
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -33,28 +27,26 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run the persistent HTTP MCP & browser WebSocket relay daemon (`127.0.0.1:3627`).
+    #[command(about = "Run the persistent HTTP MCP and browser WebSocket relay daemon")]
     Serve {
-        /// Local TCP address to listen on.
         #[arg(long, env = "ZENPIE_BROWSER_LISTEN", default_value = DEFAULT_LISTEN_ADDR)]
         listen: SocketAddr,
 
-        /// External base URL advertised in recording download links and extension auto-refresh.
         #[arg(long, env = "ZENPIE_BROWSER_PUBLIC_URL")]
         public_url: Option<String>,
 
-        /// Access key required for remote/non-loopback browser extension WebSocket connections.
         #[arg(long, env = "ZENPIE_BROWSER_KEY")]
         key: Option<String>,
 
-        /// Optional Bearer token required on `POST /mcp` and `GET /healthz`.
         #[arg(long, env = "ZENPIE_BROWSER_MCP_TOKEN")]
         mcp_token: Option<String>,
+
+        #[arg(long, env = "ZENPIE_BROWSER_UPLOAD_ROOT")]
+        upload_root: Option<PathBuf>,
     },
 
-    /// Run as a stdio JSON-RPC MCP server (auto-spawns `zenpie-browser serve` in the background on loopback).
+    #[command(about = "Run as a stdio JSON-RPC MCP server")]
     Mcp {
-        /// HTTP base URL of the running `zenpie-browser serve` daemon.
         #[arg(
             long,
             env = "ZENPIE_BROWSER_GATEWAY",
@@ -62,41 +54,33 @@ enum Commands {
         )]
         gateway: String,
 
-        /// Optional Bearer token sent to `POST /mcp`.
         #[arg(long, env = "ZENPIE_BROWSER_MCP_TOKEN")]
         mcp_token: Option<String>,
 
-        /// Disable automatic background startup of `zenpie-browser serve` when `/healthz` is unreachable.
         #[arg(long)]
         no_auto_spawn: bool,
     },
 
-    /// Install the unpacked Chromium MV3 extension folder (or export a `.zip` bundle).
+    #[command(about = "Install the unpacked Chromium MV3 extension folder or export a .zip bundle")]
     Setup {
-        /// Destination directory for the unpacked extension (defaults to `~/ZenPie Browser Extension`).
         #[arg(long)]
         dir: Option<PathBuf>,
 
-        /// Write a `.zip` archive to this path instead of unpacking a folder (useful for remote/Docker setups).
         #[arg(long)]
         zip: Option<PathBuf>,
 
-        /// Relay WebSocket or HTTP URL baked into `config.js`.
         #[arg(long, env = "ZENPIE_BROWSER_GATEWAY", default_value = DEFAULT_WS_URL)]
         gateway: String,
 
-        /// Optional remote access key baked into `config.js`.
         #[arg(long, env = "ZENPIE_BROWSER_KEY", default_value = "")]
         key: String,
 
-        /// Do not open the unpacked extension folder in Finder / Explorer / xdg-open.
         #[arg(long)]
         no_reveal: bool,
     },
 
-    /// Check whether `zenpie-browser serve` is running and list connected browsers.
+    #[command(about = "Check whether zenpie-browser serve is running and list connected browsers")]
     Status {
-        /// HTTP base URL of the `zenpie-browser serve` daemon.
         #[arg(
             long,
             env = "ZENPIE_BROWSER_GATEWAY",
@@ -104,17 +88,16 @@ enum Commands {
         )]
         gateway: String,
 
-        /// Optional Bearer token for `/healthz`.
         #[arg(long, env = "ZENPIE_BROWSER_MCP_TOKEN")]
         mcp_token: Option<String>,
     },
 
-    /// Internal detached-daemon launcher stage used by `zenpie-browser mcp`.
     #[command(hide = true)]
     Daemonize {
         #[arg(long)]
         listen: SocketAddr,
-        #[arg(long)]
+
+        #[arg(long, env = "ZENPIE_BROWSER_MCP_TOKEN")]
         mcp_token: Option<String>,
     },
 }
@@ -138,12 +121,14 @@ async fn execute(cli: Cli) -> Result<(), String> {
             public_url,
             key,
             mcp_token,
+            upload_root,
         } => {
             run_server(ServerConfig {
                 listen,
                 public_url,
                 key,
                 mcp_token,
+                upload_root,
             })
             .await
         }

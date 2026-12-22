@@ -1,15 +1,16 @@
 //! 同协议原生请求就地预处理（模型名改写、推理注入/钳制、WebSearch 剥离/Quirks/替身工具注入）。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::{header, without_headers};
 
 use crate::ir::{
-    GEMINI_SKIP_THOUGHT_SIGNATURE, ProtocolKind, RequestMeta, is_foreign_signature_envelope,
+    GEMINI_SKIP_THOUGHT_SIGNATURE, ProtocolKind, RequestMeta, ResponsesToolShape,
+    is_foreign_signature_envelope,
 };
-use crate::reasoning::{clamp_request_token_limits, inject_reasoning_effort_with_caps};
+use crate::reasoning::{clamp_request_token_limits, inject_reasoning_effort_detailed};
 use crate::web_search::{
     CanonicalWebSearch, STANDIN_SEARCH_TOOL_FALLBACK_NAME, STANDIN_SEARCH_TOOL_NAME,
     is_anthropic_web_search_type, is_deepseek_flash_model, is_responses_web_search_type,
@@ -802,26 +803,29 @@ pub fn prepare_same_protocol_pure_with_url(
     }
 
     let mut applied_effort = None;
-    if !suppress_thinking
-        && let Some(eff) = ir::get_non_empty_str_val(ctx, &["reasoning_effort"])
-        && inject_reasoning_effort_with_caps(
+    if !suppress_thinking && let Some(eff) = ir::get_non_empty_str_val(ctx, &["reasoning_effort"]) {
+        let outcome = inject_reasoning_effort_detailed(
             &mut body_json,
             proto,
             target_model,
             effective_output_cap,
             eff,
             ctx.get("model_capabilities"),
-        )
-    {
-        applied_effort = Some(eff.to_string());
-        mutated = true;
-        if effective_output_cap.is_some() {
-            clamp_request_token_limits(
-                proto,
-                &mut body_json,
-                model_max_output,
-                effective_context_cap,
-            );
+            false,
+        );
+        if outcome.mutated {
+            mutated = true;
+        }
+        if outcome.applied {
+            applied_effort = Some(eff.to_string());
+            if effective_output_cap.is_some() {
+                clamp_request_token_limits(
+                    proto,
+                    &mut body_json,
+                    model_max_output,
+                    effective_context_cap,
+                );
+            }
         }
     }
 
@@ -881,6 +885,56 @@ pub fn prepare_same_protocol_pure_with_url(
         out_headers.push(header("content-type", "application/json"));
     }
 
+    let mut responses_tools = BTreeMap::new();
+    if proto == ProtocolKind::OpenAiResponses
+        && let Some(tools) = body_json.get("tools").and_then(Value::as_array)
+    {
+        for t in tools {
+            let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
+            match ty {
+                "custom" => {
+                    if let Some(name) = t.get("name").and_then(Value::as_str)
+                        && !name.is_empty()
+                    {
+                        responses_tools.insert(
+                            name.to_string(),
+                            ResponsesToolShape {
+                                is_custom: true,
+                                namespace: None,
+                                raw_name: name.to_string(),
+                            },
+                        );
+                    }
+                }
+                "namespace" => {
+                    if let Some(ns) = t
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        && let Some(inner) = t.get("tools").and_then(Value::as_array)
+                    {
+                        for it in inner {
+                            let ity = it.get("type").and_then(Value::as_str).unwrap_or("function");
+                            if let Some(raw_name) = it.get("name").and_then(Value::as_str)
+                                && !raw_name.is_empty()
+                            {
+                                responses_tools.insert(
+                                    format!("{ns}__{raw_name}"),
+                                    ResponsesToolShape {
+                                        is_custom: ity == "custom",
+                                        namespace: Some(ns.to_string()),
+                                        raw_name: raw_name.to_string(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     let meta_base = RequestMeta {
         inbound_model: inbound_model.to_string(),
         target_model: target_model.to_string(),
@@ -891,7 +945,7 @@ pub fn prepare_same_protocol_pure_with_url(
                 .and_then(Value::as_str)
                 .unwrap_or("resp")
         ),
-        responses_tools: std::collections::BTreeMap::new(),
+        responses_tools,
         emulated_search_tool,
         emulated_search_config,
     };

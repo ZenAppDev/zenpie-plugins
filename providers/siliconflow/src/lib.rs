@@ -7,7 +7,9 @@
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
-    EMBEDDINGS_PATH, RERANK_PATH, extract_model_protocols_and_apis, parse_json_f64,
+    EMBEDDINGS_PATH, RERANK_PATH,
+    catalog::parse_openai_compatible_models,
+    is_passthrough_protocol, parse_json_f64,
     provider::{AuthMethodSpec, ProviderDescriptor, apply_pure_passthrough_metadata},
 };
 
@@ -88,7 +90,13 @@ impl Site {
         }
     }
 
-    /// 模型列表接口地址。
+    pub const fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::Cn => &["siliconflow", "siliconflow-china", "硅基流动"],
+            Self::Global => &["siliconflow-intl", "siliconflow-com"],
+        }
+    }
+
     pub fn models_url(self) -> String {
         format!("https://{}/v1/models", self.host())
     }
@@ -101,13 +109,23 @@ impl Site {
 
 /// 根据 `provider-id` 解析目标站点。
 pub fn resolve_site(provider_id: &str) -> Result<Site, PluginError> {
-    match provider_id.trim() {
-        CN_PROVIDER_ID => Ok(Site::Cn),
-        GLOBAL_PROVIDER_ID => Ok(Site::Global),
-        other => Err(PluginError::invalid_input(format!(
-            "provider-siliconflow 不支持 `{other}`（可用：{CN_PROVIDER_ID}、{GLOBAL_PROVIDER_ID}）"
-        ))),
+    let trimmed = provider_id.trim();
+    if trimmed.eq_ignore_ascii_case(CN_PROVIDER_ID)
+        || trimmed.eq_ignore_ascii_case("siliconflow")
+        || trimmed.eq_ignore_ascii_case("siliconflow-china")
+        || trimmed == "硅基流动"
+    {
+        return Ok(Site::Cn);
     }
+    if trimmed.eq_ignore_ascii_case(GLOBAL_PROVIDER_ID)
+        || trimmed.eq_ignore_ascii_case("siliconflow-intl")
+        || trimmed.eq_ignore_ascii_case("siliconflow-com")
+    {
+        return Ok(Site::Global);
+    }
+    Err(PluginError::invalid_input(format!(
+        "provider-siliconflow 不支持 `{trimmed}`（可用：{CN_PROVIDER_ID}、{GLOBAL_PROVIDER_ID}）"
+    )))
 }
 
 /// 网关路径 → SiliconFlow 上游 URL。
@@ -156,75 +174,54 @@ fn infer_sf_passthrough(obj: &serde_json::Map<String, Value>) -> Option<&'static
 }
 
 /// 解析 SiliconFlow `/v1/models` 目录为 ZenPie 模型清单。
-pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
-    let Some(data) = body.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in data {
-        let Some(obj) = item.as_object() else {
+pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Value>, PluginError> {
+    let mut out = parse_openai_compatible_models(body, &PROTOCOLS, "", false, allowlist)?;
+    for item in &mut out {
+        let Some(entry) = item.as_object_mut() else {
             continue;
         };
-        let Some(id) = obj
+        let is_special = entry
+            .get("protocols")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                !arr.is_empty()
+                    && arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .all(|p| matches!(p, "images" | "videos") || is_passthrough_protocol(p))
+            });
+        if is_special {
+            continue;
+        }
+        if let Some(pt) = infer_sf_passthrough(entry) {
+            let protos = vec![pt.to_string()];
+            entry.remove("supported_apis");
+            apply_pure_passthrough_metadata(entry, &protos, &protos);
+            continue;
+        }
+        let lower = entry
             .get("id")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if let Some(allow) = allowlist
-            && !allow.iter().any(|a| a == id)
-        {
-            continue;
-        }
-        let (mut protocols, mut supported_apis) = extract_model_protocols_and_apis(id, obj);
-        if protocols.is_empty()
-            && let Some(pt) = infer_sf_passthrough(obj)
-        {
-            protocols.push(pt.to_string());
-            if supported_apis.is_empty() {
-                supported_apis.push(pt.to_string());
-            }
-        }
-        let is_passthrough = !protocols.is_empty()
-            && protocols
-                .iter()
-                .all(|p| matches!(p.as_str(), "embeddings" | "rerank"));
-        if is_passthrough {
-            let mut map = serde_json::Map::new();
-            map.insert("id".into(), json!(id));
-            map.insert(
-                "name".into(),
-                json!(obj.get("name").and_then(Value::as_str).unwrap_or(id)),
-            );
-            apply_pure_passthrough_metadata(&mut map, &protocols, &supported_apis);
-            out.push(Value::Object(map));
-            continue;
-        }
-        if protocols.is_empty() {
-            protocols = PROTOCOLS.iter().map(|p| (*p).to_string()).collect();
-        }
-        if supported_apis.is_empty() {
-            supported_apis.push("chat.completions".to_string());
-        }
-        let lower = id.to_ascii_lowercase();
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let is_reasoning =
             lower.contains("-r1") || lower.contains("thinking") || lower.contains("qwq");
         let supports_images = lower.contains("-vl") || lower.contains("vision");
-        out.push(json!({
-            "id": id,
-            "name": obj.get("name").and_then(Value::as_str).unwrap_or(id),
-            "protocols": protocols,
-            "supported_apis": supported_apis,
-            "capabilities": {
-                "reasoning": is_reasoning,
-                "supports_images": supports_images,
-                "tool_call": true,
-            },
-        }));
+        if is_reasoning || supports_images {
+            let caps = entry
+                .entry("capabilities".to_string())
+                .or_insert_with(|| json!({}));
+            if let Some(c) = caps.as_object_mut() {
+                if is_reasoning {
+                    c.entry("reasoning").or_insert_with(|| json!(true));
+                }
+                if supports_images {
+                    c.insert("supports_images".into(), json!(true));
+                }
+            }
+        }
     }
-    out
+    Ok(out)
 }
 
 fn extract_code(v: &Value) -> Option<i64> {
@@ -415,7 +412,8 @@ fn list_providers(_: Value) -> Option<Value> {
             )
             .brand_label("SiliconFlow")
             .short_label("SiliconFlow")
-            .aliases(&["siliconflow", "硅基流动"])
+            .aggregator(true)
+            .aliases(site.aliases())
             .region(region)
             .default_base_url(format!("https://{}", site.host()))
             .key_prefixes(&["sk-"])
@@ -432,7 +430,7 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        key_outcome,
+        key_outcome, key_outcome_for_response,
         quota::QuotaReply,
         retry_after_ms, str_of,
         wasm::{
@@ -469,7 +467,7 @@ mod wasm {
                 key_id: &key_id,
                 error_prefix: &err_prefix,
             })?;
-            Ok(Value::Array(parse_models(&v, allowlist.as_deref())))
+            Ok(Value::Array(parse_models(&v, allowlist.as_deref())?))
         })())
     }
 
@@ -561,7 +559,12 @@ mod wasm {
                         .into_value())
                 }
                 QuotaParseOutcome::HttpError(err_status, detail) => {
-                    let (outcome, retry) = key_outcome(err_status, retry_after_ms(&headers));
+                    let parsed_err = serde_json::from_slice::<Value>(&body).ok();
+                    let (outcome, retry) = key_outcome_for_response(
+                        err_status,
+                        retry_after_ms(&headers),
+                        parsed_err.as_ref(),
+                    );
                     host::keypool_report(&pool, &key_id, outcome, retry);
                     let suffix = detail.map(|d| format!("：{d}")).unwrap_or_default();
                     Err(http_status_error(
@@ -624,7 +627,8 @@ mod tests {
                 ]
             }),
             None,
-        );
+        )
+        .expect("models");
         assert_eq!(models.len(), 3);
         assert_eq!(models[0]["capabilities"]["reasoning"], true);
         assert_eq!(models[1]["protocols"], json!(["embeddings"]));

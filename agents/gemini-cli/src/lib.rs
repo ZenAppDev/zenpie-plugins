@@ -1,9 +1,9 @@
 //! `agent-gemini-cli`：Google Gemini CLI 接入（Plan-Only）。
 
-use serde_json::json;
+use serde_json::{Value, json};
 use zenpie_plugins_kit::agent::{
     AuthDeliverySpec, BackupScope, Entry, Gateway, ModelCleanup, Profile, Scope, Structured, entry,
-    http_mcp_server_entries, jsonc_str_at, parse_jsonc,
+    http_mcp_server_entries, is_zenpie_key, is_zenpie_url, jsonc_str_at, parse_jsonc,
 };
 
 fn settings(gw: &Gateway) -> Vec<Entry> {
@@ -32,11 +32,25 @@ const OWNED: &[&[&str]] = &[
     &["mcpServers", "zenpie"],
 ];
 
-fn cleanup_settings(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
+fn is_zenpie_mcp(doc: &Value, gw: &Gateway) -> bool {
+    let by_url = jsonc_str_at(doc, &["mcpServers", "zenpie", "url"])
+        .is_some_and(|u| is_zenpie_url(u, &gw.mcp));
+    let by_key = jsonc_str_at(doc, &["mcpServers", "zenpie", "headers", "Authorization"])
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .is_some_and(|k| is_zenpie_key(k, gw.key.as_deref()));
+    by_url || by_key
+}
+
+fn cleanup_settings(raw: &str, gw: &Gateway) -> Vec<&'static [&'static str]> {
     let Some(doc) = parse_jsonc(raw) else {
         return Vec::new();
     };
-    if jsonc_str_at(&doc, &["security", "auth", "selectedType"]) == Some("gemini-api-key") {
+    if jsonc_str_at(&doc, &["security", "auth", "selectedType"]) != Some("gemini-api-key") {
+        return Vec::new();
+    }
+    let model_is_zenpie = jsonc_str_at(&doc, &["model", "name"])
+        .is_some_and(|m| m.contains('/') || gw.models.iter().any(|gm| gm == m));
+    if model_is_zenpie || is_zenpie_mcp(&doc, gw) {
         vec![&["model", "name"], &["security", "auth", "selectedType"]]
     } else {
         Vec::new()
@@ -158,7 +172,7 @@ mod tests {
         });
         let cleaned = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
             Ok(Some(
-                r#"{"model":{"name":"m"},"security":{"auth":{"selectedType":"gemini-api-key"}}}"#
+                r#"{"model":{"name":"zenmux/gemini-2.5-pro"},"security":{"auth":{"selectedType":"gemini-api-key"}}}"#
                     .into(),
             ))
         })
@@ -167,6 +181,20 @@ mod tests {
             cleaned["operations"][0]["edits"],
             json!([{"keys": ["model", "name"]}, {"keys": ["security", "auth", "selectedType"]}])
         );
+        let own_api_key = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
+            Ok(Some(
+                r#"{"model":{"name":"gemini-2.5-pro"},"security":{"auth":{"selectedType":"gemini-api-key"}}}"#
+                    .into(),
+            ))
+        })
+        .unwrap();
+        assert!(
+            own_api_key["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|op| op["kind"] != "edit_structured")
+        );
         let oauth = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |_| {
             Ok(Some(
                 r#"{"model":{"name":"gemini-2.5-pro"},"security":{"auth":{"selectedType":"oauth-personal"}}}"#
@@ -174,6 +202,12 @@ mod tests {
             ))
         })
         .unwrap();
-        assert!(oauth["operations"].as_array().unwrap().is_empty());
+        assert!(
+            oauth["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|op| op["kind"] != "edit_structured")
+        );
     }
 }

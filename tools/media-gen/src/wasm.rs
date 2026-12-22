@@ -32,6 +32,10 @@ impl MediaIo for WasmMediaIo {
     fn storage_write(&self, key: &str, data: &[u8]) {
         let _ = host::storage_write(key, data);
     }
+
+    fn storage_delete(&self, key: &str) {
+        let _ = host::storage_delete(key);
+    }
 }
 
 pub fn discover_tools(args: Value) -> Option<Value> {

@@ -18,8 +18,11 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         if let Some(m) = gw.models.first() {
             v.push(entry(&["model"], json!(m)));
         }
-        if let Some(effort) = &gw.reasoning_effort {
-            v.push(entry(&["model_reasoning_effort"], json!(effort)));
+        if gw.reasoning_effort_changed {
+            match &gw.reasoning_effort {
+                Some(effort) => v.push(entry(&["model_reasoning_effort"], json!(effort))),
+                None => v.push(entry(&["model_reasoning_effort"], Value::Null)),
+            }
         }
         v.push(entry(
             &["model_providers", "zenpie", "name"],
@@ -131,6 +134,7 @@ pub static PROFILE: Profile = Profile {
     }),
     model_cleanups: CODEX_CLEANUPS,
     progressive_skills: true,
+    supports_reasoning_effort: true,
     ..Profile::DEFAULTS
 };
 

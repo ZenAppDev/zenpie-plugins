@@ -1,5 +1,3 @@
-//! 请求侧各类敏感模式识别器（密钥、邮箱、电话、身份证、IP/MAC、正则、词表与用户名路径）。
-
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use regex::Regex;
@@ -18,11 +16,10 @@ fn is_upper_digit(b: u8) -> bool {
     b.is_ascii_uppercase() || b.is_ascii_digit()
 }
 
-/// 服务商密钥前缀：前缀、尾部最短 / 最长长度、尾部字符类。
 type Rule = (&'static str, usize, usize, fn(u8) -> bool);
 
 const PREFIXED: &[Rule] = &[
-    ("sk-", 20, usize::MAX, is_tok), // OpenAI、Anthropic sk-ant-、OpenRouter、DeepSeek 等
+    ("sk-", 20, usize::MAX, is_tok),
     ("ghp_", 30, usize::MAX, is_word),
     ("gho_", 30, usize::MAX, is_word),
     ("ghu_", 30, usize::MAX, is_word),
@@ -41,11 +38,55 @@ const PREFIXED: &[Rule] = &[
     ("ASIA", 16, 16, is_upper_digit),
 ];
 
-pub(super) fn secrets(s: &str, out: &mut Vec<Hit>) {
+fn odd_backslashes_before(b: &[u8], pos: usize) -> bool {
+    let mut n = 0usize;
+    let mut k = pos;
+    while k > 0 && b[k - 1] == b'\\' {
+        n += 1;
+        k -= 1;
+    }
+    n % 2 == 1
+}
+
+fn in_json_quoted_span(b: &[u8], slash_pos: usize) -> bool {
+    let floor = slash_pos.saturating_sub(4096);
+    let mut k = slash_pos;
+    while k > floor {
+        k -= 1;
+        if matches!(b[k], b'\n' | b'\r') {
+            return false;
+        }
+        if b[k] == b'"' && !odd_backslashes_before(b, k) {
+            if k + 3 < b.len()
+                && b[k + 1].is_ascii_alphabetic()
+                && b[k + 2] == b':'
+                && b[k + 3] == b'\\'
+                && b.get(k + 4) != Some(&b'\\')
+            {
+                return false;
+            }
+            let mut p = k;
+            while p > 0 && matches!(b[p - 1], b' ' | b'\t') {
+                p -= 1;
+            }
+            return p > 0 && matches!(b[p - 1], b':' | b'[' | b',' | b'{');
+        }
+    }
+    false
+}
+
+fn after_json_escape(b: &[u8], i: usize, json_str: bool) -> bool {
+    i >= 2
+        && matches!(b[i - 1], b'n' | b't' | b'r')
+        && odd_backslashes_before(b, i - 1)
+        && (json_str || in_json_quoted_span(b, i - 2))
+}
+
+pub(super) fn secrets(s: &str, json_str: bool, out: &mut Vec<Hit>) {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        let at_start = i == 0 || !is_tok(b[i - 1]);
+        let at_start = i == 0 || !is_tok(b[i - 1]) || after_json_escape(b, i, json_str);
         if !at_start
             || !matches!(
                 b[i],
@@ -89,11 +130,20 @@ fn prefixed(b: &[u8], i: usize) -> Option<usize> {
         let start = i + p.len();
         let end = start + run(b, start, class);
         let n = end - start;
-        (n >= *min && n <= *max && !b.get(end).is_some_and(|c| is_tok(*c))).then_some(end)
+        if n < *min || n > *max || b.get(end).is_some_and(|c| class(*c) || is_word(*c)) {
+            return None;
+        }
+        if *p == "sk-"
+            && !b[start..end]
+                .iter()
+                .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+        {
+            return None;
+        }
+        Some(end)
     })
 }
 
-/// `eyJ….eyJ….…` 三段式 JWT。
 fn jwt(b: &[u8], i: usize) -> Option<usize> {
     let mut p = i;
     for seg in 0..3 {
@@ -112,12 +162,10 @@ fn jwt(b: &[u8], i: usize) -> Option<usize> {
             p += 1;
         }
     }
-    // 后面紧跟 `.xxx` 说明是更长的点分串，不当 JWT；句末的点可以
     let more = b.get(p) == Some(&b'.') && b.get(p + 1).is_some_and(|c| is_tok(*c));
     (!more).then_some(p)
 }
 
-/// `Bearer <token>`：只换令牌本身。
 fn bearer(b: &[u8], i: usize) -> Option<(usize, usize)> {
     if !b.get(i..i + 6)?.eq_ignore_ascii_case(b"bearer") {
         return None;
@@ -130,7 +178,6 @@ fn bearer(b: &[u8], i: usize) -> Option<(usize, usize)> {
     (sp > 0 && n >= 16).then_some((start, start + n))
 }
 
-/// `aws_secret_access_key = <40 位>`（大小写不限，允许引号、冒号与 JSON 转义）。
 fn aws_secret(b: &[u8], i: usize) -> Option<(usize, usize)> {
     const NAME: &[u8] = b"aws_secret_access_key";
     if !b.get(i..i + NAME.len())?.eq_ignore_ascii_case(NAME) {
@@ -146,11 +193,12 @@ fn aws_secret(b: &[u8], i: usize) -> Option<(usize, usize)> {
     (gap > 0 && n == 40).then_some((start, start + n))
 }
 
-pub(super) fn ipv4(s: &str, out: &mut Vec<Hit>) {
+pub(super) fn ipv4(s: &str, json_str: bool, out: &mut Vec<Hit>) {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        let boundary = i == 0 || !(is_word(b[i - 1]) || b[i - 1] == b'.');
+        let boundary =
+            i == 0 || after_json_escape(b, i, json_str) || !(is_word(b[i - 1]) || b[i - 1] == b'.');
         if !boundary || !b[i].is_ascii_digit() {
             i += 1;
             continue;
@@ -178,11 +226,13 @@ pub(super) fn ipv4(s: &str, out: &mut Vec<Hit>) {
     }
 }
 
-pub(super) fn ipv6(s: &str, out: &mut Vec<Hit>) {
+pub(super) fn ipv6(s: &str, json_str: bool, out: &mut Vec<Hit>) {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        let boundary = i == 0 || !(is_word(b[i - 1]) || matches!(b[i - 1], b'.' | b':'));
+        let boundary = i == 0
+            || after_json_escape(b, i, json_str)
+            || !(is_word(b[i - 1]) || matches!(b[i - 1], b'.' | b':'));
         if !boundary || !(b[i].is_ascii_hexdigit() || b[i] == b':') {
             i += 1;
             continue;
@@ -190,7 +240,6 @@ pub(super) fn ipv6(s: &str, out: &mut Vec<Hit>) {
         let n = run(b, i, |c| c.is_ascii_hexdigit() || c == b':' || c == b'.');
         let raw_end = i + n;
         let mut end = raw_end;
-        // 句末的单个 '.' 或 ':' 不算地址（结尾的 "::" 是合法写法）
         if b[end - 1] == b'.' || (b[end - 1] == b':' && (n < 2 || b[end - 2] != b':')) {
             end -= 1;
         }
@@ -218,11 +267,6 @@ pub(super) fn ipv6(s: &str, out: &mut Vec<Hit>) {
     }
 }
 
-/// `i` 前一位是 JSON 文本里的 `\n` `\t` `\r` 转义（工具参数这类 JSON 字符串里会出现），算作分隔。
-fn after_escape(b: &[u8], i: usize) -> bool {
-    i >= 2 && b[i - 2] == b'\\' && matches!(b[i - 1], b'n' | b't' | b'r')
-}
-
 fn is_local(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'%' | b'+' | b'-')
 }
@@ -231,12 +275,11 @@ fn is_domain(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')
 }
 
-/// 邮箱（含 git 作者行 `Name <email>` 与 noreply 地址）。
-pub(super) fn emails(s: &str, out: &mut Vec<Hit>) {
+pub(super) fn emails(s: &str, json_str: bool, out: &mut Vec<Hit>) {
     let b = s.as_bytes();
     for (at, _) in s.match_indices('@') {
         let mut start = at - b[..at].iter().rev().take_while(|c| is_local(**c)).count();
-        if start < at && after_escape(b, start + 1) {
+        if start < at && after_json_escape(b, start + 1, json_str) {
             start += 1;
         }
         while start < at && matches!(b[start], b'.' | b'+' | b'-') {
@@ -255,15 +298,19 @@ pub(super) fn emails(s: &str, out: &mut Vec<Hit>) {
                 .all(|l| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-'))
             && tld.len() >= 2
             && tld.bytes().all(|c| c.is_ascii_alphabetic());
-        // `icon@2x.png` 这类倍图文件名
         let retina = labels[0].len() >= 2
             && labels[0].ends_with('x')
             && labels[0][..labels[0].len() - 1]
                 .bytes()
                 .all(|c| c.is_ascii_digit());
-        // scp 式 `git@github.com:org/repo.git`
-        let scp =
-            b.get(end) == Some(&b':') && b.get(end + 1).is_some_and(|c| !c.is_ascii_whitespace());
+        let scp = b.get(end) == Some(&b':')
+            && b.get(end + 1..).is_some_and(|rest| {
+                rest.iter()
+                    .take_while(|c| {
+                        !c.is_ascii_whitespace() && !matches!(c, b'"' | b'\'' | b'>' | b')')
+                    })
+                    .any(|c| *c == b'/')
+            });
         if valid && !retina && !scp {
             out.push(Hit {
                 start,
@@ -274,9 +321,8 @@ pub(super) fn emails(s: &str, out: &mut Vec<Hit>) {
     }
 }
 
-/// 电话号码的左边界：前面不能是字母、数字、小数点、`+`、`/`，也不能是贴着字母数字的 `-`。
-fn phone_left_ok(b: &[u8], i: usize) -> bool {
-    if i == 0 || after_escape(b, i) {
+fn phone_left_ok(b: &[u8], i: usize, json_str: bool) -> bool {
+    if i == 0 || after_json_escape(b, i, json_str) {
         return true;
     }
     match b[i - 1] {
@@ -286,7 +332,6 @@ fn phone_left_ok(b: &[u8], i: usize) -> bool {
     }
 }
 
-/// 电话号码的右边界：后面不能是字母数字，也不能是接着数字的 `.` `-` `/` `:`（小数、版本号、时间）。
 fn phone_right_ok(b: &[u8], end: usize) -> bool {
     match b.get(end) {
         None => true,
@@ -296,7 +341,6 @@ fn phone_right_ok(b: &[u8], end: usize) -> bool {
     }
 }
 
-/// 大陆手机号 `1[3-9]` 开头 11 位，第 3、7 位后可各有一个空格或横线；返回结束位置。
 fn cn_mobile(b: &[u8], i: usize) -> Option<usize> {
     if b.get(i) != Some(&b'1') || !b.get(i + 1).is_some_and(|c| (b'3'..=b'9').contains(c)) {
         return None;
@@ -313,7 +357,6 @@ fn cn_mobile(b: &[u8], i: usize) -> Option<usize> {
     Some(p)
 }
 
-/// 可选 `+86` / `86` 前缀（后面可有一个空格或横线）加大陆手机号。
 fn cn_phone(b: &[u8], i: usize) -> Option<usize> {
     let prefixed = [&b"+86"[..], b"86"].iter().find_map(|pre| {
         let mut q = i + pre.len();
@@ -328,12 +371,12 @@ fn cn_phone(b: &[u8], i: usize) -> Option<usize> {
     prefixed.or_else(|| cn_mobile(b, i))
 }
 
-/// `+` 国家码开头的国际号码：数字段之间可有一个空格、横线或括号，合计 10–15 位数字。
-fn intl_phone(b: &[u8], i: usize) -> Option<usize> {
+fn intl_phone(b: &[u8], i: usize, json_str: bool) -> Option<usize> {
     if b.get(i) != Some(&b'+') || !b.get(i + 1).is_some_and(|c| (b'1'..=b'9').contains(c)) {
         return None;
     }
-    let (mut p, mut end, mut digits, mut seps, mut open) = (i + 1, i + 1, 0usize, 0, false);
+    let (mut p, mut end, mut digits, mut seps, mut open, mut has_sep) =
+        (i + 1, i + 1, 0usize, 0, false, false);
     while let Some(&c) = b.get(p) {
         match c {
             b'0'..=b'9' => {
@@ -341,10 +384,14 @@ fn intl_phone(b: &[u8], i: usize) -> Option<usize> {
                 seps = 0;
                 end = p + 1;
             }
-            b' ' | b'-' if seps == 0 || (seps == 1 && b[p - 1] == b')') => seps += 1,
+            b' ' | b'-' if seps == 0 || (seps == 1 && b[p - 1] == b')') => {
+                seps += 1;
+                has_sep = true;
+            }
             b'(' if !open && (seps == 0 || b[p - 1] == b' ') => {
                 open = true;
                 seps += 1;
+                has_sep = true;
             }
             b')' if open && b[p - 1].is_ascii_digit() => {
                 open = false;
@@ -354,21 +401,26 @@ fn intl_phone(b: &[u8], i: usize) -> Option<usize> {
         }
         p += 1;
     }
+    let at_line_start =
+        i == 0 || matches!(b[i - 1], b'\n' | b'\r') || after_json_escape(b, i, json_str);
+    if at_line_start && !has_sep {
+        return None;
+    }
     let count = |c: u8| b[i..end].iter().filter(|x| **x == c).count();
     let balanced = count(b'(') == count(b')');
     ((10..=15).contains(&digits) && balanced).then_some(end)
 }
 
-pub(super) fn phones(s: &str, out: &mut Vec<Hit>) {
+pub(super) fn phones(s: &str, json_str: bool, out: &mut Vec<Hit>) {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        if !(b[i].is_ascii_digit() || b[i] == b'+') || !phone_left_ok(b, i) {
+        if !(b[i].is_ascii_digit() || b[i] == b'+') || !phone_left_ok(b, i, json_str) {
             i += 1;
             continue;
         }
         match cn_phone(b, i)
-            .or_else(|| intl_phone(b, i))
+            .or_else(|| intl_phone(b, i, json_str))
             .filter(|end| phone_right_ok(b, *end))
         {
             Some(end) => {
@@ -384,8 +436,7 @@ pub(super) fn phones(s: &str, out: &mut Vec<Hit>) {
     }
 }
 
-/// 中国大陆居民身份证号（GB 11643）：18 位，第 7–14 位是合法出生日期，末位校验码正确。
-pub(super) fn id_cards(s: &str, out: &mut Vec<Hit>) {
+pub(super) fn id_cards(s: &str, json_str: bool, out: &mut Vec<Hit>) {
     const W: [u32; 17] = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
     const CHECK: &[u8; 11] = b"10X98765432";
     let b = s.as_bytes();
@@ -396,10 +447,14 @@ pub(super) fn id_cards(s: &str, out: &mut Vec<Hit>) {
     };
     let mut i = 0;
     while i + 18 <= b.len() {
-        let left = i == 0 || after_escape(b, i) || !is_word(b[i - 1]);
-        let n = run(b, i, |c| c.is_ascii_digit());
-        if !left || !(n == 18 || (n == 17 && matches!(b[i + 17], b'X' | b'x'))) {
+        let left = i == 0 || after_json_escape(b, i, json_str) || !is_word(b[i - 1]);
+        if !left || !b[i].is_ascii_digit() {
             i += 1;
+            continue;
+        }
+        let n = run(b, i, |c| c.is_ascii_digit());
+        if n > 18 || !(n == 18 || (n == 17 && matches!(b[i + 17], b'X' | b'x'))) {
+            i += n.max(1);
             continue;
         }
         let end = i + 18;
@@ -424,17 +479,13 @@ pub(super) fn id_cards(s: &str, out: &mut Vec<Hit>) {
                 end,
                 kind: Kind::IdCard,
             });
-            i = end;
-        } else {
-            i += 1;
         }
+        i = end;
     }
 }
 
-/// MAC 地址：6 组两位十六进制，统一用 `:` 或 `-` 分隔；全 0 与广播地址不换。
-pub(super) fn macs(s: &str, out: &mut Vec<Hit>) {
+pub(super) fn macs(s: &str, json_str: bool, out: &mut Vec<Hit>) {
     let b = s.as_bytes();
-    // 前后紧挨的是更多「十六进制 + 分隔符」时说明是更长的串（IPv6、更多组），不算
     let chained = |sep: u8, c: Option<&u8>| c.is_some_and(|c| c.is_ascii_hexdigit() || *c == sep);
     let mut i = 0;
     while i + 17 <= b.len() {
@@ -448,7 +499,7 @@ pub(super) fn macs(s: &str, out: &mut Vec<Hit>) {
             });
         let end = i + 17;
         let left = i == 0
-            || after_escape(b, i)
+            || after_json_escape(b, i, json_str)
             || !(is_word(b[i - 1])
                 || (matches!(b[i - 1], b':' | b'-' | b'.')
                     && i >= 2
@@ -476,7 +527,6 @@ pub(super) fn macs(s: &str, out: &mut Vec<Hit>) {
     }
 }
 
-/// 自定义正则：有捕获组时只换第 1 组，否则换整个匹配；短于 3 个字符的跳过。
 pub(super) fn pattern_hits(s: &str, re: &Regex, out: &mut Vec<Hit>) {
     let group = usize::from(re.captures_len() > 1);
     for m in re.captures_iter(s).filter_map(|c| c.get(group)) {
@@ -490,30 +540,113 @@ pub(super) fn pattern_hits(s: &str, re: &Regex, out: &mut Vec<Hit>) {
     }
 }
 
-/// 整词匹配固定值；主机名把 `-` 也当词内字符（`mbp` 不会命中 `mbp-2`）。
-pub(super) fn terms(s: &str, term: &str, kind: Kind, host: bool, out: &mut Vec<Hit>) {
+pub(super) fn terms(
+    s: &str,
+    term: &str,
+    kind: Kind,
+    host: bool,
+    json_str: bool,
+    out: &mut Vec<Hit>,
+) {
     let inner = |c: char| c.is_ascii_alphanumeric() || c == '_' || (host && c == '-');
+    let ascii_start = term.chars().next().is_some_and(|c| c.is_ascii());
+    let ascii_end = term.chars().next_back().is_some_and(|c| c.is_ascii());
+    let b = s.as_bytes();
     for (start, _) in s.match_indices(term) {
         let end = start + term.len();
-        let before = s[..start].chars().next_back().is_none_or(|c| !inner(c));
-        let after = s[end..].chars().next().is_none_or(|c| !inner(c));
+        let before = !ascii_start
+            || start == 0
+            || after_json_escape(b, start, json_str)
+            || s[..start].chars().next_back().is_none_or(|c| !inner(c));
+        let after = !ascii_end || s[end..].chars().next().is_none_or(|c| !inner(c));
         if before && after {
             out.push(Hit { start, end, kind });
         }
     }
 }
 
-/// 家目录根下不是真实用户的目录，以及文档里常见的示例名。
 const NOT_USERS: &[&str] = &[
-    "Shared", "Public", "Default", "All", "Guest", "user", "username", "yourname", "you", "me",
+    "shared",
+    "public",
+    "default",
+    "all",
+    "guest",
+    "user",
+    "username",
+    "yourname",
+    "you",
+    "me",
+    "system",
+    "developer",
+    "assistant",
+    "tool",
+    "message",
+    "text",
+    "object",
+    "string",
+    "index",
+    "root",
+    "nobody",
+    "home",
+    "about",
+    "login",
+    "logout",
+    "settings",
+    "dashboard",
+    "profile",
+    "account",
+    "api",
+    "docs",
+    "help",
+    "search",
 ];
 
 fn is_sep(b: u8) -> bool {
     b == b'/' || b == b'\\'
 }
 
-/// 家目录路径（`/Users/<名>`、`/home/<名>`、`C:\Users\<名>`、`c:\users\<名>`、Git Bash `/c/Users/<名>`、WSL `/mnt/c/Users/<名>`）里用户名的字节区间。
-pub fn home_user_spans(s: &str) -> Vec<(usize, usize)> {
+fn is_web_home_route(b: &[u8], sep_start: usize, end: usize) -> bool {
+    if sep_start == 0 {
+        return false;
+    }
+    let prev = b[sep_start - 1];
+    if matches!(prev, b'?' | b'#' | b'=') {
+        return true;
+    }
+    if matches!(prev, b'"' | b'\'' | b'`') {
+        if b.get(end) != Some(&b'/') {
+            return true;
+        }
+        if sep_start >= 2 && b[sep_start - 2] == b'=' {
+            return true;
+        }
+    }
+    if prev == b' ' {
+        let mut p = sep_start - 1;
+        while p > 0 && b[p - 1] == b' ' {
+            p -= 1;
+        }
+        let mut w = p;
+        while w > 0 && b[w - 1].is_ascii_alphabetic() {
+            w -= 1;
+        }
+        let verb = &b[w..p];
+        if matches!(
+            verb,
+            b"GET" | b"POST" | b"PUT" | b"DELETE" | b"PATCH" | b"HEAD" | b"OPTIONS"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+pub(super) fn home_user_spans(s: &str) -> Vec<(usize, usize)> {
+    home_user_spans_in(s, false)
+}
+
+pub(super) fn home_user_spans_in(s: &str, json_str: bool) -> Vec<(usize, usize)> {
     let b = s.as_bytes();
     let is_name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-');
     let mut out = Vec::new();
@@ -522,27 +655,30 @@ pub fn home_user_spans(s: &str) -> Vec<(usize, usize)> {
             let Some(p) = i.checked_sub(1).filter(|p| is_sep(b[*p])) else {
                 continue;
             };
-            // 可能存在双反斜杠（如 JSON 转义 `C:\\Users\\` 甚至嵌套 JSON `C:\\\\Users\\\\`），退到这一组分隔符起点
             let mut sep_start = p;
             while sep_start > 0 && is_sep(b[sep_start - 1]) && p - (sep_start - 1) < 4 {
                 sep_start -= 1;
             }
-            // 分隔符前面还是路径段（如 src/home/）说明不是根目录；盘符 `C:\`、WSL `/mnt/c/` 与 Git Bash `/c/` 例外
-            let rooted = sep_start == 0 || !(is_name(b[sep_start - 1]) || b[sep_start - 1] == b'~');
+            let rooted = sep_start == 0
+                || after_json_escape(b, sep_start, json_str)
+                || !(is_name(b[sep_start - 1]) || b[sep_start - 1] == b'~');
             let win_drive = sep_start >= 2
                 && b[sep_start - 1] == b':'
                 && b[sep_start - 2].is_ascii_alphabetic()
-                && (sep_start == 2 || !is_name(b[sep_start - 3]));
+                && (sep_start == 2
+                    || after_json_escape(b, sep_start - 2, json_str)
+                    || !is_name(b[sep_start - 3]));
             let wsl = sep_start >= 6
                 && b[sep_start - 6..sep_start - 1].eq_ignore_ascii_case(b"/mnt/")
                 && b[sep_start - 1].is_ascii_alphabetic();
             let msys = sep_start >= 2
                 && is_sep(b[sep_start - 2])
                 && b[sep_start - 1].is_ascii_alphabetic()
-                && (sep_start == 2 || !(is_name(b[sep_start - 3]) || is_sep(b[sep_start - 3])));
+                && (sep_start == 2
+                    || after_json_escape(b, sep_start - 2, json_str)
+                    || !(is_name(b[sep_start - 3]) || is_sep(b[sep_start - 3])));
             let has_drive = win_drive || wsl || msys;
             if lower_drive_only {
-                // 小写 `users` 只在带盘符（如 `c:\users\admin`、`/c/users/admin`、`/mnt/c/users/admin`）时认作家目录，避免误伤 REST `/users/list`
                 if !has_drive {
                     continue;
                 }
@@ -559,11 +695,14 @@ pub fn home_user_spans(s: &str) -> Vec<(usize, usize)> {
             while end > start && b[end - 1] == b'.' {
                 end -= 1;
             }
+            if root == "home" && is_web_home_route(b, sep_start, end) {
+                continue;
+            }
             let name = &s[start..end];
             if !name.is_empty()
                 && name.len() <= 64
                 && !name.starts_with('.')
-                && !NOT_USERS.contains(&name)
+                && !NOT_USERS.iter().any(|u| u.eq_ignore_ascii_case(name))
                 && !out.contains(&(start, end))
             {
                 out.push((start, end));

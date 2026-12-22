@@ -233,20 +233,30 @@ fn enrich_entry(spec: &ProviderSpec, mut obj: Map<String, Value>) -> Value {
         return Value::Object(obj);
     }
 
-    let reasoning = meta.is_some_and(|m| m.reasoning);
-    let supports_images = meta.is_some_and(|m| m.supports_images);
+    if let Some(m) = meta {
+        obj.insert(
+            "capabilities".into(),
+            json!({
+                "reasoning": m.reasoning,
+                "tool_call": true,
+                "supports_images": m.supports_images,
+                "attachment": m.supports_images,
+            }),
+        );
+        if !m.efforts.is_empty() && !obj.contains_key("reasoning_efforts") {
+            obj.insert("reasoning_efforts".into(), json!(m.efforts));
+        }
+    } else {
+        let src = obj.clone();
+        obj.insert(
+            "capabilities".into(),
+            json!({
+                "tool_call": true,
+            }),
+        );
+        zenpie_plugins_kit::catalog::attach_reasoning_metadata(&id, &src, &mut obj);
+    }
 
-    obj.insert(
-        "capabilities".into(),
-        json!({
-            "reasoning": reasoning,
-            "tool_call": true,
-            "supports_images": supports_images,
-            "attachment": supports_images,
-        }),
-    );
-
-    // 所有对话模型在 Volcengine Ark 均支持 Responses 原生联网搜索（需携带 ark_minimal_tool）
     obj.insert(
         "web_search".into(),
         json!({
@@ -255,13 +265,6 @@ fn enrich_entry(spec: &ProviderSpec, mut obj: Map<String, Value>) -> Value {
             "quirks": ["ark_minimal_tool"],
         }),
     );
-
-    if let Some(m) = meta
-        && !m.efforts.is_empty()
-        && !obj.contains_key("reasoning_efforts")
-    {
-        obj.insert("reasoning_efforts".into(), json!(m.efforts));
-    }
 
     let default_apis: &[&str] = if spec.anthropic_base.is_some() {
         &["chat.completions", "responses", "messages"]

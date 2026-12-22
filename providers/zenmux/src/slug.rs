@@ -5,10 +5,11 @@ use zenpie_plugin::PluginError;
 
 use crate::catalog::is_model_id;
 
-/// 校验供应商 Slug：非空、长度不超过 64、仅含 `[A-Za-z0-9._-]`。
 pub fn is_provider_slug(value: &str) -> bool {
     let bytes = value.as_bytes();
     !bytes.is_empty()
+        && value != "."
+        && value != ".."
         && bytes.len() <= 64
         && bytes
             .iter()

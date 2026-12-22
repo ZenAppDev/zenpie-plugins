@@ -79,31 +79,33 @@ fn normalize_repo_candidate(raw: &str) -> Result<(String, Option<String>), Plugi
         ));
     }
 
-    // 显式拒绝非 HTTPS 的其他协议或非 GitHub 主机（避免静默截断成假 owner/repo）。
     if token.contains("://") {
         let lower = token.to_ascii_lowercase();
-        if !lower.starts_with("https://github.com/") {
+        if !lower.starts_with("https://github.com/")
+            && !lower.starts_with("https://www.github.com/")
+        {
             return Err(PluginError::invalid_input(
                 "仅支持 https://github.com/ 仓库链接或 owner/repo 简写",
             ));
         }
     }
 
-    // 处理无协议前缀的 `github.com/owner/repo`
-    let normalized_url = if let Some(rest) = token
-        .strip_prefix("github.com/")
-        .or_else(|| token.strip_prefix("www.github.com/"))
-        .or_else(|| token.strip_prefix("https://www.github.com/"))
-    {
-        format!("https://github.com/{rest}")
-    } else if token
-        .to_ascii_lowercase()
-        .starts_with("https://github.com/")
-    {
+    let lower_tok = token.to_ascii_lowercase();
+    let normalized_url = if lower_tok.starts_with("https://www.github.com/") {
+        format!(
+            "https://github.com/{}",
+            &token["https://www.github.com/".len()..]
+        )
+    } else if lower_tok.starts_with("https://github.com/") {
         format!(
             "https://github.com/{}",
             &token["https://github.com/".len()..]
         )
+    } else if let Some(rest) = token
+        .strip_prefix("github.com/")
+        .or_else(|| token.strip_prefix("www.github.com/"))
+    {
+        format!("https://github.com/{rest}")
     } else {
         token.to_string()
     };
@@ -181,6 +183,20 @@ fn validate_skill_name(raw: &str) -> Result<String, PluginError> {
     Ok(trimmed.to_string())
 }
 
+fn validate_rel_segments(raw: &str, label: &str) -> Result<String, PluginError> {
+    let cleaned = strip_token_wrappers(raw).trim_matches('/');
+    if cleaned.is_empty()
+        || cleaned.len() > 256
+        || cleaned.contains('\\')
+        || !cleaned.split('/').all(portable_part)
+    {
+        return Err(PluginError::invalid_input(format!(
+            "{label} `{raw}` 格式无效"
+        )));
+    }
+    Ok(cleaned.to_string())
+}
+
 fn looks_like_cli_prefix(first: &str) -> bool {
     matches!(
         first.to_ascii_lowercase().as_str(),
@@ -188,7 +204,6 @@ fn looks_like_cli_prefix(first: &str) -> bool {
     )
 }
 
-/// 解析用户粘贴的技能仓库地址或安装命令，返回 `{"repository": "...", "skill": null | "..."}`。
 pub fn parse_skill_import(raw: &str) -> Result<Value, PluginError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -206,7 +221,6 @@ pub fn parse_skill_import(raw: &str) -> Result<Value, PluginError> {
         return Err(PluginError::invalid_input("输入内容包含非法控制字符"));
     }
 
-    // 合并 shell 续行 `\` + 换行，取首个非空、非注释行
     let joined = trimmed.replace("\\\r\n", " ").replace("\\\n", " ");
     let line = joined
         .lines()
@@ -231,6 +245,8 @@ pub fn parse_skill_import(raw: &str) -> Result<Value, PluginError> {
     }
 
     let mut skill_flag: Option<String> = None;
+    let mut ref_flag: Option<String> = None;
+    let mut path_flag: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let is_cli = looks_like_cli_prefix(&tokens[0]);
 
@@ -253,11 +269,37 @@ pub fn parse_skill_import(raw: &str) -> Result<Value, PluginError> {
             i += 2;
             continue;
         }
-        if matches!(
-            tok,
-            "--agent" | "-a" | "--branch" | "-b" | "--ref" | "--path"
-        ) {
-            // 跳过其它常见 CLI 带值选项（如 `npx skills add owner/repo -a claude`）
+        if let Some(val) = tok
+            .strip_prefix("--branch=")
+            .or_else(|| tok.strip_prefix("-b="))
+            .or_else(|| tok.strip_prefix("--ref="))
+        {
+            ref_flag = Some(validate_rel_segments(val, "分支/提交引用")?);
+            i += 1;
+            continue;
+        }
+        if matches!(tok, "--branch" | "-b" | "--ref") {
+            let next = tokens
+                .get(i + 1)
+                .ok_or_else(|| PluginError::invalid_input(format!("参数 `{tok}` 缺少引用值")))?;
+            ref_flag = Some(validate_rel_segments(next, "分支/提交引用")?);
+            i += 2;
+            continue;
+        }
+        if let Some(val) = tok.strip_prefix("--path=") {
+            path_flag = Some(validate_rel_segments(val, "技能子目录路径")?);
+            i += 1;
+            continue;
+        }
+        if tok == "--path" {
+            let next = tokens
+                .get(i + 1)
+                .ok_or_else(|| PluginError::invalid_input("参数 `--path` 缺少路径"))?;
+            path_flag = Some(validate_rel_segments(next, "技能子目录路径")?);
+            i += 2;
+            continue;
+        }
+        if matches!(tok, "--agent" | "-a") {
             i += 2;
             continue;
         }
@@ -303,11 +345,43 @@ pub fn parse_skill_import(raw: &str) -> Result<Value, PluginError> {
         }
     }
 
-    let (repository, inline_skill) = matched.ok_or_else(|| {
+    let (mut repository, inline_skill) = matched.ok_or_else(|| {
         last_err.unwrap_or_else(|| {
             PluginError::invalid_input("未识别到有效的 GitHub 仓库地址（owner/repo 或链接）")
         })
     })?;
+
+    let mut extra_subpath: Option<String> = None;
+    if ref_flag.is_some() || path_flag.is_some() {
+        let parsed = Repository::parse(&repository)?;
+        if !parsed.tree.is_empty() {
+            if let Some(sub) = path_flag {
+                let combined = format!(
+                    "https://github.com/{}/{}/tree/{}/{sub}",
+                    parsed.owner,
+                    parsed.repo,
+                    parsed.tree.join("/")
+                );
+                let _ = Repository::parse(&combined)?;
+                repository = combined;
+            }
+        } else if let Some(git_ref) = ref_flag {
+            let combined = match path_flag {
+                Some(sub) => format!(
+                    "https://github.com/{}/{}/tree/{git_ref}/{sub}",
+                    parsed.owner, parsed.repo
+                ),
+                None => format!(
+                    "https://github.com/{}/{}/tree/{git_ref}",
+                    parsed.owner, parsed.repo
+                ),
+            };
+            let _ = Repository::parse(&combined)?;
+            repository = combined;
+        } else {
+            extra_subpath = path_flag;
+        }
+    }
 
     let final_skill = match (skill_flag, inline_skill) {
         (Some(s), _) => Some(s),
@@ -315,8 +389,12 @@ pub fn parse_skill_import(raw: &str) -> Result<Value, PluginError> {
         (None, None) => None,
     };
 
-    Ok(json!({
+    let mut out = json!({
         "repository": repository,
         "skill": final_skill,
-    }))
+    });
+    if let Some(sub) = extra_subpath {
+        out["subpath"] = Value::String(sub);
+    }
+    Ok(out)
 }

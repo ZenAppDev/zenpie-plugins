@@ -651,7 +651,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1409,7 +1409,6 @@ dependencies = [
 name = "observer-usage"
 version = "0.0.1"
 dependencies = [
- "serde",
  "serde_json",
  "tokio",
  "zenpie-decl",
@@ -2202,7 +2201,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2550,10 +2549,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3042,7 +3041,7 @@ dependencies = [
  "wasmi_collections",
  "wasmi_core",
  "wasmi_ir",
- "wasmparser 0.228.0",
+ "wasmparser",
 ]
 
 [[package]]
@@ -3077,16 +3076,6 @@ name = "wasmparser"
 version = "0.228.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4abf1132c1fdf747d56bbc1bb52152400c70f336870f968b85e89ea422198ae3"
-dependencies = [
- "bitflags",
- "indexmap",
-]
-
-[[package]]
-name = "wasmparser"
-version = "0.264.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
 dependencies = [
  "bitflags",
  "indexmap",
@@ -3300,13 +3289,13 @@ dependencies = [
 
 [[package]]
 name = "zenpie-abi"
-version = "0.1.9"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#70bcbac710e3ea03a7718113b1e9ba81d2217b03"
+version = "0.2.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#4ad3e3e6c8b71aad66404561246cba0fdca3ae12"
 
 [[package]]
 name = "zenpie-api"
-version = "0.1.9"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#70bcbac710e3ea03a7718113b1e9ba81d2217b03"
+version = "0.2.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#4ad3e3e6c8b71aad66404561246cba0fdca3ae12"
 dependencies = [
  "serde",
  "serde_json",
@@ -3339,8 +3328,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-core"
-version = "0.1.9"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#70bcbac710e3ea03a7718113b1e9ba81d2217b03"
+version = "0.2.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#4ad3e3e6c8b71aad66404561246cba0fdca3ae12"
 dependencies = [
  "reqwest",
  "serde",
@@ -3353,8 +3342,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-decl"
-version = "0.1.9"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#70bcbac710e3ea03a7718113b1e9ba81d2217b03"
+version = "0.2.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#4ad3e3e6c8b71aad66404561246cba0fdca3ae12"
 dependencies = [
  "serde",
  "serde_json",
@@ -3363,8 +3352,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.1.9"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#70bcbac710e3ea03a7718113b1e9ba81d2217b03"
+version = "0.2.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#4ad3e3e6c8b71aad66404561246cba0fdca3ae12"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -3377,7 +3366,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "wasmi",
- "wasmparser 0.264.0",
+ "wasmparser",
  "zenpie-abi",
  "zenpie-core",
  "zenpie-x",
@@ -3385,8 +3374,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "0.1.9"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#70bcbac710e3ea03a7718113b1e9ba81d2217b03"
+version = "0.2.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#4ad3e3e6c8b71aad66404561246cba0fdca3ae12"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -3413,8 +3402,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.1.9"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#70bcbac710e3ea03a7718113b1e9ba81d2217b03"
+version = "0.2.0"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#4ad3e3e6c8b71aad66404561246cba0fdca3ae12"
 dependencies = [
  "base64 0.23.1",
  "dunce",

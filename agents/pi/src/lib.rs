@@ -125,16 +125,21 @@ fn settings(gw: &Gateway) -> Vec<Entry> {
         // 模型列表为空时移除陈旧的 defaultModel，避免 Pi 启动指向已删除模型。
         v.push(entry(&["defaultModel"], Value::Null));
     }
-    let efforts: &[String] = match resolved.first() {
-        Some(m) => &m.reasoning_efforts,
-        None => &[],
-    };
-    if let Some(effort) = gw
-        .reasoning_effort
-        .as_deref()
-        .and_then(|raw| clamp_agent_thinking_level(raw, efforts, false))
-    {
-        v.push(entry(&["defaultThinkingLevel"], json!(effort)));
+    if gw.reasoning_effort_changed {
+        let efforts: &[String] = match resolved.first() {
+            Some(m) => &m.reasoning_efforts,
+            None => &[],
+        };
+        match &gw.reasoning_effort {
+            Some(raw) => {
+                if let Some(effort) = clamp_agent_thinking_level(raw, efforts, false) {
+                    v.push(entry(&["defaultThinkingLevel"], json!(effort)));
+                }
+            }
+            None => {
+                v.push(entry(&["defaultThinkingLevel"], Value::Null));
+            }
+        }
     }
     v
 }
@@ -293,6 +298,7 @@ pub static PROFILE: Profile = Profile {
     takeover_backups: PI_TAKEOVER_BACKUPS,
     model_cleanups: PI_MODEL_CLEANUPS,
     progressive_skills: false,
+    supports_reasoning_effort: true,
     ..Profile::DEFAULTS
 };
 

@@ -1,40 +1,39 @@
-//! 插件密钥派生、占位符 / 假词生成，以及 meta 里映射表的密封（AES-256-GCM-SIV）。
-//!
-//! 所有派生都基于同一把 32 字节主密钥，按用途加域分隔标签，互不复用。
-
 use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
 use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 use zenpie_plugins_kit::{hmac_sha256, sha256_digest};
 
-/// 插件主密钥。
 pub type Key = [u8; 32];
 
-/// 首次运行时派生主密钥。
-///
-/// shortcut: 宿主没有随机数导入，熵来自宿主用 getrandom 生成的 request_id（约 96 位）和当次原始请求体；
-/// 客户端自带 `X-Zenpie-Request-Id` 时熵来自客户端。宿主补上随机数导入后改用它。
+pub const META_SEAL_DOMAIN: &str = "seal-meta-v1";
+pub const HISTORY_SEAL_DOMAIN: &str = "seal-history-v1";
+
 pub fn derive_master(request_id: &str, body: &[u8]) -> Key {
-    const PREFIX: &[u8] = b"middleware-redact/master/v1\0";
-    let mut buf = Vec::with_capacity(PREFIX.len() + request_id.len() + 1 + body.len());
+    derive_master_from_parts(&[request_id.as_bytes(), body])
+}
+
+pub fn derive_master_from_parts(parts: &[&[u8]]) -> Key {
+    const PREFIX: &[u8] = b"middleware-redact/master/v2";
+    let total: usize = 8 + PREFIX.len() + parts.iter().map(|p| 8 + p.len()).sum::<usize>();
+    let mut buf = Vec::with_capacity(total);
+    buf.extend_from_slice(&(PREFIX.len() as u64).to_le_bytes());
     buf.extend_from_slice(PREFIX);
-    buf.extend_from_slice(request_id.as_bytes());
-    buf.push(0);
-    buf.extend_from_slice(body);
+    for p in parts {
+        buf.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        buf.extend_from_slice(p);
+    }
     sha256_digest(&buf)
 }
 
-/// 以 `key` 对各部分（以 0 分隔）做 HMAC-SHA256。
 pub(crate) fn mac(key: &Key, parts: &[&[u8]]) -> [u8; 32] {
-    let total: usize = parts.iter().map(|p| p.len() + 1).sum();
+    let total: usize = parts.iter().map(|p| 8 + p.len()).sum();
     let mut buf = Vec::with_capacity(total);
     for p in parts {
+        buf.extend_from_slice(&(p.len() as u64).to_le_bytes());
         buf.extend_from_slice(p);
-        buf.push(0);
     }
     hmac_sha256(key, &buf)
 }
 
-/// `{{KIND_xxxxxxxx}}`：同一密钥下同一原文永远得到同一占位符。
 pub fn placeholder(key: &Key, kind: &str, original: &str) -> String {
     const ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let d = mac(key, &[b"placeholder", kind.as_bytes(), original.as_bytes()]);
@@ -45,7 +44,6 @@ pub fn placeholder(key: &Key, kind: &str, original: &str) -> String {
     format!("{{{{{kind}_{tail}}}}}")
 }
 
-/// 纯字母假词：长度跟原文一致（至少 6 位，降低撞上常见英文词的概率），逐位沿用原文大小写。
 pub fn fake_word(key: &Key, original: &str) -> String {
     let d = mac(key, &[b"word", original.as_bytes()]);
     let len = original.chars().count().clamp(6, d.len());
@@ -70,41 +68,47 @@ pub fn fake_word(key: &Key, original: &str) -> String {
     word
 }
 
-fn cipher(key: &Key, request_id: &str) -> (Aes256GcmSiv, Nonce) {
-    let k = mac(key, &[b"seal-key"]);
-    let n = mac(key, &[b"seal-nonce", request_id.as_bytes()]);
+fn cipher(key: &Key, domain: &str, aad: &str) -> (Aes256GcmSiv, Nonce) {
+    let k = mac(key, &[b"seal-key-v2", domain.as_bytes()]);
+    let n = mac(key, &[b"seal-nonce-v2", domain.as_bytes(), aad.as_bytes()]);
     let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&n[..12]);
     (
-        Aes256GcmSiv::new_from_slice(&k).expect("32 字节密钥"),
+        Aes256GcmSiv::new_from_slice(&k).expect("32-byte key"),
         Nonce::from(nonce),
     )
 }
 
-/// 密封映射表；request_id 进附加认证数据，密文挪到别的请求里解不开。
-pub fn seal(key: &Key, request_id: &str, plain: &[u8]) -> Vec<u8> {
-    let (c, nonce) = cipher(key, request_id);
+pub fn seal_domain(key: &Key, domain: &str, aad: &str, plain: &[u8]) -> Vec<u8> {
+    let (c, nonce) = cipher(key, domain, aad);
     c.encrypt(
         &nonce,
         Payload {
             msg: plain,
-            aad: request_id.as_bytes(),
+            aad: aad.as_bytes(),
         },
     )
-    .expect("AES-GCM-SIV 加密不会失败")
+    .expect("AES-GCM-SIV encrypt")
 }
 
-/// 解封；密钥、request_id 或密文任一不符都返回 `None`。
-pub fn open(key: &Key, request_id: &str, sealed: &[u8]) -> Option<Vec<u8>> {
-    let (c, nonce) = cipher(key, request_id);
+pub fn open_domain(key: &Key, domain: &str, aad: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    let (c, nonce) = cipher(key, domain, aad);
     c.decrypt(
         &nonce,
         Payload {
             msg: sealed,
-            aad: request_id.as_bytes(),
+            aad: aad.as_bytes(),
         },
     )
     .ok()
+}
+
+pub fn seal(key: &Key, request_id: &str, plain: &[u8]) -> Vec<u8> {
+    seal_domain(key, META_SEAL_DOMAIN, request_id, plain)
+}
+
+pub fn open(key: &Key, request_id: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    open_domain(key, META_SEAL_DOMAIN, request_id, sealed)
 }
 
 #[cfg(test)]

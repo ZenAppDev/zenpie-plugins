@@ -39,10 +39,12 @@ fn invalid(msg: impl Into<String>) -> PluginError {
 fn is_safe_skill_token(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
-        && !matches!(name, "." | "..")
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && !name.contains("..")
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn is_safe_rel_path(rel: &str) -> bool {
@@ -86,30 +88,190 @@ fn first_clause(raw: &str, max_chars: usize) -> String {
     truncate_chars(pick, max_chars)
 }
 
-fn extract_frontmatter_description(skill_md: &str) -> Option<String> {
-    let mut lines = skill_md.lines();
-    if lines.next()?.trim() != "---" {
-        return None;
-    }
-    for line in lines {
-        let trimmed = line.trim();
-        if trimmed == "---" || trimmed == "..." {
-            break;
+fn strip_inline_yaml_comment(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'#' && (idx == 0 || matches!(bytes[idx - 1], b' ' | b'\t')) {
+            return raw[..idx].trim_end_matches([' ', '\t']);
         }
-        if let Some(rest) = trimmed.strip_prefix("description:") {
-            let val = rest.trim();
-            let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
-                || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
-            {
-                &val[1..val.len() - 1]
+    }
+    raw.trim_end_matches([' ', '\t'])
+}
+
+fn parse_quoted_multiline(
+    lines: &[&str],
+    idx: &mut usize,
+    head: &str,
+    quote: char,
+) -> Option<String> {
+    let mut joined = head[1..].to_string();
+    *idx += 1;
+    loop {
+        let mut chars = joined.char_indices();
+        let mut out = String::new();
+        let mut closed = false;
+        while let Some((pos, ch)) = chars.next() {
+            if quote == '\'' {
+                if ch == '\'' {
+                    if joined[pos + 1..].starts_with('\'') {
+                        let _ = chars.next();
+                        out.push('\'');
+                    } else {
+                        let tail = joined[pos + 1..].trim_start_matches([' ', '\t']);
+                        if tail.is_empty() || tail.starts_with('#') {
+                            closed = true;
+                            break;
+                        }
+                        return None;
+                    }
+                } else {
+                    out.push(ch);
+                }
             } else {
-                val
-            };
-            let norm = collapse_whitespace(unquoted);
-            if !norm.is_empty() {
-                return Some(norm);
+                match ch {
+                    '"' => {
+                        let tail = joined[pos + 1..].trim_start_matches([' ', '\t']);
+                        if tail.is_empty() || tail.starts_with('#') {
+                            closed = true;
+                            break;
+                        }
+                        return None;
+                    }
+                    '\\' => {
+                        let Some((_, esc)) = chars.next() else {
+                            break;
+                        };
+                        match esc {
+                            '"' => out.push('"'),
+                            '\\' => out.push('\\'),
+                            '/' => out.push('/'),
+                            'n' => out.push('\n'),
+                            'r' => out.push('\r'),
+                            't' => out.push('\t'),
+                            ' ' => out.push(' '),
+                            other => out.push(other),
+                        }
+                    }
+                    other => out.push(other),
+                }
             }
         }
+        if closed {
+            return Some(out);
+        }
+        if *idx >= lines.len() {
+            return None;
+        }
+        let next = lines[*idx].trim();
+        *idx += 1;
+        if !joined.ends_with(' ') && !next.is_empty() {
+            joined.push(' ');
+        }
+        joined.push_str(next);
+    }
+}
+
+fn extract_frontmatter_description(skill_md: &str) -> Option<String> {
+    let mut all = skill_md.trim_start_matches('\u{feff}').lines();
+    if all.next()?.trim() != "---" {
+        return None;
+    }
+    let mut fm_lines: Vec<&str> = Vec::new();
+    let mut closed = false;
+    for line in all {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            closed = true;
+            break;
+        }
+        fm_lines.push(line);
+    }
+    if !closed {
+        return None;
+    }
+    let mut idx = 0usize;
+    while idx < fm_lines.len() {
+        let line = fm_lines[idx];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || line.starts_with([' ', '\t', '-']) {
+            idx += 1;
+            continue;
+        }
+        let Some((key, after)) = line.split_once(':') else {
+            idx += 1;
+            continue;
+        };
+        if key.trim() != "description" {
+            idx += 1;
+            continue;
+        }
+        let head = after.trim_start_matches([' ', '\t']);
+        let raw_val = if head.starts_with('>') || head.starts_with('|') {
+            idx += 1;
+            let mut parts: Vec<&str> = Vec::new();
+            let mut indent = 0usize;
+            while idx < fm_lines.len() {
+                let l = fm_lines[idx];
+                let spaces = l.bytes().take_while(|&b| b == b' ').count();
+                if spaces == l.len() {
+                    idx += 1;
+                    continue;
+                }
+                if spaces == 0 {
+                    break;
+                }
+                if indent == 0 {
+                    indent = spaces;
+                }
+                if spaces < indent {
+                    break;
+                }
+                parts.push(l[indent..].trim());
+                idx += 1;
+            }
+            parts.join(" ")
+        } else if head.starts_with('"') {
+            parse_quoted_multiline(&fm_lines, &mut idx, head, '"')?
+        } else if head.starts_with('\'') {
+            parse_quoted_multiline(&fm_lines, &mut idx, head, '\'')?
+        } else {
+            let mut parts = Vec::new();
+            let first = strip_inline_yaml_comment(head);
+            if !first.is_empty() {
+                parts.push(first.to_string());
+            }
+            idx += 1;
+            while idx < fm_lines.len() {
+                let next = fm_lines[idx];
+                let t = next.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    idx += 1;
+                    continue;
+                }
+                if !next.starts_with(' ') {
+                    break;
+                }
+                if parts.is_empty() && t.starts_with('"') {
+                    parts.push(parse_quoted_multiline(&fm_lines, &mut idx, t, '"')?);
+                    break;
+                }
+                if parts.is_empty() && t.starts_with('\'') {
+                    parts.push(parse_quoted_multiline(&fm_lines, &mut idx, t, '\'')?);
+                    break;
+                }
+                let clean = strip_inline_yaml_comment(t);
+                if !clean.is_empty() {
+                    parts.push(clean.to_string());
+                }
+                idx += 1;
+            }
+            parts.join(" ")
+        };
+        let norm = collapse_whitespace(&raw_val);
+        if !norm.is_empty() {
+            return Some(norm);
+        }
+        return None;
     }
     None
 }
@@ -254,9 +416,10 @@ pub fn pack_router_description(skills: &[DynamicSkill]) -> String {
     truncate_chars(&out, ROUTER_DESC_MAX_CHARS)
 }
 
-/// 为一组按需技能生成 `zenpie-skills` 受管技能目录的 `files` 映射（含 `SKILL.md` 与 `.skills/<name>/*`）。
 pub fn build_dynamic_skills_router(target: &str, skills: &[DynamicSkill]) -> Map<String, Value> {
-    let target_root = target.trim_end_matches('/');
+    let normalized_target = target.trim().replace('\\', "/");
+    let target_root = normalized_target.trim_end_matches('/');
+    let has_virtual_var = target_root.is_empty() || target_root.starts_with('$');
     let desc = pack_router_description(skills);
     let escaped_desc = escape_yaml_double_quoted(&desc);
 
@@ -281,11 +444,18 @@ pub fn build_dynamic_skills_router(target: &str, skills: &[DynamicSkill]) -> Map
             } else {
                 format!("{HIDDEN_SKILLS_DIR}/{}/SKILL.md", s.name)
             };
-            let full_virtual = format!("{target_root}/{ROUTER_SKILL_NAME}/{entry_rel}");
-            md.push_str(&format!(
-                "- **{}**: {summary}\n  - Path: `{full_virtual}` (relative: `{entry_rel}`)\n",
-                s.name
-            ));
+            if has_virtual_var {
+                md.push_str(&format!(
+                    "- **{}**: {summary}\n  - Path: `{entry_rel}`\n",
+                    s.name
+                ));
+            } else {
+                let full_path = format!("{target_root}/{ROUTER_SKILL_NAME}/{entry_rel}");
+                md.push_str(&format!(
+                    "- **{}**: {summary}\n  - Path: `{full_path}` (relative: `{entry_rel}`)\n",
+                    s.name
+                ));
+            }
             for (rel, val) in bundle {
                 files.insert(format!("{HIDDEN_SKILLS_DIR}/{}/{rel}", s.name), val.clone());
             }

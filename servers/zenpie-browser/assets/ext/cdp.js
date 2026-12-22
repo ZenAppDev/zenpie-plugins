@@ -1,11 +1,6 @@
-// Chrome DevTools Protocol wrapper over chrome.debugger (one attachment per tab).
-// Detaches automatically 20s after the last tool call completes, leaves
-// Runtime.enable off by default (except on local dev hosts or once console is
-// explicitly requested), leaves DOM.enable and Accessibility.enable off, and
-// runs internal probes inside an isolated world ("zenpie") invisible to page JS.
-
 const IDLE_MS = 20 * 1000;
 const BUSY_MS = 5 * 60 * 1000;
+const CDP_TIMEOUT_MS = 25 * 1000;
 const LOG_KEPT = 300;
 
 const tabs = new Map();
@@ -17,23 +12,38 @@ export function state(tabId) {
       tabId,
       attached: false,
       attaching: null,
+      detaching: null,
+      busy: false,
       idle: 0,
+      activeCalls: 0,
+      queue: Promise.resolve(),
       refs: new Map(),
       keys: new Map(),
       next: 1,
       doc: "",
+      docStatus: 0,
+      mainFrame: null,
       logs: [],
       dialog: null,
       answer: null,
+      answered: null,
+      dialogWaiters: [],
+      inputSignal: null,
       chooser: null,
+      chooserReject: null,
       inflight: new Map(),
       lastNet: 0,
       loading: false,
       reqs: 0,
       stoppedByUser: false,
+      typing: null,
+      typingEnds: 0,
+      typingFailed: null,
+      by: null,
       children: new Map(),
       frameOf: new Map(),
       worlds: new Map(),
+      objectGroups: new Map(),
       sentInput: false,
       console: false,
       mouse: null,
@@ -45,14 +55,62 @@ export function state(tabId) {
   return t;
 }
 
+function resetAttachment(t) {
+  clearTimeout(t.idle);
+  t.idle = 0;
+  t.attached = false;
+  t.busy = false;
+  t.children.clear();
+  t.frameOf.clear();
+  t.worlds.clear();
+  t.objectGroups.clear();
+  t.inflight.clear();
+  t.loading = false;
+  t.mainFrame = null;
+  t.dialog = null;
+  t.answer = null;
+  t.answered = null;
+  if (t.chooser || t.chooserReject) {
+    const reject = t.chooserReject;
+    t.chooser = null;
+    t.chooserReject = null;
+    if (reject) reject(fault("PAGE_BLOCKED", "debugger detached before file picker opened"));
+  }
+  if (t.inputSignal) t.inputSignal.aborted = true;
+  const waiters = t.dialogWaiters.splice(0);
+  for (const w of waiters) {
+    if (w && w.onDetach) w.onDetach();
+  }
+}
+
 export function forget(tabId) {
   const t = tabs.get(tabId);
-  if (t) clearTimeout(t.idle);
+  if (t) resetAttachment(t);
   tabs.delete(tabId);
+}
+
+export function serializeTab(t, fn) {
+  t.activeCalls++;
+  const prev = t.queue || Promise.resolve();
+  let done;
+  const gate = new Promise((r) => {
+    done = r;
+  });
+  t.queue = prev.then(() => gate);
+  return prev.then(async () => {
+    try {
+      return await fn();
+    } finally {
+      t.activeCalls--;
+      done();
+      if (t.activeCalls === 0 && !t.typing) release(t.tabId);
+    }
+  });
 }
 
 export async function attach(tabId) {
   const t = state(tabId);
+  while (t.detaching) await t.detaching;
   clearTimeout(t.idle);
   t.idle = setTimeout(() => detach(tabId), BUSY_MS);
   t.busy = true;
@@ -63,27 +121,38 @@ export async function attach(tabId) {
         await chrome.debugger.attach({ tabId }, "1.3");
       } catch (e) {
         const m = String((e && e.message) || e);
-        if (!/already attached/i.test(m)) throw fault("PAGE_BLOCKED", why(m));
+        if (!(/already attached/i.test(m) && !/Another debugger/i.test(m))) {
+          throw fault("PAGE_BLOCKED", why(m));
+        }
       }
-      t.attached = true;
+      resetAttachment(t);
       t.stoppedByUser = false;
-      t.children.clear();
-      t.frameOf.clear();
-      t.worlds.clear();
       if (!t.console) t.console = await devHost(tabId);
-      await Promise.all([
-        send(tabId, "Page.enable"),
-        ...(t.console ? [send(tabId, "Runtime.enable")] : []),
-        send(tabId, "Network.enable"),
-      ]);
-      await send(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
-      await send(tabId, "Page.setInterceptFileChooserDialog", { enabled: false }).catch(() => {});
-      await autoAttach(tabId);
+      try {
+        await Promise.all([
+          send(tabId, "Page.enable"),
+          ...(t.console ? [send(tabId, "Runtime.enable")] : []),
+          send(tabId, "Network.enable"),
+        ]);
+        await send(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+        await send(tabId, "Page.setInterceptFileChooserDialog", { enabled: false }).catch(() => {});
+        await autoAttach(tabId);
+        t.attached = true;
+        t.busy = true;
+        t.idle = setTimeout(() => detach(tabId), BUSY_MS);
+      } catch (e) {
+        resetAttachment(t);
+        await chrome.debugger.detach({ tabId }).catch(() => {});
+        throw e;
+      }
     })().finally(() => {
       t.attaching = null;
     });
   }
   await t.attaching;
+  clearTimeout(t.idle);
+  t.idle = setTimeout(() => detach(tabId), BUSY_MS);
+  t.busy = true;
   return t;
 }
 
@@ -117,7 +186,7 @@ function why(m) {
 
 export function hold(tabId) {
   const t = tabs.get(tabId);
-  if (!t || !t.attached || t.stoppedByUser || t.attaching) return false;
+  if (!t || !t.attached || t.stoppedByUser || t.attaching || t.detaching) return false;
   clearTimeout(t.idle);
   t.idle = setTimeout(() => detach(tabId), BUSY_MS);
   t.busy = true;
@@ -126,25 +195,33 @@ export function hold(tabId) {
 
 export function release(tabId) {
   const t = tabs.get(tabId);
-  if (!t || !t.attached || !t.busy || t.typing) return;
+  if (!t || !t.attached || !t.busy || t.typing || t.activeCalls > 0) return;
   t.busy = false;
   clearTimeout(t.idle);
   t.idle = setTimeout(() => detach(tabId), IDLE_MS);
 }
 
-export function releaseAll() {
-  for (const id of tabs.keys()) release(id);
-}
-
 export async function detach(tabId) {
   const t = tabs.get(tabId);
-  if (!t || !t.attached) return;
-  clearTimeout(t.idle);
-  await send(tabId, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
-  t.attached = false;
-  try {
-    await chrome.debugger.detach({ tabId });
-  } catch {}
+  if (!t) return;
+  if (t.detaching) return t.detaching;
+  if (!t.attached && !t.attaching) {
+    resetAttachment(t);
+    return;
+  }
+  const wasAttached = t.attached;
+  resetAttachment(t);
+  t.detaching = (async () => {
+    if (wasAttached) {
+      await send(tabId, "Emulation.setFocusEmulationEnabled", { enabled: false }, undefined, 2000).catch(() => {});
+    }
+    try {
+      await chrome.debugger.detach({ tabId });
+    } catch {}
+  })().finally(() => {
+    t.detaching = null;
+  });
+  await t.detaching;
 }
 
 function autoAttach(tabId, sid) {
@@ -175,20 +252,49 @@ export function fault(code, message) {
   return e;
 }
 
-export function send(tabId, method, params = {}, sid) {
+export function send(tabId, method, params = {}, sid, timeoutMs = CDP_TIMEOUT_MS) {
   const to = sid ? { tabId, sessionId: sid } : { tabId };
   if (method.startsWith("Input.")) {
     const t = tabs.get(tabId);
     if (t) t.sentInput = true;
   }
-  return chrome.debugger.sendCommand(to, method, params).catch((e) => {
+  const cmd = chrome.debugger.sendCommand(to, method, params).catch((e) => {
     const m = String((e && e.message) || e);
     if (!sid && /Debugger is not attached|No tab with given id|detached/i.test(m)) {
       const t = tabs.get(tabId);
-      if (t) t.attached = false;
+      if (t) resetAttachment(t);
     }
     throw new Error(m.replace(/^\{"code":-?\d+,"message":"(.*)"\}$/, "$1"));
   });
+  if (!timeoutMs || timeoutMs <= 0) return cmd;
+  let timer = 0;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(fault("WAIT_TIMEOUT", `CDP ${method} timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+  });
+  cmd.catch(() => {});
+  return Promise.race([cmd, deadline]).finally(() => clearTimeout(timer));
+}
+
+export function trackObjectGroup(t, objectGroup, sid) {
+  let set = t.objectGroups.get(objectGroup);
+  if (!set) {
+    set = new Set();
+    t.objectGroups.set(objectGroup, set);
+  }
+  set.add(sid || "");
+}
+
+export function releaseObjectGroup(t, objectGroup) {
+  const set = t.objectGroups.get(objectGroup);
+  if (!set) return;
+  t.objectGroups.delete(objectGroup);
+  if (!t.attached) return;
+  for (const key of set) {
+    const sid = key || undefined;
+    send(t.tabId, "Runtime.releaseObjectGroup", { objectGroup }, sid, 2000).catch(() => {});
+  }
 }
 
 const STREAMING = new Set(["EventSource", "WebSocket", "Ping", "CSPViolationReport", "Preflight"]);
@@ -197,7 +303,7 @@ chrome.debugger.onEvent.addListener((src, method, p) => {
   const t = tabs.get(src.tabId);
   if (!t) return;
   const sid = src.sessionId;
-  if (sid && method.startsWith("Page.")) return;
+  if (sid && method.startsWith("Page.") && method !== "Page.fileChooserOpened") return;
   const req = (id) => (sid ? sid + ":" + id : id);
   switch (method) {
     case "Target.attachedToTarget": {
@@ -272,13 +378,23 @@ chrome.debugger.onEvent.addListener((src, method, p) => {
         t.answered = { type: p.type, message: p.message, accept: a.accept };
       } else {
         t.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt };
+        if (t.inputSignal) t.inputSignal.aborted = true;
+        const waiters = t.dialogWaiters.splice(0);
+        for (const w of waiters) {
+          if (w && w.onDialog) w.onDialog(t.dialog);
+        }
       }
       break;
     case "Page.javascriptDialogClosed":
       t.dialog = null;
       break;
     case "Page.fileChooserOpened":
-      if (t.chooser) t.chooser(p);
+      if (t.chooser) {
+        const resolveChooser = t.chooser;
+        t.chooser = null;
+        t.chooserReject = null;
+        resolveChooser({ ...p, sid });
+      }
       break;
   }
 });
@@ -286,11 +402,8 @@ chrome.debugger.onEvent.addListener((src, method, p) => {
 chrome.debugger.onDetach.addListener((src, reason) => {
   const t = tabs.get(src.tabId);
   if (!t) return;
-  t.attached = false;
-  t.children.clear();
-  t.frameOf.clear();
-  t.worlds.clear();
   if (reason === "canceled_by_user") t.stoppedByUser = true;
+  resetAttachment(t);
 });
 
 function log(t, level, text) {
@@ -352,9 +465,15 @@ async function inWorld(t, where, fn) {
   }
 }
 
-export async function read(t, expression, where = {}) {
+export async function read(t, expression, where = {}, timeoutMs = CDP_TIMEOUT_MS) {
   return inWorld(t, where, async (contextId) => {
-    const r = await send(t.tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true, awaitPromise: true }, where.sid);
+    const r = await send(
+      t.tabId,
+      "Runtime.evaluate",
+      { expression, contextId, returnByValue: true, awaitPromise: true },
+      where.sid,
+      timeoutMs,
+    );
     if (r.exceptionDetails) {
       throw new Error((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text);
     }
@@ -362,21 +481,40 @@ export async function read(t, expression, where = {}) {
   });
 }
 
-export async function evaluate(t, expression, objectGroup, where = {}) {
+export async function evaluate(t, expression, objectGroup, where = {}, timeoutMs = CDP_TIMEOUT_MS) {
   return inWorld(t, where, async (contextId) => {
-    return (await send(t.tabId, "Runtime.evaluate", { expression, contextId, objectGroup }, where.sid)).result;
+    if (objectGroup) trackObjectGroup(t, objectGroup, where.sid);
+    return (await send(t.tabId, "Runtime.evaluate", { expression, contextId, objectGroup }, where.sid, timeoutMs)).result;
   });
 }
 
 export async function resolve(t, backendNodeId, where = {}, objectGroup = "zenpie-act") {
   return inWorld(t, where, async (executionContextId) => {
+    if (objectGroup) trackObjectGroup(t, objectGroup, where.sid);
     return (await send(t.tabId, "DOM.resolveNode", { backendNodeId, objectGroup, executionContextId }, where.sid)).object;
   });
 }
 
+function raceDialog(t, promise) {
+  if (t.dialog || !t.attached) return Promise.resolve(null);
+  let waiter = null;
+  const dlg = new Promise((r) => {
+    waiter = { onDialog: () => r(null), onDetach: () => r(null) };
+    t.dialogWaiters.push(waiter);
+  });
+  promise.catch(() => {});
+  return Promise.race([promise, dlg]).finally(() => {
+    if (waiter) {
+      const idx = t.dialogWaiters.indexOf(waiter);
+      if (idx !== -1) t.dialogWaiters.splice(idx, 1);
+    }
+  });
+}
+
 export async function watch(t, frame, sid) {
+  if (t.dialog || !t.attached) return null;
   try {
-    const v = await read(t, WATCH, { frame, sid });
+    const v = await raceDialog(t, read(t, WATCH, { frame, sid }, 2000));
     return Array.isArray(v) ? v : null;
   } catch {
     return null;
@@ -384,33 +522,39 @@ export async function watch(t, frame, sid) {
 }
 
 export async function settle(t, bound = 2500, quiet = 400, frames = []) {
+  if (t.dialog || !t.attached) return;
   const end = Date.now() + bound;
-  await sleep(60);
+  await raceDialog(t, sleep(60));
   const watched = [{}, ...frames.filter((f) => f && (f.frame || f.sid))];
   while (Date.now() < end) {
+    if (t.dialog || !t.attached) return;
     const now = Date.now();
     for (const [id, at] of t.inflight) {
       if (now - at > 10000) t.inflight.delete(id);
     }
     if (!t.loading && t.inflight.size === 0 && now - t.lastNet >= quiet) {
       const reads = await Promise.all(watched.map((f) => watch(t, f.frame, f.sid)));
+      if (t.dialog || !t.attached) return;
       if (reads.every((r) => !r || r[1] >= quiet)) return;
     }
-    await sleep(80);
+    await raceDialog(t, sleep(80));
   }
 }
 
 export async function waitLoad(t, bound = 30000) {
+  if (t.dialog || !t.attached) return true;
   const end = Date.now() + bound;
-  await sleep(100);
+  await raceDialog(t, sleep(100));
   while (Date.now() < end) {
+    if (t.dialog || !t.attached) return true;
     if (!t.loading) {
       try {
-        const v = await read(t, "document.readyState");
+        const v = await raceDialog(t, read(t, "document.readyState", {}, 3000));
+        if (t.dialog || !t.attached) return true;
         if (v === "complete" || v === "interactive") return true;
       } catch {}
     }
-    await sleep(150);
+    await raceDialog(t, sleep(150));
   }
   return false;
 }

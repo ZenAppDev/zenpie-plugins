@@ -126,17 +126,17 @@ async fn stage4_device_code_and_pkce_oauth_flows() {
         )
         .await
         .expect("authorize pkce");
-    let state = pkce_auth["auth_id"].as_str().expect("state").to_string();
     assert_eq!(
         pkce_auth["redirect_uri"],
         "http://localhost:1455/auth/callback"
     );
     assert!(
-        pkce_auth["verification_uri"]
+        pkce_auth["host_pkce"]["authorization_url"]
             .as_str()
             .expect("uri")
-            .contains("code_challenge_method=S256")
+            .starts_with("https://auth.openai.com/oauth/authorize?")
     );
+    let state = "st_host_pkce_test";
 
     let pkce_jwt = fake_jwt("acct-pkce-2", "bob@example.com", "pro");
     fx.http.push(Reply::json(
@@ -147,10 +147,15 @@ async fn stage4_device_code_and_pkce_oauth_flows() {
         }),
     ));
     let cb = format!("http://localhost:1455/auth/callback?code=code_ok&state={state}");
+    let input = json!({
+        "callback_url": cb,
+        "code_verifier": "host_verifier_123",
+    })
+    .to_string();
     let pkce_cred = fx
         .provider(
             "finish",
-            json!({"provider-id": "codex", "auth-id": state, "input": cb}),
+            json!({"provider-id": "codex", "auth-id": state, "input": input}),
         )
         .await
         .expect("finish pkce");

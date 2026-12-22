@@ -7,12 +7,12 @@ use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
     EMBEDDINGS_PATH, SYSTEMONE_PATH,
-    catalog::attach_reasoning_metadata,
-    check_non_blank_key, extract_model_protocols_and_apis, format_money, header, header_value,
-    is_passthrough_protocol, parse_json_f64, parse_utc_datetime_to_rfc3339,
+    catalog::{attach_provider_pricing, parse_openai_compatible_models},
+    check_non_blank_key, format_money, header, header_value, is_passthrough_protocol,
+    parse_json_f64, parse_utc_datetime_to_rfc3339,
     provider::{
-        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor,
-        apply_pure_passthrough_metadata, auth_headers_for_path, parse_simple_allowlist,
+        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, auth_headers_for_path,
+        parse_simple_allowlist,
     },
 };
 
@@ -20,6 +20,7 @@ pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "openrouter";
+pub const API_HOST: &str = "openrouter.ai";
 /// OpenRouter API 根地址。
 pub const API_BASE: &str = "https://openrouter.ai/api/v1";
 /// OpenAI Chat 上游地址。
@@ -141,97 +142,91 @@ fn parse_per_1m(v: Option<&Value>) -> Option<f64> {
 }
 
 /// 解析 OpenRouter `/api/v1/models` 目录为 ZenPie 模型清单。
-pub fn parse_models(body: &Value, cfg: &Settings) -> Vec<Value> {
-    let Some(data) = body.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in data {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let Some(id) = obj.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if cfg.free_only && !id.ends_with(":free") {
-            continue;
-        }
-        if let Some(allow) = &cfg.allowlist
-            && !allow.iter().any(|a| a == id)
-        {
-            continue;
-        }
-        let (mut protocols, supported_apis) = extract_model_protocols_and_apis(id, obj);
-        let pure_passthrough =
-            !protocols.is_empty() && protocols.iter().all(|p| is_passthrough_protocol(p));
-        if pure_passthrough {
-            let mut map = serde_json::Map::new();
-            map.insert("id".into(), json!(id));
-            map.insert(
-                "name".into(),
-                json!(obj.get("name").and_then(Value::as_str).unwrap_or(id)),
-            );
-            apply_pure_passthrough_metadata(&mut map, &protocols, &supported_apis);
-            out.push(Value::Object(map));
-            continue;
-        }
-        if protocols.is_empty() {
-            protocols = PROTOCOLS.iter().map(|p| (*p).to_string()).collect();
-        }
-        let input_mods = obj
-            .get("architecture")
-            .and_then(|a| a.get("input_modalities"))
-            .and_then(Value::as_array);
-        let supports_images = input_mods.is_some_and(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .any(|m| m.eq_ignore_ascii_case("image"))
+pub fn parse_models(body: &Value, cfg: &Settings) -> Result<Vec<Value>, PluginError> {
+    let mut out = parse_openai_compatible_models(
+        body,
+        &PROTOCOLS,
+        API_HOST,
+        false,
+        cfg.allowlist.as_deref(),
+    )?;
+    if cfg.free_only {
+        out.retain(|item| {
+            item.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.ends_with(":free"))
         });
-        let pricing = obj.get("pricing");
-        let input_price = parse_per_1m(pricing.and_then(|p| p.get("prompt")));
-        let output_price = parse_per_1m(pricing.and_then(|p| p.get("completion")));
-        let context_len = obj.get("context_length").and_then(Value::as_u64);
-        let max_out = obj
-            .get("top_provider")
-            .and_then(|t| t.get("max_completion_tokens"))
-            .and_then(Value::as_u64);
-
-        let mut entry = json!({
-            "id": id,
-            "name": obj.get("name").and_then(Value::as_str).unwrap_or(id),
-            "protocols": protocols,
-            "capabilities": {
-                "supports_images": supports_images,
-                "tool_call": true,
-            },
-            "web_search": {
-                "protocols": ["openai_chat"],
-                "with_function_tools": true,
-                "quirks": ["openrouter_web_plugin"],
-            },
-        });
-        if !supported_apis.is_empty() {
-            entry["supported_apis"] = json!(supported_apis);
-        }
-        if let Some(map) = entry.as_object_mut() {
-            attach_reasoning_metadata(id, obj, map);
-        }
-        if let Some(ctx) = context_len {
-            entry["limit"] = json!({
-                "context": ctx,
-                "output": max_out.unwrap_or(16_384),
-            });
-        }
-        if let (Some(inp), Some(outp)) = (input_price, output_price) {
-            entry["cost"] = json!({
-                "input": inp,
-                "output": outp,
-                "currency": "USD",
-            });
-        }
-        out.push(entry);
     }
-    out
+    for item in &mut out {
+        let Some(entry) = item.as_object_mut() else {
+            continue;
+        };
+        let is_special = entry
+            .get("protocols")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                !arr.is_empty()
+                    && arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .all(|p| matches!(p, "images" | "videos") || is_passthrough_protocol(p))
+            });
+        let pricing_val = entry.remove("pricing");
+        if !is_special {
+            let supports_images = entry
+                .get("architecture")
+                .and_then(|a| a.get("input_modalities"))
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .any(|m| m.eq_ignore_ascii_case("image"))
+                });
+            if supports_images {
+                let caps = entry
+                    .entry("capabilities".to_string())
+                    .or_insert_with(|| json!({}));
+                if let Some(c) = caps.as_object_mut() {
+                    c.insert("supports_images".into(), json!(true));
+                }
+            }
+            let mut limit = serde_json::Map::new();
+            if let Some(ctx) = entry
+                .get("context_length")
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+            {
+                limit.insert("context".into(), json!(ctx));
+            }
+            if let Some(max_out) = entry
+                .get("top_provider")
+                .and_then(|t| t.get("max_completion_tokens"))
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+            {
+                limit.insert("output".into(), json!(max_out));
+            }
+            if !limit.is_empty() {
+                entry.insert("limit".into(), Value::Object(limit));
+            }
+        }
+        if let Some(pricing) = pricing_val
+            && let (Some(inp), Some(outp)) = (
+                parse_per_1m(pricing.get("prompt")),
+                parse_per_1m(pricing.get("completion")),
+            )
+        {
+            attach_provider_pricing(
+                entry,
+                json!({
+                    "input": inp,
+                    "output": outp,
+                    "currency": "USD",
+                }),
+            );
+        }
+    }
+    Ok(out)
 }
 
 /// 合并 OpenRouter `/api/v1/credits` 与可选 `/api/v1/key`（密钥限额与免费模型每日额度窗口）。
@@ -242,8 +237,16 @@ pub fn parse_credits_quota_with_key(
     use zenpie_plugins_kit::quota::{QuotaReply, QuotaWindow};
 
     let data = credits_body.get("data").unwrap_or(credits_body);
-    let total = parse_json_f64(data.get("total_credits")).unwrap_or(0.0);
-    let used = parse_json_f64(data.get("total_usage")).unwrap_or(0.0);
+    let Some(total) = parse_json_f64(data.get("total_credits")) else {
+        return Err(PluginError::internal(
+            "OpenRouter Credits 响应缺少 total_credits 字段",
+        ));
+    };
+    let Some(used) = parse_json_f64(data.get("total_usage")) else {
+        return Err(PluginError::internal(
+            "OpenRouter Credits 响应缺少 total_usage 字段",
+        ));
+    };
     let remaining = total - used;
     let healthy = remaining > 0.0 || (total == 0.0 && remaining >= 0.0);
 
@@ -286,19 +289,31 @@ pub fn parse_credits_quota_with_key(
         if let Some(free) = is_free_tier {
             tier = Some(if free { "Free Tier" } else { "Paid" });
         }
-        let free_daily_limit =
-            if is_free_tier == Some(true) || (is_free_tier.is_none() && total < 10.0) {
-                50.0
-            } else {
-                1000.0
-            };
-        let free_used = parse_json_f64(key_data.get("free_requests_used"));
+        let free_daily = key_data
+            .get("free_model_daily_requests")
+            .and_then(Value::as_object);
+        let free_daily_limit = free_daily
+            .and_then(|o| parse_json_f64(o.get("limit")))
+            .filter(|&l| l > 0.0)
+            .unwrap_or_else(|| {
+                if is_free_tier == Some(true) || (is_free_tier.is_none() && total < 10.0) {
+                    50.0
+                } else {
+                    1000.0
+                }
+            });
+        let free_remaining = free_daily.and_then(|o| parse_json_f64(o.get("remaining")));
+        let free_used = free_daily
+            .and_then(|o| parse_json_f64(o.get("used")))
+            .or_else(|| parse_json_f64(key_data.get("free_requests_used")))
+            .or_else(|| free_remaining.map(|r| (free_daily_limit - r).max(0.0)));
         let free_usage_percent =
             free_used.map(|u| (u / free_daily_limit * 100.0).clamp(0.0, 100.0));
         windows.push(
             QuotaWindow::new("免费模型每日额度")
                 .used(free_used)
                 .limit(Some(free_daily_limit))
+                .remaining(free_remaining)
                 .usage_percent(free_usage_percent)
                 .unit(Some("Requests".into()))
                 .aside(true),
@@ -427,6 +442,7 @@ fn list_providers(_: Value) -> Option<Value> {
         )
         .brand_label("OpenRouter")
         .short_label("OpenRouter")
+        .aggregator(true)
         .aliases(&["open-router"])
         .default_base_url(API_BASE)
         .key_prefixes(&["sk-or-v1-", "sk-or-"])
@@ -472,7 +488,7 @@ mod wasm {
                 key_id: &key_id,
                 error_prefix: "获取 OpenRouter 模型列表失败",
             })?;
-            Ok(Value::Array(parse_models(&v, &cfg)))
+            Ok(Value::Array(parse_models(&v, &cfg)?))
         })())
     }
 
@@ -603,11 +619,13 @@ mod tests {
                 ]
             }),
             &cfg,
-        );
+        )
+        .expect("models");
         assert_eq!(catalog.len(), 3);
         assert_eq!(catalog[0]["capabilities"]["supports_images"], true);
-        assert_eq!(catalog[0]["cost"]["input"], 3.0);
-        assert_eq!(catalog[0]["cost"]["output"], 15.0);
+        assert_eq!(catalog[0]["capabilities"]["pricing"]["input"], 3.0);
+        assert_eq!(catalog[0]["capabilities"]["pricing"]["output"], 15.0);
+        assert_eq!(catalog[0]["capabilities"]["pricing"]["source"], "provider");
         assert_eq!(
             catalog[0]["web_search"],
             json!({
@@ -650,7 +668,8 @@ mod tests {
                 ]
             }),
             &free_cfg,
-        );
+        )
+        .expect("free models");
         assert_eq!(free_only.len(), 1);
         assert_eq!(free_only[0]["id"], "meta-llama/llama-3.3-70b:free");
 

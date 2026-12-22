@@ -1,19 +1,17 @@
-//! WebSocket relay between MCP sessions and connected Chromium MV3 browser extensions.
-
 use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Query, State};
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use crate::ext::{
     EXT_ID, EXT_ORIGIN, bundled_version, is_older_version, refresh_installed_extension,
@@ -21,8 +19,15 @@ use crate::ext::{
 
 const MAX_WS_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(100);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_EXTENSION_CONNS: usize = 32;
 
-/// Metadata for a single connected Chromium browser instance.
+struct ConnPending {
+    closed: bool,
+    calls: HashMap<String, oneshot::Sender<Value>>,
+}
+
 pub struct BrowserConn {
     pub id: String,
     pub version: String,
@@ -31,16 +36,45 @@ pub struct BrowserConn {
     pub connected_unix: u64,
     pub warned_outdated: AtomicBool,
     tx: mpsc::UnboundedSender<String>,
+    pending: Mutex<ConnPending>,
 }
 
 impl BrowserConn {
-    /// Human-readable browser name parsed from its `navigator.userAgent` (e.g. `Chrome 131`, `Edge 131`).
     pub fn display_name(&self) -> String {
         browser_display_name(&self.agent)
     }
+
+    fn insert_pending(&self, call_id: String, tx: oneshot::Sender<Value>) -> bool {
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.closed {
+            return false;
+        }
+        guard.calls.insert(call_id, tx);
+        true
+    }
+
+    fn remove_pending(&self, call_id: &str) {
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        guard.calls.remove(call_id);
+    }
+
+    fn complete_call(&self, call_id: &str, result: Value) {
+        let sender = {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            guard.calls.remove(call_id)
+        };
+        if let Some(tx) = sender {
+            let _ = tx.send(result);
+        }
+    }
+
+    fn close_and_drain(&self) {
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        guard.closed = true;
+        guard.calls.clear();
+    }
 }
 
-/// Parses a Chromium `User-Agent` string into a concise `<Browser> <major>` label.
 pub fn browser_display_name(ua: &str) -> String {
     for &(token, label) in &[
         ("Edg/", "Edge"),
@@ -65,29 +99,36 @@ pub fn browser_display_name(ua: &str) -> String {
 struct RelayInner {
     conns: Vec<Arc<BrowserConn>>,
     chosen: HashMap<String, String>,
-    pending: HashMap<String, oneshot::Sender<Value>>,
     next_conn_id: u64,
-    next_call_id: u64,
 }
 
-/// Shared relay coordinating connected browser extensions and in-flight RPC calls.
 pub struct BrowserRelay {
     gateway_ws_url: String,
     access_key: Option<String>,
+    allow_ext_refresh: bool,
+    ext_refreshed: AtomicBool,
+    active_sockets: AtomicUsize,
+    next_call_id: AtomicU64,
     inner: Mutex<RelayInner>,
 }
 
 impl BrowserRelay {
-    pub fn new(gateway_ws_url: String, access_key: Option<String>) -> Self {
+    pub fn new(
+        gateway_ws_url: String,
+        access_key: Option<String>,
+        allow_ext_refresh: bool,
+    ) -> Self {
         Self {
             gateway_ws_url,
             access_key: access_key.filter(|k| !k.trim().is_empty()),
+            allow_ext_refresh,
+            ext_refreshed: AtomicBool::new(false),
+            active_sockets: AtomicUsize::new(0),
+            next_call_id: AtomicU64::new(0),
             inner: Mutex::new(RelayInner {
                 conns: Vec::new(),
                 chosen: HashMap::new(),
-                pending: HashMap::new(),
                 next_conn_id: 0,
-                next_call_id: 0,
             }),
         }
     }
@@ -96,13 +137,11 @@ impl BrowserRelay {
         self.access_key.as_deref()
     }
 
-    /// Returns all currently connected browser instances in connection order.
     pub fn all_browsers(&self) -> Vec<Arc<BrowserConn>> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.conns.clone()
     }
 
-    /// Resolves the target browser for `session` (its explicitly chosen browser if still connected, else the latest).
     pub fn for_session(&self, session: &str) -> Option<Arc<BrowserConn>> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !session.is_empty()
@@ -114,7 +153,6 @@ impl BrowserRelay {
         guard.conns.last().cloned()
     }
 
-    /// Formats the `browsers` action list, marking the active browser for `session` with `*`.
     pub fn list_browsers_text(&self, session: &str) -> String {
         let all = self.all_browsers();
         if all.is_empty() {
@@ -142,7 +180,6 @@ impl BrowserRelay {
         lines.join("\n")
     }
 
-    /// Pins `session` to a browser matched by ID (`b1`) or unique case-insensitive name substring (`edge`).
     pub fn choose_browser(&self, session: &str, which: &str) -> Result<Arc<BrowserConn>, String> {
         let needle = which.trim().to_ascii_lowercase();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -174,7 +211,6 @@ impl BrowserRelay {
         }
     }
 
-    /// Sends a tool invocation over WebSocket to `session`'s browser and awaits its JSON response.
     pub async fn call_extension(
         self: &Arc<Self>,
         session: &str,
@@ -184,16 +220,13 @@ impl BrowserRelay {
         let Some(conn) = self.for_session(session) else {
             return Err(not_connected_message());
         };
-        let (call_id, rx) = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.next_call_id += 1;
-            let id = guard.next_call_id.to_string();
-            let (tx, rx) = oneshot::channel();
-            guard.pending.insert(id.clone(), tx);
-            (id, rx)
-        };
+        let call_id = (self.next_call_id.fetch_add(1, Ordering::Relaxed) + 1).to_string();
+        let (tx, rx) = oneshot::channel();
+        if !conn.insert_pending(call_id.clone(), tx) {
+            return Err("couldn't reach ZenPie Browser extension: connection closed".to_string());
+        }
         let cleanup = PendingGuard {
-            relay: Arc::clone(self),
+            conn: Arc::clone(&conn),
             call_id: call_id.clone(),
         };
 
@@ -227,7 +260,6 @@ impl BrowserRelay {
         res
     }
 
-    /// Prepends a one-time reload notice per connection if the browser is running an older extension version.
     pub fn maybe_prepend_outdated_notice(&self, session: &str, result: &mut Value) {
         let Some(conn) = self.for_session(session) else {
             return;
@@ -257,7 +289,6 @@ impl BrowserRelay {
         }
     }
 
-    /// JSON summary served by `GET /healthz` and `zenpie-browser status`.
     pub fn status_json(&self) -> Value {
         let all = self.all_browsers();
         let list: Vec<Value> = all
@@ -283,6 +314,28 @@ impl BrowserRelay {
         })
     }
 
+    fn try_acquire_socket_slot(self: &Arc<Self>) -> Option<SocketSlotGuard> {
+        let mut cur = self.active_sockets.load(Ordering::Acquire);
+        loop {
+            if cur >= MAX_EXTENSION_CONNS {
+                return None;
+            }
+            match self.active_sockets.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(SocketSlotGuard {
+                        relay: Arc::clone(self),
+                    });
+                }
+                Err(next) => cur = next,
+            }
+        }
+    }
+
     fn register_conn(
         &self,
         version: String,
@@ -300,37 +353,50 @@ impl BrowserRelay {
             connected_unix: zenpie_x::now_unix_secs(),
             warned_outdated: AtomicBool::new(false),
             tx,
+            pending: Mutex::new(ConnPending {
+                closed: false,
+                calls: HashMap::new(),
+            }),
         });
         guard.conns.push(Arc::clone(&conn));
         conn
     }
 
     fn remove_conn(&self, conn_id: &str) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.conns.retain(|c| c.id != conn_id);
-        guard.chosen.retain(|_, v| v != conn_id);
-    }
-
-    fn complete_call(&self, call_id: &str, result: Value) {
-        let sender = {
+        let removed = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.pending.remove(call_id)
+            let found = guard
+                .conns
+                .iter()
+                .position(|c| c.id == conn_id)
+                .map(|idx| guard.conns.remove(idx));
+            guard.chosen.retain(|_, v| v != conn_id);
+            found
         };
-        if let Some(tx) = sender {
-            let _ = tx.send(result);
+        if let Some(conn) = removed {
+            conn.close_and_drain();
         }
     }
 }
 
-struct PendingGuard {
+struct SocketSlotGuard {
     relay: Arc<BrowserRelay>,
+}
+
+impl Drop for SocketSlotGuard {
+    fn drop(&mut self) {
+        self.relay.active_sockets.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct PendingGuard {
+    conn: Arc<BrowserConn>,
     call_id: String,
 }
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
-        let mut guard = self.relay.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.pending.remove(&self.call_id);
+        self.conn.remove_pending(&self.call_id);
     }
 }
 
@@ -341,16 +407,9 @@ pub fn not_connected_message() -> String {
     )
 }
 
-#[derive(Deserialize)]
-pub struct ExtensionWsQuery {
-    pub key: Option<String>,
-}
-
-/// Verifies `Origin == chrome-extension://<EXT_ID>` plus loopback/key auth and upgrades `/v1/browser/extension`.
 pub async fn ws_upgrade_handler(
     State(relay): State<Arc<BrowserRelay>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Query(query): Query<ExtensionWsQuery>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -366,26 +425,18 @@ pub async fn ws_upgrade_handler(
             .into_response();
     }
 
-    let provided_key = query
-        .key
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| bearer_token(&headers));
-
-    let key_authenticated = if let Some(expected) = relay.access_key() {
-        let Some(actual) = provided_key else {
-            return (StatusCode::FORBIDDEN, "access key required").into_response();
-        };
-        if !zenpie_x::crypto::constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
-            return (StatusCode::FORBIDDEN, "invalid access key").into_response();
+    let pre_authenticated = if let Some(expected) = relay.access_key() {
+        if let Some(actual) = bearer_token(&headers) {
+            if !zenpie_x::crypto::constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
+                return (StatusCode::FORBIDDEN, "invalid access key").into_response();
+            }
+            true
+        } else {
+            false
         }
-        true
     } else {
-        let host = headers
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        if !peer.ip().is_loopback() || !is_loopback_host_header(host) {
+        let host_ok = single_host_header(&headers).is_some_and(is_loopback_host_header);
+        if !peer.ip().to_canonical().is_loopback() || !host_ok {
             return (
                 StatusCode::FORBIDDEN,
                 "remote browser connections require starting zenpie-browser with --key",
@@ -395,15 +446,24 @@ pub async fn ws_upgrade_handler(
         false
     };
 
+    let Some(slot) = relay.try_acquire_socket_slot() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many browser connections",
+        )
+            .into_response();
+    };
+
     ws.max_message_size(MAX_WS_FRAME_BYTES)
         .max_frame_size(MAX_WS_FRAME_BYTES)
-        .on_upgrade(move |socket| handle_extension_socket(relay, socket, key_authenticated))
+        .on_upgrade(move |socket| handle_extension_socket(relay, socket, pre_authenticated, slot))
 }
 
 async fn handle_extension_socket(
     relay: Arc<BrowserRelay>,
     socket: WebSocket,
-    key_authenticated: bool,
+    pre_authenticated: bool,
+    _slot: SocketSlotGuard,
 ) {
     let (mut ws_sink, mut ws_stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
@@ -416,8 +476,88 @@ async fn handle_extension_socket(
         }
     });
 
-    let mut registered_id: Option<String> = None;
-    while let Some(Ok(frame)) = ws_stream.next().await {
+    let hello_deadline = Instant::now() + HELLO_TIMEOUT;
+    let hello_msg = loop {
+        let next = tokio::time::timeout_at(hello_deadline, ws_stream.next()).await;
+        let Ok(Some(Ok(frame))) = next else {
+            writer.abort();
+            return;
+        };
+        let text = match frame {
+            Message::Text(t) => t.to_string(),
+            Message::Binary(b) => match String::from_utf8(b.to_vec()) {
+                Ok(s) => s,
+                Err(_) => {
+                    writer.abort();
+                    return;
+                }
+            },
+            Message::Close(_) => {
+                writer.abort();
+                return;
+            }
+            _ => continue,
+        };
+        let Ok(msg) = serde_json::from_str::<Value>(&text) else {
+            writer.abort();
+            return;
+        };
+        break msg;
+    };
+
+    if hello_msg.get("type").and_then(Value::as_str) != Some("hello") {
+        writer.abort();
+        return;
+    }
+
+    let key_authenticated = if let Some(expected) = relay.access_key() {
+        if !pre_authenticated {
+            let Some(actual) = hello_msg
+                .get("key")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                writer.abort();
+                return;
+            };
+            if !zenpie_x::crypto::constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
+                writer.abort();
+                return;
+            }
+        }
+        true
+    } else {
+        false
+    };
+
+    let version = hello_msg
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("0.0.0")
+        .to_string();
+    let agent = hello_msg
+        .get("agent")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let conn = relay.register_conn(version.clone(), agent, key_authenticated, tx.clone());
+
+    if !key_authenticated
+        && relay.allow_ext_refresh
+        && is_older_version(&version, &bundled_version())
+        && relay
+            .ext_refreshed
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    {
+        let ws_url = relay.gateway_ws_url.clone();
+        drop(tokio::task::spawn_blocking(move || {
+            refresh_installed_extension(&ws_url);
+        }));
+    }
+
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout(WS_IDLE_TIMEOUT, ws_stream.next()).await {
         let text = match frame {
             Message::Text(t) => t.to_string(),
             Message::Binary(b) => match String::from_utf8(b.to_vec()) {
@@ -431,29 +571,7 @@ async fn handle_extension_socket(
             continue;
         };
         match msg.get("type").and_then(Value::as_str) {
-            Some("hello") => {
-                let version = msg
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("0.0.0")
-                    .to_string();
-                let agent = msg
-                    .get("agent")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                if registered_id.is_none() {
-                    let conn =
-                        relay.register_conn(version.clone(), agent, key_authenticated, tx.clone());
-                    registered_id = Some(conn.id.clone());
-                }
-                if !key_authenticated && is_older_version(&version, &bundled_version()) {
-                    let ws_url = relay.gateway_ws_url.clone();
-                    drop(tokio::task::spawn_blocking(move || {
-                        refresh_installed_extension(&ws_url, "");
-                    }));
-                }
-            }
+            Some("hello") => {}
             Some("ping") => {
                 let _ = tx.send("{\"type\":\"pong\"}".to_string());
             }
@@ -462,15 +580,13 @@ async fn handle_extension_socket(
                     && !id.is_empty()
                 {
                     let result = msg.get("result").cloned().unwrap_or(Value::Null);
-                    relay.complete_call(id, result);
+                    conn.complete_call(id, result);
                 }
             }
         }
     }
 
-    if let Some(conn_id) = registered_id {
-        relay.remove_conn(&conn_id);
-    }
+    relay.remove_conn(&conn.id);
     writer.abort();
 }
 
@@ -482,14 +598,64 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-pub fn is_loopback_host_header(host_header: &str) -> bool {
-    let host = if let Some(bracketed) = host_header.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or_default()
-    } else {
-        host_header.split(':').next().unwrap_or_default()
+pub fn single_host_header(headers: &HeaderMap) -> Option<&str> {
+    let mut vals = headers.get_all(header::HOST).iter();
+    let first = vals.next()?;
+    if vals.next().is_some() {
+        return None;
+    }
+    first.to_str().ok()
+}
+
+enum ParsedHost<'a> {
+    Ip(IpAddr),
+    Domain(&'a str),
+}
+
+fn parse_strict_port(port: &str) -> Option<u16> {
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    port.parse::<u16>().ok().filter(|&p| p > 0)
+}
+
+fn parse_host_header(raw: &str) -> Option<ParsedHost<'_>> {
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(rest) = raw.strip_prefix('[') {
+        let (addr_str, tail) = rest.split_once(']')?;
+        if !tail.is_empty() {
+            let port = tail.strip_prefix(':')?;
+            parse_strict_port(port)?;
+        }
+        let v6: Ipv6Addr = addr_str.parse().ok()?;
+        return Some(ParsedHost::Ip(IpAddr::V6(v6)));
+    }
+    let host = match raw.split_once(':') {
+        Some((h, port)) => {
+            parse_strict_port(port)?;
+            h
+        }
+        None => raw,
     };
-    host.eq_ignore_ascii_case("localhost")
-        || host == "127.0.0.1"
-        || host == "::1"
-        || host.starts_with("127.")
+    if let Ok(v4) = host.parse::<Ipv4Addr>() {
+        return Some(ParsedHost::Ip(IpAddr::V4(v4)));
+    }
+    if zenpie_x::is_valid_allow_host(host) {
+        return Some(ParsedHost::Domain(host));
+    }
+    None
+}
+
+pub fn is_valid_host_header(host_header: &str) -> bool {
+    parse_host_header(host_header).is_some()
+}
+
+pub fn is_loopback_host_header(host_header: &str) -> bool {
+    match parse_host_header(host_header) {
+        Some(ParsedHost::Ip(ip)) => ip.to_canonical().is_loopback(),
+        Some(ParsedHost::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
 }

@@ -33,23 +33,22 @@ pub(crate) fn extract_text_content(val: Option<&Value>) -> String {
     }
 }
 
-/// 裸 JSON 错误行最大缓冲字节数（1 MiB）。
-const BARE_JSON_LIMIT: usize = 1 << 20;
+const BARE_JSON_LIMIT: usize = 4 << 20;
 
-/// 增量 SSE 帧切分器（按行解析，兼容 `\n\n` / `\r\n\r\n` / 混合行尾，并捕获 200 流中途的裸 JSON 错误体）。
 #[derive(Debug, Default)]
 pub struct SseParser {
     line_buf: Vec<u8>,
     event: Option<String>,
     data_lines: Vec<String>,
+    saw_sse: bool,
     bare_buf: String,
     bare_depth: i32,
     bare_in_str: bool,
     bare_esc: bool,
+    bare_json: Vec<Value>,
 }
 
 impl SseParser {
-    /// 推入一段字节并吐出全部完整事件帧。
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
         self.line_buf.extend_from_slice(chunk);
         let mut out = Vec::new();
@@ -71,7 +70,6 @@ impl SseParser {
         out
     }
 
-    /// 流结束时刷出尾部残留行、未闭帧与裸 JSON 错误体。
     pub fn finish(&mut self) -> Vec<SseFrame> {
         let mut out = Vec::new();
         if !self.line_buf.is_empty() {
@@ -87,33 +85,42 @@ impl SseParser {
         out
     }
 
+    pub fn take_bare_json(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.bare_json)
+    }
+
     fn process_line(&mut self, line: &str, out: &mut Vec<SseFrame>) {
         if line.is_empty() {
-            self.flush_bare(out);
+            if self.bare_depth <= 0 {
+                self.flush_bare(out);
+            }
             self.flush_frame(out);
             return;
         }
         if line.starts_with(':') {
+            self.saw_sse = true;
             self.flush_bare(out);
             return;
         }
         if let Some(rest) = line.strip_prefix("event:") {
+            self.saw_sse = true;
             self.flush_bare(out);
             self.event = Some(rest.trim().to_string());
             return;
         }
         if let Some(rest) = line.strip_prefix("data:") {
+            self.saw_sse = true;
             self.flush_bare(out);
             let trimmed = rest.strip_prefix(' ').unwrap_or(rest);
             self.data_lines.push(trimmed.to_string());
             return;
         }
         if line.starts_with("id:") || line.starts_with("retry:") {
+            self.saw_sse = true;
             self.flush_bare(out);
             return;
         }
 
-        // 处理部分上游（如 Gemini / 代理网关）在 200 SSE 流中途直接输出无 `data:` 前缀的裸 JSON 错误对象
         let trimmed = line.trim();
         if !self.bare_buf.is_empty() || trimmed.starts_with('{') || trimmed.starts_with('[') {
             if self.bare_buf.len() + line.len() <= BARE_JSON_LIMIT {
@@ -142,20 +149,31 @@ impl SseParser {
                         }
                     }
                 }
-                if self.bare_depth <= 0
-                    && !self.bare_in_str
-                    && let Some(compact) = parse_bare_json_error(&self.bare_buf)
-                {
+                if self.bare_depth <= 0 && !self.bare_in_str {
+                    let raw = std::mem::take(&mut self.bare_buf);
                     self.reset_bare();
-                    self.flush_frame(out);
-                    out.push(SseFrame {
-                        event: None,
-                        data: compact,
-                    });
+                    self.emit_bare_payload(&raw, out);
                 }
             } else {
                 self.reset_bare();
             }
+        }
+    }
+
+    fn emit_bare_payload(&mut self, raw: &str, out: &mut Vec<SseFrame>) {
+        if let Some(compact) = parse_bare_json_error(raw) {
+            self.flush_frame(out);
+            out.push(SseFrame {
+                event: None,
+                data: compact,
+            });
+            return;
+        }
+        if !self.saw_sse
+            && let Ok(val) = serde_json::from_str::<Value>(raw.trim())
+            && matches!(val, Value::Object(_) | Value::Array(_))
+        {
+            self.bare_json.push(val);
         }
     }
 
@@ -171,16 +189,8 @@ impl SseParser {
             return;
         }
         let raw = std::mem::take(&mut self.bare_buf);
-        self.bare_depth = 0;
-        self.bare_in_str = false;
-        self.bare_esc = false;
-        if let Some(compact) = parse_bare_json_error(&raw) {
-            self.flush_frame(out);
-            out.push(SseFrame {
-                event: None,
-                data: compact,
-            });
-        }
+        self.reset_bare();
+        self.emit_bare_payload(&raw, out);
     }
 
     fn flush_frame(&mut self, out: &mut Vec<SseFrame>) {

@@ -180,7 +180,12 @@ fn streams_models_dev_via_tiny_chunks_extracting_limits_modalities_cost_and_rele
             output: Some(15.0),
             cache_read: Some(1.25),
             cache_write: None,
+            cache_write_1h: None,
             reasoning: None,
+            over_200k: None,
+            over_272k: None,
+            currency: None,
+            source: None,
         })
     );
     assert_eq!(gpt.release_date.as_deref(), Some("2025-11-10"));
@@ -545,7 +550,10 @@ fn enrich_covers_vendor_mapping_kin_inheritance_offline_matrix_and_capability_fl
         opus["limit"],
         json!({"context": 1_000_000, "output": 128_000})
     );
-    assert_eq!(opus["pricing"], json!({"input": 15.0, "output": 75.0}));
+    assert_eq!(
+        opus["pricing"],
+        json!({"input": 15.0, "output": 75.0, "source": "catalog"})
+    );
     assert_eq!(opus["release_date"], "2026-01-15");
     assert_eq!(opus["supports_vision"], true);
     assert_eq!(opus["supports_reasoning"], true);

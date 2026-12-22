@@ -1,7 +1,3 @@
-// Natural human-like pointer and keyboard synthesis: curved cubic-Bezier mouse
-// arcs, Gaussian intra-action pacing, interior-box aiming, multi-notch wheel
-// scrolling, US keyboard keystroke cadence, and CJK IME composition.
-
 import { send, sleep } from "./cdp.js";
 
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -14,7 +10,19 @@ function gauss(mean, sd) {
 }
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
+function abortIfStopped(t) {
+  if (t.stoppedByUser) {
+    throw new Error("the user stopped ZenPie Browser in this tab (Cancel on Chrome's bar)");
+  }
+  if (t.dialog || !t.attached || (t.inputSignal && t.inputSignal.aborted)) {
+    const e = new Error("input aborted");
+    e.aborted = true;
+    throw e;
+  }
+}
+
 export async function pace(t) {
+  if (t.dialog || t.stoppedByUser) return;
   const since = Date.now() - (t.lastInput || 0);
   const want = clamp(gauss(750, 250), 350, 1600);
   if (since < want) await sleep(want - since);
@@ -58,6 +66,7 @@ export async function move(t, x, y, opts = {}) {
   const c2 = { x: from.x + dx * 0.7 + nx * bend * 0.6, y: from.y + dy * 0.7 + ny * bend * 0.6 };
 
   for (let i = 1; i <= steps; i++) {
+    abortIfStopped(t);
     const s = ease(i / steps);
     const r = 1 - s;
     let px = r * r * r * from.x + 3 * r * r * s * c1.x + 3 * r * s * s * c2.x + s * s * s * x;
@@ -91,6 +100,7 @@ export async function click(t, x, y, opts = {}) {
   await move(t, x, y, { modifiers });
   await sleep(clamp(gauss(110, 40), 45, 260));
   for (let i = 1; i <= count; i++) {
+    abortIfStopped(t);
     await send(t.tabId, "Input.dispatchMouseEvent", {
       type: "mousePressed",
       x,
@@ -102,15 +112,23 @@ export async function click(t, x, y, opts = {}) {
       force: 0.5,
     });
     await sleep(clamp(gauss(80, 22), 40, 150));
-    await send(t.tabId, "Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x,
-      y,
-      button,
-      buttons: 0,
-      clickCount: i,
-      modifiers,
-    });
+    if (t.attached && !t.dialog) {
+      await send(
+        t.tabId,
+        "Input.dispatchMouseEvent",
+        {
+          type: "mouseReleased",
+          x,
+          y,
+          button,
+          buttons: 0,
+          clickCount: i,
+          modifiers,
+        },
+        undefined,
+        2000,
+      ).catch(() => {});
+    }
     if (i < count) await sleep(rand(70, 130));
   }
 }
@@ -118,6 +136,7 @@ export async function click(t, x, y, opts = {}) {
 export async function drag(t, p, q) {
   await move(t, p.x, p.y);
   await sleep(rand(80, 160));
+  abortIfStopped(t);
   await send(t.tabId, "Input.dispatchMouseEvent", {
     type: "mousePressed",
     x: p.x,
@@ -132,14 +151,22 @@ export async function drag(t, p, q) {
     await move(t, q.x, q.y, { buttons: 1 });
     await sleep(rand(80, 160));
   } finally {
-    await send(t.tabId, "Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x: q.x,
-      y: q.y,
-      button: "left",
-      buttons: 0,
-      clickCount: 1,
-    });
+    if (t.attached && !t.dialog) {
+      await send(
+        t.tabId,
+        "Input.dispatchMouseEvent",
+        {
+          type: "mouseReleased",
+          x: q.x,
+          y: q.y,
+          button: "left",
+          buttons: 0,
+          clickCount: 1,
+        },
+        undefined,
+        2000,
+      ).catch(() => {});
+    }
   }
 }
 
@@ -150,6 +177,7 @@ export async function wheel(t, x, y, dx, dy) {
   const n = Math.max(1, Math.round(total / notch));
   let left = { x: dx, y: dy };
   for (let i = 0; i < n; i++) {
+    abortIfStopped(t);
     const last = i === n - 1;
     const sx = last ? left.x : Math.round(dx / n);
     const sy = last ? left.y : Math.round(dy / n);
@@ -188,14 +216,20 @@ export function keyOf(ch) {
 const IME = /[぀-ヿ㐀-䶿一-鿿豈-﫿가-힯　-〿＀-￯]/;
 
 async function shiftKey(t, down) {
-  await send(t.tabId, "Input.dispatchKeyEvent", {
-    type: down ? "rawKeyDown" : "keyUp",
-    key: "Shift",
-    code: "ShiftLeft",
-    location: 1,
-    windowsVirtualKeyCode: 16,
-    modifiers: down ? 8 : 0,
-  });
+  await send(
+    t.tabId,
+    "Input.dispatchKeyEvent",
+    {
+      type: down ? "rawKeyDown" : "keyUp",
+      key: "Shift",
+      code: "ShiftLeft",
+      location: 1,
+      windowsVirtualKeyCode: 16,
+      modifiers: down ? 8 : 0,
+    },
+    undefined,
+    down ? undefined : 2000,
+  );
 }
 
 function gap(ch, scale) {
@@ -219,83 +253,98 @@ export async function type(t, text, opts = {}) {
   const newline = opts.newline ?? "Shift+Enter";
   let held = false;
 
-  for (let i = 0; i < chars.length; i++) {
-    progress.done = i;
-    if (t.stoppedByUser) {
-      throw new Error("the user stopped ZenPie Browser in this tab (Cancel on Chrome's bar)");
-    }
-    const ch = chars[i];
-    if (ch === "\r") continue;
-    if (ch === "\n") {
-      if (held) {
+  try {
+    for (let i = 0; i < chars.length; i++) {
+      progress.done = i;
+      abortIfStopped(t);
+      const ch = chars[i];
+      if (ch === "\r") continue;
+      if (ch === "\n") {
+        if (held) {
+          await shiftKey(t, false);
+          held = false;
+        }
+        if (newline) await opts.press(newline);
+        await sleep(gap(ch, scale));
+        continue;
+      }
+      if (IME.test(ch)) {
+        if (held) {
+          await shiftKey(t, false);
+          held = false;
+        }
+        let run = ch;
+        const len = Math.round(rand(1, 4));
+        while (run.length < len && i + 1 < chars.length && IME.test(chars[i + 1])) run += chars[++i];
+        await compose(t, run, scale);
+        await sleep(gap(run.slice(-1), scale) * 1.5);
+        continue;
+      }
+      const k = keyOf(ch);
+      if (!k) {
+        if (held) {
+          await shiftKey(t, false);
+          held = false;
+        }
+        await send(t.tabId, "Input.insertText", { text: ch });
+        await sleep(gap(ch, scale) * 2);
+        continue;
+      }
+      if (k.shift !== held) {
+        await shiftKey(t, k.shift);
+        held = k.shift;
+        await sleep(rand(15, 45) * scale);
+      }
+      const mods = held ? 8 : 0;
+      await send(t.tabId, "Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: k.key,
+        code: k.code,
+        windowsVirtualKeyCode: k.keyCode,
+        text: ch,
+        unmodifiedText: ch,
+        modifiers: mods,
+      });
+      await sleep(clamp(gauss(55, 18), 18, 120) * Math.max(scale, 0.3));
+      if (t.attached && !t.dialog) {
+        await send(
+          t.tabId,
+          "Input.dispatchKeyEvent",
+          {
+            type: "keyUp",
+            key: k.key,
+            code: k.code,
+            windowsVirtualKeyCode: k.keyCode,
+            modifiers: mods,
+          },
+          undefined,
+          2000,
+        ).catch(() => {});
+      }
+      const next = chars[i + 1];
+      if (held && !(next && keyOf(next) && keyOf(next).shift)) {
+        await sleep(rand(10, 40) * scale);
         await shiftKey(t, false);
         held = false;
       }
-      if (newline) await opts.press(newline);
       await sleep(gap(ch, scale));
-      continue;
     }
-    if (IME.test(ch)) {
-      if (held) {
-        await shiftKey(t, false);
-        held = false;
-      }
-      let run = ch;
-      const len = Math.round(rand(1, 4));
-      while (run.length < len && i + 1 < chars.length && IME.test(chars[i + 1])) run += chars[++i];
-      await compose(t, run, scale);
-      await sleep(gap(run.slice(-1), scale) * 1.5);
-      continue;
-    }
-    const k = keyOf(ch);
-    if (!k) {
-      if (held) {
-        await shiftKey(t, false);
-        held = false;
-      }
-      await send(t.tabId, "Input.insertText", { text: ch });
-      await sleep(gap(ch, scale) * 2);
-      continue;
-    }
-    if (k.shift !== held) {
-      await shiftKey(t, k.shift);
-      held = k.shift;
-      await sleep(rand(15, 45) * scale);
-    }
-    const mods = held ? 8 : 0;
-    await send(t.tabId, "Input.dispatchKeyEvent", {
-      type: "keyDown",
-      key: k.key,
-      code: k.code,
-      windowsVirtualKeyCode: k.keyCode,
-      text: ch,
-      unmodifiedText: ch,
-      modifiers: mods,
-    });
-    await sleep(clamp(gauss(55, 18), 18, 120) * Math.max(scale, 0.3));
-    await send(t.tabId, "Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key: k.key,
-      code: k.code,
-      windowsVirtualKeyCode: k.keyCode,
-      modifiers: mods,
-    });
-    const next = chars[i + 1];
-    if (held && !(next && keyOf(next) && keyOf(next).shift)) {
-      await sleep(rand(10, 40) * scale);
-      await shiftKey(t, false);
+    progress.done = chars.length;
+  } finally {
+    if (held) {
       held = false;
+      if (t.attached && !t.dialog) {
+        await shiftKey(t, false).catch(() => {});
+      }
     }
-    await sleep(gap(ch, scale));
   }
-  if (held) await shiftKey(t, false);
-  progress.done = chars.length;
 }
 
 async function compose(t, run, scale) {
   const ime = (type) => send(t.tabId, "Input.dispatchKeyEvent", { type, key: "Process", code: "", windowsVirtualKeyCode: 229 });
   let ok = true;
   for (let j = 1; j <= run.length && ok; j++) {
+    abortIfStopped(t);
     await ime("rawKeyDown");
     const part = run.slice(0, j);
     ok = await send(t.tabId, "Input.imeSetComposition", { text: part, selectionStart: part.length, selectionEnd: part.length }).then(
@@ -306,6 +355,7 @@ async function compose(t, run, scale) {
     await ime("keyUp");
     await sleep(clamp(gauss(140, 50), 50, 320) * scale);
   }
+  abortIfStopped(t);
   await ime("rawKeyDown");
   await send(t.tabId, "Input.insertText", { text: run });
   await sleep(rand(20, 60) * Math.max(scale, 0.3));

@@ -69,7 +69,7 @@ pub fn models(args: Value) -> Option<Value> {
         }
         let v: Value = serde_json::from_slice(&body)
             .map_err(|_| PluginError::internal("Alibaba Qwen 模型列表不是合法 JSON"))?;
-        let list = catalog_models(&v, allowlist.as_deref());
+        let list = crate::catalog::catalog_models_for_site(&v, allowlist.as_deref(), !spec.is_plan);
         if spec.is_plan && list.is_empty() {
             return Ok(Value::Array(alibaba_plan_models(allowlist.as_deref())));
         }
@@ -109,7 +109,11 @@ fn send_dashscope_json(
                 return Err(e);
             }
         };
-    let (outcome, retry) = key_outcome(status, retry_after_ms(&resp_headers));
+    let (outcome, retry) = zenpie_plugins_kit::key_outcome_for_response(
+        status,
+        retry_after_ms(&resp_headers),
+        Some(&parsed),
+    );
     host::keypool_report(lease.pool, lease.key_id, outcome, retry);
     Ok((status, parsed))
 }

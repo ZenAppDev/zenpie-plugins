@@ -1,5 +1,3 @@
-//! Wasm 运行期绑定：`tools` 空导出与 `ui-decl` 远程同步动作分发。
-
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -8,12 +6,15 @@ use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::http_json;
 use zenpie_plugins_kit::{action_call, b64_decode, b64_encode, str_of};
 
+use crate::github::clear_cache;
 use crate::{
     CommitPushParams, GitHubIo, GitHubTarget, backend_info_json, commit_and_push, describe_ui,
     discover_tools_response, fetch_head, read_tree, resolve_github_target, verify_private_repo,
 };
 
-struct WasmGitHubIo;
+struct WasmGitHubIo {
+    now_secs: u64,
+}
 
 impl GitHubIo for WasmGitHubIo {
     fn http_json(
@@ -23,9 +24,8 @@ impl GitHubIo for WasmGitHubIo {
         headers: Vec<Value>,
         body: Option<&Value>,
         timeout_ms: u32,
-    ) -> Result<(u16, Value), PluginError> {
-        let (status, _resp_headers, json_body) = http_json(method, url, headers, body, timeout_ms)?;
-        Ok((status, json_body))
+    ) -> Result<(u16, Value, Value), PluginError> {
+        http_json(method, url, headers, body, timeout_ms)
     }
 
     fn storage_read(&self, key: &str) -> Option<Vec<u8>> {
@@ -39,23 +39,45 @@ impl GitHubIo for WasmGitHubIo {
     fn storage_delete(&self, key: &str) {
         let _ = host::storage_delete(key);
     }
+
+    fn now_unix_secs(&self) -> u64 {
+        self.now_secs
+    }
 }
 
 fn resolve_target_from_call(call: &Value) -> Result<GitHubTarget, PluginError> {
     resolve_github_target(str_of(call, "target"), str_of(call, "branch"))
 }
 
-fn resolve_token_from_call(call: &Value) -> Result<String, PluginError> {
+fn resolve_token_from_call(call: &Value) -> Result<(Option<String>, String), PluginError> {
     let direct = str_of(call, "token").trim();
     if !direct.is_empty() {
-        return Ok(direct.to_string());
+        return Ok((None, direct.to_string()));
     }
     match host::keypool_acquire("github") {
-        Ok((_, secret)) if !secret.trim().is_empty() => Ok(secret.trim().to_string()),
+        Ok((key_id, secret)) if !secret.trim().is_empty() => {
+            Ok((Some(key_id), secret.trim().to_string()))
+        }
         _ => Err(PluginError::new(
             "unauthorized",
             "尚未配置 GitHub 上传 Token（PAT），请在「设置 → 多设备同步」中填写 Token 后重试",
         )),
+    }
+}
+
+fn report_pool_outcome<T>(key_id: Option<&str>, res: &Result<T, PluginError>) {
+    let Some(kid) = key_id else {
+        return;
+    };
+    match res {
+        Ok(_) => host::keypool_report("github", kid, "ok", None),
+        Err(e) if e.code == "unauthorized" => {
+            host::keypool_report("github", kid, "unauthorized", None);
+        }
+        Err(e) if e.code == "quota-exhausted" => {
+            host::keypool_report("github", kid, "quota-exhausted", e.retry_after_ms);
+        }
+        Err(_) => host::keypool_report("github", kid, "transient-error", None),
     }
 }
 
@@ -111,17 +133,28 @@ pub fn ui_describe(_args: Value) -> Option<Value> {
 
 pub fn invoke_action(args: Value) -> Option<Value> {
     let (call, action) = action_call(&args);
-    let io = WasmGitHubIo;
+    let now_secs = call
+        .get("now_unix_secs")
+        .or_else(|| args.pointer("/ctx/now_unix_secs"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let io = WasmGitHubIo { now_secs };
 
     match action {
         "sync-backend-info" | "remote-sync-info" => result(Ok(backend_info_json())),
         "sync-normalize-target" => result(crate::planner::normalize_target(call)),
         "sync-plan-merge" => result(crate::planner::plan_merge(call)),
+        "sync-clear-cache" => {
+            clear_cache(&io);
+            result(Ok(json!({"cleared": true})))
+        }
         "sync-remote-check" | "test_connection" => {
             let res = (|| -> Result<Value, PluginError> {
                 let target = resolve_target_from_call(call)?;
-                let token = resolve_token_from_call(call)?;
-                let checked = verify_private_repo(&io, &target, &token)?;
+                let (key_id, token) = resolve_token_from_call(call)?;
+                let checked = verify_private_repo(&io, &target, &token);
+                report_pool_outcome(key_id.as_deref(), &checked);
+                let checked = checked?;
                 let branch_desc = match &checked.head_commit {
                     Some(sha) => format!(
                         "分支 {} 已有提交 {}",
@@ -148,8 +181,10 @@ pub fn invoke_action(args: Value) -> Option<Value> {
         "sync-remote-fetch" => {
             let res = (|| -> Result<Value, PluginError> {
                 let target = resolve_target_from_call(call)?;
-                let token = resolve_token_from_call(call)?;
-                let commit = fetch_head(&io, &target, &token)?;
+                let (key_id, token) = resolve_token_from_call(call)?;
+                let commit = fetch_head(&io, &target, &token);
+                report_pool_outcome(key_id.as_deref(), &commit);
+                let commit = commit?;
                 Ok(json!({
                     "commit": commit,
                     "empty": commit.is_none(),
@@ -173,12 +208,16 @@ pub fn invoke_action(args: Value) -> Option<Value> {
                 } else {
                     resolve_target_from_call(call)?
                 };
-                let token = if cache_only {
-                    String::new()
+                let (key_id, token) = if cache_only {
+                    (None, String::new())
                 } else {
                     resolve_token_from_call(call)?
                 };
-                let out = read_tree(&io, &target, &token, commit, cache_only)?;
+                let out = read_tree(&io, &target, &token, commit, cache_only);
+                if !cache_only {
+                    report_pool_outcome(key_id.as_deref(), &out);
+                }
+                let out = out?;
                 Ok(json!({
                     "cached": out.cached,
                     "files": encode_files_map(&out.files),
@@ -189,7 +228,7 @@ pub fn invoke_action(args: Value) -> Option<Value> {
         "sync-remote-commit-push" => {
             let res = (|| -> Result<Value, PluginError> {
                 let target = resolve_target_from_call(call)?;
-                let token = resolve_token_from_call(call)?;
+                let (key_id, token) = resolve_token_from_call(call)?;
                 let base_commit = call
                     .get("base_commit")
                     .and_then(Value::as_str)
@@ -211,7 +250,9 @@ pub fn invoke_action(args: Value) -> Option<Value> {
                         files: &files,
                         message: commit_msg,
                     },
-                )?;
+                );
+                report_pool_outcome(key_id.as_deref(), &out);
+                let out = out?;
                 Ok(json!({
                     "commit": out.commit,
                     "non_fast_forward": out.non_fast_forward,

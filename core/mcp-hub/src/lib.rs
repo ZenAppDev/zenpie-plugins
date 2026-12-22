@@ -1,56 +1,4 @@
-//! `mcp-hub`：唯一 MCP 总控（`mcp` 独占槽位），纯 MCP 目录聚合与三维矩阵分发引擎。
-//!
-//! 本插件**不包含**任何硬编码搜索引擎或媒体厂商实现；所有本地功能工具（如 `tools-web-search`、
-//! `tools-media-gen` 等 `Slot::Tools` 插件）均由宿主经 `ctx.plugin_tools` 注入本插件，与远程 MCP 服务、
-//! 联邦对等节点工具共享同一套三维分配矩阵（启用 × 目标 AI 工具 × 常驻/按需加载）。
-//!
-//! 设置（模块 `default`）：
-//!
-//! ```json
-//! {
-//!   "servers": [
-//!     {
-//!       "id": "context7",
-//!       "label": "Context7",
-//!       "url": "https://mcp.context7.com/mcp",
-//!       "auth_pool": null,
-//!       "auth_headers": [{"name": "context7_api_key", "pool": "mcp-context7-0", "bearer": false}]
-//!     },
-//!     {
-//!       "id": "notion",
-//!       "label": "Notion",
-//!       "url": "https://mcp.notion.com/mcp",
-//!       "oauth": {"enabled": true, "pool": "mcp-notion-oauth", "has_refresh_token": true, "retry_unavailable": false, "dead": false}
-//!     },
-//!     {
-//!       "id": "local-stdio",
-//!       "label": "Local Stdio MCP",
-//!       "command": "npx",
-//!       "args": ["-y", "@modelcontextprotocol/server-github"],
-//!       "env": [{"name": "GITHUB_PERSONAL_ACCESS_TOKEN", "pool": "mcp-local-stdio-0"}]
-//!     }
-//!   ],
-//!   "assignments": [
-//!     {"id": "context7", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"},
-//!     {"id": "local-stdio", "targets": {"mode": "global"}, "load_mode": "static"},
-//!     {"id": "tool:tools-web-search::web_search", "enabled": true, "targets": {"mode": "global"}, "load_mode": "dynamic"},
-//!     {"id": "tool:tools-media-gen", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}
-//!   ]
-//! }
-//! ```
-//!
-//! - **上游 MCP 服务（HTTP / stdio）**：
-//!   - **Streamable HTTP**（远端 HTTPS 或本机回环 HTTP，JSON 或 SSE 响应）：每次操作先 `initialize` 取会话；
-//!   - **本机 stdio 子进程**（`command` / `args` / `env`）：`env` 密钥从宿主 KeyPool 运行时获取并交由宿主 `mcp_stdio_call` 派生调用，不写日志；
-//!   - `static` 服务拉取完整工具，`dynamic` 服务在 `include_dynamic` 为假时只返回占位条目；
-//!   - 工具命名 `<server>__<tool>`，id 为 `<server>::<tool>`；
-//! - **插件反射工具（`ctx.plugin_tools`）**：宿主汇总所有已启用 `Slot::Tools` 插件声明的工具并随
-//!   `discover-catalog` 下发。分配优先级：`tool:<plugin_id>::<name>` → `tool:<plugin_id>` → 兼容裸名 `<name>`；
-//!   未配置分配记录时**默认关闭**（`enabled: false`，满足底层强隔离原则），`static` 条目直出 Schema，
-//!   `dynamic` 条目仅经 `zenpie_find_tools` 命中后再由宿主向对应插件展开 Schema；调用由宿主直达该插件。
-//! - **对等节点工具（`ctx.peers`）**：按分配记录 `peer:<peer_id>` 过滤，未配置时默认关闭，调用由宿主单跳转发。
-
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
@@ -74,7 +22,7 @@ pub mod ui;
 pub use ui::describe;
 
 /// 插件自身版本（与 `plugin.toml` 的 `version` 保持同步）。
-pub const PLUGIN_VERSION: &str = "0.0.8";
+pub const PLUGIN_VERSION: &str = "0.0.9";
 
 /// MCP 协议版本（HTTP 与 stdio 统一复用）。
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -276,10 +224,6 @@ pub fn initialized_notification() -> Value {
     jobj!("jsonrpc": "2.0", "method": "notifications/initialized")
 }
 
-/// 构造传给宿主协议无关 `host::mcp_stdio_call` 的三步交互请求载荷（纯函数）：
-/// 1. 发送 `initialize` 并等待 `id == 0` 响应；
-/// 2. 发送 `notifications/initialized` 通知；
-/// 3. 发送目标 `method`/`params` 并等待 `id == 1` 响应。
 pub fn build_stdio_request(
     command: &str,
     args: &[String],
@@ -305,6 +249,7 @@ pub fn build_stdio_request(
         "command": command,
         "args": args.iter().cloned().map(Value::String).collect::<Vec<_>>(),
         "env": Value::Object(env),
+        "init_steps": 2u64,
         "steps": steps,
     );
     if let Some(ms) = timeout_ms {
@@ -644,6 +589,15 @@ pub fn plugin_tool_entries(
     agent: Option<&str>,
     tools: &[ReflectedPluginTool],
 ) -> Vec<Value> {
+    plugin_tool_entries_with_schemas(settings, agent, tools, false)
+}
+
+pub fn plugin_tool_entries_with_schemas(
+    settings: &Value,
+    agent: Option<&str>,
+    tools: &[ReflectedPluginTool],
+    include_dynamic_schemas: bool,
+) -> Vec<Value> {
     let list = assignments_of(settings);
     let visible: Vec<(&ReflectedPluginTool, LoadMode)> = tools
         .iter()
@@ -656,20 +610,28 @@ pub fn plugin_tool_entries(
         .iter()
         .map(|s| cat2(&s.id, "__"))
         .collect();
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut counts: Vec<(&str, usize)> = Vec::new();
     for (t, _) in &visible {
-        *counts.entry(t.name.as_str()).or_default() += 1;
+        if let Some((_, n)) = counts.iter_mut().find(|(k, _)| *k == t.name.as_str()) {
+            *n += 1;
+        } else {
+            counts.push((t.name.as_str(), 1));
+        }
     }
-    let mut seen_ids = BTreeSet::new();
+    let mut seen_ids: Vec<&str> = Vec::with_capacity(visible.len());
     let mut out = Vec::with_capacity(visible.len());
     for (t, mode) in visible {
-        if !seen_ids.insert(t.tool_id.as_str()) {
+        if seen_ids.contains(&t.tool_id.as_str()) {
             continue;
         }
+        seen_ids.push(t.tool_id.as_str());
         let clash = local_prefixes
             .iter()
             .any(|pre| t.name.starts_with(pre.as_str()))
-            || counts.get(t.name.as_str()).copied().unwrap_or(0) > 1;
+            || counts
+                .iter()
+                .find(|(k, _)| *k == t.name.as_str())
+                .is_some_and(|(_, n)| *n > 1);
         let exposed = if clash {
             tool_name(&t.plugin_id, &t.name)
         } else {
@@ -694,7 +656,7 @@ pub fn plugin_tool_entries(
         if let Some(annotations) = &t.annotations {
             e["annotations"] = annotations.clone();
         }
-        if mode == LoadMode::Static {
+        if mode == LoadMode::Static || include_dynamic_schemas {
             e["input_schema"] = t
                 .input_schema
                 .clone()
@@ -774,6 +736,16 @@ pub fn peer_entries(
     peers: &[PeerTools],
     reserved_names: &BTreeSet<String>,
 ) -> Vec<Value> {
+    peer_entries_with_schemas(settings, agent, peers, reserved_names, false)
+}
+
+pub fn peer_entries_with_schemas(
+    settings: &Value,
+    agent: Option<&str>,
+    peers: &[PeerTools],
+    reserved_names: &BTreeSet<String>,
+    include_dynamic_schemas: bool,
+) -> Vec<Value> {
     let list = assignments_of(settings);
     let visible: Vec<(&PeerTools, LoadMode)> = peers
         .iter()
@@ -786,10 +758,15 @@ pub fn peer_entries(
         .iter()
         .map(|s| cat2(&s.id, "__"))
         .collect();
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut counts: Vec<(&str, usize)> = Vec::new();
     for (p, _) in &visible {
         for t in &p.tools {
-            *counts.entry(str_of(t, "name")).or_default() += 1;
+            let name = str_of(t, "name");
+            if let Some((_, n)) = counts.iter_mut().find(|(k, _)| *k == name) {
+                *n += 1;
+            } else {
+                counts.push((name, 1));
+            }
         }
     }
     let mut out = Vec::new();
@@ -803,11 +780,14 @@ pub fn peer_entries(
                 || local_prefixes
                     .iter()
                     .any(|pre| native.starts_with(pre.as_str()))
-                || counts.get(native).copied().unwrap_or(0) > 1;
+                || counts
+                    .iter()
+                    .find(|(k, _)| *k == native)
+                    .is_some_and(|(_, n)| *n > 1);
             let name = if clash {
                 tool_name(&p.id, native)
             } else {
-                native.to_string()
+                sanitize_tool_segment(native)
             };
             let mut e = jobj!(
                 "id": cat3(&peer_assignment_id(&p.id), "::", native),
@@ -816,7 +796,7 @@ pub fn peer_entries(
                 "load_mode": mode.as_str(),
                 "peer": jobj!("id": p.id.as_str(), "tool": native),
             );
-            if mode == LoadMode::Static {
+            if mode == LoadMode::Static || include_dynamic_schemas {
                 e["input_schema"] = t
                     .get("input_schema")
                     .filter(|v| !v.is_null())
@@ -830,7 +810,8 @@ pub fn peer_entries(
 }
 
 fn sanitize_tool_segment(raw: &str) -> String {
-    raw.chars()
+    let sanitized: String = raw
+        .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
                 c
@@ -838,33 +819,109 @@ fn sanitize_tool_segment(raw: &str) -> String {
                 '_'
             }
         })
-        .take(64)
-        .collect()
+        .collect();
+    if sanitized.len() <= 64 {
+        return sanitized;
+    }
+    let h = zenpie_plugins_kit::fnv1a_64(raw.as_bytes());
+    let folded = ((h >> 32) ^ h) as u32;
+    let mut out = String::with_capacity(64);
+    out.push_str(&sanitized[..55]);
+    out.push('_');
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for shift in (0..8).rev() {
+        out.push(HEX[((folded >> (shift * 4)) & 0x0f) as usize] as char);
+    }
+    out
 }
 
-/// MCP 工具名只允许 `[A-Za-z0-9_-]`，最长 64 字符。
 pub fn tool_name(server: &str, tool: &str) -> String {
     sanitize_tool_segment(&cat3(server, "__", tool))
 }
 
-/// 拆分工具 id `<server>::<tool>`。
 pub fn split_id(id: &str) -> Option<(&str, &str)> {
     id.split_once("::")
 }
 
-/// 从 JSON 或 SSE 响应正文里取出 JSON-RPC 响应。
-pub fn parse_rpc_body(raw: &[u8]) -> Option<Value> {
-    if let Ok(v) = serde_json::from_slice::<Value>(raw) {
-        return Some(v);
-    }
-    let text = String::from_utf8_lossy(raw);
-    text.lines()
-        .filter_map(|l| l.strip_prefix("data:").map(str::trim))
-        .filter_map(|d| serde_json::from_str::<Value>(d).ok())
-        .find(|v| v.get("result").is_some() || v.get("error").is_some_and(|e| !e.is_null()))
+fn is_rpc_response(v: &Value) -> bool {
+    v.is_object() && (v.get("result").is_some() || v.get("error").is_some_and(|e| !e.is_null()))
 }
 
-/// 提取 JSON-RPC 响应中的错误文案；无错误或 `"error": null` 时返回 `None`。
+fn pick_rpc_message(v: Value, expected_id: Option<&Value>) -> Option<Value> {
+    match v {
+        Value::Object(_) => {
+            if let Some(eid) = expected_id {
+                if v.get("id") == Some(eid) || (v.get("id").is_none() && is_rpc_response(&v)) {
+                    Some(v)
+                } else {
+                    None
+                }
+            } else if is_rpc_response(&v) || v.get("jsonrpc").is_some() {
+                Some(v)
+            } else {
+                None
+            }
+        }
+        Value::Array(items) => {
+            if let Some(eid) = expected_id {
+                items
+                    .into_iter()
+                    .find(|item| item.is_object() && item.get("id") == Some(eid))
+            } else {
+                items.into_iter().find(is_rpc_response)
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn parse_rpc_body_for_id(raw: &[u8], expected_id: Option<&Value>) -> Option<Value> {
+    if let Ok(v) = serde_json::from_slice::<Value>(raw)
+        && let Some(found) = pick_rpc_message(v, expected_id)
+    {
+        return Some(found);
+    }
+    let text = String::from_utf8_lossy(raw);
+    let mut data_lines: Vec<&str> = Vec::new();
+    let mut fallback: Option<Value> = None;
+    let flush = |lines: &mut Vec<&str>, fallback: &mut Option<Value>| -> Option<Value> {
+        if lines.is_empty() {
+            return None;
+        }
+        let payload = lines.join("\n");
+        lines.clear();
+        let trimmed = payload.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let val = serde_json::from_str::<Value>(trimmed).ok()?;
+        if let Some(exact) = pick_rpc_message(val.clone(), expected_id) {
+            return Some(exact);
+        }
+        if fallback.is_none() {
+            *fallback = pick_rpc_message(val, None);
+        }
+        None
+    };
+    for line in text.lines() {
+        let stripped = line.strip_suffix('\r').unwrap_or(line);
+        if stripped.is_empty() {
+            if let Some(found) = flush(&mut data_lines, &mut fallback) {
+                return Some(found);
+            }
+            continue;
+        }
+        if let Some(rest) = stripped.strip_prefix("data:") {
+            data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+        }
+    }
+    flush(&mut data_lines, &mut fallback).or(fallback)
+}
+
+pub fn parse_rpc_body(raw: &[u8]) -> Option<Value> {
+    parse_rpc_body_for_id(raw, None)
+}
+
 pub fn rpc_error_message(resp: &Value) -> Option<String> {
     let err = resp.get("error").filter(|e| !e.is_null())?;
     let msg = str_of(err, "message").trim();
@@ -875,12 +932,10 @@ pub fn rpc_error_message(resp: &Value) -> Option<String> {
     })
 }
 
-/// 判断宿主错误码是否属于已触达上游后的运行时故障（未发往上游的本地策略拒绝不记作 KeyPool 故障）。
 pub fn should_report_keypool_error(code: &str) -> bool {
     !matches!(code, "capability-denied" | "unsupported" | "invalid-input")
 }
 
-/// 提取工具定义的输入 Schema（兼容 `inputSchema` / `input_schema`，缺失时回退空对象 Schema）。
 pub fn tool_input_schema(tool: &Value) -> Value {
     tool.get("inputSchema")
         .or_else(|| tool.get("input_schema"))
@@ -889,8 +944,16 @@ pub fn tool_input_schema(tool: &Value) -> Value {
         .unwrap_or_else(|| jobj!("type": "object"))
 }
 
-/// 上游 MCP 服务目录条目（纯函数）。
 pub fn entry(server: &Server, mode: LoadMode, tool: &Value) -> Value {
+    entry_with_schema(server, mode, tool, mode == LoadMode::Static)
+}
+
+pub fn entry_with_schema(
+    server: &Server,
+    mode: LoadMode,
+    tool: &Value,
+    include_schema: bool,
+) -> Value {
     let name = str_of(tool, "name");
     let mut e = jobj!(
         "id": cat3(&server.id, "::", name),
@@ -898,7 +961,14 @@ pub fn entry(server: &Server, mode: LoadMode, tool: &Value) -> Value {
         "description": cat4("[", &server.label, "] ", str_of(tool, "description")),
         "load_mode": mode.as_str(),
     );
-    if mode == LoadMode::Static {
+    let title = str_of(tool, "title").trim();
+    if !title.is_empty() {
+        e["title"] = Value::String(title.to_string());
+    }
+    if let Some(ann) = tool.get("annotations").filter(|v| v.is_object()) {
+        e["annotations"] = ann.clone();
+    }
+    if include_schema {
         e["input_schema"] = tool_input_schema(tool);
     }
     e

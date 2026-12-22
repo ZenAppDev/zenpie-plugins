@@ -1,6 +1,6 @@
 # MCP 工具中心（`mcp-hub`）
 
-> 版本：`0.0.8` · 最低宿主版本：`0.0.8`
+> 版本：`0.0.9` · 最低宿主版本：`0.0.8`
 
 `mcp-hub` 是 ZenPie 的独占 MCP 总控插件（`mcp` 槽位，`cardinality = "exclusive"`，eager 启用），在桌面端侧边栏「工具与技能」中展示。它负责聚合远程/本机 MCP 服务、扩展工具插件与联邦对等节点工具，并按「启用状态 × 目标 AI 工具 × 常驻/按需加载」三维矩阵控制每个客户端可见的工具清单。本插件不包含内置搜索引擎或媒体生成实现；联网搜索由 [`tools-web-search`](../../tools/web-search/README.md) 提供，图像与视频生成由 [`tools-media-gen`](../../tools/media-gen/README.md) 提供，两者均通过同一套三维矩阵管理。
 
@@ -14,7 +14,7 @@
 - **本机 stdio 子进程服务（`command`、`args`、`env`）**：由宿主通过 `mcp_stdio_call` 受控派生并清理进程树。环境变量仅保存 KeyPool 名称引用，不落盘明文、不进日志。
 - **其他来源工具**：`Slot::Tools` 插件反射工具（`tool:<plugin_id>::<name>`，展示名称、摘要与检索关键词直接读取自插件描述元数据）以及对等节点工具（`peer:<peer_id>`）。未配置分配记录的条目默认隐藏。
 
-完整配置示例见 [`src/lib.rs`](src/lib.rs) 顶部文档注释。设置页还支持粘贴导入 `mcpServers` JSON、裸 URL、`curl` 或 `claude mcp add` 命令（自动脱敏密钥并转入 KeyPool），以及搜索官方精选、Official MCP Registry、Glama 和 Smithery 四个黄页目录。
+完整设置结构定义于 [`src/lib.rs`](src/lib.rs)。设置页支持粘贴导入 `mcpServers` JSON、裸 URL、`curl` 或 `claude mcp add` 命令（自动脱敏密钥并转入 KeyPool），以及搜索官方精选、Official MCP Registry、Glama 和 Smithery 四个黄页目录。
 
 ## 权限说明
 

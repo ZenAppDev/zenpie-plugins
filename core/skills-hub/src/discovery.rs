@@ -169,6 +169,80 @@ fn skills_search(
     }))
 }
 
+fn extract_frontmatter_name(skill_md: &str) -> Option<String> {
+    let mut lines = skill_md.trim_start_matches('\u{feff}').lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            break;
+        }
+        if line.starts_with([' ', '\t', '-']) {
+            continue;
+        }
+        if let Some((key, after)) = line.split_once(':')
+            && key.trim() == "name"
+        {
+            let raw = after.trim();
+            let val = if (raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2)
+                || (raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2)
+            {
+                &raw[1..raw.len() - 1]
+            } else {
+                raw.split('#').next().unwrap_or(raw).trim()
+            };
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn probe_skill_frontmatter_name(
+    store: &impl CacheStore,
+    http: &impl HttpClient,
+    repo: &Repository,
+    blob_sha: &str,
+    now: u64,
+) -> Option<String> {
+    if !is_commit_sha(blob_sha) {
+        return None;
+    }
+    let url = repo.api_url(&["git", "blobs", blob_sha], None);
+    let res = cache_sync(
+        store,
+        http,
+        &CacheSyncParams {
+            url: &url,
+            allowed_hosts: &["api.github.com"],
+            ttl: DETAIL_TTL_SECS,
+            cache_only: false,
+            force: false,
+            now,
+        },
+        |body| {
+            if body.get("content").and_then(Value::as_str).is_none() {
+                return Err(PluginError::internal("GitHub blob 缺少 content"));
+            }
+            Ok(())
+        },
+    )
+    .ok()??;
+    let b64: String = res
+        .body
+        .get("content")
+        .and_then(Value::as_str)?
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let raw = zenpie_plugins_kit::b64_decode(&b64)?;
+    let text = String::from_utf8(raw).ok()?;
+    extract_frontmatter_name(&text)
+}
+
 fn skills_discover(
     args: &Value,
     http: &impl HttpClient,
@@ -183,13 +257,29 @@ fn skills_discover(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let extra_subpath = args
+        .get("subpath")
+        .or_else(|| args.get("path"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().trim_matches('/'))
+        .filter(|s| !s.is_empty());
+    if let Some(sp) = extra_subpath
+        && !portable_path(sp)
+    {
+        return Err(PluginError::invalid_input("技能子目录路径不合法"));
+    }
     let now = args
         .get("now_unix_secs")
         .and_then(Value::as_u64)
         .unwrap_or(0);
 
     let repo = Repository::parse(input)?;
-    let (commit_sha, tree_sha, subpath) = resolve_commit(store, http, &repo, now)?;
+    let (commit_sha, tree_sha, resolved_subpath) = resolve_commit(store, http, &repo, now)?;
+    let subpath = match (resolved_subpath.is_empty(), extra_subpath) {
+        (true, Some(sp)) => sp.to_string(),
+        (false, Some(sp)) => format!("{resolved_subpath}/{sp}"),
+        (_, None) => resolved_subpath,
+    };
     let tree_url = repo.api_url(&["git", "trees", &tree_sha], Some("recursive=1"));
     let tree_res = cache_sync(
         store,
@@ -247,14 +337,45 @@ fn skills_discover(
     candidate_paths.dedup();
 
     if let Some(name) = skill {
-        let matches: Vec<_> = candidate_paths
+        let mut matches: Vec<String> = candidate_paths
             .iter()
-            .filter(|path| path.rsplit('/').next() == Some(name))
+            .filter(|path| {
+                if path.is_empty() {
+                    repo.repo.eq_ignore_ascii_case(name)
+                } else {
+                    path.rsplit('/')
+                        .next()
+                        .is_some_and(|seg| seg.eq_ignore_ascii_case(name))
+                }
+            })
             .cloned()
             .collect();
-        if !matches.is_empty() {
-            candidate_paths = matches;
+        if matches.is_empty() {
+            for cand in candidate_paths.iter().take(8) {
+                let target_path = if cand.is_empty() {
+                    "SKILL.md".to_string()
+                } else {
+                    format!("{cand}/SKILL.md")
+                };
+                let blob_sha = raw_entries
+                    .iter()
+                    .find(|e| e.get("path").and_then(Value::as_str) == Some(target_path.as_str()))
+                    .and_then(|e| e.get("sha").and_then(Value::as_str));
+                if let Some(sha) = blob_sha
+                    && let Some(fm_name) =
+                        probe_skill_frontmatter_name(store, http, &repo, sha, now)
+                    && fm_name.eq_ignore_ascii_case(name)
+                {
+                    matches.push(cand.clone());
+                }
+            }
         }
+        if matches.is_empty() {
+            return Err(PluginError::invalid_input(format!(
+                "仓库中未找到名为 `{name}` 的技能"
+            )));
+        }
+        candidate_paths = matches;
     }
 
     if candidate_paths.is_empty() {

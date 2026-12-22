@@ -81,6 +81,10 @@ zenpie-browser serve --listen 0.0.0.0:3627 --public-url https://browser-relay.ex
 zenpie-browser setup --zip ./zenpie-browser-extension.zip --gateway wss://browser-relay.example.com --key <secret-key>
 ```
 
+### File uploads
+
+`upload` is disabled by default. Setting `--upload-root <dir>` or `ZENPIE_BROWSER_UPLOAD_ROOT=<dir>` on `zenpie-browser serve` restricts `upload` to regular files resolving inside that directory.
+
 ## Browser actions
 
 The `tools/list` response has one `browser` tool with 27 actions. Older direct `browser_*` tool calls still work.

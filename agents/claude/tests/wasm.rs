@@ -105,11 +105,7 @@ async fn stage4_claude_contract_and_sync_plan() {
     assert!(
         max_edits.contains(&json!({"keys": ["env", "CLAUDE_CODE_EFFORT_LEVEL"], "value": "max"}))
     );
-    assert!(
-        !max_edits
-            .iter()
-            .any(|e| e["keys"] == json!(["effortLevel"]))
-    );
+    assert!(max_edits.contains(&json!({"keys": ["effortLevel"], "value": null})));
 
     let unsync = fx
         .agent("plan-unsync", json!({"input": {"scope": "global"}}))
@@ -126,17 +122,12 @@ async fn stage4_claude_contract_and_sync_plan() {
     let unsync_edits = unsync_ops[1]["edits"].as_array().expect("edits");
     assert!(unsync_edits.contains(&json!({"keys": ["model"]})));
     assert!(unsync_edits.contains(&json!({"keys": ["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"]})));
-    // 解绑不再整表删除 modelSettings，也不动用户的子代理模型
     assert!(
         !unsync_edits
             .iter()
             .any(|e| e["keys"] == json!(["modelSettings"]))
     );
-    assert!(
-        !unsync_edits
-            .iter()
-            .any(|e| e["keys"] == json!(["env", "CLAUDE_CODE_SUBAGENT_MODEL"]))
-    );
+    assert!(unsync_edits.contains(&json!({"keys": ["env", "CLAUDE_CODE_SUBAGENT_MODEL"]})));
 }
 
 struct TempSandbox(std::path::PathBuf);

@@ -48,6 +48,12 @@ pub fn list_agents(p: &Profile) -> Value {
         ),
         ("progressive_skills", Value::Bool(p.progressive_skills)),
         ("rules_paths", strings(&rules)),
+        ("model_support", string(p.model_support.as_str())),
+        ("supports_mcp", Value::Bool(p.supports_mcp)),
+        (
+            "supports_reasoning_effort",
+            Value::Bool(p.supports_reasoning_effort),
+        ),
     ]);
     if let Some(delivery) = &p.auth_delivery {
         entry["auth_delivery"] = delivery.to_json();

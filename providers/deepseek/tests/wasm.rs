@@ -66,8 +66,7 @@ async fn stage4_routes_openai_anthropic_models_quota_and_test_action() {
     );
     assert_eq!(fx.http.sent()[2].header("x-api-key"), Some("sk-ds-live-1"));
 
-    fx.http.push(Reply::json(200, &json!({"input_tokens": 12})));
-    let cresp = fx
+    let cresp_err = fx
         .inference(
             "deepseek",
             json!({}),
@@ -76,13 +75,8 @@ async fn stage4_routes_openai_anthropic_models_quota_and_test_action() {
             br#"{}"#,
         )
         .await
-        .expect("count_tokens");
-    assert_eq!(cresp.status, 200);
-    assert_eq!(
-        fx.http.sent()[3].url,
-        "https://api.deepseek.com/anthropic/v1/messages/count_tokens"
-    );
-    assert_eq!(fx.http.sent()[3].header("x-api-key"), Some("sk-ds-live-1"));
+        .expect_err("count_tokens unsupported");
+    assert_eq!(format!("{:?}", cresp_err.code), "InvalidInput");
 
     // test_connection action
     fx.http.push(Reply::json(

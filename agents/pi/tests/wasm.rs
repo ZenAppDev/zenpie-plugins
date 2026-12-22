@@ -157,9 +157,12 @@ async fn stage4_pi_plan_sync_clamps_limits_preserves_efforts_and_unsyncs_cleanly
         ops[2]["edits"][0]["value"]["description"],
         "ZenPie MCP: generate_image, generate_video, web_search, fetch"
     );
-    assert_eq!(ops[3]["kind"], "sync_skill");
-    assert_eq!(ops[3]["name"], "img-guide");
-    assert_eq!(ops[3]["files"]["SKILL.md"], "# img-guide\n");
+    let skill_op = ops
+        .iter()
+        .find(|op| op["kind"] == "sync_skill")
+        .expect("sync_skill op");
+    assert_eq!(skill_op["name"], "img-guide");
+    assert_eq!(skill_op["files"]["SKILL.md"], "# img-guide\n");
 
     // 6. plan-unsync removes only ZenPie-owned keys
     let unsync = fx
@@ -505,6 +508,8 @@ async fn stage4_pi_disabling_sync_models_cleans_zenpie_models_without_touching_o
         .await
         .expect("untouched plan");
     let uops = untouched["operations"].as_array().expect("ops");
-    assert_eq!(uops.len(), 1);
-    assert_eq!(uops[0]["path"], "~/.pi/agent/mcp.json");
+    assert!(uops.iter().any(|op| op["path"] == "~/.pi/agent/mcp.json"));
+    assert!(!uops.iter().any(|op| {
+        op["path"] == "~/.pi/agent/models.json" || op["path"] == "~/.pi/agent/settings.json"
+    }));
 }

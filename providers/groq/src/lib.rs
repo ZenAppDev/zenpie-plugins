@@ -4,11 +4,13 @@
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
+use zenpie_plugins_kit::{catalog::parse_openai_compatible_models, is_passthrough_protocol};
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "groq";
+pub const API_HOST: &str = "api.groq.com";
 /// Groq OpenAI 兼容 API 根地址。
 pub const API_BASE: &str = "https://api.groq.com/openai/v1";
 /// OpenAI Chat 上游地址。
@@ -59,59 +61,71 @@ fn is_audio_or_tts_model(id: &str) -> bool {
 }
 
 /// 解析 Groq `/openai/v1/models` 目录为 ZenPie 模型清单。
-pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
-    let Some(data) = body.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in data {
-        let Some(obj) = item.as_object() else {
+pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Value>, PluginError> {
+    let mut out = parse_openai_compatible_models(body, &PROTOCOLS, API_HOST, false, allowlist)?;
+    out.retain(|item| {
+        item.get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| !is_audio_or_tts_model(id))
+    });
+    for item in &mut out {
+        let Some(entry) = item.as_object_mut() else {
             continue;
         };
-        let Some(id) = obj
+        let is_special = entry
+            .get("protocols")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                !arr.is_empty()
+                    && arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .all(|p| matches!(p, "images" | "videos") || is_passthrough_protocol(p))
+            });
+        if is_special {
+            continue;
+        }
+        let lower = entry
             .get("id")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if is_audio_or_tts_model(id) {
-            continue;
-        }
-        if let Some(allow) = allowlist
-            && !allow.iter().any(|a| a == id)
-        {
-            continue;
-        }
-        let lower = id.to_ascii_lowercase();
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let is_reasoning =
             lower.contains("r1") || lower.contains("qwq") || lower.contains("gpt-oss");
         let supports_images = lower.contains("vision") || lower.contains("llama-4");
-        let mut entry = json!({
-            "id": id,
-            "name": id,
-            "protocols": PROTOCOLS,
-            "supported_apis": ["chat.completions", "responses"],
-            "capabilities": {
-                "reasoning": is_reasoning,
-                "supports_images": supports_images,
-                "tool_call": true,
-            },
-        });
-        if let Some(ctx) = obj.get("context_window").and_then(Value::as_u64) {
-            let max_out = obj
-                .get("max_completion_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(8_192);
-            entry["limit"] = json!({
-                "context": ctx,
-                "output": max_out,
-            });
+        if is_reasoning || supports_images {
+            let caps = entry
+                .entry("capabilities".to_string())
+                .or_insert_with(|| json!({}));
+            if let Some(c) = caps.as_object_mut() {
+                if is_reasoning {
+                    c.entry("reasoning").or_insert_with(|| json!(true));
+                }
+                if supports_images {
+                    c.insert("supports_images".into(), json!(true));
+                }
+            }
         }
-        out.push(entry);
+        let mut limit = serde_json::Map::new();
+        if let Some(ctx) = entry
+            .get("context_window")
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+        {
+            limit.insert("context".into(), json!(ctx));
+        }
+        if let Some(max_out) = entry
+            .get("max_completion_tokens")
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+        {
+            limit.insert("output".into(), json!(max_out));
+        }
+        if !limit.is_empty() {
+            entry.insert("limit".into(), Value::Object(limit));
+        }
     }
-    out
+    Ok(out)
 }
 
 /// 声明式设置页（`zenpie-decl 1.1`）。
@@ -202,6 +216,7 @@ fn list_providers(_: Value) -> Option<Value> {
         )
         .brand_label("Groq")
         .short_label("Groq")
+        .aggregator(true)
         .aliases(&["groq-cloud"])
         .default_base_url(API_BASE)
         .key_prefixes(&["gsk_"])
@@ -245,7 +260,7 @@ mod wasm {
                 key_id: &key_id,
                 error_prefix: "获取 Groq 模型列表失败",
             })?;
-            Ok(Value::Array(parse_models(&v, allowlist.as_deref())))
+            Ok(Value::Array(parse_models(&v, allowlist.as_deref())?))
         })())
     }
 
@@ -325,7 +340,8 @@ mod tests {
                 ]
             }),
             None,
-        );
+        )
+        .expect("models");
         assert_eq!(catalog.len(), 2);
         assert_eq!(catalog[0]["limit"]["context"], 131_072);
         assert_eq!(catalog[1]["capabilities"]["reasoning"], true);

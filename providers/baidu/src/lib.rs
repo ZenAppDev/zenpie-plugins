@@ -220,6 +220,7 @@ pub fn providers_payload() -> Value {
                 )
                 .brand_label("百度千帆")
                 .short_label(p.short_label)
+                .aggregator(true)
                 .region("cn")
                 .plan(p.plan_id, p.plan_label)
                 .aliases(p.aliases)
@@ -323,13 +324,14 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        key_outcome,
+        is_confirmed_quota_exhaustion, is_json_error_envelope, key_outcome,
+        key_outcome_for_response,
         provider::parse_simple_allowlist,
-        str_of,
+        retry_after_ms, str_of,
         wasm::{
-            ForwardCall, acquire_valid_key, bearer_json_headers, drop_req_body,
-            forward_inference_call, http, pool_of as kit_pool_of, report_send_failure,
-            run_test_connection, settings,
+            ForwardCall, KeyedJsonReq, acquire_valid_key, bearer_json_headers, drop_req_body,
+            fetch_json_with_keypool, forward_inference_call, http_json, http_status_error,
+            pool_of as kit_pool_of, report_send_failure, run_test_connection, settings,
         },
     };
 
@@ -356,11 +358,10 @@ mod wasm {
             let allowlist = parse_simple_allowlist(&settings("default"));
             let (key_id, key) = acquire_valid_key(&pool, check_key)?;
             if !spec.lists_models {
-                host::keypool_report(&pool, &key_id, "ok", None);
                 return Ok(Value::Array(curated_models(spec, allowlist.as_deref())));
             }
             let url = format!("{}/models", spec.openai_base);
-            let (status, resp_headers, body) = match http(
+            let (status, resp_headers, parsed) = match http_json(
                 "GET",
                 &url,
                 bearer_json_headers(&key),
@@ -377,19 +378,30 @@ mod wasm {
                 host::keypool_report(&pool, &key_id, "ok", None);
                 return Ok(Value::Array(curated_models(spec, allowlist.as_deref())));
             }
+            if status < 400 && is_json_error_envelope(&parsed) {
+                let retry = retry_after_ms(&resp_headers);
+                let outcome = if is_confirmed_quota_exhaustion(&parsed) {
+                    "quota-exhausted"
+                } else {
+                    "transient-error"
+                };
+                host::keypool_report(&pool, &key_id, outcome, retry);
+                return Err(http_status_error(
+                    outcome,
+                    retry,
+                    "获取百度千帆模型列表失败：上游返回错误信封".to_string(),
+                ));
+            }
             let (outcome, retry) =
-                key_outcome(status, zenpie_plugins_kit::retry_after_ms(&resp_headers));
+                key_outcome_for_response(status, retry_after_ms(&resp_headers), Some(&parsed));
             host::keypool_report(&pool, &key_id, outcome, retry);
             if status >= 400 {
-                let msg = format!("获取百度千帆模型列表失败：上游返回 {status}");
-                return Err(match outcome {
-                    "unauthorized" => PluginError::new("unauthorized", msg),
-                    "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
-                    _ => PluginError::internal(msg),
-                });
+                return Err(http_status_error(
+                    outcome,
+                    retry,
+                    format!("获取百度千帆模型列表失败：上游返回 {status}"),
+                ));
             }
-            let parsed: Value = serde_json::from_slice(&body)
-                .map_err(|_| PluginError::internal("百度千帆模型列表不是合法 JSON"))?;
             Ok(Value::Array(parse_models(
                 spec,
                 &parsed,
@@ -445,12 +457,49 @@ mod wasm {
         })())
     }
 
+    fn probe_connection(pid: &str) -> Option<Value> {
+        let args = json!({ "provider-id": pid, "cred": {} });
+        let Ok(spec) = spec_of(&args) else {
+            return models(args);
+        };
+        if spec.lists_models {
+            return models(args);
+        }
+        result((|| {
+            let pool = kit_pool_of(&args, spec.id);
+            let allowlist = parse_simple_allowlist(&settings("default"));
+            let (key_id, key) = acquire_valid_key(&pool, check_key)?;
+            let probe_model = spec
+                .fallback_models
+                .first()
+                .copied()
+                .unwrap_or("qianfan-code-latest");
+            let probe_body = json!({
+                "model": probe_model,
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 1
+            });
+            let url = format!("{}/chat/completions", spec.openai_base);
+            let _ = fetch_json_with_keypool(KeyedJsonReq {
+                method: "POST",
+                url: &url,
+                headers: bearer_json_headers(&key),
+                body: Some(&probe_body),
+                timeout_ms: METADATA_TIMEOUT_MS,
+                pool: &pool,
+                key_id: &key_id,
+                error_prefix: "探测百度千帆连接失败",
+            })?;
+            Ok(Value::Array(curated_models(spec, allowlist.as_deref())))
+        })())
+    }
+
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
         run_test_connection(
             &args,
             &[PERSONAL.id, TEAM.id, PAYG.id],
             "provider-baidu 不支持该操作",
-            |pid| models(json!({ "provider-id": pid, "cred": {} })),
+            probe_connection,
         )
     }
 }

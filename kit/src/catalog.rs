@@ -331,19 +331,70 @@ pub fn infer_web_search_capability_for_host(host: &str, model_id: &str) -> Optio
     }
 }
 
-/// 识别纯图像/视频专用媒体模型（非多模态对话模型）。
+pub fn attach_provider_pricing(entry: &mut Map<String, Value>, mut pricing: Value) {
+    if let Some(p_obj) = pricing.as_object_mut() {
+        p_obj
+            .entry("source".to_string())
+            .or_insert_with(|| json!("provider"));
+    }
+    let caps = entry
+        .entry("capabilities".to_string())
+        .or_insert_with(|| json!({}));
+    if let Some(c_obj) = caps.as_object_mut() {
+        c_obj.insert("pricing".into(), pricing);
+    }
+}
+
 pub fn classify_media_model(id: &str, obj: &Map<String, Value>) -> Option<MediaKind> {
-    let lower = id.trim().to_ascii_lowercase();
-    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
+    let bare = bare_model_id(id);
     if bare.starts_with("dall-e-")
         || bare.starts_with("gpt-image-")
         || bare.starts_with("imagen-")
         || bare == "imagen"
+        || bare == "flux"
+        || bare.starts_with("flux.")
+        || bare.starts_with("flux-")
+        || bare.starts_with("flux1")
+        || bare.starts_with("flux2")
+        || bare.starts_with("flux_")
+        || bare == "kolors"
+        || bare.starts_with("kolors-")
+        || bare.starts_with("stable-diffusion")
+        || bare.starts_with("sdxl")
+        || bare.starts_with("sd3")
+        || bare.starts_with("cogview-")
+        || bare.starts_with("qwen-image")
+        || bare.starts_with("seedream")
+        || bare.starts_with("grok-2-image")
+        || bare.starts_with("grok-imagine-image")
     {
         return Some(MediaKind::Image);
     }
-    if bare.starts_with("sora-") || bare == "sora" || bare.starts_with("veo-") || bare == "veo" {
+    if bare.starts_with("sora-")
+        || bare == "sora"
+        || bare.starts_with("veo-")
+        || bare == "veo"
+        || bare.starts_with("wan-")
+        || bare.starts_with("wan2")
+        || bare.starts_with("wanx")
+        || bare.starts_with("seedance")
+        || bare.starts_with("kling-")
+        || bare.starts_with("grok-imagine-video")
+    {
         return Some(MediaKind::Video);
+    }
+    for key in ["type", "sub_type", "task"] {
+        if let Some(raw) = obj.get(key).and_then(Value::as_str) {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "image" | "images" | "text-to-image" | "image-to-image" | "image-generation" => {
+                    return Some(MediaKind::Image);
+                }
+                "video" | "videos" | "text-to-video" | "image-to-video" | "video-generation" => {
+                    return Some(MediaKind::Video);
+                }
+                _ => {}
+            }
+        }
     }
     if let Some(apis) = obj.get("supported_apis").and_then(Value::as_array)
         && !apis.is_empty()
@@ -463,23 +514,66 @@ pub fn apply_media_metadata(entry: &mut Map<String, Value>, kind: MediaKind) {
     entry.remove("default_reasoning_effort");
 }
 
-/// 过滤网关不支持的语音 / 审核 / 旧补全基座模型，保留对话、生图、视频与透传模型（向量 / 重排 / 判定）。
 pub fn is_unsupported_media_model(id: &str) -> bool {
-    let lower = id.to_ascii_lowercase();
+    let bare = bare_model_id(id);
     for prefix in [
         "whisper-",
+        "whisper",
         "tts-",
         "omni-moderation-",
         "text-moderation-",
         "babbage-",
         "davinci-",
         "aqa",
+        "cosyvoice",
+        "sensevoice",
+        "fish-speech",
+        "kokoro-",
+        "playai-tts",
+        "bark-",
     ] {
-        if lower == prefix || lower.starts_with(prefix) {
+        if bare == prefix || bare.starts_with(prefix) {
             return true;
         }
     }
-    lower.contains("-transcribe") || lower.contains("-tts")
+    bare.contains("-transcribe")
+        || bare.contains("-tts")
+        || bare.contains("moderation")
+        || bare.contains("llama-guard")
+        || bare.contains("shieldgemma")
+        || bare.contains("prompt-guard")
+        || bare.contains("qwen3guard")
+        || bare.contains("qwen-guard")
+        || bare.contains("-guard-")
+        || bare.contains("safeguard")
+        || bare.ends_with("-guard")
+}
+
+pub fn is_unsupported_catalog_model(id: &str, obj: &Map<String, Value>) -> bool {
+    if is_unsupported_media_model(id) {
+        return true;
+    }
+    for key in ["type", "sub_type", "task"] {
+        if let Some(raw) = obj.get(key).and_then(Value::as_str)
+            && matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "audio"
+                    | "speech"
+                    | "tts"
+                    | "stt"
+                    | "asr"
+                    | "transcription"
+                    | "text-to-speech"
+                    | "speech-to-text"
+                    | "moderation"
+                    | "guard"
+                    | "voice"
+            )
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn matches_allowlist(id: &str, strip_models_prefix: bool, allowlist: Option<&[String]>) -> bool {
@@ -538,7 +632,7 @@ pub fn parse_openai_compatible_models(
             raw_id
         };
         if id.is_empty()
-            || is_unsupported_media_model(id)
+            || is_unsupported_catalog_model(id, obj)
             || !seen.insert(id.to_string())
             || !matches_allowlist(id, strip_models_prefix, allowlist)
         {
@@ -554,14 +648,11 @@ pub fn parse_openai_compatible_models(
         if let Some(media_kind) = classify_media_model(id, obj) {
             apply_media_metadata(&mut entry, media_kind);
         } else if pure_passthrough {
-            entry.insert("protocols".into(), json!(extracted_protos));
-            if !entry.get("supported_apis").is_some_and(Value::is_array)
-                && !extracted_apis.is_empty()
-            {
-                entry.insert("supported_apis".into(), json!(extracted_apis));
-            }
-            entry.remove("reasoning_efforts");
-            entry.remove("default_reasoning_effort");
+            crate::provider::apply_pure_passthrough_metadata(
+                &mut entry,
+                &extracted_protos,
+                &extracted_apis,
+            );
         } else {
             let merged_protos: Vec<String> = if obj
                 .get("protocols")
@@ -615,8 +706,8 @@ pub fn parse_gemini_native_models(
             continue;
         };
         let Some(raw_id) = obj
-            .get("baseModelId")
-            .or_else(|| obj.get("name"))
+            .get("name")
+            .or_else(|| obj.get("baseModelId"))
             .or_else(|| obj.get("id"))
             .and_then(Value::as_str)
             .map(str::trim)
@@ -626,16 +717,21 @@ pub fn parse_gemini_native_models(
         };
         let id = raw_id.strip_prefix("models/").unwrap_or(raw_id);
         let media_kind = classify_media_model(id, obj);
+        let mut has_chat = false;
+        let mut has_embed = false;
         if let Some(methods) = obj
             .get("supportedGenerationMethods")
             .and_then(Value::as_array)
         {
-            let has_chat = methods.iter().any(|m| {
+            has_chat = methods.iter().any(|m| {
                 matches!(
                     m.as_str(),
                     Some("generateContent" | "streamGenerateContent")
                 )
             });
+            has_embed = methods
+                .iter()
+                .any(|m| matches!(m.as_str(), Some("embedContent" | "batchEmbedContents")));
             let has_media = media_kind.is_some()
                 && methods.iter().any(|m| {
                     matches!(
@@ -643,13 +739,16 @@ pub fn parse_gemini_native_models(
                         Some("predict" | "generateImages" | "predictLongRunning")
                     )
                 });
-            if !has_chat && !has_media {
+            if !has_chat && !has_media && !has_embed {
                 continue;
             }
         }
+        let passthrough = infer_passthrough_protocol_from_id(id);
+        let pure_embed =
+            (has_embed && !has_chat && media_kind.is_none()) || passthrough == Some("embeddings");
         if id.is_empty()
-            || is_unsupported_media_model(id)
-            || infer_passthrough_protocol_from_id(id).is_some()
+            || is_unsupported_catalog_model(id, obj)
+            || (passthrough.is_some() && !pure_embed)
             || !seen.insert(id.to_string())
             || !matches_allowlist(id, true, allowlist)
         {
@@ -668,6 +767,16 @@ pub fn parse_gemini_native_models(
         entry.insert("owned_by".into(), json!("google"));
         if let Some(kind) = media_kind {
             apply_media_metadata(&mut entry, kind);
+        } else if pure_embed {
+            let protos = vec!["embeddings".to_string()];
+            crate::provider::apply_pure_passthrough_metadata(&mut entry, &protos, &protos);
+            if let Some(ctx) = obj
+                .get("inputTokenLimit")
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+            {
+                entry.insert("limit".into(), json!({"context": ctx}));
+            }
         } else {
             entry.insert("protocols".into(), protocols.clone());
             let mut limit = Map::new();

@@ -1,5 +1,3 @@
-//! `observer-usage` 声明式设置页、动作与状态视图（`zenpie-decl 1.1`）。
-
 use serde_json::json;
 use zenpie_decl::{
     ActionSpec, ActionStyle, ConfigSchema, DeclNode, FieldKind, FieldSpec, PageLayout,
@@ -12,12 +10,12 @@ use crate::ledger::{
     is_mcp_noise_target,
 };
 
-/// 构造 `zenpie-decl 1.1` 配置表单 Schema。
 pub fn config_schema() -> ConfigSchema {
     ConfigSchema {
         title: Some("用量记录与上下文分析".into()),
         description: Some(
-            "本地保存请求历史、Token 细分与 8 分区上下文占比（绝不保存提示词原文到磁盘）。".into(),
+            "本地保存请求历史、用途归因、Token 细分与 8 分区上下文占比（绝不保存提示词原文到磁盘）。"
+                .into(),
         ),
         module: Some("default".into()),
         fields: vec![
@@ -60,8 +58,8 @@ pub fn config_schema() -> ConfigSchema {
             },
             FieldSpec {
                 key: "retention_days".into(),
-                label: "按天统计保留天数".into(),
-                description: Some("本地按天聚合用量统计的保留天数（1 至 90 天）。".into()),
+                label: "统计保留天数".into(),
+                description: Some("本地按小时聚合用量统计的保留天数（1 至 90 天）。".into()),
                 group: Some("本地存储".into()),
                 kind: FieldKind::Integer {
                     min: Some(1),
@@ -102,7 +100,6 @@ pub fn config_schema() -> ConfigSchema {
     }
 }
 
-/// 构造 `zenpie-decl 1.1` 用户可执行动作列表。
 pub fn actions() -> Vec<ActionSpec> {
     vec![ActionSpec {
         id: "usage-clear".into(),
@@ -114,7 +111,6 @@ pub fn actions() -> Vec<ActionSpec> {
     }]
 }
 
-/// 构造紧凑只读状态视图。
 pub fn build_status_view(
     ledger: &UsageLedger,
     ring: &TraceRing,
@@ -137,10 +133,10 @@ pub fn build_status_view(
         "暂未记录到任何请求".to_string()
     } else {
         format!(
-            "累计 {} 次请求 · {} Token · 估算 {}",
+            "累计 {} 次请求 · {} Token · 账单 {}",
             total_reqs,
             total_tokens,
-            format_usd(ledger.total.estimated_cost_usd)
+            format_usd(ledger.total.billed_cost_usd)
         )
     };
     let preview_label = if cfg.capture_prompt_preview {
@@ -185,14 +181,13 @@ pub fn build_status_view(
     }
 }
 
-/// 构造完整 `PluginUiDescribe`。
 pub fn build_ui_describe(
     ledger: &UsageLedger,
     ring: &TraceRing,
     cfg: &UsageSettings,
 ) -> PluginUiDescribe {
-    let mut model_rows: Vec<Vec<String>> = ledger
-        .by_model
+    let by_model = ledger.by_model_summary();
+    let mut model_rows: Vec<Vec<String>> = by_model
         .iter()
         .filter_map(|(m, b)| {
             let eff_requests = if m == "unknown" || is_mcp_noise_target(m) {
@@ -206,7 +201,7 @@ pub fn build_ui_describe(
                     eff_requests.to_string(),
                     b.input_tokens.to_string(),
                     b.output_tokens.to_string(),
-                    format_usd(b.estimated_cost_usd),
+                    format_usd(b.billed_cost_usd),
                 ]
             })
         })
@@ -223,7 +218,7 @@ pub fn build_ui_describe(
                     "请求数".into(),
                     "输入 Token".into(),
                     "输出 Token".into(),
-                    "估算费用".into(),
+                    "账单费用".into(),
                 ],
                 rows: model_rows,
             }],

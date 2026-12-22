@@ -17,7 +17,7 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{
-    BackupScope, Entry, Gateway, ModelCleanup, Profile, Scope, Structured,
+    BackupScope, Entry, FileEdit, FileEdits, Gateway, ModelCleanup, Profile, Scope, Structured,
     clamp_agent_thinking_level, clamp_token_limits, entry, jsonc_has_path, jsonc_str_at,
     parse_jsonc,
 };
@@ -124,19 +124,23 @@ fn config(gw: &Gateway) -> Vec<Entry> {
             edits.push(entry(&["provider", "zenpie"], Value::Null));
         }
         if let Some(default_model) = resolved.first() {
-            let model_ref = match &gw.reasoning_effort {
-                Some(effort) if default_has_efforts => {
-                    match clamp_agent_thinking_level(
-                        effort,
-                        &default_model.reasoning_efforts,
-                        false,
-                    ) {
-                        Some("off") => format!("zenpie/{}#none", default_model.id),
-                        Some(clamped) => format!("zenpie/{}#{clamped}", default_model.id),
-                        None => format!("zenpie/{}", default_model.id),
+            let model_ref = if gw.reasoning_effort_changed {
+                match &gw.reasoning_effort {
+                    Some(effort) if default_has_efforts => {
+                        match clamp_agent_thinking_level(
+                            effort,
+                            &default_model.reasoning_efforts,
+                            false,
+                        ) {
+                            Some("off") => format!("zenpie/{}#none", default_model.id),
+                            Some(clamped) => format!("zenpie/{}#{clamped}", default_model.id),
+                            None => format!("zenpie/{}", default_model.id),
+                        }
                     }
+                    _ => format!("zenpie/{}", default_model.id),
                 }
-                _ => format!("zenpie/{}", default_model.id),
+            } else {
+                format!("zenpie/{}", default_model.id)
             };
             edits.push(entry(&["model"], json!(model_ref)));
         }
@@ -200,7 +204,42 @@ const OPENCODE_CLEANUPS: &[ModelCleanup] = &[
     },
 ];
 
-/// OpenCode 接入描述。
+fn preserve_effort_suffix(raw: Option<&str>, gw: Option<&Gateway>) -> Vec<FileEdit> {
+    let Some(gw) = gw.filter(|g| g.sync_models && !g.reasoning_effort_changed) else {
+        return Vec::new();
+    };
+    let Some(doc) = raw.and_then(parse_jsonc) else {
+        return Vec::new();
+    };
+    let resolved = gw.unique_resolved_models();
+    let Some(default_model) = resolved.first() else {
+        return Vec::new();
+    };
+    let prefix = format!("zenpie/{}#", default_model.id);
+    if let Some(existing) = jsonc_str_at(&doc, &["model"])
+        && let Some(suffix) = existing.strip_prefix(&prefix)
+        && !suffix.trim().is_empty()
+    {
+        return vec![FileEdit::set(&["model"], json!(existing))];
+    }
+    Vec::new()
+}
+
+const OPENCODE_FILE_EDITS: &[FileEdits] = &[
+    FileEdits {
+        scope: BackupScope::Global,
+        path: "~/.config/opencode/opencode.json",
+        format: "jsonc",
+        edits: preserve_effort_suffix,
+    },
+    FileEdits {
+        scope: BackupScope::Workspace,
+        path: "$WORKSPACE/opencode.json",
+        format: "jsonc",
+        edits: preserve_effort_suffix,
+    },
+];
+
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-opencode",
     agent_id: "opencode",
@@ -229,11 +268,13 @@ pub static PROFILE: Profile = Profile {
         skills: Some("$WORKSPACE/.opencode/skills"),
     }),
     model_cleanups: OPENCODE_CLEANUPS,
+    file_edits: OPENCODE_FILE_EDITS,
     progressive_skills: true,
+    supports_reasoning_effort: true,
     ..Profile::DEFAULTS
 };
 
-zenpie_plugins_kit::agent_plugin!(PROFILE);
+zenpie_plugins_kit::agent_plugin_with_file_edits!(PROFILE);
 
 #[cfg(test)]
 mod tests {

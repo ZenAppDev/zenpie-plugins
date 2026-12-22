@@ -163,10 +163,12 @@ fn syncs_onboarding_main_model_following_tiers_and_top_level_effort() {
         entry_value(&edits, &["env", "CLAUDE_CODE_EFFORT_LEVEL"]),
         Some(&Value::Null)
     );
-    // 别家模型只读顶层 effortLevel：不再整表覆盖 modelSettings，也不替用户定子代理模型
     assert!(entry_value(&edits, &["modelSettings"]).is_none());
     assert!(entry_value(&edits, &["env", "CLAUDE_CODE_SUBAGENT_MODEL"]).is_none());
-    assert!(entry_value(&edits, &["alwaysThinkingEnabled"]).is_none());
+    assert_eq!(
+        entry_value(&edits, &["alwaysThinkingEnabled"]),
+        Some(&Value::Null)
+    );
 }
 
 #[test]
@@ -302,7 +304,11 @@ fn max_effort_goes_through_the_environment_and_off_disables_thinking() {
         entry_value(&edits, &["env", "CLAUDE_CODE_EFFORT_LEVEL"]),
         Some(&json!("max"))
     );
-    assert!(entry_value(&edits, &["effortLevel"]).is_none());
+    assert_eq!(entry_value(&edits, &["effortLevel"]), Some(&Value::Null));
+    assert_eq!(
+        entry_value(&edits, &["alwaysThinkingEnabled"]),
+        Some(&Value::Null)
+    );
     let edits = edits_over(&sync_input(Some("off")), false, None);
     assert_eq!(
         entry_value(&edits, &["alwaysThinkingEnabled"]),
@@ -441,14 +447,14 @@ fn users_own_picker_and_custom_option_are_left_alone() {
 
 #[test]
 fn unsync_removes_only_the_picker_zenpie_wrote() {
-    let stale = r#"{"modelPicker":{"options":[{"model":"k3.1-pro","label":"K3.1 Pro","description":"via ZenPie"}]}}"#;
+    let stale = r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:3625","ANTHROPIC_AUTH_TOKEN":"zpk_c"},"modelPicker":{"options":[{"model":"k3.1-pro","label":"K3.1 Pro","description":"via ZenPie"}]}}"#;
     let edits = edits_over(&json!({"scope": "global"}), true, Some(stale));
     assert!(edits.contains(&json!({"keys": ["modelPicker"], "value": null})));
     assert!(edits.contains(&json!({"keys": ["model"]})));
-    let own = r#"{"modelPicker":{"options":[{"model":"mine","label":"Mine"}]}}"#;
+    let own = r#"{"model":"claude-opus-4-6","modelPicker":{"options":[{"model":"mine","label":"Mine"}]}}"#;
     let edits = edits_over(&json!({"scope": "global"}), true, Some(own));
     assert!(!edits.iter().any(|e| e["keys"] == json!(["modelPicker"])));
-    // 解绑不再整表删除 modelSettings
+    assert!(!edits.iter().any(|e| e["keys"] == json!(["model"])));
     assert!(!edits.iter().any(|e| e["keys"] == json!(["modelSettings"])));
 }
 

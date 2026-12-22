@@ -10,11 +10,16 @@ use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
     EMBEDDINGS_PATH, STRIPPED_HEADERS,
-    catalog::{parse_openai_compatible_models, url_host_lower},
-    check_non_blank_key, header,
+    catalog::{
+        apply_media_metadata, attach_multimodal_image_capability, attach_reasoning_metadata,
+        classify_media_model, is_multimodal_image_model, is_unsupported_catalog_model,
+        parse_openai_compatible_models, url_host_lower,
+    },
+    check_non_blank_key, header, infer_passthrough_protocol_from_id,
+    net::validate_user_http_url,
     provider::{
-        AuthMethodSpec, ProviderDescriptor, non_empty_str, normalize_http_base_url,
-        parse_simple_allowlist,
+        AuthMethodSpec, ProviderDescriptor, apply_pure_passthrough_metadata, is_safe_gateway_path,
+        non_empty_str, parse_simple_allowlist,
     },
     without_headers,
 };
@@ -62,7 +67,7 @@ pub fn normalize_azure_base(raw: &str) -> Result<String, PluginError> {
             "Azure OpenAI endpoint 包含非法空白或控制字符",
         ));
     }
-    if !trimmed.contains("://") && !trimmed.contains('/') {
+    if !trimmed.contains("://") && !trimmed.contains('/') && !trimmed.contains(['?', '#']) {
         let lower = trimmed.to_ascii_lowercase();
         let host = if !lower.contains('.') && !lower.contains(':') {
             format!("{lower}.openai.azure.com")
@@ -78,12 +83,31 @@ pub fn normalize_azure_base(raw: &str) -> Result<String, PluginError> {
     } else {
         format!("https://{trimmed}")
     };
-    let normalized = normalize_http_base_url(&with_scheme, "Azure OpenAI endpoint")?;
-    let host = url_host_lower(&normalized);
+    let parsed = validate_user_http_url(&with_scheme, 2048, "Azure OpenAI endpoint")
+        .map_err(PluginError::invalid_input)?;
+    let (raw_path, query) = match parsed.path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (parsed.path_and_query.as_str(), None),
+    };
+    let path = raw_path.trim_end_matches('/');
+    let host = parsed.host_lower();
+    let authority = parsed.authority_no_userinfo();
     if is_azure_host(&host) {
-        return Ok(format!("https://{host}/openai/v1"));
+        let path_lower = path.to_ascii_lowercase();
+        if path.is_empty()
+            || path_lower == "/openai"
+            || path_lower == "/openai/v1"
+            || path_lower.starts_with("/openai/deployments/")
+        {
+            return Ok(format!("{}://{authority}/openai/v1", parsed.scheme));
+        }
     }
-    Ok(normalized)
+    if query.is_some() {
+        return Err(PluginError::invalid_input(
+            "Azure OpenAI endpoint 不能包含查询参数 `?`",
+        ));
+    }
+    Ok(format!("{}://{authority}{path}", parsed.scheme))
 }
 
 /// 从模块设置读取已解析的 Azure 端点。
@@ -97,7 +121,7 @@ pub fn configured_base(raw_settings: &Value) -> Result<String, PluginError> {
 
 /// 网关路径 → Azure OpenAI 上游完整 URL。
 pub fn upstream_url(base: &str, gateway_path: &str) -> Option<String> {
-    if gateway_path.contains('#') {
+    if base.contains('?') || !is_safe_gateway_path(gateway_path) {
         return None;
     }
     let path = gateway_path.split('?').next().unwrap_or(gateway_path);
@@ -110,9 +134,14 @@ pub fn upstream_url(base: &str, gateway_path: &str) -> Option<String> {
     }
 }
 
-/// 构造 Azure 模型发现候选 URL 顺序：`deployments?api-version=2022-12-01` 优先，其次 `/models`。
 pub fn model_discovery_urls(base: &str) -> [String; 2] {
     let trimmed = base.trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/models") {
+        return [
+            format!("{prefix}/openai/deployments?api-version={DEPLOYMENTS_API_VERSION}"),
+            trimmed.to_string(),
+        ];
+    }
     let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
     [
         format!("{root}/deployments?api-version={DEPLOYMENTS_API_VERSION}"),
@@ -146,32 +175,93 @@ pub fn check_key(secret: &str) -> Result<String, PluginError> {
 }
 
 /// 解析 Azure `/deployments` 或 `/models` 响应。
+fn is_active_deployment_status(obj: &serde_json::Map<String, Value>) -> bool {
+    let Some(status) = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return true;
+    };
+    status.eq_ignore_ascii_case("succeeded")
+        || status.eq_ignore_ascii_case("running")
+        || status.eq_ignore_ascii_case("active")
+}
+
 pub fn parse_models(
     base: &str,
     body: &Value,
     allowlist: Option<&[String]>,
 ) -> Result<Vec<Value>, PluginError> {
     let host = url_host_lower(base);
-    parse_openai_compatible_models(body, &PROTOCOLS, &host, false, allowlist)
+    let filtered_body = match body
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| body.as_array())
+    {
+        Some(items) => {
+            let active: Vec<Value> = items
+                .iter()
+                .filter(|item| item.as_object().is_some_and(is_active_deployment_status))
+                .cloned()
+                .collect();
+            json!({"data": active})
+        }
+        None => body.clone(),
+    };
+    let parsed =
+        parse_openai_compatible_models(&filtered_body, &PROTOCOLS, &host, false, allowlist)?;
+    let mut out = Vec::with_capacity(parsed.len());
+    for mut item in parsed {
+        let Some(obj) = item.as_object_mut() else {
+            out.push(item);
+            continue;
+        };
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let underlying = obj
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != id)
+            .map(str::to_string);
+        if let Some(base_model) = underlying {
+            if is_unsupported_catalog_model(&base_model, obj) {
+                continue;
+            }
+            if let Some(media_kind) = classify_media_model(&base_model, obj) {
+                apply_media_metadata(obj, media_kind);
+            } else if let Some(pt) = infer_passthrough_protocol_from_id(&base_model) {
+                let protos = vec![pt.to_string()];
+                obj.remove("supported_apis");
+                apply_pure_passthrough_metadata(obj, &protos, &protos);
+            } else {
+                let src = obj.clone();
+                attach_reasoning_metadata(&base_model, &src, obj);
+                if is_multimodal_image_model(&base_model, obj) {
+                    attach_multimodal_image_capability(obj);
+                }
+            }
+        }
+        out.push(item);
+    }
+    Ok(out)
 }
 
-/// 当上游不允许数据面枚举但用户在 `models` 设置里手动填写了部署名时的回退列表。
 pub fn manual_deployments_fallback(allowlist: Option<&[String]>) -> Vec<Value> {
     let Some(list) = allowlist else {
         return Vec::new();
     };
-    list.iter()
-        .map(|id| {
-            json!({
-                "id": id,
-                "name": id,
-                "object": "model",
-                "owned_by": "azure",
-                "protocols": PROTOCOLS,
-                "supported_apis": ["chat.completions", "responses"],
-            })
-        })
-        .collect()
+    let items: Vec<Value> = list
+        .iter()
+        .map(|id| json!({"id": id, "object": "model", "owned_by": "azure"}))
+        .collect();
+    parse_openai_compatible_models(&json!({"data": items}), &PROTOCOLS, "", false, None)
+        .unwrap_or_default()
 }
 
 /// `list-providers` 载荷。
@@ -313,10 +403,12 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        key_outcome, retry_after_ms, str_of,
+        is_confirmed_quota_exhaustion, is_json_error_envelope, key_outcome,
+        key_outcome_for_response, retry_after_ms, str_of,
         wasm::{
-            ForwardCall, acquire_valid_key, drop_req_body, forward_inference_call, http,
-            pool_of as kit_pool_of, report_send_failure, run_test_connection, settings,
+            ForwardCall, acquire_valid_key, drop_req_body, forward_inference_call, http_json,
+            http_status_error, pool_of as kit_pool_of, report_send_failure, run_test_connection,
+            settings,
         },
     };
 
@@ -340,8 +432,9 @@ mod wasm {
             let (key_id, key) = acquire_valid_key(&pool, check_key)?;
 
             let mut last_err: Option<PluginError> = None;
+            let mut last_outcome: Option<(&'static str, Option<u64>)> = None;
             for url in model_discovery_urls(&base) {
-                let (status, resp_headers, body) = match http(
+                let (status, resp_headers, parsed) = match http_json(
                     "GET",
                     &url,
                     metadata_headers(&key),
@@ -355,39 +448,52 @@ mod wasm {
                     }
                 };
                 if (200..300).contains(&status) {
+                    if is_json_error_envelope(&parsed) {
+                        let retry = retry_after_ms(&resp_headers);
+                        let outcome = if is_confirmed_quota_exhaustion(&parsed) {
+                            "quota-exhausted"
+                        } else {
+                            "transient-error"
+                        };
+                        host::keypool_report(&pool, &key_id, outcome, retry);
+                        return Err(http_status_error(
+                            outcome,
+                            retry,
+                            format!("获取 Azure OpenAI 模型列表失败（{url} 返回错误信封）"),
+                        ));
+                    }
                     host::keypool_report(&pool, &key_id, "ok", None);
-                    let parsed: Value = serde_json::from_slice(&body)
-                        .map_err(|_| PluginError::internal("Azure OpenAI 模型列表不是合法 JSON"))?;
                     let models = parse_models(&base, &parsed, allowlist.as_deref())?;
                     if !models.is_empty() {
                         return Ok(Value::Array(models));
                     }
                     continue;
                 }
-                if matches!(status, 401 | 403) {
-                    host::keypool_report(&pool, &key_id, "unauthorized", None);
-                    return Err(PluginError::new(
-                        "unauthorized",
-                        format!("Azure OpenAI 鉴权失败：上游返回 {status}"),
-                    ));
-                }
-                let (outcome, retry) = key_outcome(status, retry_after_ms(&resp_headers));
-                if matches!(outcome, "quota-exhausted" | "rate-limited") {
+                let (outcome, retry) =
+                    key_outcome_for_response(status, retry_after_ms(&resp_headers), Some(&parsed));
+                if matches!(outcome, "unauthorized" | "quota-exhausted" | "rate-limited") {
                     host::keypool_report(&pool, &key_id, outcome, retry);
-                    return Err(PluginError::quota_exhausted(
-                        format!("Azure OpenAI 限流或额度不足：上游返回 {status}"),
+                    return Err(http_status_error(
+                        outcome,
                         retry,
+                        format!("获取 Azure OpenAI 模型列表失败（{url} 返回 {status}）"),
                     ));
                 }
-                last_err = Some(PluginError::internal(format!(
-                    "获取 Azure OpenAI 模型列表失败（{url} 返回 {status}）"
-                )));
+                last_outcome = Some((outcome, retry));
+                last_err = Some(http_status_error(
+                    outcome,
+                    retry,
+                    format!("获取 Azure OpenAI 模型列表失败（{url} 返回 {status}）"),
+                ));
             }
 
             let manual = manual_deployments_fallback(allowlist.as_deref());
             if !manual.is_empty() {
                 host::keypool_report(&pool, &key_id, "ok", None);
                 return Ok(Value::Array(manual));
+            }
+            if let Some((outcome, retry)) = last_outcome {
+                host::keypool_report(&pool, &key_id, outcome, retry);
             }
             Err(last_err.unwrap_or_else(|| {
                 PluginError::internal(

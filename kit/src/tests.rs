@@ -645,14 +645,13 @@ fn catalog_reasoning_and_claude_version_inference() {
         assert_eq!(parse_claude_version(raw), want, "claude version: {raw}");
     }
 
-    for m in [
-        "gpt-4.1",
-        "gpt-3.5-turbo",
-        "deepseek-chat",
-        "claude-3-5-sonnet",
-    ] {
+    for m in ["gpt-4.1", "gpt-3.5-turbo", "claude-3-5-sonnet"] {
         assert_eq!(infer_known_reasoning(m), Some((false, &[][..])), "{m}");
     }
+    assert_eq!(
+        infer_known_reasoning("deepseek-chat"),
+        Some((true, &["none", "high"][..]))
+    );
     for m in ["o10-fake", "gemini-2.5-flash-image"] {
         assert_eq!(infer_known_reasoning(m), None, "{m}");
     }
@@ -894,7 +893,7 @@ fn catalog_web_search_media_classification_and_model_parsers() {
         None,
     )
     .expect("gm native");
-    assert_eq!(gm_parsed.len(), 4);
+    assert_eq!(gm_parsed.len(), 5);
     assert_eq!(
         gm_parsed[0]["limit"],
         json!({"context": 1048576, "output": 65536})
@@ -906,6 +905,7 @@ fn catalog_web_search_media_classification_and_model_parsers() {
     );
     assert_eq!(gm_parsed[2]["protocols"], json!(["images"]));
     assert_eq!(gm_parsed[3]["protocols"], json!(["videos"]));
+    assert_eq!(gm_parsed[4]["protocols"], json!(["embeddings"]));
 
     let gm_allow = parse_gemini_native_models(
         &gm_body,

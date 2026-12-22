@@ -143,6 +143,7 @@ fn list_providers(_: Value) -> Option<Value> {
         &AUTH_METHODS,
         true,
     )
+    .aggregator(true)
     .brand_label("Open Design")
     .short_label("Open Design")
     .aliases(&["open-design"])

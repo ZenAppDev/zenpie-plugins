@@ -20,24 +20,16 @@ pub const API_HOST: &str = "api-inference.modelscope.cn";
 pub const API_BASE: &str = "https://api-inference.modelscope.cn/v1";
 /// Chat Completions 上游地址。
 pub const CHAT_URL: &str = "https://api-inference.modelscope.cn/v1/chat/completions";
-/// Responses 上游地址。
-pub const RESPONSES_URL: &str = "https://api-inference.modelscope.cn/v1/responses";
-/// Embeddings 上游地址。
 pub const EMBEDDINGS_URL: &str = "https://api-inference.modelscope.cn/v1/embeddings";
-/// 模型列表地址。
 pub const MODELS_URL: &str = "https://api-inference.modelscope.cn/v1/models";
-/// 控制台地址。
 pub const CONSOLE_URL: &str = "https://modelscope.cn/my/myaccesstoken";
-/// 支持协议列表。
-pub const PROTOCOLS: [&str; 2] = ["openai", "openai_responses"];
+pub const PROTOCOLS: [&str; 1] = ["openai"];
 
-/// 网关路径 → ModelScope 上游地址。
 pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
     zenpie_plugins_kit::provider::match_upstream_url(
         gateway_path,
         &[
             ("/v1/chat/completions", CHAT_URL),
-            ("/v1/responses", RESPONSES_URL),
             (EMBEDDINGS_PATH, EMBEDDINGS_URL),
         ],
     )
@@ -71,6 +63,7 @@ pub fn providers_payload() -> Value {
         )
         .brand_label("魔搭 ModelScope")
         .short_label("ModelScope")
+        .aggregator(true)
         .region("cn")
         .aliases(&["model-scope"])
         .default_base_url(API_BASE)
@@ -88,7 +81,6 @@ pub fn describe() -> Value {
             {"type": "section", "title": "ModelScope 接口与上游地址", "children": [
                 {"type": "table", "columns": ["网关路径", "格式", "ModelScope 地址"], "rows": [
                     ["/v1/chat/completions", "openai", CHAT_URL],
-                    ["/v1/responses", "openai_responses", RESPONSES_URL],
                     ["/v1/embeddings", "embeddings", EMBEDDINGS_URL]
                 ]}
             ]}
@@ -125,7 +117,7 @@ pub fn describe() -> Value {
             }
         ],
         "status": {
-            "summary": "魔搭 ModelScope 已就绪 · 支持 OpenAI Chat 与 Responses",
+            "summary": "魔搭 ModelScope 已就绪 · 支持 OpenAI Chat 与 Embeddings",
             "tone": "ok",
             "items": [
                 { "label": "上游域名", "value": API_HOST, "tone": "ok", "mono": true },
@@ -250,17 +242,14 @@ mod tests {
     #[test]
     fn routing_models_and_ui_decl_validate() {
         assert_eq!(upstream_url("/v1/chat/completions"), Some(CHAT_URL));
-        assert_eq!(upstream_url("/v1/responses"), Some(RESPONSES_URL));
+        assert_eq!(upstream_url("/v1/responses"), None);
         assert_eq!(upstream_url("/v1/embeddings"), Some(EMBEDDINGS_URL));
         assert_eq!(upstream_url("/v1/messages"), None);
 
         let models =
             parse_models(&json!({"data": [{"id": "Qwen/Qwen3-235B-A22B"}]}), None).expect("models");
         assert_eq!(models.len(), 1);
-        assert_eq!(
-            models[0]["protocols"],
-            json!(["openai", "openai_responses"])
-        );
+        assert_eq!(models[0]["protocols"], json!(["openai"]));
 
         let ui: PluginUiDescribe = serde_json::from_value(describe()).expect("decl");
         validate_config_schema(ui.config_schema.as_ref().expect("schema")).expect("schema");

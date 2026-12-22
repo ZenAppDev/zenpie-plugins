@@ -4,15 +4,8 @@
 //! `#[macro_export]` 把宏放到 crate 根，插件按 `zenpie_plugins_kit::agent_plugin!` 引用；宏体里一律走
 //! `$crate::agent::…`，与宏所在的模块无关。
 
-/// 一行导出一个 agent 插件：`zenpie_plugins_kit::agent_plugin!(PROFILE);`
-///
-/// [`Profile::file_edits`](super::Profile::file_edits) 在这里不执行：用到了它的插件要用
-/// [`agent_plugin_with_file_edits!`] 导出，否则单测会报出来。
 #[macro_export]
 macro_rules! agent_plugin {
-    (clean_dimensions($profile:path)) => {
-        $crate::__zenpie_agent_plugin!($profile, plan_clean, true);
-    };
     ($profile:path) => {
         $crate::__zenpie_agent_plugin!($profile, plan, true);
     };

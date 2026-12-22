@@ -1,6 +1,3 @@
-//! Inline screenshot downscaling, session video/GIF recording (`record_start` /
-//! `record_stop`), pure-Rust H.264 MP4 & GIF encoders, and HMAC-signed media store.
-
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::sync::Mutex;
@@ -25,13 +22,15 @@ use crate::font5x7::draw_caption_strip;
 
 const INLINE_SHOT_MAX_WIDTH: u32 = 1024;
 const RECORD_WIDTH: u32 = 800;
+const RECORD_MAX_CONTENT_HEIGHT: u32 = 2400;
 const RECORD_STRIP_HEIGHT: u32 = 24;
 const RECORD_MAX_FRAMES: usize = 300;
+const RECORD_MAX_SESSIONS: usize = 8;
+const RECORD_MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 const RECORD_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 const MEDIA_TTL_SECS: u64 = 3600;
 const MEDIA_MAX_BYTES: usize = 256 * 1024 * 1024;
 
-/// Decodes a base64 PNG/JPEG screenshot once into a [`DynamicImage`].
 pub fn decode_screenshot_image(b64_data: &str) -> Result<DynamicImage, String> {
     let raw = base64::engine::general_purpose::STANDARD
         .decode(b64_data.trim())
@@ -39,8 +38,10 @@ pub fn decode_screenshot_image(b64_data: &str) -> Result<DynamicImage, String> {
     image::load_from_memory(&raw).map_err(|e| format!("image decode failed: {e}"))
 }
 
-/// Downscales an already-decoded screenshot to at most `1024px` wide and encodes as base64 JPEG.
 pub fn downscale_decoded_jpeg(img: &DynamicImage) -> Option<String> {
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
     let rgb = if img.width() > INLINE_SHOT_MAX_WIDTH {
         let new_h = (img.height().saturating_mul(INLINE_SHOT_MAX_WIDTH) / img.width()).max(1);
         img.resize_exact(INLINE_SHOT_MAX_WIDTH, new_h, FilterType::Triangle)
@@ -60,7 +61,6 @@ pub fn downscale_decoded_jpeg(img: &DynamicImage) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD.encode(out))
 }
 
-/// Returns `true` when an extension tool call can mutate visible page state and warrants a recording frame.
 pub fn is_recording_worthy(tool: &str, tabs_action: &str) -> bool {
     if tool == "browser_tabs" {
         return matches!(tabs_action, "new" | "select");
@@ -71,7 +71,6 @@ pub fn is_recording_worthy(tool: &str, tabs_action: &str) -> bool {
     )
 }
 
-/// Builds a privacy-safe frame caption: logs action + target ref/url/key, NEVER typed text or scripts.
 pub fn recording_caption(step: usize, action: &str, args: &Value) -> String {
     let mut caption = format!("{step}  {action}");
     for key in ["url", "ref", "key", "direction", "from"] {
@@ -112,7 +111,6 @@ pub fn recording_caption(step: usize, action: &str, args: &Value) -> String {
     caption
 }
 
-/// Renders one `800px`-wide RGBA recording frame from an already-decoded [`DynamicImage`].
 pub fn render_recording_frame_from_image(
     src: &DynamicImage,
     caption: &str,
@@ -120,10 +118,11 @@ pub fn render_recording_frame_from_image(
     if src.width() == 0 || src.height() == 0 {
         return Err("empty screenshot dimensions".to_string());
     }
-    let content_h = (src.height().saturating_mul(RECORD_WIDTH) / src.width()).max(16);
-    let mut total_h = content_h + RECORD_STRIP_HEIGHT;
+    let content_h = (src.height().saturating_mul(RECORD_WIDTH) / src.width())
+        .clamp(16, RECORD_MAX_CONTENT_HEIGHT);
+    let mut total_h = content_h.saturating_add(RECORD_STRIP_HEIGHT);
     if total_h % 2 == 1 {
-        total_h += 1;
+        total_h = total_h.saturating_add(1);
     }
     let scaled = src
         .resize_exact(RECORD_WIDTH, content_h, FilterType::Triangle)
@@ -134,7 +133,6 @@ pub fn render_recording_frame_from_image(
     Ok(canvas)
 }
 
-/// Active recording session snapshot returned by [`RecordingBook::stop`].
 pub struct CompletedRecording {
     pub frames: Vec<RgbaImage>,
     pub truncated: bool,
@@ -142,27 +140,77 @@ pub struct CompletedRecording {
 }
 
 struct ActiveRecording {
+    generation: u64,
     frames: Vec<RgbaImage>,
+    bytes: usize,
+    next_step: usize,
     truncated: bool,
     started: Instant,
     last_touched: Instant,
 }
 
-/// Per-session active recording state book.
+#[derive(Default)]
+struct RecordingBookInner {
+    sessions: HashMap<String, ActiveRecording>,
+    total_bytes: usize,
+    next_gen: u64,
+}
+
 #[derive(Default)]
 pub struct RecordingBook {
-    sessions: Mutex<HashMap<String, ActiveRecording>>,
+    inner: Mutex<RecordingBookInner>,
 }
 
 impl RecordingBook {
+    fn evict_expired(inner: &mut RecordingBookInner, now: Instant) {
+        let mut freed = 0usize;
+        inner.sessions.retain(|_, rec| {
+            let keep = now.duration_since(rec.last_touched) <= RECORD_IDLE_TTL;
+            if !keep {
+                freed = freed.saturating_add(rec.bytes);
+            }
+            keep
+        });
+        inner.total_bytes = inner.total_bytes.saturating_sub(freed);
+    }
+
+    fn evict_oldest_other(inner: &mut RecordingBookInner, keep_session: &str) -> bool {
+        let oldest = inner
+            .sessions
+            .iter()
+            .filter(|(k, _)| k.as_str() != keep_session)
+            .min_by_key(|(_, r)| r.last_touched)
+            .map(|(k, _)| k.clone());
+        let Some(victim) = oldest else {
+            return false;
+        };
+        if let Some(removed) = inner.sessions.remove(&victim) {
+            inner.total_bytes = inner.total_bytes.saturating_sub(removed.bytes);
+        }
+        true
+    }
+
     pub fn start(&self, session: &str) {
-        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        guard.retain(|_, rec| now.duration_since(rec.last_touched) <= RECORD_IDLE_TTL);
-        guard.insert(
+        Self::evict_expired(&mut guard, now);
+        if let Some(prev) = guard.sessions.remove(session) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(prev.bytes);
+        }
+        while guard.sessions.len() >= RECORD_MAX_SESSIONS {
+            if !Self::evict_oldest_other(&mut guard, session) {
+                break;
+            }
+        }
+        guard.next_gen = guard.next_gen.wrapping_add(1);
+        let generation = guard.next_gen;
+        guard.sessions.insert(
             session.to_string(),
             ActiveRecording {
+                generation,
                 frames: Vec::new(),
+                bytes: 0,
+                next_step: 0,
                 truncated: false,
                 started: now,
                 last_touched: now,
@@ -170,32 +218,57 @@ impl RecordingBook {
         );
     }
 
-    pub fn is_active(&self, session: &str) -> bool {
-        let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        guard.contains_key(session)
+    pub fn reserve_step(&self, session: &str) -> Option<(u64, usize)> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        Self::evict_expired(&mut guard, now);
+        let rec = guard.sessions.get_mut(session)?;
+        rec.last_touched = now;
+        if rec.truncated || rec.next_step >= RECORD_MAX_FRAMES {
+            rec.truncated = true;
+            return None;
+        }
+        rec.next_step += 1;
+        Some((rec.generation, rec.next_step))
     }
 
-    pub fn frame_count(&self, session: &str) -> usize {
-        let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        guard.get(session).map_or(0, |r| r.frames.len())
-    }
-
-    pub fn push_frame(&self, session: &str, frame: RgbaImage) {
-        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(rec) = guard.get_mut(session) else {
+    pub fn push_frame(&self, session: &str, generation: u64, frame: RgbaImage) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        Self::evict_expired(&mut guard, now);
+        let frame_bytes = frame.as_raw().len();
+        let valid = guard
+            .sessions
+            .get(session)
+            .is_some_and(|r| r.generation == generation);
+        if !valid {
+            return;
+        }
+        while guard.total_bytes.saturating_add(frame_bytes) > RECORD_MAX_TOTAL_BYTES {
+            if !Self::evict_oldest_other(&mut guard, session) {
+                break;
+            }
+        }
+        let can_fit = guard.total_bytes.saturating_add(frame_bytes) <= RECORD_MAX_TOTAL_BYTES;
+        let Some(rec) = guard.sessions.get_mut(session) else {
             return;
         };
-        rec.last_touched = Instant::now();
-        if rec.frames.len() >= RECORD_MAX_FRAMES {
+        rec.last_touched = now;
+        if rec.truncated || rec.frames.len() >= RECORD_MAX_FRAMES || !can_fit {
             rec.truncated = true;
             return;
         }
+        rec.bytes = rec.bytes.saturating_add(frame_bytes);
         rec.frames.push(frame);
+        guard.total_bytes = guard.total_bytes.saturating_add(frame_bytes);
     }
 
     pub fn stop(&self, session: &str) -> Option<CompletedRecording> {
-        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let rec = guard.remove(session)?;
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        Self::evict_expired(&mut guard, now);
+        let rec = guard.sessions.remove(session)?;
+        guard.total_bytes = guard.total_bytes.saturating_sub(rec.bytes);
         Some(CompletedRecording {
             frames: rec.frames,
             truncated: rec.truncated,
@@ -208,7 +281,6 @@ impl RecordingBook {
     }
 }
 
-/// Encodes RGBA frames into an H.264 `avc1` MP4 (1s per frame, 3s final frame).
 pub fn encode_mp4(frames: &[RgbaImage]) -> Result<Vec<u8>, String> {
     let first = frames
         .first()
@@ -231,8 +303,6 @@ pub fn encode_mp4(frames: &[RgbaImage]) -> Result<Vec<u8>, String> {
     let mut encoded_samples: Vec<(Vec<u8>, bool, u32)> = Vec::with_capacity(frames.len());
 
     for (idx, img) in frames.iter().enumerate() {
-        // Borrow the frame as-is when its size already matches: `normalize_frame_size` would clone
-        // the whole frame only for `rgba_to_yuv420` to read it.
         let yuv = if img.width() as usize == width && img.height() as usize == height {
             rgba_to_yuv420(img)
         } else {
@@ -332,7 +402,6 @@ pub fn encode_mp4(frames: &[RgbaImage]) -> Result<Vec<u8>, String> {
     Ok(writer.into_writer().into_inner())
 }
 
-/// Encodes RGBA frames into an animated GIF (1s per frame, 3s final frame).
 pub fn encode_gif(frames: &[RgbaImage]) -> Result<Vec<u8>, String> {
     let first = frames
         .first()
@@ -448,7 +517,6 @@ struct MediaInner {
     total_bytes: usize,
 }
 
-/// Bounded in-memory media store with 1-hour HMAC-SHA256 signed download URLs.
 pub struct MediaStore {
     secret: [u8; 32],
     inner: Mutex<MediaInner>,
@@ -476,7 +544,6 @@ impl MediaStore {
         }
     }
 
-    /// Stores `data` and returns the relative signed path `/v1/media/<id>?t=<exp>.<sig>`.
     pub fn put(&self, data: Vec<u8>, mime_type: &'static str) -> String {
         let now = zenpie_x::now_unix_secs();
         let exp = now + MEDIA_TTL_SECS;
@@ -561,7 +628,6 @@ pub struct MediaQuery {
     pub t: Option<String>,
 }
 
-/// Axum handler serving `GET /v1/media/{id}?t=<exp>.<sig>` with HTTP `Range` support.
 pub async fn media_download_handler(
     State(store): State<std::sync::Arc<MediaStore>>,
     AxumPath(id): AxumPath<String>,

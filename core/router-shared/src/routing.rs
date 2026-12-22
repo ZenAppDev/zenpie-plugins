@@ -25,15 +25,15 @@ pub(crate) fn aliases(settings: &Value) -> Option<&serde_json::Map<String, Value
     settings.get("aliases").and_then(Value::as_object)
 }
 
-fn find_route<'a>(all: &'a [Value], name: &str) -> Option<&'a Value> {
-    all.iter()
-        .find(|r| r.get("name").and_then(Value::as_str) == Some(name))
+fn is_enabled_flag(v: &Value) -> bool {
+    v.get("enabled").and_then(Value::as_bool).unwrap_or(true)
 }
 
-/// 精确解析一个路由组（不含 `default_route` 兜底）：
-/// 1. 精确路由组名；
-/// 2. 精确别名（指向路由组或 `<peer_id>/<model>`）；
-/// 3. 供应商限定模型 `{provider_id}/{model_id}`（从已配置候选中聚合去重）。
+fn find_route<'a>(all: &'a [Value], name: &str) -> Option<&'a Value> {
+    all.iter()
+        .find(|r| is_enabled_flag(r) && r.get("name").and_then(Value::as_str) == Some(name))
+}
+
 fn resolve_route_exact(settings: &Value, all: &[Value], model: &str) -> Option<Value> {
     if let Some(r) = find_route(all, model) {
         return Some(r.clone());
@@ -43,9 +43,7 @@ fn resolve_route_exact(settings: &Value, all: &[Value], model: &str) -> Option<V
         .and_then(Value::as_str)
     {
         if let Some(r) = find_route(all, target) {
-            let mut r = r.clone();
-            r["name"] = json!(model);
-            return Some(r);
+            return Some(r.clone());
         }
         if let Some((peer, remote)) = target.split_once('/')
             && !peer.is_empty()
@@ -64,12 +62,13 @@ fn resolve_route_exact(settings: &Value, all: &[Value], model: &str) -> Option<V
     {
         let mut matched = Vec::new();
         let mut seen = Vec::new();
-        for r in all {
+        for r in all.iter().filter(|r| is_enabled_flag(r)) {
             let Some(cands) = r.get("candidates").and_then(Value::as_array) else {
                 continue;
             };
             for c in cands {
-                if !is_peer(c)
+                if is_enabled_flag(c)
+                    && !is_peer(c)
                     && str_field(c, "provider") == Some(provider_prefix)
                     && str_field(c, "model") == Some(upstream_model)
                 {
@@ -271,12 +270,9 @@ pub(crate) struct PartitionParams<'a> {
     pub(crate) preserve_order: bool,
     pub(crate) strategy: &'a str,
     pub(crate) route_name: &'a str,
+    pub(crate) advance_cursor: bool,
 }
 
-/// 选路排序：
-/// - `preserve_order == true`（手动配置的 `failover` 路线）：严格保持用户排好的 `#1 → #2 → #3` 主备顺序，
-///   可转换的跨协议主用节点不再被降档到备用节点之后，仅将熔断节点稳定后移；
-/// - `preserve_order == false`（自动发现合并路由或均衡策略）：维持两档排序（Tier 1 同协议直通优先，Tier 2 跨协议其次）。
 pub(crate) fn partition_and_order_candidates(
     p: &PartitionParams<'_>,
     state: &mut State,
@@ -284,6 +280,9 @@ pub(crate) fn partition_and_order_candidates(
     let mut tier1 = Vec::new();
     let mut tier2 = Vec::new();
     for c in p.all_resolved {
+        if !is_enabled_flag(&c.raw) {
+            continue;
+        }
         if is_peer(&c.raw) && peer_id_of(&c.raw).is_none() {
             continue;
         }
@@ -330,13 +329,24 @@ pub(crate) fn partition_and_order_candidates(
         .unwrap_or(0);
     order_tier(&mut tier1, p.strategy, tick, state);
     order_tier(&mut tier2, p.strategy, tick, state);
-    if matches!(p.strategy, "round_robin" | "random") {
+    if p.advance_cursor && matches!(p.strategy, "round_robin" | "random") {
         state
             .cursor
             .insert(p.route_name.to_string(), json!(tick + 1));
     }
     tier1.extend(tier2);
     tier1
+}
+
+pub(crate) fn advance_route_cursor(state: &mut State, strategy: &str, route_name: &str) {
+    if matches!(strategy, "round_robin" | "random") {
+        let tick = state
+            .cursor
+            .get(route_name)
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        state.cursor.insert(route_name.to_string(), json!(tick + 1));
+    }
 }
 
 pub(crate) fn promote_to_front(
@@ -547,6 +557,7 @@ pub fn select_with_env<E: DecisionEnv>(
                 preserve_order,
                 strategy,
                 route_name: &route_name,
+                advance_cursor: true,
             },
             state,
         );

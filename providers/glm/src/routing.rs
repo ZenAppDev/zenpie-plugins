@@ -94,15 +94,30 @@ pub fn parse_zhipu_envelope(body: &[u8]) -> Option<ZhipuEnvelope> {
     Some(ZhipuEnvelope { code, msg })
 }
 
-/// 智谱业务错误码 → 对应的真实 HTTP 状态码（与 `docs.bigmodel.cn/cn/faq/api-code` 及 `zhipu_envelope.go` 一致）。
-pub fn zhipu_code_status(code: i64) -> u16 {
+pub fn known_zhipu_code_status(code: i64) -> Option<u16> {
     match code {
-        1000..=1005 => 401,
-        1113 | 1302..=1399 => 429,
-        1220 => 403,
-        1210..=1229 | 1261 | 1301 => 400,
-        _ => 502,
+        1000..=1005 => Some(401),
+        1113 | 1302..=1399 => Some(429),
+        1220 => Some(403),
+        1210..=1229 | 1261 | 1301 => Some(400),
+        _ => None,
     }
+}
+
+pub fn zhipu_code_status(code: i64) -> u16 {
+    known_zhipu_code_status(code).unwrap_or(502)
+}
+
+pub fn map_biz_http_status(http_status: u16, biz_code: Option<i64>) -> u16 {
+    if let Some(code) = biz_code {
+        if let Some(mapped) = known_zhipu_code_status(code) {
+            return mapped;
+        }
+        if http_status < 400 {
+            return 502;
+        }
+    }
+    http_status
 }
 
 /// 智谱业务错误码是否表示 Key 本身无效/过期（`1000..=1005`）。
@@ -125,9 +140,7 @@ pub fn zhipu_error_body(env: &ZhipuEnvelope) -> Vec<u8> {
     serde_json::to_vec(&json!({ "error": Value::Object(err) })).unwrap_or_default()
 }
 
-/// 从 JSON 错误体中提取业务错误码（兼容 `error.code`、`error.type` 与顶层 `code`）。
-pub fn extract_error_code(body: &[u8]) -> Option<i64> {
-    let v: Value = serde_json::from_slice(body).ok()?;
+pub fn extract_error_code_from_value(v: &Value) -> Option<i64> {
     let parse = |val: Option<&Value>| -> Option<i64> {
         match val? {
             Value::Number(n) => n.as_i64(),
@@ -138,6 +151,11 @@ pub fn extract_error_code(body: &[u8]) -> Option<i64> {
     parse(v.pointer("/error/code"))
         .or_else(|| parse(v.pointer("/error/type")))
         .or_else(|| parse(v.get("code")))
+}
+
+pub fn extract_error_code(body: &[u8]) -> Option<i64> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    extract_error_code_from_value(&v)
 }
 
 /// 响应头是否满足智谱 HTTP 200 JSON 信封检查条件（非 SSE 且未压缩的 JSON 响应）。

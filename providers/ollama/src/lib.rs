@@ -7,10 +7,15 @@
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
+    catalog::{
+        apply_media_metadata, attach_reasoning_metadata, classify_media_model,
+        is_unsupported_catalog_model, parse_openai_compatible_models,
+    },
     header,
     provider::{
-        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor,
-        apply_pure_passthrough_metadata,
+        AuthMethodSpec, COUNT_TOKENS_PATH, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor,
+        apply_pure_passthrough_metadata, is_anthropic_path, is_safe_gateway_path,
+        normalize_http_base_url,
     },
     without_headers,
 };
@@ -33,39 +38,36 @@ pub fn normalize_base_url(raw: &str) -> Result<String, PluginError> {
     if trimmed.is_empty() {
         return Ok(DEFAULT_BASE_URL.to_string());
     }
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return Err(PluginError::invalid_input(
-            "Ollama Base URL 必须以 http:// 或 https:// 开头",
-        ));
-    }
-    let no_slash = trimmed.trim_end_matches('/');
-    let stripped = no_slash.strip_suffix("/v1").unwrap_or(no_slash);
+    let normalized = normalize_http_base_url(trimmed, "Ollama Base URL")?;
+    let stripped = normalized
+        .strip_suffix("/v1")
+        .or_else(|| normalized.strip_suffix("/api"))
+        .unwrap_or(&normalized);
     Ok(stripped.to_string())
 }
 
-/// 网关路径 → Ollama 上游 URL。
 pub fn upstream_url(base_url: &str, gateway_path: &str) -> Option<String> {
-    if gateway_path.contains('#') {
+    if !is_safe_gateway_path(gateway_path) {
         return None;
     }
     let path = gateway_path.split('?').next().unwrap_or(gateway_path);
     match path {
-        "/v1/chat/completions" | "/v1/responses" | "/v1/messages" | "/v1/embeddings" => {
-            Some(format!("{base_url}{path}"))
-        }
+        "/v1/chat/completions"
+        | "/v1/responses"
+        | "/v1/messages"
+        | COUNT_TOKENS_PATH
+        | "/v1/embeddings" => Some(format!("{base_url}{path}")),
         _ => None,
     }
 }
 
-/// 组装转发给 Ollama 的请求头（API Key 可选；保留原生 `User-Agent` 并剥离逐跳头与客户端凭据）。
 pub fn auth_headers(
     client_headers: &Value,
     api_key: Option<&str>,
     gateway_path: &str,
 ) -> Vec<Value> {
     let mut headers = without_headers(client_headers, STRIPPED_HEADERS);
-    let path = gateway_path.split('?').next().unwrap_or(gateway_path);
-    if path == "/v1/messages" {
+    if is_anthropic_path(gateway_path) {
         if let Some(key) = api_key.filter(|k| !k.is_empty()) {
             headers.push(header("x-api-key", key));
         }
@@ -78,32 +80,39 @@ pub fn auth_headers(
     headers
 }
 
-/// 解析 Ollama 原生 `/api/tags` 响应。
 pub fn parse_tags_models(body: &Value, allowlist: Option<&[String]>) -> Option<Vec<Value>> {
     let models = body.get("models")?.as_array()?;
     let mut out = Vec::new();
     for item in models {
-        let Some(id) = item
+        let Some(item_obj) = item.as_object() else {
+            continue;
+        };
+        let Some(id) = item_obj
             .get("name")
-            .or_else(|| item.get("model"))
+            .or_else(|| item_obj.get("model"))
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         else {
             continue;
         };
+        if is_unsupported_catalog_model(id, item_obj) {
+            continue;
+        }
         if let Some(allow) = allowlist
             && !allow.iter().any(|a| a == id)
         {
             continue;
         }
+        if let Some(media_kind) = classify_media_model(id, item_obj) {
+            let mut map = serde_json::Map::new();
+            map.insert("id".into(), json!(id));
+            map.insert("name".into(), json!(id));
+            apply_media_metadata(&mut map, media_kind);
+            out.push(Value::Object(map));
+            continue;
+        }
         let lower = id.to_ascii_lowercase();
-        let is_reasoning = lower.contains("r1")
-            || lower.contains("qwq")
-            || lower.contains("deepseek-r")
-            || lower.contains("thinking");
-        let is_vision = lower.contains("vision")
-            || lower.contains("vl")
-            || lower.contains("llava")
-            || lower.contains("gemma3");
         let is_embedding =
             lower.contains("embed") || lower.contains("bge") || lower.contains("nomic");
         if is_embedding {
@@ -118,44 +127,44 @@ pub fn parse_tags_models(body: &Value, allowlist: Option<&[String]>) -> Option<V
             out.push(Value::Object(map));
             continue;
         }
-        out.push(json!({
-            "id": id,
-            "name": id,
-            "protocols": PROTOCOLS,
-            "supported_apis": ["chat.completions", "responses", "messages"],
-            "capabilities": {
-                "reasoning": is_reasoning,
-                "supports_images": is_vision,
-                "tool_call": true,
-            },
-        }));
+        let mut entry = serde_json::Map::new();
+        entry.insert("id".into(), json!(id));
+        entry.insert("name".into(), json!(id));
+        entry.insert("protocols".into(), json!(PROTOCOLS));
+        entry.insert(
+            "supported_apis".into(),
+            json!(["chat.completions", "responses", "messages"]),
+        );
+        let mut caps = serde_json::Map::new();
+        caps.insert("tool_call".into(), json!(true));
+        if lower.contains("vision")
+            || lower.contains("vl")
+            || lower.contains("llava")
+            || lower.contains("gemma3")
+        {
+            caps.insert("supports_images".into(), json!(true));
+        }
+        entry.insert("capabilities".into(), Value::Object(caps));
+        attach_reasoning_metadata(id, item_obj, &mut entry);
+        if (lower.contains("r1")
+            || lower.contains("qwq")
+            || lower.contains("deepseek-r")
+            || lower.contains("thinking")
+            || lower.contains("gpt-oss"))
+            && let Some(c) = entry.get_mut("capabilities").and_then(Value::as_object_mut)
+        {
+            c.entry("reasoning").or_insert_with(|| json!(true));
+        }
+        out.push(Value::Object(entry));
     }
     Some(out)
 }
 
-/// 解析 OpenAI 兼容 `/v1/models` 响应（作为 `/api/tags` 不可用时的回退）。
-pub fn parse_openai_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
-    let Some(data) = body.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in data {
-        let Some(id) = item.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if let Some(allow) = allowlist
-            && !allow.iter().any(|a| a == id)
-        {
-            continue;
-        }
-        out.push(json!({
-            "id": id,
-            "name": id,
-            "protocols": PROTOCOLS,
-            "supported_apis": ["chat.completions", "responses", "messages", "embeddings"],
-        }));
-    }
-    out
+pub fn parse_openai_models(
+    body: &Value,
+    allowlist: Option<&[String]>,
+) -> Result<Vec<Value>, PluginError> {
+    parse_openai_compatible_models(body, &PROTOCOLS, "", false, allowlist)
 }
 
 /// 声明式设置页（`zenpie-decl 1.1` `config_schema` / `actions` / `status`）。
@@ -178,6 +187,7 @@ pub fn describe(cfg: &Value) -> Value {
                     ["/v1/chat/completions", "openai", format!("{base_display}/v1/chat/completions")],
                     ["/v1/responses", "openai", format!("{base_display}/v1/responses")],
                     ["/v1/messages", "anthropic", format!("{base_display}/v1/messages")],
+                    [COUNT_TOKENS_PATH, "anthropic", format!("{base_display}{COUNT_TOKENS_PATH}")],
                     ["/v1/embeddings", "openai", format!("{base_display}/v1/embeddings")]
                 ]}
             ]}
@@ -281,12 +291,14 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        key_outcome,
+        is_confirmed_quota_exhaustion, is_json_error_envelope, key_outcome,
+        key_outcome_for_response,
         provider::parse_simple_allowlist,
         retry_after_ms, str_of,
         wasm::{
-            ForwardCall, drop_req_body, forward_inference_call, http, optional_key,
-            pool_of as kit_pool_of, report_send_failure, run_test_connection, settings,
+            ForwardCall, drop_req_body, forward_inference_call, http_json, http_status_error,
+            optional_key, pool_of as kit_pool_of, report_send_failure, run_test_connection,
+            settings,
         },
     };
 
@@ -323,7 +335,7 @@ mod wasm {
             let key_ref = cred.as_ref().map(|(_, k)| k.as_str());
 
             let tags_url = format!("{base}/api/tags");
-            let (status, _headers, body) = match http(
+            let (status, tags_headers, body) = match http_json(
                 "GET",
                 &tags_url,
                 metadata_headers(key_ref),
@@ -339,27 +351,34 @@ mod wasm {
                 }
             };
             if status < 400
-                && let Ok(v) = serde_json::from_slice::<Value>(&body)
-                && let Some(parsed) = parse_tags_models(&v, allowlist.as_deref())
+                && !is_json_error_envelope(&body)
+                && let Some(parsed) = parse_tags_models(&body, allowlist.as_deref())
             {
                 if let Some((key_id, _)) = &cred {
                     host::keypool_report(&pool, key_id, "ok", None);
                 }
                 return Ok(Value::Array(parsed));
             }
-            if status == 401 || status == 403 {
-                if let Some((key_id, _)) = &cred {
-                    host::keypool_report(&pool, key_id, "unauthorized", None);
+            if status >= 400 {
+                let (tags_outcome, tags_retry) =
+                    key_outcome_for_response(status, retry_after_ms(&tags_headers), Some(&body));
+                if matches!(
+                    tags_outcome,
+                    "unauthorized" | "quota-exhausted" | "rate-limited"
+                ) {
+                    if let Some((key_id, _)) = &cred {
+                        host::keypool_report(&pool, key_id, tags_outcome, tags_retry);
+                    }
+                    return Err(http_status_error(
+                        tags_outcome,
+                        tags_retry,
+                        format!("Ollama /api/tags 请求失败：HTTP {status}"),
+                    ));
                 }
-                return Err(PluginError::new(
-                    "unauthorized",
-                    format!("Ollama 拒绝认证：HTTP {status}"),
-                ));
             }
 
-            // 回退到 OpenAI 兼容 `/v1/models`
             let fallback_url = format!("{base}/v1/models");
-            let (fb_status, fb_headers, fb_body) = match http(
+            let (fb_status, fb_headers, fb_body) = match http_json(
                 "GET",
                 &fallback_url,
                 metadata_headers(key_ref),
@@ -374,18 +393,40 @@ mod wasm {
                     return Err(e);
                 }
             };
-            let (outcome, retry) = key_outcome(fb_status, retry_after_ms(&fb_headers));
+            if fb_status < 400 && is_json_error_envelope(&fb_body) {
+                let retry = retry_after_ms(&fb_headers);
+                let outcome = if is_confirmed_quota_exhaustion(&fb_body) {
+                    "quota-exhausted"
+                } else {
+                    "transient-error"
+                };
+                if let Some((key_id, _)) = &cred {
+                    host::keypool_report(&pool, key_id, outcome, retry);
+                }
+                return Err(http_status_error(
+                    outcome,
+                    retry,
+                    "Ollama /v1/models 返回错误信封".to_string(),
+                ));
+            }
+            let (outcome, retry) =
+                key_outcome_for_response(fb_status, retry_after_ms(&fb_headers), Some(&fb_body));
             if let Some((key_id, _)) = &cred {
                 host::keypool_report(&pool, key_id, outcome, retry);
             }
             if fb_status >= 400 {
-                return Err(PluginError::internal(format!(
-                    "无法获取 Ollama 模型列表（/api/tags HTTP {status}，/v1/models HTTP {fb_status}）"
-                )));
+                return Err(http_status_error(
+                    outcome,
+                    retry,
+                    format!(
+                        "无法获取 Ollama 模型列表（/api/tags HTTP {status}，/v1/models HTTP {fb_status}）"
+                    ),
+                ));
             }
-            let v: Value = serde_json::from_slice(&fb_body)
-                .map_err(|_| PluginError::internal("Ollama /v1/models 响应不是合法 JSON"))?;
-            Ok(Value::Array(parse_openai_models(&v, allowlist.as_deref())))
+            Ok(Value::Array(parse_openai_models(
+                &fb_body,
+                allowlist.as_deref(),
+            )?))
         })())
     }
 

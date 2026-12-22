@@ -10,8 +10,10 @@ fn model_entries(gw: &Gateway) -> Vec<Entry> {
     )]
 }
 
-fn picker_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
-    // 读到现状再决定：文件里已有用户自己的列表就不动；解绑（无网关参数）时才删。
+fn picker_edits(raw: Option<&str>, gw: Option<&Gateway>) -> Vec<FileEdit> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
     if raw.contains("\"mine\": true") {
         return Vec::new();
     }
@@ -26,7 +28,10 @@ fn picker_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
     }
 }
 
-fn workspace_edits(_: &str, _: Option<&Gateway>) -> Vec<FileEdit> {
+fn workspace_edits(raw: Option<&str>, _: Option<&Gateway>) -> Vec<FileEdit> {
+    if raw.is_none() {
+        return Vec::new();
+    }
     vec![FileEdit::set(&["seen"], json!(true))]
 }
 
@@ -74,7 +79,7 @@ static P: Profile = Profile {
             scope: BackupScope::Global,
             path: "~/.x/third.json",
             format: "jsonc",
-            edits: |_: &str, _: Option<&Gateway>| -> Vec<FileEdit> { Vec::new() },
+            edits: |_: Option<&str>, _: Option<&Gateway>| -> Vec<FileEdit> { Vec::new() },
         },
         FileEdits {
             scope: BackupScope::Workspace,

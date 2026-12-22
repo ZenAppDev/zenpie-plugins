@@ -213,7 +213,7 @@ async fn stage4_models_reasoning_web_search_allowlist_and_test_connection() {
 
     let req = &fx.http.sent()[0];
     assert_eq!(req.method, "GET");
-    assert_eq!(req.url, "https://api.anthropic.com/v1/models");
+    assert_eq!(req.url, "https://api.anthropic.com/v1/models?limit=1000");
     assert_eq!(req.header("x-api-key"), Some("sk-ant-live-1"));
     assert_eq!(req.header("anthropic-version"), Some("2023-06-01"));
     assert_eq!(req.header("accept"), Some("application/json"));

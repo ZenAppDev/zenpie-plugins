@@ -1,14 +1,6 @@
-//! `agent-agy`：Antigravity CLI（`agy`）桌面端接入（Plan-Only）。
-//!
-//! 仅接入全局目录，不接模型、思考档位与 `settings.json`：
-//! - MCP：`~/.gemini/config/mcp_config.json`，`mcpServers.zenpie` 使用 `serverUrl` 与可选 `Authorization` 请求头；
-//! - 规则：`~/.gemini/config/GEMINI.md` 受管区块（不写 `AGENTS.md`）；
-//! - 技能：`~/.gemini/config/skills`，平铺为独立原生技能目录，由 agy 自身按需加载；
-//! - 自动清理 0.0.4 遗留的 `~/.gemini/antigravity-cli/zenpie-settings.json` 与旧 `AGENTS.md` 中本插件受管区块。
-
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::agent::{
-    AuthDeliverySpec, Entry, Gateway, Profile, Scope, Structured, entry,
+    AuthDeliverySpec, Entry, Gateway, ModelSupport, Profile, Scope, Structured, entry,
 };
 
 const MCP_PATH: &str = "~/.gemini/config/mcp_config.json";
@@ -23,7 +15,14 @@ fn mcp_entries(gw: &Gateway) -> Vec<Entry> {
     if let Some(bearer) = gw.bearer() {
         server.insert("headers".into(), json!({ "Authorization": bearer }));
     }
-    vec![entry(&["mcpServers", "zenpie"], Value::Object(server))]
+    if gw.full_takeover {
+        vec![entry(
+            &["mcpServers"],
+            json!({ "zenpie": Value::Object(server) }),
+        )]
+    } else {
+        vec![entry(&["mcpServers", "zenpie"], Value::Object(server))]
+    }
 }
 
 pub static PROFILE: Profile = Profile {
@@ -56,17 +55,16 @@ pub static PROFILE: Profile = Profile {
     legacy_cleanup_files: &["~/.gemini/antigravity-cli/zenpie-settings.json"],
     legacy_cleanup_rules: &["~/.gemini/config/AGENTS.md"],
     progressive_skills: false,
+    model_support: ModelSupport::None,
     ..Profile::DEFAULTS
 };
 
-zenpie_plugins_kit::agent_plugin!(clean_dimensions(PROFILE));
+zenpie_plugins_kit::agent_plugin!(PROFILE);
 
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
-    use zenpie_plugins_kit::agent::{
-        describe, list_agents, plan, plan_clean, plan_clean_with_reader,
-    };
+    use zenpie_plugins_kit::agent::{describe, list_agents, plan, plan_with_reader};
 
     use super::PROFILE;
 
@@ -103,6 +101,9 @@ mod tests {
         assert_eq!(entry["skills_dir"], "~/.gemini/config/skills");
         assert_eq!(entry["progressive_skills"], json!(false));
         assert_eq!(entry["rules_paths"], json!(["~/.gemini/config/GEMINI.md"]));
+        assert_eq!(entry["model_support"], json!("none"));
+        assert_eq!(entry["supports_mcp"], json!(true));
+        assert_eq!(entry["supports_reasoning_effort"], json!(false));
         assert_eq!(entry["scopes"], json!(["global"]));
         assert!(entry.get("launch").is_none());
         assert_eq!(entry["auth_delivery"]["kind"], "manual_override");
@@ -119,7 +120,7 @@ mod tests {
 
     #[test]
     fn sync_writes_server_url_mcp_gemini_md_and_flat_skills_without_models() {
-        let p = plan_clean(
+        let p = plan(
             &PROFILE,
             &json!({
                 "scope": "global",
@@ -161,7 +162,7 @@ mod tests {
 
     #[test]
     fn sync_and_unsync_clean_disabled_mcp_and_rules_and_uninstall_skills() {
-        let sync_off = plan_clean_with_reader(
+        let sync_off = plan_with_reader(
             &PROFILE,
             &json!({ "scope": "global", "sync_mcp": false, "gateway": { "base_url": "http://127.0.0.1:3625" } }),
             false,
@@ -182,7 +183,7 @@ mod tests {
                     && op["edits"] == json!([{ "keys": ["mcpServers", "zenpie"] }]))
         );
 
-        let rules_off = plan_clean(
+        let rules_off = plan(
             &PROFILE,
             &json!({ "scope": "global", "gateway": { "base_url": "http://127.0.0.1:3625" } }),
             false,
@@ -196,7 +197,7 @@ mod tests {
                     && op["body"].is_null())
         );
 
-        let unsync = plan_clean(
+        let unsync = plan(
             &PROFILE,
             &json!({ "scope": "global", "skills": ["pdf"] }),
             true,
@@ -216,18 +217,25 @@ mod tests {
     }
 
     #[test]
-    fn default_non_clean_plan_keeps_previous_skip_on_missing_rules() {
+    fn full_takeover_replaces_mcp_servers_map() {
         let p = plan(
             &PROFILE,
-            &json!({ "scope": "global", "gateway": { "base_url": "http://127.0.0.1:3625" } }),
+            &json!({
+                "scope": "global",
+                "mode": "full_takeover",
+                "gateway": { "base_url": "http://127.0.0.1:3625", "api_key": "k" },
+                "rules": "Takeover."
+            }),
             false,
         )
-        .expect("default plan");
-        assert!(
-            !ops_of(&p)
-                .iter()
-                .any(|op| op["kind"] == "edit_managed_markdown")
-        );
+        .expect("takeover");
+        assert_only_expected_targets(&[&p]);
+        assert!(ops_of(&p).iter().any(|op| {
+            op["kind"] == "edit_structured"
+                && op["path"] == "~/.gemini/config/mcp_config.json"
+                && op["edits"][0]["keys"] == json!(["mcpServers"])
+                && op["edits"][0]["value"]["zenpie"]["serverUrl"] == "http://127.0.0.1:3625/mcp"
+        }));
     }
 
     #[test]
@@ -240,7 +248,7 @@ mod tests {
             if unsync {
                 input = json!({ "scope": "global", "skills": ["pdf"] });
             }
-            let p = plan_clean_with_reader(&PROFILE, &input, unsync, |path| match path {
+            let p = plan_with_reader(&PROFILE, &input, unsync, |path| match path {
                 "~/.gemini/antigravity-cli/zenpie-settings.json" => Ok(Some("{}".into())),
                 "~/.gemini/config/AGENTS.md" => Ok(Some(legacy_md.clone())),
                 _ => Ok(None),
@@ -258,7 +266,7 @@ mod tests {
 
         let block_only =
             "<!-- zenpie:begin owner=\"agent-agy\" -->\nold\n<!-- zenpie:end -->\n".to_string();
-        let deleted = plan_clean_with_reader(
+        let deleted = plan_with_reader(
             &PROFILE,
             &json!({ "scope": "global", "gateway": { "base_url": "http://127.0.0.1:3625" } }),
             false,
@@ -282,7 +290,7 @@ mod tests {
     fn cleans_tampered_legacy_block_and_ignores_foreign_blocks_without_failing() {
         let tampered = "<!-- zenpie:begin owner=\"agent-agy\" sha256=\"wrong\" -->\nuser edited\n<!-- zenpie:end -->\n";
         let foreign = "<!-- zenpie:begin owner=\"agent-other\" -->\nother\n<!-- zenpie:end -->\n";
-        let p = plan_clean_with_reader(
+        let p = plan_with_reader(
             &PROFILE,
             &json!({ "scope": "global", "gateway": { "base_url": "http://127.0.0.1:3625" } }),
             false,
@@ -301,7 +309,7 @@ mod tests {
                 .any(|op| op["path"] == "~/.gemini/config/AGENTS.md" && op["content"].is_null())
         );
 
-        let foreign_plan = plan_clean_with_reader(
+        let foreign_plan = plan_with_reader(
             &PROFILE,
             &json!({ "scope": "global", "gateway": { "base_url": "http://127.0.0.1:3625" } }),
             false,

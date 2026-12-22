@@ -204,6 +204,55 @@ pub struct RequestMeta {
     pub emulated_search_config: Option<CanonicalWebSearch>,
 }
 
+pub(crate) fn encode_responses_tools_map(
+    responses_tools: &BTreeMap<String, ResponsesToolShape>,
+) -> Value {
+    let mut tools_map = Map::new();
+    for (k, shape) in responses_tools {
+        let mut s = Map::new();
+        if shape.is_custom {
+            s.insert("custom".into(), json!(true));
+        }
+        if let Some(ns) = &shape.namespace {
+            s.insert("namespace".into(), json!(ns));
+        }
+        s.insert("raw_name".into(), json!(shape.raw_name));
+        tools_map.insert(k.clone(), Value::Object(s));
+    }
+    Value::Object(tools_map)
+}
+
+pub(crate) fn decode_responses_tools_map(
+    v: Option<&Value>,
+) -> BTreeMap<String, ResponsesToolShape> {
+    let mut responses_tools = BTreeMap::new();
+    if let Some(tm) = v.and_then(Value::as_object) {
+        for (k, sv) in tm {
+            let is_custom = sv.get("custom").and_then(Value::as_bool).unwrap_or(false);
+            let namespace = sv
+                .get("namespace")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let raw_name = sv
+                .get("raw_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(k.as_str())
+                .to_string();
+            responses_tools.insert(
+                k.clone(),
+                ResponsesToolShape {
+                    is_custom,
+                    namespace,
+                    raw_name,
+                },
+            );
+        }
+    }
+    responses_tools
+}
+
 impl RequestMeta {
     pub fn to_json(&self) -> Value {
         let mut obj = json!({
@@ -213,19 +262,7 @@ impl RequestMeta {
             "response_id": self.response_id,
         });
         if !self.responses_tools.is_empty() {
-            let mut tools_map = Map::new();
-            for (k, shape) in &self.responses_tools {
-                let mut s = Map::new();
-                if shape.is_custom {
-                    s.insert("custom".into(), json!(true));
-                }
-                if let Some(ns) = &shape.namespace {
-                    s.insert("namespace".into(), json!(ns));
-                }
-                s.insert("raw_name".into(), json!(shape.raw_name));
-                tools_map.insert(k.clone(), Value::Object(s));
-            }
-            obj["responses_tools"] = Value::Object(tools_map);
+            obj["responses_tools"] = encode_responses_tools_map(&self.responses_tools);
         }
         if let Some(tool) = &self.emulated_search_tool {
             obj["emulated_search_tool"] = json!(tool);
@@ -259,31 +296,7 @@ impl RequestMeta {
             .filter(|s| !s.is_empty())
             .unwrap_or("resp_zenpie")
             .to_string();
-        let mut responses_tools = BTreeMap::new();
-        if let Some(tm) = v.get("responses_tools").and_then(Value::as_object) {
-            for (k, sv) in tm {
-                let is_custom = sv.get("custom").and_then(Value::as_bool).unwrap_or(false);
-                let namespace = sv
-                    .get("namespace")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let raw_name = sv
-                    .get("raw_name")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(k.as_str())
-                    .to_string();
-                responses_tools.insert(
-                    k.clone(),
-                    ResponsesToolShape {
-                        is_custom,
-                        namespace,
-                        raw_name,
-                    },
-                );
-            }
-        }
+        let responses_tools = decode_responses_tools_map(v.get("responses_tools"));
         let emulated_search_tool = v
             .get("emulated_search_tool")
             .and_then(Value::as_str)

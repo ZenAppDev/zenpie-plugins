@@ -12,11 +12,11 @@ use serde_json::{Value, json};
 /// Maximum allowed length for any externally returned URL.
 pub const MAX_RESULT_URL_CHARS: usize = 8192;
 
-/// Sensitive request headers stripped automatically if a redirect crosses origins.
 const SENSITIVE_AUTH_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
     "x-api-key",
+    "x-goog-api-key",
     "x-subscription-token",
     "api-key",
     "cookie",
@@ -601,7 +601,6 @@ pub mod wasm {
         Err(PluginError::internal("重定向次数超过上限"))
     }
 
-    /// Send a JSON HTTP request with cross-host redirect protection and parse response as JSON.
     pub fn http_json_follow(
         method: &str,
         url: &str,
@@ -611,10 +610,22 @@ pub mod wasm {
         max_hops: usize,
     ) -> Result<(u16, Value, Value), PluginError> {
         let bytes = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
-        if bytes.is_some() {
+        if bytes.is_some()
+            && !headers.iter().any(|h| {
+                h.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.eq_ignore_ascii_case("content-type"))
+            })
+        {
             headers.push(crate::header("content-type", "application/json"));
         }
-        headers.push(crate::header("accept", "application/json"));
+        if !headers.iter().any(|h| {
+            h.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.eq_ignore_ascii_case("accept"))
+        }) {
+            headers.push(crate::header("accept", "application/json"));
+        }
         let (status, h, raw) =
             http_follow(method, url, headers, bytes.as_deref(), timeout_ms, max_hops)?;
         let v = serde_json::from_slice(&raw)

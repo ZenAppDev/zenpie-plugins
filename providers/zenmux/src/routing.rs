@@ -20,7 +20,8 @@ use crate::{
     anthropic_base_for, api_base_for, gemini_base_for,
 };
 
-/// 校验单个路径段（publisher 或 model name）：非空、非 `.`/`..`、仅含 `[A-Za-z0-9._-]`。
+use crate::slug::ModelSpec;
+
 fn valid_model_segment(segment: &str) -> bool {
     !segment.is_empty()
         && segment != "."
@@ -30,7 +31,19 @@ fn valid_model_segment(segment: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// 解析 `{model_spec}:{action}`，允许 `{publisher}/{name}` 中的 `/` 被编码为 `%2F` / `%2f`。
+pub(crate) fn split_publisher_and_model_with_slug(raw: &str) -> Option<(String, String)> {
+    let spec = ModelSpec::parse(raw).ok()?;
+    let (publisher, base_name) = spec.base_id.split_once('/')?;
+    if !valid_model_segment(publisher) || !valid_model_segment(base_name) {
+        return None;
+    }
+    let name = match spec.provider_slug {
+        Some(slug) => format!("{base_name}:{slug}"),
+        None => base_name.to_string(),
+    };
+    Some((publisher.to_string(), name))
+}
+
 fn parse_gemini_model_action(rest: &str) -> Option<(String, String, &'static str)> {
     let (raw_model, raw_action) = rest.rsplit_once(':')?;
     let action = match raw_action {
@@ -39,26 +52,21 @@ fn parse_gemini_model_action(rest: &str) -> Option<(String, String, &'static str
         _ => return None,
     };
     let decoded = raw_model.replace("%2F", "/").replace("%2f", "/");
-    let (publisher, name) = decoded.split_once('/')?;
-    if !valid_model_segment(publisher) || !valid_model_segment(name) {
-        return None;
-    }
-    Some((publisher.to_string(), name.to_string(), action))
+    let (publisher, name) = split_publisher_and_model_with_slug(&decoded)?;
+    Some((publisher, name, action))
 }
 
-/// 解析 `/v1/publishers/{publisher}/models/{name}:{action}`。
 fn parse_vertex_publisher_path(rest: &str) -> Option<(String, String, &'static str)> {
     let (publisher, after_pub) = rest.split_once("/models/")?;
-    let (name, raw_action) = after_pub.rsplit_once(':')?;
+    let (name_raw, raw_action) = after_pub.rsplit_once(':')?;
     let action = match raw_action {
         "generateContent" => "generateContent",
         "streamGenerateContent" => "streamGenerateContent",
         _ => return None,
     };
-    if !valid_model_segment(publisher) || !valid_model_segment(name) {
-        return None;
-    }
-    Some((publisher.to_string(), name.to_string(), action))
+    let combined = format!("{publisher}/{name_raw}");
+    let (pub_ok, name_ok) = split_publisher_and_model_with_slug(&combined)?;
+    Some((pub_ok, name_ok, action))
 }
 
 /// 查询串里是否显式请求了 `alt=sse`（其它查询参数如 `key=` 一律丢弃，防止客户端凭据泄露）。

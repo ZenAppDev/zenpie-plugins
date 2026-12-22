@@ -465,7 +465,7 @@ async fn stage4_http_loopback_and_unauthorized_host_boundaries() {
                 {"id": "loopback", "url": "http://127.0.0.1:8787/mcp"},
                 {"id": "lan", "url": "http://192.168.1.10:8080/mcp"},
                 {"id": "meta", "url": "http://169.254.169.254/latest/meta-data"},
-                {"id": "plain-remote", "url": "http://remote.example/mcp"}
+                {"id": "plain-remote", "url": "http://mcp.corp.internal/mcp"}
             ]
         }),
     );
@@ -557,7 +557,7 @@ async fn stage4_http_loopback_and_unauthorized_host_boundaries() {
     assert!(init_err.message.contains("init denied"));
 
     // 4. Granted RFC1918 LAN & corporate plain-HTTP MCP servers succeed under unified HTTP policy
-    fx.grant_hosts(&["192.168.1.10", "remote.example"]);
+    fx.grant_hosts(&["192.168.1.10", "mcp.corp.internal"]);
     for server_id in ["lan", "plain-remote"] {
         fx.http.push(Reply::json(
             200,

@@ -519,12 +519,23 @@ pub fn score_find_tools_query(query: &str, name: &str, description: &str) -> Opt
     }
 
     let terms = expand_query_terms(&q);
-    if terms.is_empty() {
-        return Some(1);
-    }
-
     let name_words = split_identifier_words(&name_low);
     let desc_words = split_identifier_words(&desc_low);
+    if terms.is_empty() {
+        let raw_tokens = split_identifier_words(&q);
+        if raw_tokens.is_empty() {
+            return None;
+        }
+        let mut raw_score = 0u32;
+        for tok in &raw_tokens {
+            if name_words.iter().any(|w| w == tok) {
+                raw_score += 20;
+            } else if desc_words.iter().any(|w| w == tok) {
+                raw_score += 5;
+            }
+        }
+        return (raw_score > 0).then_some(raw_score);
+    }
 
     let mut matched_terms = 0usize;
     let mut name_hits = 0usize;

@@ -1,24 +1,35 @@
-//! `observer-usage` 只读查询与聚合动作实现（`usage-recorder-info` / `usage-summary` /
-//! `usage-list-traces` / `usage-get-trace-detail` / `usage-flow-metrics`）。
-
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::str_of;
 
 use crate::ledger::{
-    PreviewIndex, TraceRing, UsageBucket, UsageLedger, UsageSettings, UsageTraceRecord,
-    is_legacy_mcp_noise_trace, is_mcp_noise_target, non_empty, normalize_bucket_key, round_usd,
-    upsert_bucket,
+    CellKey, HourRollup, PreviewIndex, TraceRing, UsageBucket, UsageLedger, UsageSettings,
+    UsageTraceRecord, is_legacy_mcp_noise_trace, is_mcp_noise_target, record_context_parts,
+    record_tools, round_usd, upsert_bucket,
 };
 use crate::mcp::clean_mcp_tool_name;
+use crate::settings::{filter_field, normalize_bucket_key};
 
-/// 构造 `usage-recorder-info` 能力探测响应（供宿主动态发现 `capability == "usage-recorder"`）。
+const SCHEMA_VERSION: u32 = 2;
+const MIN_DECODE_MS: u64 = 100;
+const SUSPICIOUS_COLLAPSED_TPS: f64 = 2_000.0;
+
 pub fn build_recorder_info(cfg: &UsageSettings, ledger: &UsageLedger, ring: &TraceRing) -> Value {
     json!({
         "capability": "usage-recorder",
-        "version": 1,
+        "schema_version": SCHEMA_VERSION,
+        "version": SCHEMA_VERSION,
         "label": "用量记录与上下文分析",
+        "source": "observer-usage",
+        "capabilities": [
+            "usage-summary",
+            "usage-list-traces",
+            "usage-get-trace-detail",
+            "usage-get-prompt-text",
+            "usage-flow-metrics",
+            "usage-clear"
+        ],
         "capture_prompt_preview": cfg.capture_prompt_preview,
         "retention_days": cfg.retention_days,
         "max_traces": cfg.max_traces,
@@ -27,22 +38,252 @@ pub fn build_recorder_info(cfg: &UsageSettings, ledger: &UsageLedger, ring: &Tra
     })
 }
 
-/// 处理 `usage-summary` 查询（支持 `today` / `24h` / `7d` / `30d` / `all`）。
+#[derive(Default)]
+struct SummaryFilter {
+    purpose: Option<String>,
+    purpose_tag: Option<String>,
+    billing_mode: Option<String>,
+    agent: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    route: Option<String>,
+    key_id: Option<String>,
+    session_id: Option<String>,
+}
+
+impl SummaryFilter {
+    fn from_call(call: &Value) -> Self {
+        Self {
+            purpose: filter_field(call, "purpose"),
+            purpose_tag: filter_field(call, "purpose_tag"),
+            billing_mode: filter_field(call, "billing_mode"),
+            agent: filter_field(call, "agent"),
+            provider: filter_field(call, "provider"),
+            model: filter_field(call, "model"),
+            route: filter_field(call, "route").or_else(|| filter_field(call, "route_name")),
+            key_id: filter_field(call, "key_id"),
+            session_id: filter_field(call, "session_id"),
+        }
+    }
+
+    fn has_dimension_filter(&self) -> bool {
+        self.purpose.is_some()
+            || self.purpose_tag.is_some()
+            || self.billing_mode.is_some()
+            || self.agent.is_some()
+            || self.provider.is_some()
+            || self.model.is_some()
+            || self.route.is_some()
+            || self.key_id.is_some()
+            || self.session_id.is_some()
+    }
+
+    fn matches_cell(&self, key: &CellKey) -> bool {
+        if let Some(p) = self.purpose.as_deref()
+            && !key.purpose.eq_ignore_ascii_case(p)
+        {
+            return false;
+        }
+        if let Some(pt) = self.purpose_tag.as_deref()
+            && !key.purpose_tag.eq_ignore_ascii_case(pt)
+        {
+            return false;
+        }
+        if let Some(bm) = self.billing_mode.as_deref()
+            && !key.billing_mode.eq_ignore_ascii_case(bm)
+        {
+            return false;
+        }
+        if let Some(a) = self.agent.as_deref()
+            && !key.agent.eq_ignore_ascii_case(a)
+        {
+            return false;
+        }
+        if let Some(p) = self.provider.as_deref()
+            && !key.provider.eq_ignore_ascii_case(p)
+        {
+            return false;
+        }
+        if let Some(m) = self.model.as_deref()
+            && !key
+                .model
+                .to_ascii_lowercase()
+                .contains(&m.to_ascii_lowercase())
+        {
+            return false;
+        }
+        if let Some(r) = self.route.as_deref()
+            && !key.route.eq_ignore_ascii_case(r)
+        {
+            return false;
+        }
+        if let Some(k) = self.key_id.as_deref()
+            && !key.key_id.eq_ignore_ascii_case(k)
+        {
+            return false;
+        }
+        true
+    }
+
+    fn matches_trace(&self, tr: &UsageTraceRecord) -> bool {
+        if let Some(sid) = self.session_id.as_deref()
+            && !tr
+                .session_id
+                .as_deref()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(sid)
+        {
+            return false;
+        }
+        let cell = CellKey::from_trace(tr);
+        if let Some(m) = self.model.as_deref() {
+            let needle = m.to_ascii_lowercase();
+            let hit = [
+                tr.model.as_deref(),
+                tr.actual_model.as_deref(),
+                tr.served_model.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|cand| cand.to_ascii_lowercase().contains(&needle));
+            if !hit {
+                return false;
+            }
+        }
+        if let Some(a) = self.agent.as_deref() {
+            let matches_agent = tr
+                .agent
+                .as_deref()
+                .unwrap_or("direct")
+                .eq_ignore_ascii_case(a)
+                || tr
+                    .parent_agent
+                    .as_deref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(a));
+            if !matches_agent {
+                return false;
+            }
+        }
+        let without_model_agent = Self {
+            purpose: self.purpose.clone(),
+            purpose_tag: self.purpose_tag.clone(),
+            billing_mode: self.billing_mode.clone(),
+            agent: None,
+            provider: self.provider.clone(),
+            model: None,
+            route: self.route.clone(),
+            key_id: self.key_id.clone(),
+            session_id: None,
+        };
+        without_model_agent.matches_cell(&cell)
+    }
+}
+
+#[derive(Default)]
+struct TimeBucketAcc {
+    requests: u64,
+    error_requests: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+    reasoning_tokens: u64,
+    billed_cost_usd: f64,
+    list_cost_usd: f64,
+}
+
+impl TimeBucketAcc {
+    fn merge_bucket(&mut self, b: &UsageBucket) {
+        self.requests = self.requests.saturating_add(b.requests);
+        self.error_requests = self.error_requests.saturating_add(b.failed_requests);
+        self.input_tokens = self.input_tokens.saturating_add(b.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(b.output_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(b.cache_read_tokens);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(b.cache_write_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(b.reasoning_tokens);
+        self.billed_cost_usd = round_usd(self.billed_cost_usd + b.billed_cost_usd);
+        self.list_cost_usd = round_usd(self.list_cost_usd + b.list_cost_usd);
+    }
+}
+
+fn infer_tz_offset_mins(day_start_ms: u64) -> i32 {
+    if day_start_ms == 0 {
+        return 0;
+    }
+    let rem = (day_start_ms % 86_400_000) as i64;
+    if rem == 0 {
+        0
+    } else if rem <= 43_200_000 {
+        -(rem / 60_000) as i32
+    } else {
+        ((86_400_000 - rem) / 60_000) as i32
+    }
+}
+
+fn local_day_start_ms(ts_ms: u64, tz_offset_mins: i32) -> u64 {
+    let offset_ms = i64::from(tz_offset_mins) * 60_000;
+    let shifted = (ts_ms as i64).saturating_add(offset_ms);
+    let day_ms = 86_400_000_i64;
+    let rem = shifted.rem_euclid(day_ms);
+    shifted.saturating_sub(rem).saturating_sub(offset_ms).max(0) as u64
+}
+
 pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Value {
-    let range = str_of(call, "range");
+    let range_raw = str_of(call, "range").trim();
+    let range = if range_raw.is_empty() {
+        "all"
+    } else {
+        range_raw
+    };
     let now_ms = call.get("now_ms").and_then(Value::as_u64).unwrap_or(0);
-    let day_start_ms = call
-        .get("day_start_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or_else(|| now_ms.saturating_sub(86_400_000));
+    let explicit_day_start = call.get("day_start_ms").and_then(Value::as_u64);
+    let tz_offset_mins = call
+        .get("tz_offset_mins")
+        .and_then(Value::as_i64)
+        .map(|v| v.clamp(-840, 840) as i32)
+        .unwrap_or_else(|| explicit_day_start.map_or(0, infer_tz_offset_mins));
+    let day_start_ms = explicit_day_start.unwrap_or_else(|| {
+        if now_ms > 0 {
+            local_day_start_ms(now_ms, tz_offset_mins)
+        } else {
+            0
+        }
+    });
 
     let cutoff_ms = match range {
         "today" => day_start_ms,
         "24h" => now_ms.saturating_sub(86_400_000),
         "7d" => now_ms.saturating_sub(7 * 86_400_000),
         "30d" => now_ms.saturating_sub(30 * 86_400_000),
+        "90d" => now_ms.saturating_sub(90 * 86_400_000),
         _ => 0,
     };
+    let hourly_series = matches!(range, "today" | "24h");
+    let bucket_secs: u64 = if hourly_series { 3_600 } else { 86_400 };
+    let filter = SummaryFilter::from_call(call);
+
+    let ephemeral_ring_ledger =
+        if filter.session_id.is_some() || (ledger.hours.is_empty() && !ring.items.is_empty()) {
+            let mut tmp = UsageLedger::default();
+            for tr in &ring.items {
+                if is_legacy_mcp_noise_trace(tr) {
+                    continue;
+                }
+                if cutoff_ms > 0 && tr.started_at_ms > 0 && tr.started_at_ms < cutoff_ms {
+                    continue;
+                }
+                if !filter.matches_trace(tr) {
+                    continue;
+                }
+                tmp.record(tr, 90);
+            }
+            Some(tmp)
+        } else {
+            None
+        };
+
+    let source = ephemeral_ring_ledger.as_ref().unwrap_or(ledger);
+    let use_pre_filtered = ephemeral_ring_ledger.is_some();
 
     let mut total_reqs = 0u64;
     let mut today_reqs = 0u64;
@@ -55,156 +296,274 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
     let mut reasoning_tokens = 0u64;
     let mut cache_read_tokens = 0u64;
     let mut cache_write_tokens = 0u64;
+    let mut cache_write_1h_tokens = 0u64;
     let mut effective_input_sum = 0u64;
     let mut has_token_data = false;
     let mut has_cache_data = false;
-    let mut latency_sum = 0u64;
+    let mut inf_latency_sum = 0u64;
+    let mut ttft_sum = 0u64;
+    let mut ttft_count = 0u64;
     let mut tps_tokens = 0u64;
     let mut tps_gen_ms = 0u64;
-    let mut cost_usd = 0.0_f64;
+    let mut billed_cost_usd = 0.0_f64;
+    let mut list_cost_usd = 0.0_f64;
+    let mut cache_saved_usd = 0.0_f64;
+    let mut latencies: Vec<u64> = Vec::new();
     let mut ttfts: Vec<u64> = Vec::new();
+
+    let mut timeseries_map: BTreeMap<u64, TimeBucketAcc> = BTreeMap::new();
+    let mut by_purpose: BTreeMap<String, UsageBucket> = BTreeMap::new();
+    let mut by_billing_mode: BTreeMap<String, UsageBucket> = BTreeMap::new();
     let mut by_agent: BTreeMap<String, UsageBucket> = BTreeMap::new();
     let mut by_provider: BTreeMap<String, UsageBucket> = BTreeMap::new();
     let mut by_model: BTreeMap<String, UsageBucket> = BTreeMap::new();
+    let mut by_route: BTreeMap<String, UsageBucket> = BTreeMap::new();
+    let mut by_key: BTreeMap<String, UsageBucket> = BTreeMap::new();
     let mut by_tool: BTreeMap<String, UsageBucket> = BTreeMap::new();
+    let mut by_context_part: BTreeMap<String, UsageBucket> = BTreeMap::new();
 
-    for tr in &ring.items {
-        if is_legacy_mcp_noise_trace(tr) {
+    let dim_filtered = !use_pre_filtered && filter.has_dimension_filter();
+
+    for (&hour, hr) in &source.hours {
+        let hour_start_ms = hour.saturating_mul(3_600_000);
+        let hour_end_ms = hour_start_ms.saturating_add(3_600_000);
+        let in_today = day_start_ms == 0 || hour == 0 || hour_end_ms > day_start_ms;
+        let in_range = use_pre_filtered || cutoff_ms == 0 || hour == 0 || hour_end_ms > cutoff_ms;
+
+        if !in_range && !in_today {
             continue;
         }
-        if cutoff_ms > 0 && tr.started_at_ms > 0 && tr.started_at_ms < cutoff_ms {
-            continue;
-        }
-        total_reqs += 1;
-        if tr.started_at_ms == 0 || tr.started_at_ms >= day_start_ms {
-            today_reqs += 1;
-        }
-        if tr.is_error() {
-            err_reqs += 1;
-        }
-        cost_usd += tr.estimated_cost_usd;
 
-        let ak = normalize_bucket_key(tr.agent.as_deref().unwrap_or("direct"));
-        upsert_bucket(&mut by_agent, &ak).add_trace(tr);
-        let pk = normalize_bucket_key(tr.provider.as_deref().unwrap_or(if tr.kind == "mcp" {
-            "mcp"
-        } else {
-            "unknown"
-        }));
-        upsert_bucket(&mut by_provider, &pk).add_trace(tr);
-        let mk = normalize_bucket_key(
-            tr.actual_model
-                .as_deref()
-                .or(tr.model.as_deref())
-                .unwrap_or("unknown"),
-        );
-        upsert_bucket(&mut by_model, &mk).add_trace(tr);
-        for tc in &tr.tool_calls {
-            let tk = normalize_bucket_key(&tc.name);
-            let b = upsert_bucket(&mut by_tool, &tk);
-            b.requests = b.requests.saturating_add(u64::from(tc.count.max(1)));
-        }
-        if tr.kind == "mcp"
-            && tr.tool_calls.is_empty()
-            && let Some(tool_name) = tr.model.as_deref().filter(|m| !is_mcp_noise_target(m))
-        {
-            let tk = normalize_bucket_key(tool_name);
-            upsert_bucket(&mut by_tool, &tk).add_trace(tr);
-        }
+        let mut hour_matched_any = false;
+        for cell in &hr.cells {
+            if !use_pre_filtered && !filter.matches_cell(&cell.key) {
+                continue;
+            }
+            if in_today {
+                today_reqs = today_reqs.saturating_add(cell.bucket.requests);
+            }
+            if !in_range {
+                continue;
+            }
+            hour_matched_any = true;
+            let b = &cell.bucket;
+            total_reqs = total_reqs.saturating_add(b.requests);
+            err_reqs = err_reqs.saturating_add(b.failed_requests);
+            if cell.key.kind == "mcp" {
+                mcp_reqs = mcp_reqs.saturating_add(b.requests);
+            } else {
+                inf_reqs = inf_reqs.saturating_add(b.requests);
+                tool_call_reqs = tool_call_reqs.saturating_add(b.tool_call_requests);
+                inf_latency_sum = inf_latency_sum.saturating_add(b.latency_ms_sum);
+                ttft_sum = ttft_sum.saturating_add(b.ttft_ms_sum);
+                ttft_count = ttft_count.saturating_add(b.ttft_samples);
+            }
 
-        if let Some(inp) = tr.input_tokens {
-            has_token_data = true;
-            input_tokens = input_tokens.saturating_add(inp);
-        }
-        if let Some(out) = tr.output_tokens {
-            has_token_data = true;
-            output_tokens = output_tokens.saturating_add(out);
-            if tr.kind != "mcp" {
-                let gen_ms = effective_gen_ms(tr.ttft_ms, tr.total_ms, out);
-                if out > 0 && gen_ms > 0 {
-                    tps_tokens = tps_tokens.saturating_add(out);
-                    tps_gen_ms = tps_gen_ms.saturating_add(gen_ms);
+            input_tokens = input_tokens.saturating_add(b.input_tokens);
+            output_tokens = output_tokens.saturating_add(b.output_tokens);
+            reasoning_tokens = reasoning_tokens.saturating_add(b.reasoning_tokens);
+            cache_read_tokens = cache_read_tokens.saturating_add(b.cache_read_tokens);
+            cache_write_tokens = cache_write_tokens.saturating_add(b.cache_write_tokens);
+            cache_write_1h_tokens = cache_write_1h_tokens.saturating_add(b.cache_write_1h_tokens);
+            effective_input_sum = effective_input_sum.saturating_add(cell.effective_input_sum);
+            has_token_data |= cell.has_token_data;
+            has_cache_data |= cell.has_cache_data;
+            tps_tokens = tps_tokens.saturating_add(cell.tps_tokens);
+            tps_gen_ms = tps_gen_ms.saturating_add(cell.tps_gen_ms);
+            billed_cost_usd += b.billed_cost_usd;
+            list_cost_usd += b.list_cost_usd;
+            cache_saved_usd += b.cache_saved_usd;
+
+            let series_key = if hourly_series {
+                hour_start_ms
+            } else if hour > 0 {
+                local_day_start_ms(hour_start_ms, tz_offset_mins)
+            } else {
+                0
+            };
+            timeseries_map
+                .entry(series_key)
+                .or_default()
+                .merge_bucket(b);
+
+            upsert_bucket(&mut by_purpose, &cell.key.purpose).merge_bucket(b);
+            upsert_bucket(&mut by_billing_mode, &cell.key.billing_mode).merge_bucket(b);
+            upsert_bucket(&mut by_agent, &cell.key.agent).merge_bucket(b);
+            upsert_bucket(&mut by_provider, &cell.key.provider).merge_bucket(b);
+            upsert_bucket(&mut by_model, &cell.key.model).merge_bucket(b);
+            let route_key = if cell.key.route.is_empty() {
+                "direct"
+            } else {
+                cell.key.route.as_str()
+            };
+            upsert_bucket(&mut by_route, route_key).merge_bucket(b);
+            if !cell.key.key_id.is_empty() {
+                let kb = upsert_bucket(&mut by_key, &cell.key.key_id);
+                kb.merge_bucket(b);
+                if kb.label.is_none() {
+                    kb.label = source
+                        .key_labels
+                        .get(&cell.key.key_id)
+                        .or_else(|| ledger.key_labels.get(&cell.key.key_id))
+                        .cloned();
                 }
             }
         }
-        if tr.kind == "mcp" {
-            mcp_reqs += 1;
-            continue;
-        }
-        inf_reqs += 1;
-        if !tr.tool_calls.is_empty()
-            || matches!(tr.stop_reason.as_deref(), Some("tool_use" | "tool_calls"))
-        {
-            tool_call_reqs += 1;
-        }
-        latency_sum = latency_sum.saturating_add(tr.total_ms);
-        if let Some(ttft) = tr.ttft_ms {
-            ttfts.push(ttft);
-        }
-        if let Some(r) = tr.reasoning_tokens {
-            reasoning_tokens = reasoning_tokens.saturating_add(r);
-        }
-        if let Some(cr) = tr.cache_read_tokens {
-            has_cache_data = true;
-            cache_read_tokens = cache_read_tokens.saturating_add(cr);
-        }
-        if let Some(cw) = tr.cache_write_tokens {
-            has_cache_data = true;
-            cache_write_tokens = cache_write_tokens.saturating_add(cw);
-        }
-        if tr.input_tokens.is_some()
-            || tr.cache_read_tokens.is_some()
-            || tr.cache_write_tokens.is_some()
-        {
-            effective_input_sum = effective_input_sum.saturating_add(tr.normalized_input_tokens());
+
+        if in_range && hour_matched_any && !dim_filtered {
+            merge_hour_extras(
+                hr,
+                &mut by_tool,
+                &mut by_context_part,
+                &mut latencies,
+                &mut ttfts,
+            );
         }
     }
 
-    let cache_hit_rate_pct = if has_cache_data && effective_input_sum > 0 {
-        Some(((cache_read_tokens as f64 / effective_input_sum as f64) * 100.0).clamp(0.0, 100.0))
+    if dim_filtered {
+        for tr in &ring.items {
+            if is_legacy_mcp_noise_trace(tr) {
+                continue;
+            }
+            if cutoff_ms > 0 && tr.started_at_ms > 0 && tr.started_at_ms < cutoff_ms {
+                continue;
+            }
+            if !filter.matches_trace(tr) {
+                continue;
+            }
+            record_tools(&mut by_tool, tr);
+            if tr.kind != "mcp" {
+                record_context_parts(&mut by_context_part, tr);
+                latencies.push(tr.total_ms);
+                if let Some(t) = tr.ttft_ms {
+                    ttfts.push(t);
+                }
+            }
+        }
+    }
+
+    let cache_hit_ratio = if has_cache_data && effective_input_sum > 0 {
+        Some((cache_read_tokens as f64 / effective_input_sum as f64).clamp(0.0, 1.0))
     } else {
         None
     };
-    let (avg_ttft_ms, p50_ttft_ms) = compute_ttft_stats(&mut ttfts);
-    let avg_latency_ms = latency_sum.checked_div(inf_reqs);
+    let cache_hit_rate_pct = cache_hit_ratio.map(|r| (r * 100.0).clamp(0.0, 100.0));
+    let avg_ttft_ms = ttft_sum.checked_div(ttft_count);
+    let p50_ttft_ms = percentile(&mut ttfts, 50);
+    let avg_latency_ms = inf_latency_sum.checked_div(inf_reqs);
+    let p95_latency_ms = percentile(&mut latencies, 95);
     let output_tps = if tps_tokens > 0 && tps_gen_ms > 0 {
         Some(tps_tokens as f64 / (tps_gen_ms as f64 / 1000.0))
     } else {
         None
     };
 
-    json!({
-        "available": true,
-        "range": if range.is_empty() { "all" } else { range },
-        "requests": total_reqs,
-        "today_requests": today_reqs,
-        "inference_requests": inf_reqs,
-        "mcp_requests": mcp_reqs,
-        "tool_call_requests": tool_call_reqs,
-        "error_requests": err_reqs,
-        "has_token_data": has_token_data,
-        "has_cache_data": has_cache_data,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "reasoning_tokens": reasoning_tokens,
-        "cache_read_tokens": cache_read_tokens,
-        "cache_write_tokens": cache_write_tokens,
-        "cache_hit_rate_pct": cache_hit_rate_pct,
-        "avg_ttft_ms": avg_ttft_ms,
-        "p50_ttft_ms": p50_ttft_ms,
-        "avg_latency_ms": avg_latency_ms,
-        "output_tps": output_tps,
-        "estimated_cost_usd": round_usd(cost_usd),
-        "lifetime_requests": ledger.effective_total_requests(),
-        "lifetime_cost_usd": round_usd(ledger.total.estimated_cost_usd),
-        "by_agent": by_agent,
-        "by_provider": by_provider,
-        "by_model": by_model,
-        "by_tool": by_tool,
-    })
+    let timeseries: Vec<Value> = timeseries_map
+        .into_iter()
+        .map(|(bucket_start_ms, acc)| {
+            json!({
+                "bucket_start_ms": bucket_start_ms,
+                "bucket_secs": bucket_secs,
+                "requests": acc.requests,
+                "error_requests": acc.error_requests,
+                "input_tokens": acc.input_tokens,
+                "output_tokens": acc.output_tokens,
+                "cache_read_tokens": acc.cache_read_tokens,
+                "cache_write_tokens": acc.cache_write_tokens,
+                "reasoning_tokens": acc.reasoning_tokens,
+                "billed_cost_usd": round_usd(acc.billed_cost_usd),
+                "list_cost_usd": round_usd(acc.list_cost_usd),
+            })
+        })
+        .collect();
+
+    let total_tokens = input_tokens.saturating_add(output_tokens);
+    let billed_rounded = round_usd(billed_cost_usd);
+    let list_rounded = round_usd(list_cost_usd);
+    let saved_rounded = round_usd(cache_saved_usd);
+    let lifetime_billed = round_usd(ledger.total.billed_cost_usd);
+    let lifetime_list = round_usd(ledger.total.list_cost_usd);
+
+    let mut out = Map::with_capacity(44);
+    out.insert("available".into(), Value::Bool(true));
+    out.insert("schema_version".into(), json!(SCHEMA_VERSION));
+    out.insert("range".into(), json!(range));
+    out.insert("requests".into(), json!(total_reqs));
+    out.insert("today_requests".into(), json!(today_reqs));
+    out.insert("inference_requests".into(), json!(inf_reqs));
+    out.insert("mcp_requests".into(), json!(mcp_reqs));
+    out.insert("tool_call_requests".into(), json!(tool_call_reqs));
+    out.insert("error_requests".into(), json!(err_reqs));
+    out.insert("has_token_data".into(), Value::Bool(has_token_data));
+    out.insert("has_cache_data".into(), Value::Bool(has_cache_data));
+    out.insert("input_tokens".into(), json!(input_tokens));
+    out.insert("output_tokens".into(), json!(output_tokens));
+    out.insert("reasoning_tokens".into(), json!(reasoning_tokens));
+    out.insert("cache_read_tokens".into(), json!(cache_read_tokens));
+    out.insert("cache_write_tokens".into(), json!(cache_write_tokens));
+    out.insert("cache_write_1h_tokens".into(), json!(cache_write_1h_tokens));
+    out.insert("total_tokens".into(), json!(total_tokens));
+    out.insert("cache_hit_rate_pct".into(), json!(cache_hit_rate_pct));
+    out.insert("cache_hit_ratio".into(), json!(cache_hit_ratio));
+    out.insert("avg_ttft_ms".into(), json!(avg_ttft_ms));
+    out.insert("p50_ttft_ms".into(), json!(p50_ttft_ms));
+    out.insert("avg_latency_ms".into(), json!(avg_latency_ms));
+    out.insert("p95_latency_ms".into(), json!(p95_latency_ms));
+    out.insert("output_tps".into(), json!(output_tps));
+    out.insert("avg_tokens_per_sec".into(), json!(output_tps));
+    out.insert("billed_cost_usd".into(), json!(billed_rounded));
+    out.insert("list_cost_usd".into(), json!(list_rounded));
+    out.insert("cache_saved_usd".into(), json!(saved_rounded));
+    out.insert("estimated_cost_usd".into(), json!(billed_rounded));
+    out.insert(
+        "lifetime_requests".into(),
+        json!(ledger.effective_total_requests()),
+    );
+    out.insert("lifetime_cost_usd".into(), json!(lifetime_billed));
+    out.insert("lifetime_billed_cost_usd".into(), json!(lifetime_billed));
+    out.insert("lifetime_list_cost_usd".into(), json!(lifetime_list));
+    out.insert("timeseries".into(), Value::Array(timeseries));
+    out.insert("by_purpose".into(), bucket_map_json(by_purpose));
+    out.insert("by_billing_mode".into(), bucket_map_json(by_billing_mode));
+    out.insert("by_agent".into(), bucket_map_json(by_agent));
+    out.insert("by_provider".into(), bucket_map_json(by_provider));
+    out.insert("by_model".into(), bucket_map_json(by_model));
+    out.insert("by_route".into(), bucket_map_json(by_route));
+    out.insert("by_key".into(), bucket_map_json(by_key));
+    out.insert("by_tool".into(), bucket_map_json(by_tool));
+    out.insert("by_context_part".into(), bucket_map_json(by_context_part));
+    Value::Object(out)
 }
 
-/// 处理 `usage-list-traces` 分页筛选查询（最新在前）。
+fn bucket_map_json(map: BTreeMap<String, UsageBucket>) -> Value {
+    let mut obj = Map::with_capacity(map.len());
+    for (k, b) in map {
+        obj.insert(k, b.to_json());
+    }
+    Value::Object(obj)
+}
+
+fn merge_hour_extras(
+    hr: &HourRollup,
+    by_tool: &mut BTreeMap<String, UsageBucket>,
+    by_context_part: &mut BTreeMap<String, UsageBucket>,
+    latencies: &mut Vec<u64>,
+    ttfts: &mut Vec<u64>,
+) {
+    for (k, b) in &hr.by_tool {
+        upsert_bucket(by_tool, k).merge_bucket(b);
+    }
+    for (k, b) in &hr.by_context_part {
+        by_context_part
+            .entry(k.clone())
+            .or_default()
+            .merge_bucket(b);
+    }
+    latencies.extend_from_slice(&hr.latency_samples);
+    ttfts.extend_from_slice(&hr.ttft_samples);
+}
+
 pub fn query_list_traces(ring: &TraceRing, previews: &PreviewIndex, call: &Value) -> Value {
     let limit = call
         .get("limit")
@@ -212,13 +571,11 @@ pub fn query_list_traces(ring: &TraceRing, previews: &PreviewIndex, call: &Value
         .unwrap_or(100)
         .clamp(1, 500) as usize;
     let offset = call.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let filter = call.get("filter").unwrap_or(call);
-    let f_kind = non_empty(filter.get("kind"));
-    let f_agent = non_empty(filter.get("agent"));
-    let f_provider = non_empty(filter.get("provider"));
-    let f_model = non_empty(filter.get("model"));
-    let f_status = non_empty(filter.get("status_class"));
-    let f_req_id = non_empty(filter.get("request_id"));
+    let f_kind = filter_field(call, "kind");
+    let f_status = filter_field(call, "status_class");
+    let f_req_id = filter_field(call, "request_id");
+    let f_search = filter_field(call, "search").map(|s| s.to_ascii_lowercase());
+    let summary_filter = SummaryFilter::from_call(call);
 
     let matched: Vec<&UsageTraceRecord> = ring
         .items
@@ -236,10 +593,7 @@ pub fn query_list_traces(ring: &TraceRing, previews: &PreviewIndex, call: &Value
             if let Some(k) = f_kind.as_deref() {
                 match k {
                     "tool_calls" => {
-                        let has_tc = tr.kind == "mcp"
-                            || !tr.tool_calls.is_empty()
-                            || matches!(tr.stop_reason.as_deref(), Some("tool_use" | "tool_calls"));
-                        if !has_tc {
+                        if tr.kind != "mcp" && !tr.is_tool_call_request() {
                             return false;
                         }
                     }
@@ -247,37 +601,8 @@ pub fn query_list_traces(ring: &TraceRing, previews: &PreviewIndex, call: &Value
                     _ => {}
                 }
             }
-            if let Some(a) = f_agent.as_deref()
-                && !tr
-                    .agent
-                    .as_deref()
-                    .unwrap_or("direct")
-                    .eq_ignore_ascii_case(a)
-            {
+            if !summary_filter.matches_trace(tr) {
                 return false;
-            }
-            if let Some(p) = f_provider.as_deref()
-                && !tr
-                    .provider
-                    .as_deref()
-                    .unwrap_or_default()
-                    .eq_ignore_ascii_case(p)
-            {
-                return false;
-            }
-            if let Some(m) = f_model.as_deref() {
-                let needle = m.to_ascii_lowercase();
-                let matches_any = [
-                    tr.model.as_deref(),
-                    tr.actual_model.as_deref(),
-                    tr.served_model.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|cand| cand.to_ascii_lowercase().contains(&needle));
-                if !matches_any {
-                    return false;
-                }
             }
             if let Some(sc) = f_status.as_deref() {
                 match sc {
@@ -285,6 +610,11 @@ pub fn query_list_traces(ring: &TraceRing, previews: &PreviewIndex, call: &Value
                     "ok" if tr.is_error() => return false,
                     _ => {}
                 }
+            }
+            if let Some(needle) = f_search.as_deref()
+                && !trace_matches_search(tr, needle)
+            {
+                return false;
             }
             true
         })
@@ -307,7 +637,36 @@ pub fn query_list_traces(ring: &TraceRing, previews: &PreviewIndex, call: &Value
     })
 }
 
-/// 处理 `usage-get-trace-detail` 单条完整详情查询（含 8 分区所有 items）。
+fn trace_matches_search(tr: &UsageTraceRecord, needle: &str) -> bool {
+    let fields: [Option<&str>; 15] = [
+        Some(tr.request_id.as_str()),
+        Some(tr.effective_purpose()),
+        tr.purpose_tag.as_deref(),
+        tr.agent.as_deref(),
+        tr.parent_agent.as_deref(),
+        tr.subagent.as_deref(),
+        tr.model.as_deref(),
+        tr.actual_model.as_deref(),
+        tr.served_model.as_deref(),
+        tr.provider.as_deref(),
+        tr.route_name.as_deref(),
+        tr.key_id.as_deref(),
+        tr.key_label.as_deref(),
+        tr.session_id.as_deref(),
+        tr.error_summary.as_deref(),
+    ];
+    if fields
+        .into_iter()
+        .flatten()
+        .any(|s| s.to_ascii_lowercase().contains(needle))
+    {
+        return true;
+    }
+    tr.tool_calls
+        .iter()
+        .any(|tc| tc.name.to_ascii_lowercase().contains(needle))
+}
+
 pub fn query_trace_detail(ring: &TraceRing, previews: &PreviewIndex, call: &Value) -> Value {
     let req_id = str_of(call, "request_id").trim();
     if req_id.is_empty() {
@@ -321,7 +680,7 @@ pub fn query_trace_detail(ring: &TraceRing, previews: &PreviewIndex, call: &Valu
             "available": true,
             "found": true,
             "has_preview": previews.contains(req_id),
-            "trace": tr,
+            "trace": tr.to_json(),
         }),
         None => json!({
             "available": true,
@@ -330,7 +689,6 @@ pub fn query_trace_detail(ring: &TraceRing, previews: &PreviewIndex, call: &Valu
     }
 }
 
-/// 处理 `usage-flow-metrics` 查询：为实时流转图与托盘小窗口提供吞吐、延迟及各节点今日累计。
 pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
     let now_ms = call.get("now_ms").and_then(Value::as_u64).unwrap_or(0);
     let window_ms = call
@@ -378,7 +736,7 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
             && tr.kind != "mcp"
             && let Some(out) = tr.output_tokens.filter(|&v| v > 0)
         {
-            let gen_ms = effective_gen_ms(tr.ttft_ms, tr.total_ms, out);
+            let gen_ms = tr.effective_generation_ms();
             if gen_ms > 0 {
                 tps_tokens = tps_tokens.saturating_add(out);
                 tps_gen_ms = tps_gen_ms.saturating_add(gen_ms);
@@ -390,10 +748,11 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
                 .input_tokens
                 .unwrap_or(0)
                 .saturating_add(tr.output_tokens.unwrap_or(0));
+            let cost = tr.effective_billed_cost();
             let ae = agent_acc.entry(ak.clone()).or_insert((0, 0, 0.0));
             ae.0 += 1;
             ae.1 = ae.1.saturating_add(tok);
-            ae.2 += tr.estimated_cost_usd;
+            ae.2 += cost;
 
             let pk = if tr.kind == "mcp" {
                 normalize_bucket_key(
@@ -409,7 +768,7 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
             let pe = prov_acc.entry(pk.clone()).or_insert((0, 0, 0.0, None));
             pe.0 += 1;
             pe.1 = pe.1.saturating_add(tok);
-            pe.2 += tr.estimated_cost_usd;
+            pe.2 += cost;
             if pe.3.is_none() {
                 pe.3 = if tr.kind == "mcp" {
                     tr.model
@@ -453,7 +812,7 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
     } else {
         0.0
     };
-    let (_, p50_ttft_ms) = compute_ttft_stats(&mut ttfts);
+    let p50_ttft_ms = percentile(&mut ttfts, 50);
 
     json!({
         "available": true,
@@ -466,28 +825,24 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
     })
 }
 
-fn compute_ttft_stats(ttfts: &mut [u64]) -> (Option<u64>, Option<u64>) {
-    if ttfts.is_empty() {
-        return (None, None);
+fn percentile(samples: &mut [u64], pct: usize) -> Option<u64> {
+    if samples.is_empty() {
+        return None;
     }
-    ttfts.sort_unstable();
-    let sum: u64 = ttfts.iter().copied().sum();
-    let avg = sum / ttfts.len() as u64;
-    let mid = ttfts.len() / 2;
-    let p50 = if ttfts.len() % 2 == 1 {
-        ttfts[mid]
-    } else {
-        (ttfts[mid - 1] + ttfts[mid]) / 2
-    };
-    (Some(avg), Some(p50))
+    samples.sort_unstable();
+    let n = samples.len();
+    if pct == 50 {
+        let mid = n / 2;
+        return Some(if n % 2 == 1 {
+            samples[mid]
+        } else {
+            (samples[mid - 1] + samples[mid]) / 2
+        });
+    }
+    let idx = ((n * pct).div_ceil(100)).saturating_sub(1).min(n - 1);
+    Some(samples[idx])
 }
 
-/// 从总耗时中扣除 TTFT 前所需的最小流式生成窗口（毫秒）；更小差值多为网络读包噪声或整包缓冲响应。
-const MIN_DECODE_MS: u64 = 100;
-/// 当 TTFT 占总耗时 75% 及以上时，用于识别隐藏思考或缓冲流突发的异常吞吐阈值（tok/s）。
-const SUSPICIOUS_COLLAPSED_TPS: f64 = 2_000.0;
-
-/// 计算用于吞吐率（`tok/s`）的有效生成耗时（毫秒），避免非流式、整包缓冲或隐藏思考导致速率飙升。
 pub(crate) fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64, output_tokens: u64) -> u64 {
     if total_ms == 0 || output_tokens <= 1 {
         return total_ms;

@@ -14,16 +14,28 @@ async fn stage4_routes_chat_responses_and_models() {
         .expect("list-providers");
     assert_eq!(listed[0]["id"], "modelscope");
 
-    fx.http.push(Reply::json(200, &json!({"id": "resp_1"})));
+    fx.http.push(Reply::json(200, &json!({"choices": []})));
     let resp = fx
-        .inference("modelscope", json!({}), "/v1/responses", &[], br#"{}"#)
+        .inference(
+            "modelscope",
+            json!({}),
+            "/v1/chat/completions",
+            &[],
+            br#"{}"#,
+        )
         .await
-        .expect("responses");
+        .expect("chat");
     assert_eq!(resp.status, 200);
     assert_eq!(
         fx.http.sent()[0].url,
-        "https://api-inference.modelscope.cn/v1/responses"
+        "https://api-inference.modelscope.cn/v1/chat/completions"
     );
+
+    let unsup = fx
+        .inference("modelscope", json!({}), "/v1/responses", &[], br#"{}"#)
+        .await
+        .expect_err("responses unsupported");
+    assert_eq!(format!("{:?}", unsup.code), "InvalidInput");
 
     fx.http.push(Reply::json(
         200,

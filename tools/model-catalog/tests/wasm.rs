@@ -223,7 +223,10 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
     );
     let gpt = &enriched["results"][0]["models"][0];
     assert_eq!(gpt["limit"], json!({"context": 200_000, "output": 100_000}));
-    assert_eq!(gpt["pricing"], json!({"input": 5.0, "output": 15.0}));
+    assert_eq!(
+        gpt["pricing"],
+        json!({"input": 5.0, "output": 15.0, "source": "catalog"})
+    );
     assert_eq!(gpt["release_date"], "2025-11-10");
     assert_eq!(gpt["supports_vision"], true);
     assert_eq!(gpt["supports_reasoning"], true);

@@ -2,11 +2,12 @@ use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::oauth::{
-    mix_server_entropy as kit_mix_server_entropy, next_entropy as kit_next_entropy,
-    oauth_flow_storage_key as flow_storage_key, oauth_token_cache_key as pat_cache_key,
+    load_cached_oauth_json, mix_server_entropy as kit_mix_server_entropy,
+    next_entropy_at as kit_next_entropy_at, oauth_flow_storage_key as flow_storage_key,
+    save_cached_oauth_json, with_oauth_refresh_lock,
 };
 use zenpie_plugins_kit::wasm::{http, load_json, report_send_failure, save_json};
-use zenpie_plugins_kit::{header, str_of};
+use zenpie_plugins_kit::{header, sha256_hex, str_of};
 
 use super::{METADATA_TIMEOUT_MS, acquire_cred, pool_of, spec_of};
 use crate::{
@@ -19,12 +20,19 @@ use crate::{
 
 const INITIAL_ENTROPY_SEED: &str = "zenpie-provider-glm-initial-seed";
 
-fn next_entropy(label: &str, extra: &str) -> [u8; 32] {
-    kit_next_entropy(INITIAL_ENTROPY_SEED, label, extra)
+fn next_entropy_at(now: u64, label: &str, extra: &str) -> [u8; 32] {
+    kit_next_entropy_at(INITIAL_ENTROPY_SEED, now, label, extra)
 }
 
 fn mix_server_entropy(headers: &Value, salt: &str) {
     kit_mix_server_entropy(INITIAL_ENTROPY_SEED, headers, salt);
+}
+
+fn now_unix_secs(args: &Value) -> u64 {
+    args.get("now-unix-secs")
+        .and_then(Value::as_i64)
+        .filter(|&n| n > 0)
+        .map_or(0, |n| n as u64)
 }
 
 /// 走 ZCode 4.0 项目短期访问令牌接口（`POST .../api_keys/{id}/access_tokens`）签发 PAT。
@@ -60,12 +68,28 @@ fn mint_project_token(
     parse_project_token(&data)
 }
 
-/// 为 KeyPool 中取出的凭据解析本次可用的实际 Bearer Key（PAT 模式按需签发并缓存）。
+fn pat_seed_hash(
+    biz_root: &str,
+    org: &str,
+    project: &str,
+    api_key_id: &str,
+    biz_token: &str,
+) -> String {
+    sha256_hex(format!("{biz_root}\0{org}\0{project}\0{api_key_id}\0{biz_token}").as_bytes())
+}
+
+fn load_cached_pat(pool: &str, key_id: &str, seed_hash: &str) -> Option<String> {
+    load_cached_oauth_json(pool, key_id, seed_hash)
+        .and_then(|v| v.get("token").and_then(Value::as_str).map(str::to_string))
+        .filter(|s| !s.is_empty())
+}
+
 fn resolve_active_key(
     pool: &str,
     key_id: &str,
     cred: &StoredCredential,
     force_refresh: bool,
+    now: u64,
 ) -> Result<String, PluginError> {
     match cred {
         StoredCredential::ApiKey(k) | StoredCredential::OAuthKey { api_key: k, .. } => {
@@ -80,21 +104,34 @@ fn resolve_active_key(
             biz_token,
             team,
         } => {
-            let cache_key = pat_cache_key(pool, key_id);
-            if !force_refresh
-                && let Some(cached) = load_json(&cache_key).get("token").and_then(Value::as_str)
-                && !cached.is_empty()
-            {
-                return Ok(cached.to_string());
+            let seed_hash = pat_seed_hash(biz_root, org, project, api_key_id, biz_token);
+            let stale = load_cached_pat(pool, key_id, &seed_hash);
+            if !force_refresh && let Some(cached) = stale {
+                return Ok(cached);
             }
-            let extra = if *team {
-                team_biz_headers(*site, org, project)
-            } else {
-                Vec::new()
-            };
-            let token = mint_project_token(biz_root, org, project, api_key_id, biz_token, &extra)?;
-            let _ = save_json(&cache_key, &json!({ "token": token }));
-            Ok(token)
+            with_oauth_refresh_lock(pool, key_id, now, |acquired| {
+                let latest = load_cached_pat(pool, key_id, &seed_hash);
+                if let Some(tok) = latest
+                    && (!force_refresh || stale.as_deref() != Some(tok.as_str()))
+                {
+                    return Ok(tok);
+                }
+                if !acquired {
+                    return Err(PluginError::new(
+                        "timeout",
+                        "等待 GLM PAT 刷新锁超时，请稍后重试",
+                    ));
+                }
+                let extra = if *team {
+                    team_biz_headers(*site, org, project)
+                } else {
+                    Vec::new()
+                };
+                let token =
+                    mint_project_token(biz_root, org, project, api_key_id, biz_token, &extra)?;
+                save_cached_oauth_json(pool, key_id, &seed_hash, json!({ "token": token }));
+                Ok(token)
+            })
         }
     }
 }
@@ -316,13 +353,16 @@ pub fn authorize(args: Value) -> Option<Value> {
     result((|| {
         let spec = spec_of(&args)?;
         let method = str_of(&args, "method");
+        let now = now_unix_secs(&args);
         let (login, on_team) = resolve_oauth_method(spec, method)?;
-        let poll_hex = zenpie_plugins_kit::hex_lower(&next_entropy(
+        let poll_hex = zenpie_plugins_kit::hex_lower(&next_entropy_at(
+            now,
             "poll",
             &format!("{}:{}", spec.id, method),
         ));
         let poll_auth = format!("Bearer {poll_hex}");
-        let device = zenpie_plugins_kit::uuid_v4_from_seed(&next_entropy("device", login.as_str()));
+        let device =
+            zenpie_plugins_kit::uuid_v4_from_seed(&next_entropy_at(now, "device", login.as_str()));
         let (_, resp_headers, data) = biz_call(
             "POST",
             &format!("{ZCODE_ORIGIN}/api/v1/oauth/cli/init"),
@@ -580,14 +620,14 @@ pub fn finish(args: Value) -> Option<Value> {
     })())
 }
 
-/// 解析本次可用的实际 Key，并在 PAT 签发失败时统一向 KeyPool 回报健康状态。
 pub(super) fn resolve_key_or_report(
     pool: &str,
     key_id: &str,
     cred: &StoredCredential,
     force_refresh: bool,
+    now: u64,
 ) -> Result<String, PluginError> {
-    resolve_active_key(pool, key_id, cred, force_refresh).inspect_err(|e| {
+    resolve_active_key(pool, key_id, cred, force_refresh, now).inspect_err(|e| {
         if e.code == "unauthorized" || e.code == "needs-reauth" {
             host::keypool_report(pool, key_id, "unauthorized", None);
         } else {
@@ -599,6 +639,7 @@ pub(super) fn resolve_key_or_report(
 pub fn refresh(args: Value) -> Option<Value> {
     result((|| {
         let spec = spec_of(&args)?;
+        let now = now_unix_secs(&args);
         let cred_arg = &args["cred"];
         let (pool_lease, cred) = if cred_arg.is_object() && cred_arg.get("auth_type").is_some() {
             let raw = serde_json::to_string(cred_arg)
@@ -622,7 +663,7 @@ pub fn refresh(args: Value) -> Option<Value> {
                 team,
             } => {
                 if let Some((pool, key_id)) = &pool_lease {
-                    let _ = resolve_key_or_report(pool, key_id, &cred, true)?;
+                    let _ = resolve_key_or_report(pool, key_id, &cred, true, now)?;
                     host::keypool_report(pool, key_id, "ok", None);
                 } else {
                     let extra = if *team {

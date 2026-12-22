@@ -9,7 +9,7 @@ use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
     EMBEDDINGS_PATH,
     catalog::parse_openai_compatible_models,
-    check_non_blank_key,
+    check_non_blank_key, is_passthrough_protocol,
     provider::{
         AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, gemini_or_path_auth_headers,
         is_gemini_native_path,
@@ -81,8 +81,43 @@ pub fn check_key(secret: &str) -> Result<String, PluginError> {
 }
 
 /// 解析 AIHubMix `/v1/models` 响应。
+const NON_GEMINI_PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
+
+fn is_gemini_model_id(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
+    lower.starts_with("google/")
+        || bare.starts_with("gemini-")
+        || bare == "gemini"
+        || bare.starts_with("gemma-")
+        || bare.starts_with("learnlm-")
+}
+
 pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Value>, PluginError> {
-    parse_openai_compatible_models(body, &PROTOCOLS, API_HOST, false, allowlist)
+    let mut out =
+        parse_openai_compatible_models(body, &NON_GEMINI_PROTOCOLS, API_HOST, false, allowlist)?;
+    for item in &mut out {
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
+        let Some(id) = obj.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !is_gemini_model_id(id) {
+            continue;
+        }
+        if let Some(protos) = obj.get_mut("protocols").and_then(Value::as_array_mut) {
+            let is_special = !protos.is_empty()
+                && protos
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .all(|p| matches!(p, "images" | "videos") || is_passthrough_protocol(p));
+            if !is_special && !protos.iter().any(|p| p.as_str() == Some("gemini")) {
+                protos.push(json!("gemini"));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `list-providers` 载荷。
@@ -98,6 +133,7 @@ pub fn providers_payload() -> Value {
         )
         .brand_label("AIHubMix")
         .short_label("AIHubMix")
+        .aggregator(true)
         .aliases(&["ai-hub-mix"])
         .default_base_url(API_BASE)
         .key_prefixes(&["sk-"])
@@ -370,7 +406,7 @@ mod tests {
         );
         assert_eq!(
             models[1]["protocols"],
-            json!(["openai", "openai_responses", "anthropic", "gemini"])
+            json!(["openai", "openai_responses", "anthropic"])
         );
 
         let ui: PluginUiDescribe = serde_json::from_value(describe()).expect("decl");

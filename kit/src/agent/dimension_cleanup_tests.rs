@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Entry, Gateway, MAX_TAKEOVER_BACKUP_BYTES, Profile, Scope, Structured, entry, plan_clean,
-    plan_clean_with_reader, self_check,
+    Entry, Gateway, MAX_TAKEOVER_BACKUP_BYTES, Profile, Scope, Structured, entry, plan,
+    plan_with_reader, self_check,
 };
 
 fn mixed_entries(gw: &Gateway) -> Vec<Entry> {
@@ -81,7 +81,7 @@ fn disabling_mcp_collapses_child_keys_and_never_removes_models_even_in_takeover(
     let profile = mixed_profile();
     let raw = r#"{"model":{"name":"user-model"},"providers":{"zenpie":{"base_url":"http://127.0.0.1:3625/v1"}},"mcpServers":{"zenpie":{"url":"http://127.0.0.1:3625/mcp","type":"http"},"mine":{"url":"keep"}}}"#;
     for mode in ["merge", "full_takeover"] {
-        let p = plan_clean_with_reader(
+        let p = plan_with_reader(
             &profile,
             &json!({
                 "scope": "global",
@@ -120,7 +120,7 @@ fn disabling_mcp_skips_missing_files_or_missing_keys() {
     let profile = mixed_profile();
     let no_mcp = r#"{"model":{"name":"user-model"}}"#;
     for content in [None, Some(no_mcp.to_string())] {
-        let p = plan_clean_with_reader(
+        let p = plan_with_reader(
             &profile,
             &json!({
                 "scope": "global",
@@ -156,9 +156,9 @@ fn oversized_files_error_instead_of_silently_skipping_cleanup() {
         "sync_mcp": false,
         "gateway": { "base_url": "http://127.0.0.1:3625" }
     });
-    assert!(plan_clean_with_reader(&profile, &input, false, |_| Ok(Some(huge.clone()))).is_err());
+    assert!(plan_with_reader(&profile, &input, false, |_| Ok(Some(huge.clone()))).is_err());
     assert!(
-        plan_clean_with_reader(&profile, &input, false, |p| {
+        plan_with_reader(&profile, &input, false, |p| {
             if p == "~/.mix/old-settings.json" {
                 Ok(Some(huge.clone()))
             } else {
@@ -173,7 +173,7 @@ fn oversized_files_error_instead_of_silently_skipping_cleanup() {
 fn model_and_mcp_cleanup_merge_into_one_structured_edit() {
     let profile = mixed_profile();
     let raw = r#"{"model":{"name":"zenpie/model"},"mcpServers":{"zenpie":{"url":"u"}}}"#;
-    let p = plan_clean_with_reader(
+    let p = plan_with_reader(
         &profile,
         &json!({
             "scope": "global",
@@ -208,30 +208,6 @@ fn model_and_mcp_cleanup_merge_into_one_structured_edit() {
 }
 
 #[test]
-fn clean_disabled_flag_off_keeps_previous_skip_behavior() {
-    use super::plan_with_reader;
-    let profile = Profile {
-        legacy_cleanup_files: &[],
-        legacy_cleanup_rules: &[],
-        ..mixed_profile()
-    };
-    let raw = r#"{"mcpServers":{"zenpie":{"url":"u"}}}"#;
-    let p = plan_with_reader(
-        &profile,
-        &json!({
-            "scope": "global",
-            "sync_models": false,
-            "sync_mcp": false,
-            "gateway": { "base_url": "http://127.0.0.1:3625" }
-        }),
-        false,
-        |_| Ok(Some(raw.into())),
-    )
-    .expect("plan");
-    assert!(p["operations"].as_array().unwrap().is_empty());
-}
-
-#[test]
 fn rules_absent_null_or_blank_remove_block_while_nonempty_writes_expected_op() {
     let profile = mixed_profile();
     let base = json!({
@@ -245,7 +221,7 @@ fn rules_absent_null_or_blank_remove_block_while_nonempty_writes_expected_op() {
         if let Some(r) = rules {
             input["rules"] = r;
         }
-        let p = plan_clean(&profile, &input, false).expect("plan");
+        let p = plan(&profile, &input, false).expect("plan");
         assert_eq!(
             p["operations"],
             json!([{ "kind": "edit_managed_markdown", "path": "~/.mix/GEMINI.md", "body": null }])
@@ -255,7 +231,7 @@ fn rules_absent_null_or_blank_remove_block_while_nonempty_writes_expected_op() {
         let mut input = base.clone();
         input["mode"] = json!(mode);
         input["rules"] = json!("use zenpie");
-        let p = plan_clean(&profile, &input, false).expect("plan");
+        let p = plan(&profile, &input, false).expect("plan");
         let expected = if mode == "merge" {
             json!([{ "kind": "edit_managed_markdown", "path": "~/.mix/GEMINI.md", "body": "use zenpie" }])
         } else {
@@ -279,7 +255,7 @@ fn legacy_cleanup_strips_only_own_block_preserving_surrounding_text() {
         "rules": "keep",
         "gateway": { "base_url": "http://127.0.0.1:3625" }
     });
-    let sync = plan_clean_with_reader(&profile, &input, false, |path| match path {
+    let sync = plan_with_reader(&profile, &input, false, |path| match path {
         "~/.mix/old-settings.json" => Ok(Some("{}".into())),
         "~/.mix/OLD.md" => Ok(Some(format!("head\n{own_block}tail\n"))),
         _ => Ok(None),
@@ -294,7 +270,7 @@ fn legacy_cleanup_strips_only_own_block_preserving_surrounding_text() {
         && op["content"] == "head\ntail\n"));
 
     let foreign = managed_block("other-agent", "foreign\n");
-    let only_foreign = plan_clean_with_reader(&profile, &input, false, |path| {
+    let only_foreign = plan_with_reader(&profile, &input, false, |path| {
         if path == "~/.mix/OLD.md" {
             Ok(Some(foreign.clone()))
         } else {

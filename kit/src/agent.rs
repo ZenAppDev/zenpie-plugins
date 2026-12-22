@@ -48,6 +48,7 @@ mod helpers;
 mod launch;
 mod model_cleanup;
 mod owned;
+mod self_check;
 mod ui;
 
 use std::collections::BTreeSet;
@@ -55,6 +56,8 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
+#[cfg(test)]
+use self::self_check::path_allowed;
 pub use backup::{BackupScope, MAX_TAKEOVER_BACKUP_BYTES, TakeoverBackup, TakeoverBackupKind};
 pub use detect::detect;
 pub use file_edits::{FileEdit, FileEdits};
@@ -66,9 +69,11 @@ pub use helpers::{
 pub use launch::LaunchSpec;
 pub use model_cleanup::{
     ModelCleanup, is_zenpie_key, is_zenpie_url, jsonc_has_path, jsonc_str_at, jsonc_value_at,
-    toml_has_table, toml_top_string, yaml_has_nested_key, yaml_nested_scalar, yaml_top_scalar,
+    toml_has_table, toml_subtable_keys, toml_top_string, yaml_has_nested_key, yaml_nested_scalar,
+    yaml_top_scalar,
 };
 pub use owned::{OwnedFile, OwnedFileAction};
+pub use self_check::self_check;
 pub use ui::{describe, list_agents};
 
 use self::ui::{object, string};
@@ -207,7 +212,27 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    /// `Bearer <key>`。
+    pub fn unsync_probe() -> Self {
+        Self {
+            base: String::new(),
+            v1: String::new(),
+            mcp: String::new(),
+            key: None,
+            models: Vec::new(),
+            model_details: Vec::new(),
+            reasoning_effort: None,
+            reasoning_effort_changed: false,
+            mcp_description: None,
+            sync_models: false,
+            sync_mcp: false,
+            full_takeover: false,
+            picker_tiers_hidden: false,
+            yolo_mode: true,
+            tier_models: Vec::new(),
+            commit_attribution: None,
+        }
+    }
+
     pub fn bearer(&self) -> Option<String> {
         self.key.as_ref().map(|k| format!("Bearer {k}"))
     }
@@ -373,48 +398,49 @@ impl AuthDeliverySpec {
     }
 }
 
-/// 一个 Agent 的接入描述。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelSupport {
+    Sync,
+    Manual,
+    None,
+}
+
+impl ModelSupport {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::Manual => "manual",
+            Self::None => "none",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Profile {
-    /// 插件 id（受管区块的所有者，必须与 `plugin.toml` 一致）。
     pub plugin_id: &'static str,
-    /// Agent id（能力中心「给谁」维度的取值）。
     pub agent_id: &'static str,
-    /// 展示名。
     pub label: &'static str,
-    /// 紧凑短展示名（矩阵列头 / 窄标签用，可选；缺省或空白时在 `list_agents` 中回退 `label`）。
     pub short_label: Option<&'static str>,
-    /// 历史或非规范别名列表（供宿主 / 桌面端归一化映射到 `agent_id`，如 `["oh-my-pi"]`）。
     pub aliases: &'static [&'static str],
-    /// 可执行文件名。
     pub binary: &'static str,
-    /// 非 PATH 目录下的补充可执行文件探测路径（供宿主检测未加入 PATH 的安装位置）。
     pub probe_paths: &'static [&'static str],
-    /// 可选的独立 API Key 交付声明（如 Zed 需由桌面端保存并提示填入）。
     pub auth_delivery: Option<AuthDeliverySpec>,
-    /// 可选的声明式启动包装元数据（供宿主 Shell 自动接管与 `zenpie agent run|env` 使用）。
     pub launch: Option<LaunchSpec>,
-    /// 全局配置。
     pub global: Scope,
-    /// 项目级配置（`$WORKSPACE`）。
     pub workspace: Option<Scope>,
-    /// 覆盖本地（`full_takeover`）时若存在则改名备份的遗留/冲突配置文件列表。
     pub takeover_backups: &'static [TakeoverBackup],
-    /// 插件独立管理的整文件列表（通过 `manage_owned_file` 写入、解绑时删除）。
     pub owned_files: &'static [OwnedFile],
-    /// 关闭「同步模型配置」（`sync_models == false`）时的结构化模型键清理规则。
     pub model_cleanups: &'static [ModelCleanup],
-    /// 同步与解绑时需要先读取目标文件现有内容的结构化编辑（键路径可含动态段）。
     pub file_edits: &'static [FileEdits],
-    /// 历史版本遗留文件路径：clean 模式（`agent_plugin!(clean_dimensions(...))`）下同步与解绑时若仍存在则删除（仅清理，不写入，不在 `describe` 展示）。
     pub legacy_cleanup_files: &'static [&'static str],
-    /// 历史版本规则文件路径：同步与解绑时若含本插件受管区块则移除该区块（不改 `rules_paths`）。
     pub legacy_cleanup_rules: &'static [&'static str],
     pub progressive_skills: bool,
+    pub model_support: ModelSupport,
+    pub supports_mcp: bool,
+    pub supports_reasoning_effort: bool,
 }
 
 impl Profile {
-    /// 安全的元数据默认值（供外部或社区插件通过 `..Profile::DEFAULTS` 仅填写核心字段）。
     pub const DEFAULTS: Self = Self {
         plugin_id: "",
         agent_id: "",
@@ -438,6 +464,9 @@ impl Profile {
         legacy_cleanup_files: &[],
         legacy_cleanup_rules: &[],
         progressive_skills: true,
+        model_support: ModelSupport::Sync,
+        supports_mcp: true,
+        supports_reasoning_effort: false,
     };
 
     /// 返回该 Agent 支持的全部规则文件路径（全局 + 项目级去重）。
@@ -592,7 +621,7 @@ pub fn gateway(input: &Value) -> Result<Gateway, PluginError> {
     let reasoning_effort_changed = gw
         .get("reasoning_effort_changed")
         .and_then(Value::as_bool)
-        .unwrap_or(true);
+        .unwrap_or(reasoning_effort.is_some());
     let mcp_description = match gw.get("mcp_description") {
         None | Some(Value::Null) => None,
         Some(Value::String(raw)) => {
@@ -691,30 +720,14 @@ fn skill_op(target: &str, name: &str, files: Map<String, Value>) -> Value {
     json!({"kind": "sync_skill", "name": name, "target": target, "files": files})
 }
 
-/// 把输入翻译成 `SyncPlan` JSON。`unsync` 为真时生成解绑计划。
-///
-/// 在 Wasm 宿主运行时会自动通过 `host-local-probe` 检测 `takeover_backups` 声明的冲突文件；
-/// 原生目标单测默认不读盘（如需测试改名备份分支，请使用 [`plan_with_reader`]）。
-///
-/// 不执行 [`Profile::file_edits`]：声明了它的插件要用 [`agent_plugin_with_file_edits!`][macro@agent_plugin_with_file_edits]
-/// 导出，走 [`plan_file_edits`]。
 pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginError> {
-    plan_with::<false, false>(p, input, unsync)
+    plan_with::<false>(p, input, unsync)
 }
 
-/// [`plan`] 的增强维度清理版本：关闭「同步 MCP」移除本插件 MCP 受管键（保留模型键与用户自有配置），
-/// 规则缺省、`null` 或纯空白移除受管规则区块，并执行 `legacy_cleanup_files` / `legacy_cleanup_rules` 遗留清理。
-/// 由 `agent_plugin!(clean_dimensions(PROFILE));` 宏调用；通过 const 泛型单态化，未使用的插件 Wasm 不含这段代码。
-pub fn plan_clean(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginError> {
-    plan_with::<false, true>(p, input, unsync)
-}
-
-/// [`plan`]，另按 [`Profile::file_edits`] 追加读取文件现状后才能定的编辑。
 pub fn plan_file_edits(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginError> {
-    plan_with::<true, false>(p, input, unsync)
+    plan_with::<true>(p, input, unsync)
 }
 
-/// 带自定义只读文件读取器的 [`plan`]（供原生单测验证覆盖本地改名备份等分支）。
 pub fn plan_with_reader<F>(
     p: &Profile,
     input: &Value,
@@ -724,23 +737,9 @@ pub fn plan_with_reader<F>(
 where
     F: FnMut(&str) -> Result<Option<String>, PluginError>,
 {
-    plan_inner::<false, false, _>(p, input, unsync, read_file)
+    plan_inner::<false, _>(p, input, unsync, read_file)
 }
 
-/// [`plan_clean`] 带自定义只读文件读取器的版本（供原生单测验证）。
-pub fn plan_clean_with_reader<F>(
-    p: &Profile,
-    input: &Value,
-    unsync: bool,
-    read_file: F,
-) -> Result<Value, PluginError>
-where
-    F: FnMut(&str) -> Result<Option<String>, PluginError>,
-{
-    plan_inner::<false, true, _>(p, input, unsync, read_file)
-}
-
-/// 带自定义只读文件读取器的 [`plan_file_edits`]。
 pub fn plan_file_edits_with_reader<F>(
     p: &Profile,
     input: &Value,
@@ -750,26 +749,25 @@ pub fn plan_file_edits_with_reader<F>(
 where
     F: FnMut(&str) -> Result<Option<String>, PluginError>,
 {
-    plan_inner::<true, false, _>(p, input, unsync, read_file)
+    plan_inner::<true, _>(p, input, unsync, read_file)
 }
 
-/// 按目标平台选读取器：Wasm 宿主经 `host-local-probe` 只读，原生目标默认不读盘。
-fn plan_with<const FILE_EDITS: bool, const CLEAN: bool>(
+fn plan_with<const FILE_EDITS: bool>(
     p: &Profile,
     input: &Value,
     unsync: bool,
 ) -> Result<Value, PluginError> {
     #[cfg(target_arch = "wasm32")]
     {
-        plan_inner::<FILE_EDITS, CLEAN, _>(p, input, unsync, backup::read_file_wasm)
+        plan_inner::<FILE_EDITS, _>(p, input, unsync, backup::read_file_wasm)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        plan_inner::<FILE_EDITS, CLEAN, _>(p, input, unsync, |_| Ok(None))
+        plan_inner::<FILE_EDITS, _>(p, input, unsync, |_| Ok(None))
     }
 }
 
-fn plan_inner<const FILE_EDITS: bool, const CLEAN: bool, F>(
+fn plan_inner<const FILE_EDITS: bool, F>(
     p: &Profile,
     input: &Value,
     unsync: bool,
@@ -781,6 +779,17 @@ where
     let (backup_scope, scope) = scope(p, input)?;
     let mut ops = Vec::new();
     let gw = if unsync { None } else { Some(gateway(input)?) };
+    let unsync_probe = if unsync {
+        Some(
+            input
+                .get("gateway")
+                .filter(|v| !v.is_null())
+                .and_then(|_| gateway(input).ok())
+                .unwrap_or_else(Gateway::unsync_probe),
+        )
+    } else {
+        None
+    };
     owned::append_owned_file_ops(
         p.owned_files,
         backup_scope,
@@ -790,7 +799,26 @@ where
     )?;
     for s in scope.structured {
         let edits: Vec<Value> = match &gw {
-            None => s.owned.iter().map(|k| json!({"keys": k})).collect(),
+            None => {
+                let probe = unsync_probe.as_ref().expect("unsync probe");
+                let cleanup = p
+                    .model_cleanups
+                    .iter()
+                    .find(|c| c.scope == backup_scope && c.path == s.path);
+                if let Some(mc) = cleanup
+                    && let Some(raw) = read_file(s.path)?
+                {
+                    let mut keys: Vec<&'static [&'static str]> = (mc.keys_to_remove)(&raw, probe);
+                    for mcp_key in cleanup::mcp_owned_keys(s, probe) {
+                        if mcp_key.iter().all(|seg| raw.contains(seg)) && !keys.contains(&mcp_key) {
+                            keys.push(mcp_key);
+                        }
+                    }
+                    keys.into_iter().map(|k| json!({"keys": k})).collect()
+                } else {
+                    s.owned.iter().map(|k| json!({"keys": k})).collect()
+                }
+            }
             Some(gw) => (s.entries)(gw)
                 .into_iter()
                 .map(|(k, v)| json!({"keys": k, "value": v}))
@@ -816,10 +844,8 @@ where
         &mut ops,
         &mut read_file,
     )?;
-    if CLEAN {
-        cleanup::append_mcp_cleanup_ops(scope, gw.as_ref(), &mut ops, &mut read_file)?;
-    }
-    if CLEAN && (!p.legacy_cleanup_files.is_empty() || !p.legacy_cleanup_rules.is_empty()) {
+    cleanup::append_mcp_cleanup_ops(scope, gw.as_ref(), &mut ops, &mut read_file)?;
+    if !p.legacy_cleanup_files.is_empty() || !p.legacy_cleanup_rules.is_empty() {
         cleanup::append_legacy_cleanup_ops(
             p.plugin_id,
             p.legacy_cleanup_files,
@@ -852,8 +878,7 @@ where
             (true, _) | (false, Some(Value::Null)) => {
                 ops.push(json!({"kind": "edit_managed_markdown", "path": path, "body": null}));
             }
-            (false, None) if !CLEAN => {}
-            (false, Some(Value::String(body))) if !CLEAN || !body.trim().is_empty() => {
+            (false, Some(Value::String(body))) if !body.trim().is_empty() => {
                 if gw.as_ref().is_some_and(|g| g.full_takeover) {
                     let mut normalized = body.replace("\r\n", "\n").replace('\r', "\n");
                     if !normalized.is_empty() && !normalized.ends_with('\n') {
@@ -952,131 +977,6 @@ where
         }
     }
     Ok(json!({"agent": p.plugin_id, "operations": ops}))
-}
-
-fn manifest_agent_paths(manifest: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut inside = false;
-    for line in manifest.lines() {
-        let t = line.trim();
-        if t.starts_with("agent_paths") {
-            inside = true;
-        }
-        if inside {
-            out.extend(t.split('"').skip(1).step_by(2).map(str::to_string));
-            if t.ends_with(']') {
-                break;
-            }
-        }
-    }
-    out
-}
-
-fn normalize(p: &str) -> String {
-    match p.strip_prefix("~/") {
-        Some(rest) => format!("$HOME/{rest}"),
-        None => p.to_string(),
-    }
-}
-
-fn path_allowed(path: &str, entries: &[String]) -> bool {
-    let path = normalize(path);
-    entries.iter().any(|e| {
-        let e = normalize(e);
-        match e.strip_suffix("/**").or_else(|| e.strip_suffix("/*")) {
-            Some(prefix) => path.starts_with(&format!("{prefix}/")),
-            None => path == e,
-        }
-    })
-}
-
-/// 插件自检（原生单测用）：计划所有者与清单 `id` 一致；同步与解绑计划的每个写入路径都落在 `agent_paths` 内。
-/// 宿主落盘前还会再复核一次，这里只是让清单与代码的不一致在插件仓 CI 就暴露。
-pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
-    let id = manifest
-        .lines()
-        .find_map(|l| l.strip_prefix("id = "))
-        .map(|s| s.trim().trim_matches('"'));
-    if id != Some(p.plugin_id) {
-        return Err(format!(
-            "Profile.plugin_id {} 与清单 id {id:?} 不一致",
-            p.plugin_id
-        ));
-    }
-    let entries = manifest_agent_paths(manifest);
-    let mut scopes = vec!["global"];
-    if p.workspace.is_some() {
-        scopes.push("workspace");
-    }
-    for scope in scopes {
-        for (unsync, mode) in [(false, "merge"), (false, "full_takeover"), (true, "merge")] {
-            let input = json!({
-                "scope": scope,
-                "mode": mode,
-                "gateway": {
-                    "base_url": "http://127.0.0.1:3625",
-                    "api_key": "k",
-                    "models": ["m"],
-                    "mcp_description": "ZenPie MCP: generate_image, web_search",
-                },
-                "rules": "r",
-                "skills": [{"name": "s", "files": {"SKILL.md": "x"}}],
-                "dynamic_skills": [{"name": "dyn", "description": "on-demand", "files": {"SKILL.md": "y"}}],
-            });
-            for plan in [plan(p, &input, unsync), plan_clean(p, &input, unsync)] {
-                let plan = plan.map_err(|e| e.message)?;
-                for op in plan["operations"].as_array().into_iter().flatten() {
-                    let path = match op["kind"].as_str() {
-                        Some("sync_skill") => format!(
-                            "{}/{}/.zenpie-managed.json",
-                            op["target"].as_str().unwrap_or_default(),
-                            op["name"].as_str().unwrap_or_default()
-                        ),
-                        Some("keychain") => continue,
-                        _ => op["path"].as_str().unwrap_or_default().to_string(),
-                    };
-                    if !path_allowed(&path, &entries) {
-                        return Err(format!("{scope} 计划写入 {path}，不在 agent_paths 内"));
-                    }
-                }
-            }
-        }
-    }
-    for b in p.takeover_backups {
-        for path in [b.path, b.backup_path] {
-            if !path_allowed(path, &entries) {
-                return Err(format!("覆盖本地备份路径 {path} 不在 agent_paths 内"));
-            }
-        }
-    }
-    for o in p.owned_files {
-        for path in [Some(o.path), o.base_path].into_iter().flatten() {
-            if !path_allowed(path, &entries) {
-                return Err(format!("独立受管文件路径 {path} 不在 agent_paths 内"));
-            }
-        }
-    }
-    for c in p.model_cleanups {
-        if !path_allowed(c.path, &entries) {
-            return Err(format!("模型清理路径 {} 不在 agent_paths 内", c.path));
-        }
-    }
-    for f in p.file_edits {
-        if !path_allowed(f.path, &entries) {
-            return Err(format!("文件感知编辑路径 {} 不在 agent_paths 内", f.path));
-        }
-    }
-    for path in p.legacy_cleanup_files.iter().chain(p.legacy_cleanup_rules) {
-        if !path_allowed(path, &entries) {
-            return Err(format!("遗留清理路径 {path} 不在 agent_paths 内"));
-        }
-    }
-    if let Some(path) = p.launch.and_then(|l| l.config_path)
-        && !path_allowed(path, &entries)
-    {
-        return Err(format!("启动配置路径 {path} 不在 agent_paths 内"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

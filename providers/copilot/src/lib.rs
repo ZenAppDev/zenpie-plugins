@@ -176,10 +176,12 @@ pub fn parse_models_response(body: &Value) -> Result<Vec<Value>, PluginError> {
             entry.insert("supported_apis".into(), json!(extracted_apis));
             entry.insert("preferred_api".into(), json!(pref_api));
         } else {
-            entry.insert("protocols".into(), json!(["openai"]));
-            entry.insert("supported_apis".into(), json!(["chat.completions"]));
+            entry.insert("protocols".into(), json!(["openai", "openai_responses"]));
+            entry.insert(
+                "supported_apis".into(),
+                json!(["chat.completions", "responses"]),
+            );
             entry.insert("preferred_api".into(), json!("chat.completions"));
-            // 当前插件仅导出 OpenAI Chat 协议；web_search 由插件模拟，不声明未导出的协议
             entry.insert(
                 "web_search".into(),
                 json!({
@@ -312,10 +314,11 @@ fn list_providers(_: Value) -> Option<Value> {
         "copilot",
         "GitHub Copilot",
         "copilot",
-        &["openai"],
+        &["openai", "openai_responses"],
         &["device_code"],
         false,
     )
+    .aggregator(true)
     .brand_label("GitHub Copilot")
     .short_label("Copilot")
     .aliases(&["github-copilot"])
@@ -427,17 +430,33 @@ pub fn describe_ui(settings: &Value) -> Value {
 mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
-    use zenpie_plugins_kit::provider::{is_post_only, oauth::check_ascii_token};
-    use zenpie_plugins_kit::wasm::oauth::{oauth_token_cache_key, post_form_json};
-    use zenpie_plugins_kit::wasm::{
-        drop_req_body, http, load_json, pool_of as kit_pool_of, read_body_bounded,
-        report_send_failure, run_test_connection, save_json, settings,
+    use zenpie_plugins_kit::provider::{
+        is_post_only,
+        oauth::{check_ascii_token, extract_oauth_error_detail},
     };
-    use zenpie_plugins_kit::{header, key_outcome, retry_after_ms};
+    use zenpie_plugins_kit::wasm::oauth::{
+        load_cached_oauth_json, post_form_json, save_cached_oauth_json, with_oauth_refresh_lock,
+    };
+    use zenpie_plugins_kit::wasm::{
+        drop_req_body, http, pool_of as kit_pool_of, read_body_bounded, report_send_failure,
+        run_test_connection, settings,
+    };
+    use zenpie_plugins_kit::{
+        header, key_outcome, key_outcome_for_response, parse_unix_timestamp_secs, retry_after_ms,
+        sha256_hex,
+    };
 
     const CONTROL_TIMEOUT_MS: u32 = 15_000;
     const CALL_TIMEOUT_MS: u64 = 600_000;
     const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+    const COPILOT_TOKEN_REFRESH_LEAD_SECS: u64 = 60;
+
+    fn now_unix_secs(args: &Value) -> u64 {
+        args.get("now-unix-secs")
+            .and_then(Value::as_i64)
+            .filter(|&n| n > 0)
+            .map_or(0, |n| n as u64)
+    }
 
     fn cfg() -> Result<Settings, PluginError> {
         let s = Settings::from(&settings("default"));
@@ -464,9 +483,22 @@ mod wasm {
                 &format!("{}/login/device/code", s.github_base),
                 &form(&[("client_id", &s.client_id), ("scope", "read:user")]),
             )?;
+            if v.get("error").is_some_and(|e| !e.is_null()) {
+                let detail = extract_oauth_error_detail(&v)
+                    .unwrap_or_else(|| "GitHub 设备码登录初始化失败".into());
+                return Err(PluginError::internal(detail));
+            }
+            let device_code = str_of(&v, "device_code").trim();
+            let user_code = str_of(&v, "user_code").trim();
+            let verification_uri = str_of(&v, "verification_uri").trim();
+            if device_code.is_empty() || user_code.is_empty() || verification_uri.is_empty() {
+                return Err(PluginError::internal(
+                    "GitHub 设备码响应缺少 device_code / user_code / verification_uri",
+                ));
+            }
             Ok(json!({
-                "auth_id": v["device_code"], "user_code": v["user_code"],
-                "verification_uri": v["verification_uri"], "interval": v["interval"], "expires_in": v["expires_in"],
+                "auth_id": device_code, "user_code": user_code,
+                "verification_uri": verification_uri, "interval": v["interval"], "expires_in": v["expires_in"],
             }))
         })())
     }
@@ -486,47 +518,95 @@ mod wasm {
         })())
     }
 
-    /// 取（或刷新）短期 Copilot token。
+    fn load_fresh_cached_token(
+        pool: &str,
+        key_id: &str,
+        seed_hash: &str,
+        now: u64,
+    ) -> Option<String> {
+        let cached = load_cached_oauth_json(pool, key_id, seed_hash)?;
+        let token = cached
+            .get("token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        if now > 0
+            && let Some(exp) = parse_unix_timestamp_secs(cached.get("expires_at"))
+            && exp as u64 <= now.saturating_add(COPILOT_TOKEN_REFRESH_LEAD_SECS)
+        {
+            return None;
+        }
+        Some(token.to_string())
+    }
+
     fn copilot_token(
         s: &Settings,
         pool: &str,
         key_id: &str,
         github_token: &str,
         force: bool,
+        now: u64,
     ) -> Result<String, PluginError> {
-        let cache_key = oauth_token_cache_key(pool, key_id);
-        if !force && let Some(t) = load_json(&cache_key).get("token").and_then(Value::as_str) {
-            return Ok(t.to_string());
+        let seed_hash = sha256_hex(github_token.as_bytes());
+        let stale = load_cached_oauth_json(pool, key_id, &seed_hash)
+            .and_then(|v| v.get("token").and_then(Value::as_str).map(str::to_string));
+        if !force && let Some(t) = load_fresh_cached_token(pool, key_id, &seed_hash, now) {
+            return Ok(t);
         }
-        let (status, headers, raw) = http(
-            "GET",
-            &format!("{}/copilot_internal/v2/token", s.api_base),
-            vec![
-                header("authorization", &format!("token {github_token}")),
-                header("accept", "application/json"),
-            ],
-            None,
-            CONTROL_TIMEOUT_MS,
-        )?;
-        let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
-        if status >= 400 {
-            host::keypool_report(pool, key_id, outcome, retry);
-            return Err(PluginError::new(
-                if status == 401 || status == 403 {
-                    "needs-reauth"
-                } else {
-                    "internal"
-                },
-                format!("换取 Copilot token 失败：{status}"),
-            ));
-        }
-        let v: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
-        let token = v
-            .get("token")
-            .and_then(Value::as_str)
-            .ok_or_else(|| PluginError::internal("Copilot token 响应缺少 token"))?;
-        let _ = save_json(&cache_key, &json!({"token": token}));
-        Ok(token.to_string())
+        with_oauth_refresh_lock(pool, key_id, now, |acquired| {
+            if let Some(t) = load_fresh_cached_token(pool, key_id, &seed_hash, now)
+                && (!force || stale.as_deref() != Some(t.as_str()))
+            {
+                return Ok(t);
+            }
+            if !acquired {
+                return Err(PluginError::new(
+                    "timeout",
+                    "等待 Copilot 令牌刷新锁超时，请稍后重试",
+                ));
+            }
+            let (status, headers, raw) = match http(
+                "GET",
+                &format!("{}/copilot_internal/v2/token", s.api_base),
+                vec![
+                    header("authorization", &format!("token {github_token}")),
+                    header("accept", "application/json"),
+                ],
+                None,
+                CONTROL_TIMEOUT_MS,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    report_send_failure(pool, key_id, &e);
+                    return Err(e);
+                }
+            };
+            let v: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+            let (outcome, retry) =
+                key_outcome_for_response(status, retry_after_ms(&headers), Some(&v));
+            if status >= 400 {
+                host::keypool_report(pool, key_id, outcome, retry);
+                let msg = format!("换取 Copilot token 失败：{status}");
+                return Err(match status {
+                    401 | 403 => PluginError::new("needs-reauth", msg),
+                    402 | 429 => PluginError::quota_exhausted(msg, retry),
+                    _ => PluginError::internal(msg),
+                });
+            }
+            let token = v
+                .get("token")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| PluginError::internal("Copilot token 响应缺少 token"))?;
+            let expires_at = parse_unix_timestamp_secs(v.get("expires_at"));
+            let mut payload = json!({"token": token});
+            if let Some(exp) = expires_at {
+                payload["expires_at"] = json!(exp);
+            }
+            save_cached_oauth_json(pool, key_id, &seed_hash, payload);
+            Ok(token.to_string())
+        })
     }
 
     fn pool_of(args: &Value) -> String {
@@ -557,11 +637,12 @@ mod wasm {
         result((|| {
             let s = Settings::from(&settings("default"));
             let pool = pool_of(&args);
+            let now = now_unix_secs(&args);
             let (key_id, github_token) = acquire_github_token(&pool)?;
             let url = format!("{}/models", s.copilot_base);
             let mut force = false;
             loop {
-                let token = copilot_token(&s, &pool, &key_id, &github_token, force)?;
+                let token = copilot_token(&s, &pool, &key_id, &github_token, force, now)?;
                 let headers = vec![
                     header("authorization", &format!("Bearer {token}")),
                     header("accept", "application/json"),
@@ -620,6 +701,7 @@ mod wasm {
                 )));
             };
             let pool = pool_of(&args);
+            let now = now_unix_secs(&args);
             let (key_id, github_token) = match acquire_github_token(&pool) {
                 Ok(pair) => pair,
                 Err(e) => {
@@ -627,7 +709,6 @@ mod wasm {
                     return Err(e);
                 }
             };
-            // 401 时要重发一次，所以按上限读取请求体
             let body = match req.get("body").and_then(Value::as_u64) {
                 Some(h) => read_body_bounded(
                     h as u32,
@@ -642,7 +723,7 @@ mod wasm {
                 .unwrap_or(CALL_TIMEOUT_MS);
             let mut force = false;
             loop {
-                let token = copilot_token(&s, &pool, &key_id, &github_token, force)?;
+                let token = copilot_token(&s, &pool, &key_id, &github_token, force, now)?;
                 let headers = auth_headers(&req["headers"], &token);
                 let resp = match host::http_send(&json!({
                     "method": "POST", "url": url, "headers": headers,
@@ -808,7 +889,10 @@ mod tests {
         assert_eq!(models[2]["protocols"], json!(["embeddings"]));
         assert_eq!(models[2]["supported_apis"], json!(["embeddings"]));
         assert!(models[2].get("reasoning_efforts").is_none());
-        assert_eq!(models[3]["protocols"], json!(["openai"]));
+        assert_eq!(
+            models[3]["protocols"],
+            json!(["openai", "openai_responses"])
+        );
     }
 
     #[test]

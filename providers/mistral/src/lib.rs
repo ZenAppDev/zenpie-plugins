@@ -2,19 +2,20 @@
 //!
 //! 支持 OpenAI Chat Completions、Responses 与 Embeddings 零拷贝句柄直通及实时模型目录拉取。
 
-use std::collections::BTreeSet;
-
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
-    EMBEDDINGS_PATH, extract_model_protocols_and_apis, is_passthrough_protocol,
-    provider::{AuthMethodSpec, ProviderDescriptor, apply_pure_passthrough_metadata},
+    EMBEDDINGS_PATH,
+    catalog::parse_openai_compatible_models,
+    is_passthrough_protocol,
+    provider::{AuthMethodSpec, ProviderDescriptor},
 };
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "mistral";
+pub const API_HOST: &str = "api.mistral.ai";
 /// Mistral API 根地址。
 pub const API_BASE: &str = "https://api.mistral.ai/v1";
 /// OpenAI Chat 上游地址。
@@ -65,90 +66,88 @@ fn is_non_inference_model(id: &str) -> bool {
 }
 
 /// 解析 Mistral AI `/v1/models` 目录为 ZenPie 模型清单。
-pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
-    let Some(data) = body.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for item in data {
-        let Some(obj) = item.as_object() else {
+pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Value>, PluginError> {
+    let mut out = parse_openai_compatible_models(body, &PROTOCOLS, API_HOST, false, allowlist)?;
+    out.retain(|item| {
+        item.get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| !is_non_inference_model(id))
+    });
+    for item in &mut out {
+        let Some(entry) = item.as_object_mut() else {
             continue;
         };
-        let Some(id) = obj
+        let is_special = entry
+            .get("protocols")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                !arr.is_empty()
+                    && arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .all(|p| matches!(p, "images" | "videos") || is_passthrough_protocol(p))
+            });
+        if is_special {
+            continue;
+        }
+        let id_lower = entry
             .get("id")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if is_non_inference_model(id) || !seen.insert(id.to_string()) {
-            continue;
-        }
-        if let Some(allow) = allowlist
-            && !allow.iter().any(|a| a == id)
-        {
-            continue;
-        }
-        let (mut protocols, supported_apis) = extract_model_protocols_and_apis(id, obj);
-        let pure_passthrough =
-            !protocols.is_empty() && protocols.iter().all(|p| is_passthrough_protocol(p));
-        if pure_passthrough {
-            let mut map = serde_json::Map::new();
-            map.insert("id".into(), json!(id));
-            map.insert(
-                "name".into(),
-                json!(obj.get("name").and_then(Value::as_str).unwrap_or(id)),
-            );
-            apply_pure_passthrough_metadata(&mut map, &protocols, &supported_apis);
-            out.push(Value::Object(map));
-            continue;
-        }
-        if protocols.is_empty() {
-            protocols = PROTOCOLS.iter().map(|p| (*p).to_string()).collect();
-        }
-        let caps = obj.get("capabilities").and_then(Value::as_object);
-        let supports_images = caps
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let src_caps = entry
+            .get("capabilities")
+            .and_then(Value::as_object)
+            .cloned();
+        let vision = src_caps
+            .as_ref()
             .and_then(|c| c.get("vision"))
             .and_then(Value::as_bool)
-            .unwrap_or_else(|| id.to_ascii_lowercase().contains("pixtral"));
-        let is_reasoning = caps
-            .and_then(|c| c.get("reasoning"))
-            .and_then(Value::as_bool)
-            .unwrap_or_else(|| id.to_ascii_lowercase().contains("magistral"));
-        let tool_call = caps
+            .unwrap_or(false)
+            || id_lower.contains("pixtral");
+        let function_calling = src_caps
+            .as_ref()
             .and_then(|c| c.get("function_calling"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let mut entry = json!({
-            "id": id,
-            "name": obj.get("name").and_then(Value::as_str).unwrap_or(id),
-            "protocols": protocols,
-            "supported_apis": if supported_apis.is_empty() {
-                vec!["chat.completions".to_string(), "responses".to_string()]
-            } else {
-                supported_apis
-            },
-            "capabilities": {
-                "reasoning": is_reasoning,
-                "supports_images": supports_images,
-                "tool_call": tool_call,
-            },
-        });
-        if let Some(ctx) = obj
-            .get("max_context_length")
-            .or_else(|| obj.get("context_length"))
-            .and_then(Value::as_u64)
-        {
-            entry["limit"] = json!({
-                "context": ctx,
-                "output": 16_384,
-            });
+            .and_then(Value::as_bool);
+        let is_magistral = id_lower.contains("magistral");
+        if vision || function_calling.is_some() || is_magistral {
+            let caps = entry
+                .entry("capabilities".to_string())
+                .or_insert_with(|| json!({}));
+            if let Some(c) = caps.as_object_mut() {
+                if vision {
+                    c.insert("supports_images".into(), json!(true));
+                }
+                if let Some(fc) = function_calling {
+                    c.insert("tool_call".into(), json!(fc));
+                }
+                if is_magistral {
+                    c.entry("reasoning").or_insert_with(|| json!(true));
+                }
+            }
         }
-        out.push(entry);
+        let mut limit = serde_json::Map::new();
+        if let Some(ctx) = entry
+            .get("max_context_length")
+            .or_else(|| entry.get("context_length"))
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+        {
+            limit.insert("context".into(), json!(ctx));
+        }
+        if let Some(max_out) = entry
+            .get("max_output_tokens")
+            .or_else(|| entry.get("max_completion_tokens"))
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+        {
+            limit.insert("output".into(), json!(max_out));
+        }
+        if !limit.is_empty() {
+            entry.insert("limit".into(), Value::Object(limit));
+        }
     }
-    out
+    Ok(out)
 }
 
 /// 声明式设置页（`zenpie-decl 1.1`）。
@@ -281,7 +280,7 @@ mod wasm {
                 key_id: &key_id,
                 error_prefix: "获取 Mistral AI 模型列表失败",
             })?;
-            Ok(Value::Array(parse_models(&v, allowlist.as_deref())))
+            Ok(Value::Array(parse_models(&v, allowlist.as_deref())?))
         })())
     }
 
@@ -371,7 +370,8 @@ mod tests {
                 ]
             }),
             None,
-        );
+        )
+        .expect("models");
         assert_eq!(catalog.len(), 3);
         assert_eq!(catalog[0]["capabilities"]["supports_images"], true);
         assert_eq!(catalog[1]["capabilities"]["reasoning"], true);

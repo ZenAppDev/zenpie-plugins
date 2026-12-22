@@ -29,8 +29,7 @@ pub use github::{
 };
 pub use ui::describe_ui;
 
-/// 插件版本号（与 `plugin.toml` 保持一致）。
-pub const PLUGIN_VERSION: &str = "0.0.6";
+pub const PLUGIN_VERSION: &str = "0.0.7";
 /// GitHub REST API 默认地址。
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 /// 默认同步分支名。
@@ -161,20 +160,59 @@ pub fn resolve_github_target(target: &str, branch: &str) -> Result<GitHubTarget,
     })
 }
 
-/// 校验相对路径是否属于插件侧也必须拒绝的敏感或非法路径（纵深防御）。
+fn is_windows_reserved_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn is_safe_sync_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.eq_ignore_ascii_case(".git")
+        && !seg.contains(':')
+        && !seg.ends_with('.')
+        && !seg.ends_with(' ')
+        && !seg.chars().any(char::is_control)
+        && !is_windows_reserved_name(seg)
+}
+
 pub fn is_excluded_sync_path(rel: &str) -> bool {
-    let trimmed = rel.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with('/')
-        || trimmed.starts_with('\\')
-        || trimmed.contains('\\')
-        || trimmed.contains("..")
-        || trimmed.starts_with(".git/")
-        || trimmed == ".git"
+    if rel.is_empty()
+        || rel.contains('\\')
+        || rel.chars().any(char::is_control)
+        || rel.starts_with('/')
+        || rel.ends_with('/')
+        || !rel.split('/').all(is_safe_sync_segment)
     {
         return true;
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = rel.to_ascii_lowercase();
     for forbidden in [
         "master.key",
         "sync.key",

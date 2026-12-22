@@ -445,12 +445,11 @@ pub fn decode_request(
             let include = tc
                 .get("includeThoughts")
                 .or_else(|| tc.get("include_thoughts"))
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            if level_is_off {
+                .and_then(Value::as_bool);
+            if include == Some(false) || level_is_off {
                 return CanonicalThinking {
                     enabled: false,
-                    budget_tokens: Some(0),
+                    budget_tokens: raw_budget.filter(|&b| b >= 0).map(|b| b as u64).or(Some(0)),
                     effort: None,
                 };
             }
@@ -466,7 +465,6 @@ pub fn decode_request(
                     effort: None,
                 },
                 (None, Some(b)) if b < 0 => CanonicalThinking {
-                    // -1 表示由模型动态决定预算
                     enabled: true,
                     budget_tokens: None,
                     effort: Some("medium".into()),
@@ -480,7 +478,7 @@ pub fn decode_request(
                     }
                 }
                 (None, None) => CanonicalThinking {
-                    enabled: include,
+                    enabled: include.unwrap_or(true),
                     budget_tokens: None,
                     effort: None,
                 },

@@ -173,20 +173,83 @@ pub(super) fn toml_table_headers(raw: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// 判断 TOML 文本中是否存在指定表（或其子表），如 `table = "model_providers.zenpie"`。
+pub(super) fn split_toml_table_path(header: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut had_token = false;
+    for ch in header.chars() {
+        if let Some(q) = quote {
+            if q == '"' && escaped {
+                cur.push(ch);
+                escaped = false;
+            } else if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                had_token = true;
+            }
+            '.' => {
+                let seg = cur.trim().to_string();
+                if had_token || !seg.is_empty() {
+                    out.push(seg);
+                }
+                cur.clear();
+                had_token = false;
+            }
+            _ => {
+                cur.push(ch);
+            }
+        }
+    }
+    let seg = cur.trim().to_string();
+    if had_token || !seg.is_empty() {
+        out.push(seg);
+    }
+    out
+}
+
 pub fn toml_has_table(raw: &str, table: &str) -> bool {
-    let target: Vec<&str> = table.split('.').collect();
+    let target = split_toml_table_path(table);
     if target.is_empty() {
         return false;
     }
     let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     for header in toml_table_headers(content) {
-        let segs: Vec<&str> = header.split('.').map(unquote_ident).collect();
+        let segs = split_toml_table_path(header);
         if segs.len() >= target.len() && segs[..target.len()] == target[..] {
             return true;
         }
     }
     false
+}
+
+pub fn toml_subtable_keys(raw: &str, parent: &str) -> Vec<String> {
+    let prefix = split_toml_table_path(parent);
+    if prefix.is_empty() {
+        return Vec::new();
+    }
+    let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let mut out = Vec::new();
+    for header in toml_table_headers(content) {
+        let segs = split_toml_table_path(header);
+        if segs.len() > prefix.len() && segs[..prefix.len()] == prefix[..] {
+            let key = &segs[prefix.len()];
+            if !key.is_empty() && !out.contains(key) {
+                out.push(key.clone());
+            }
+        }
+    }
+    out
 }
 
 /// 读取 TOML 顶层（首个 `[table]` 之前）指定键的字符串值。

@@ -86,14 +86,82 @@ pub struct ModelModalities {
     pub output: Vec<String>,
 }
 
-/// 归一化单价元数据（每百万 Token 美元或原值）。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ModelPricingTier {
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+    pub cache_write_1h: Option<f64>,
+    pub reasoning: Option<f64>,
+}
+
+impl ModelPricingTier {
+    pub fn is_empty(&self) -> bool {
+        self.input.is_none()
+            && self.output.is_none()
+            && self.cache_read.is_none()
+            && self.cache_write.is_none()
+            && self.cache_write_1h.is_none()
+            && self.reasoning.is_none()
+    }
+
+    pub(crate) fn write_fields(&self, obj: &mut Map<String, Value>) {
+        for (k, val) in [
+            ("input", self.input),
+            ("output", self.output),
+            ("cache_read", self.cache_read),
+            ("cache_write", self.cache_write),
+            ("cache_write_1h", self.cache_write_1h),
+            ("reasoning", self.reasoning),
+        ] {
+            if let Some(v) = val {
+                obj.insert(k.into(), json!(v));
+            }
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::new();
+        self.write_fields(&mut obj);
+        Value::Object(obj)
+    }
+
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let pick = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|k| obj.get(*k).and_then(Value::as_f64))
+                .filter(|n| n.is_finite() && *n >= 0.0)
+        };
+        let t = Self {
+            input: pick(&["input", "input_per_1m", "prompt"]),
+            output: pick(&["output", "output_per_1m", "completion"]),
+            cache_read: pick(&["cache_read", "cache_read_per_1m"]),
+            cache_write: pick(&["cache_write", "cache_write_per_1m"]),
+            cache_write_1h: pick(&[
+                "cache_write_1h",
+                "cache_write_1h_per_1m",
+                "input_cache_write_1h",
+            ]),
+            reasoning: pick(&["reasoning", "reasoning_per_1m"]),
+        };
+        (!t.is_empty()).then_some(t)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ModelPricing {
     pub input: Option<f64>,
     pub output: Option<f64>,
     pub cache_read: Option<f64>,
     pub cache_write: Option<f64>,
+    pub cache_write_1h: Option<f64>,
     pub reasoning: Option<f64>,
+    pub over_200k: Option<Box<ModelPricingTier>>,
+    pub over_272k: Option<Box<ModelPricingTier>>,
+    pub currency: Option<String>,
+    pub source: Option<String>,
 }
 
 impl ModelPricing {
@@ -102,42 +170,99 @@ impl ModelPricing {
             && self.output.is_none()
             && self.cache_read.is_none()
             && self.cache_write.is_none()
+            && self.cache_write_1h.is_none()
             && self.reasoning.is_none()
+            && self.over_200k.as_ref().is_none_or(|t| t.is_empty())
+            && self.over_272k.as_ref().is_none_or(|t| t.is_empty())
+    }
+
+    pub fn merge_missing(&mut self, fallback: &Self) {
+        if self.input.is_none() {
+            self.input = fallback.input;
+        }
+        if self.output.is_none() {
+            self.output = fallback.output;
+        }
+        if self.cache_read.is_none() {
+            self.cache_read = fallback.cache_read;
+        }
+        if self.cache_write.is_none() {
+            self.cache_write = fallback.cache_write;
+        }
+        if self.cache_write_1h.is_none() {
+            self.cache_write_1h = fallback.cache_write_1h;
+        }
+        if self.reasoning.is_none() {
+            self.reasoning = fallback.reasoning;
+        }
+        if self.over_200k.is_none() {
+            self.over_200k = fallback.over_200k.clone();
+        }
+        if self.over_272k.is_none() {
+            self.over_272k = fallback.over_272k.clone();
+        }
+        if self.currency.is_none() {
+            self.currency = fallback.currency.clone();
+        }
     }
 
     pub fn to_json(&self) -> Value {
         let mut obj = Map::new();
-        if let Some(v) = self.input {
-            obj.insert("input".into(), json!(v));
+        ModelPricingTier {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+            cache_write_1h: self.cache_write_1h,
+            reasoning: self.reasoning,
         }
-        if let Some(v) = self.output {
-            obj.insert("output".into(), json!(v));
+        .write_fields(&mut obj);
+        if let Some(tier) = self.over_200k.as_ref().filter(|t| !t.is_empty()) {
+            obj.insert("over_200k".into(), tier.to_json());
         }
-        if let Some(v) = self.cache_read {
-            obj.insert("cache_read".into(), json!(v));
+        if let Some(tier) = self.over_272k.as_ref().filter(|t| !t.is_empty()) {
+            obj.insert("over_272k".into(), tier.to_json());
         }
-        if let Some(v) = self.cache_write {
-            obj.insert("cache_write".into(), json!(v));
+        if let Some(ref cur) = self.currency {
+            obj.insert("currency".into(), json!(cur));
         }
-        if let Some(v) = self.reasoning {
-            obj.insert("reasoning".into(), json!(v));
+        if let Some(ref src) = self.source {
+            obj.insert("source".into(), json!(src));
         }
         Value::Object(obj)
     }
 
     pub fn from_json(v: &Value) -> Option<Self> {
         let obj = v.as_object()?;
-        let pick = |k: &str| {
+        let base = ModelPricingTier::from_json(v).unwrap_or_default();
+        let pick_str = |k: &str| {
             obj.get(k)
-                .and_then(Value::as_f64)
-                .filter(|n| n.is_finite() && *n >= 0.0)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
         };
+        let over_200k = obj
+            .get("over_200k")
+            .or_else(|| obj.get("context_over_200k"))
+            .and_then(ModelPricingTier::from_json)
+            .map(Box::new);
+        let over_272k = obj
+            .get("over_272k")
+            .or_else(|| obj.get("context_over_272k"))
+            .and_then(ModelPricingTier::from_json)
+            .map(Box::new);
         let p = Self {
-            input: pick("input"),
-            output: pick("output"),
-            cache_read: pick("cache_read"),
-            cache_write: pick("cache_write"),
-            reasoning: pick("reasoning"),
+            input: base.input,
+            output: base.output,
+            cache_read: base.cache_read,
+            cache_write: base.cache_write,
+            cache_write_1h: base.cache_write_1h,
+            reasoning: base.reasoning,
+            over_200k,
+            over_272k,
+            currency: pick_str("currency"),
+            source: pick_str("source"),
         };
         (!p.is_empty()).then_some(p)
     }
@@ -506,7 +631,51 @@ impl<'de> Deserialize<'de> for ParsedModalitiesField {
     }
 }
 
-struct ParsedCostField(Option<ModelPricing>);
+pub(super) struct ParsedPricingTierField(pub(super) Option<ModelPricingTier>);
+
+impl<'de> Deserialize<'de> for ParsedPricingTierField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ParsedPricingTierField;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("optional pricing tier object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = ModelPricingTier::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "input" => out.input = map.next_value::<OptF64>()?.0,
+                        "output" => out.output = map.next_value::<OptF64>()?.0,
+                        "cache_read" => out.cache_read = map.next_value::<OptF64>()?.0,
+                        "cache_write" => out.cache_write = map.next_value::<OptF64>()?.0,
+                        "cache_write_1h" | "input_cache_write_1h" => {
+                            out.cache_write_1h = map.next_value::<OptF64>()?.0;
+                        }
+                        "reasoning" => out.reasoning = map.next_value::<OptF64>()?.0,
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ParsedPricingTierField((!out.is_empty()).then_some(out)))
+            }
+            ignore_other_types!(
+                ParsedPricingTierField(None),
+                bool,
+                i64,
+                u64,
+                f64,
+                str,
+                unit,
+                seq
+            );
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+pub(super) struct ParsedCostField(pub(super) Option<ModelPricing>);
 
 impl<'de> Deserialize<'de> for ParsedCostField {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -524,7 +693,32 @@ impl<'de> Deserialize<'de> for ParsedCostField {
                         "output" => out.output = map.next_value::<OptF64>()?.0,
                         "cache_read" => out.cache_read = map.next_value::<OptF64>()?.0,
                         "cache_write" => out.cache_write = map.next_value::<OptF64>()?.0,
+                        "cache_write_1h" | "input_cache_write_1h" => {
+                            out.cache_write_1h = map.next_value::<OptF64>()?.0;
+                        }
                         "reasoning" => out.reasoning = map.next_value::<OptF64>()?.0,
+                        "context_over_200k" | "over_200k" => {
+                            out.over_200k =
+                                map.next_value::<ParsedPricingTierField>()?.0.map(Box::new);
+                        }
+                        "context_over_272k" | "over_272k" => {
+                            out.over_272k =
+                                map.next_value::<ParsedPricingTierField>()?.0.map(Box::new);
+                        }
+                        "currency" => {
+                            out.currency = map
+                                .next_value::<OptString>()?
+                                .0
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty());
+                        }
+                        "source" => {
+                            out.source = map
+                                .next_value::<OptString>()?
+                                .0
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty());
+                        }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
@@ -854,13 +1048,15 @@ impl<'de> Deserialize<'de> for ParsedCatalog {
     }
 }
 
-/// 从任意流式字节阅读器中零 DOM 解析 `models.dev/api.json`。
-pub fn parse_models_dev_reader<R: Read>(reader: R) -> Result<ParsedCatalog, serde_json::Error> {
+fn parse_models_dev_dyn(reader: &mut dyn Read) -> Result<ParsedCatalog, serde_json::Error> {
     let mut de = serde_json::Deserializer::from_reader(reader);
     ParsedCatalog::deserialize(&mut de)
 }
 
-/// 从内存切片解析 `models.dev/api.json`（测试与本地夹具用）。
+pub fn parse_models_dev_reader<R: Read>(mut reader: R) -> Result<ParsedCatalog, serde_json::Error> {
+    parse_models_dev_dyn(&mut reader)
+}
+
 pub fn parse_models_dev_slice(bytes: &[u8]) -> Result<ParsedCatalog, serde_json::Error> {
-    serde_json::from_slice(bytes)
+    parse_models_dev_reader(bytes)
 }

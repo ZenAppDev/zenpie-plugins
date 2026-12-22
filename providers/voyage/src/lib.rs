@@ -283,11 +283,7 @@ mod wasm {
             let _ = fetch_json_with_keypool(KeyedJsonReq {
                 method: "POST",
                 url: EMBEDDINGS_URL,
-                headers: vec![
-                    header("accept", "application/json"),
-                    header("content-type", "application/json"),
-                    header("authorization", &format!("Bearer {key}")),
-                ],
+                headers: vec![header("authorization", &format!("Bearer {key}"))],
                 body: Some(&probe_body),
                 timeout_ms: PROBE_TIMEOUT_MS,
                 pool,

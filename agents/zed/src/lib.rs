@@ -373,6 +373,12 @@ mod tests {
         );
         let own = r#"{"agent":{"default_model":{"provider":"anthropic","model":"claude"}}}"#;
         let p2 = plan_with_reader(&PROFILE, &input, false, |_| Ok(Some(own.into()))).unwrap();
-        assert!(p2["operations"].as_array().unwrap().is_empty());
+        assert!(
+            p2["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|op| op["kind"] != "edit_structured")
+        );
     }
 }

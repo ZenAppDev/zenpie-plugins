@@ -1,6 +1,8 @@
 //! GLM 模型目录元数据与上游 `/models` 合并（结合 Coding Plan 已知目录与 ZCode 社区插件规范）。
 
 use serde_json::{Map, Value, json};
+use zenpie_plugins_kit::catalog::attach_reasoning_metadata;
+use zenpie_plugins_kit::provider::apply_pure_passthrough_metadata;
 use zenpie_plugins_kit::{extract_model_protocols_and_apis, is_passthrough_protocol};
 
 use crate::{PlanKind, ProviderSpec};
@@ -154,12 +156,7 @@ fn enrich_entry(spec: &ProviderSpec, mut base: Map<String, Value>) -> Value {
     let pure_passthrough =
         !extracted_protos.is_empty() && extracted_protos.iter().all(|p| is_passthrough_protocol(p));
     if pure_passthrough {
-        base.insert("protocols".into(), json!(extracted_protos));
-        if !base.get("supported_apis").is_some_and(Value::is_array) && !extracted_apis.is_empty() {
-            base.insert("supported_apis".into(), json!(extracted_apis));
-        }
-        base.remove("reasoning_efforts");
-        base.remove("default_reasoning_effort");
+        apply_pure_passthrough_metadata(&mut base, &extracted_protos, &extracted_apis);
         return Value::Object(base);
     }
 
@@ -214,6 +211,9 @@ fn enrich_entry(spec: &ProviderSpec, mut base: Map<String, Value>) -> Value {
             base.entry("reasoning_efforts".to_string())
                 .or_insert_with(|| json!(k.efforts));
         }
+    } else {
+        let src = base.clone();
+        attach_reasoning_metadata(&id, &src, &mut base);
     }
     Value::Object(base)
 }

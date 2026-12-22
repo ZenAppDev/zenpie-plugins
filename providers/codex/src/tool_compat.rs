@@ -177,7 +177,7 @@ pub fn sanitize_tool_names_with_map(obj: &mut Map<String, Value>) -> Vec<(String
                 }
                 "tool_search_output" => {
                     if let Some(Value::Array(nested)) = m.get_mut("tools") {
-                        sanitize_tools_array_names(nested, None);
+                        sanitize_tools_array_names(nested, Some(&mut renamed));
                     }
                 }
                 _ => {}
@@ -262,38 +262,84 @@ pub fn restore_tool_names_in_value(val: &mut Value, renamed: &[(String, String)]
     changed
 }
 
-/// 在 SSE 流字节中将模型回调的改名工具还原为客户端原始声明名称（仅在存在改名声明工具时调用）。
+fn restore_sse_line(chunk: &str, renamed: &[(String, String)], out: &mut String) {
+    let (line, nl) = match chunk.strip_suffix('\n') {
+        Some(l) => match l.strip_suffix('\r') {
+            Some(cr) => (cr, "\r\n"),
+            None => (l, "\n"),
+        },
+        None => (chunk, ""),
+    };
+    if let Some(rest) = line.strip_prefix("data:") {
+        let trimmed = rest.trim();
+        if trimmed.starts_with('{')
+            && renamed.iter().any(|(c, _)| trimmed.contains(c.as_str()))
+            && let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed)
+            && restore_tool_names_in_value(&mut parsed, renamed)
+            && let Ok(serialized) = serde_json::to_string(&parsed)
+        {
+            out.push_str("data: ");
+            out.push_str(&serialized);
+            out.push_str(nl);
+            return;
+        }
+    }
+    out.push_str(chunk);
+}
+
+pub struct SseToolNameRestorer<'a> {
+    renamed: &'a [(String, String)],
+    pending: Vec<u8>,
+}
+
+impl<'a> SseToolNameRestorer<'a> {
+    pub fn new(renamed: &'a [(String, String)]) -> Self {
+        Self {
+            renamed,
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        if self.renamed.is_empty() {
+            return chunk.to_vec();
+        }
+        self.pending.extend_from_slice(chunk);
+        let Some(last_nl) = self.pending.iter().rposition(|&b| b == b'\n') else {
+            return Vec::new();
+        };
+        let complete = self.pending[..=last_nl].to_vec();
+        self.pending.drain(..=last_nl);
+        let text = String::from_utf8_lossy(&complete);
+        let mut out = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            restore_sse_line(line, self.renamed, &mut out);
+        }
+        out.into_bytes()
+    }
+
+    pub fn finish(&mut self) -> Vec<u8> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        let rem = std::mem::take(&mut self.pending);
+        let text = String::from_utf8_lossy(&rem);
+        let mut out = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            restore_sse_line(line, self.renamed, &mut out);
+        }
+        out.into_bytes()
+    }
+}
+
 pub fn restore_tool_names_in_sse(raw_sse: &[u8], renamed: &[(String, String)]) -> Vec<u8> {
     if renamed.is_empty() {
         return raw_sse.to_vec();
     }
-    let text = String::from_utf8_lossy(raw_sse);
-    let mut out = String::with_capacity(text.len());
-    for chunk in text.split_inclusive('\n') {
-        let (line, nl) = match chunk.strip_suffix('\n') {
-            Some(l) => match l.strip_suffix('\r') {
-                Some(cr) => (cr, "\r\n"),
-                None => (l, "\n"),
-            },
-            None => (chunk, ""),
-        };
-        if let Some(rest) = line.strip_prefix("data:") {
-            let trimmed = rest.trim();
-            if trimmed.starts_with('{')
-                && renamed.iter().any(|(c, _)| trimmed.contains(c.as_str()))
-                && let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed)
-                && restore_tool_names_in_value(&mut parsed, renamed)
-                && let Ok(serialized) = serde_json::to_string(&parsed)
-            {
-                out.push_str("data: ");
-                out.push_str(&serialized);
-                out.push_str(nl);
-                continue;
-            }
-        }
-        out.push_str(chunk);
-    }
-    out.into_bytes()
+    let mut restorer = SseToolNameRestorer::new(renamed);
+    let mut out = restorer.push(raw_sse);
+    out.extend_from_slice(&restorer.finish());
+    out
 }
 
 fn audio_mime_for_format(format: &str) -> &'static str {

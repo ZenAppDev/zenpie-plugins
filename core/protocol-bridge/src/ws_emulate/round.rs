@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use crate::codecs::anthropic::is_claude_family_model;
+use crate::codecs::openai_chat::models::rejects_request_reasoning_content;
 use crate::codecs::{self, SseParser, StreamDecoder};
 use crate::ir::{
     CanonicalPart, CanonicalStreamEvent, CanonicalUsage, FinishReason, LossyMode, ProtocolKind,
-    RequestMeta, WarningSink,
+    RequestMeta, WarningSink, is_foreign_signature_envelope,
 };
 use crate::web_search::CanonicalSearchHit;
 use crate::ws_emulate::emitter::{EmulatedClientEmitter, RoundParsed, RoundToolCall, RoundUsage};
@@ -77,22 +79,41 @@ pub fn append_target_round_exchange(
             .filter(Value::is_object)
             .unwrap_or_else(|| Value::Object(Default::default()))
     };
+    let model_name = map
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let lower_model = model_name.trim().to_ascii_lowercase();
     match target_protocol {
         ProtocolKind::Anthropic => {
             let Some(msgs) = map.get_mut("messages").and_then(Value::as_array_mut) else {
                 return;
             };
+            let is_claude = is_claude_family_model(&lower_model);
+            let is_deepseek = lower_model.contains("deepseek");
             let mut asst_blocks = Vec::new();
             if let Some(sig) = parsed
                 .thinking_signature
                 .as_deref()
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && !is_foreign_signature_envelope(s))
             {
                 asst_blocks.push(obj(vec![
                     ("type", Value::String("thinking".into())),
                     ("thinking", Value::String(parsed.thinking.clone())),
                     ("signature", Value::String(sig.into())),
                 ]));
+            } else if !is_claude && !parsed.thinking.is_empty() {
+                asst_blocks.push(obj(vec![
+                    ("type", Value::String("thinking".into())),
+                    ("thinking", Value::String(parsed.thinking.clone())),
+                    ("signature", Value::String(String::new())),
+                ]));
+            }
+            if !is_deepseek {
+                for raw in &parsed.redacted_thinking {
+                    asst_blocks.push(raw.clone());
+                }
             }
             if !parsed.text.is_empty() {
                 asst_blocks.push(obj(vec![
@@ -151,6 +172,50 @@ pub fn append_target_round_exchange(
             let Some(items) = map.get_mut("input").and_then(Value::as_array_mut) else {
                 return;
             };
+            if !parsed.responses_reasoning_items.is_empty() {
+                for raw in &parsed.responses_reasoning_items {
+                    let mut clean = raw.clone();
+                    if let Some(m) = clean.as_object_mut() {
+                        m.remove("content");
+                        m.remove("status");
+                    }
+                    items.push(clean);
+                }
+            } else if let Some(sig) = parsed
+                .thinking_signature
+                .as_deref()
+                .filter(|s| !s.is_empty() && !is_foreign_signature_envelope(s))
+            {
+                if let Ok(mut parsed_item) = serde_json::from_str::<Value>(sig)
+                    && parsed_item.is_object()
+                    && parsed_item
+                        .get("encrypted_content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                {
+                    if let Some(m) = parsed_item.as_object_mut() {
+                        m.remove("content");
+                        m.remove("status");
+                        m.entry("type".to_string())
+                            .or_insert_with(|| Value::String("reasoning".into()));
+                    }
+                    items.push(parsed_item);
+                } else {
+                    let summary = if parsed.thinking.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![obj(vec![
+                            ("type", Value::String("summary_text".into())),
+                            ("text", Value::String(parsed.thinking.clone())),
+                        ])]
+                    };
+                    items.push(obj(vec![
+                        ("type", Value::String("reasoning".into())),
+                        ("summary", Value::Array(summary)),
+                        ("encrypted_content", Value::String(sig.into())),
+                    ]));
+                }
+            }
             if !parsed.text.is_empty() {
                 items.push(obj(vec![
                     ("type", Value::String("message".into())),
@@ -191,7 +256,7 @@ pub fn append_target_round_exchange(
                 .standin_calls
                 .iter()
                 .map(|tc| {
-                    obj(vec![
+                    let mut tc_pairs = vec![
                         ("id", Value::String(tc.id.clone())),
                         ("type", Value::String("function".into())),
                         (
@@ -204,7 +269,21 @@ pub fn append_target_round_exchange(
                                 ),
                             ]),
                         ),
-                    ])
+                    ];
+                    if let Some(sig) = tc
+                        .thought_signature
+                        .as_deref()
+                        .filter(|s| !s.is_empty() && !is_foreign_signature_envelope(s))
+                    {
+                        tc_pairs.push((
+                            "extra_content",
+                            obj(vec![(
+                                "google",
+                                obj(vec![("thought_signature", Value::String(sig.into()))]),
+                            )]),
+                        ));
+                    }
+                    obj(tc_pairs)
                 })
                 .collect();
             let mut pairs = vec![
@@ -219,7 +298,7 @@ pub fn append_target_round_exchange(
                 ),
                 ("tool_calls", Value::Array(tcs)),
             ];
-            if !parsed.thinking.is_empty() {
+            if !parsed.thinking.is_empty() && !rejects_request_reasoning_content(&model_name) {
                 pairs.push(("reasoning_content", Value::String(parsed.thinking.clone())));
             }
             msgs.push(obj(pairs));
@@ -341,11 +420,40 @@ pub fn parse_round_payload(
                     parsed.thinking.push_str(&t);
                     emitter.push_thinking(&t, out_frames);
                 }
-                CanonicalStreamEvent::ThinkingSignatureDelta { signature, .. } => {
-                    parsed
-                        .thinking_signature
-                        .get_or_insert_with(String::new)
-                        .push_str(&signature);
+                CanonicalStreamEvent::ThinkingSignatureDelta {
+                    protocol,
+                    signature,
+                } => {
+                    if protocol == ProtocolKind::OpenAiResponses {
+                        if let Ok(mut clean) = serde_json::from_str::<Value>(&signature)
+                            && clean
+                                .get("encrypted_content")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty())
+                        {
+                            if let Some(m) = clean.as_object_mut() {
+                                m.remove("content");
+                                m.remove("status");
+                            }
+                            if parsed.thinking_signature.is_none() {
+                                parsed.thinking_signature = Some(clean.to_string());
+                            }
+                            parsed.responses_reasoning_items.push(clean);
+                        } else if !signature.is_empty() {
+                            parsed.thinking_signature = Some(signature);
+                        }
+                    } else {
+                        parsed
+                            .thinking_signature
+                            .get_or_insert_with(String::new)
+                            .push_str(&signature);
+                    }
+                }
+                CanonicalStreamEvent::RedactedThinking { protocol, raw } => {
+                    if protocol == ProtocolKind::Anthropic {
+                        parsed.redacted_thinking.push(raw.clone());
+                        emitter.push_redacted_thinking(raw, out_frames);
+                    }
                 }
                 CanonicalStreamEvent::TextDelta(t) => {
                     parsed.text.push_str(&t);
@@ -382,6 +490,16 @@ pub fn parse_round_payload(
                         fold_canonical_usage(&mut parsed.usage, &u);
                     }
                 }
+                CanonicalStreamEvent::Error {
+                    error_type,
+                    message,
+                } => {
+                    tools.clear();
+                    parsed.finish_reason = "error".to_string();
+                    parsed.error = Some((error_type.clone(), message.clone()));
+                    emitter.push_error(&error_type, &message, out_frames);
+                    break;
+                }
                 _ => {}
             }
         }
@@ -394,46 +512,80 @@ pub fn parse_round_payload(
         let mut warnings = WarningSink::new(LossyMode::BestEffort);
         let mut next_idx = 0usize;
         for item in &items {
-            if let Ok(resp) = codecs::decode_response(target_protocol, item, &meta, &mut warnings) {
-                fold_canonical_usage(&mut parsed.usage, &resp.usage);
-                parsed.finish_reason = finish_reason_label(resp.finish_reason).to_string();
-                for part in resp.parts {
-                    match part {
-                        CanonicalPart::Thinking {
-                            text, signature, ..
-                        } => {
-                            parsed.thinking.push_str(&text);
-                            emitter.push_thinking(&text, out_frames);
-                            if let Some(sig) = signature
-                                && !sig.is_empty()
-                            {
-                                parsed.thinking_signature = Some(sig);
+            match codecs::decode_response(target_protocol, item, &meta, &mut warnings) {
+                Ok(resp) => {
+                    fold_canonical_usage(&mut parsed.usage, &resp.usage);
+                    parsed.finish_reason = finish_reason_label(resp.finish_reason).to_string();
+                    for part in resp.parts {
+                        match part {
+                            CanonicalPart::Thinking {
+                                text,
+                                signature,
+                                sealed,
+                                ..
+                            } => {
+                                parsed.thinking.push_str(&text);
+                                emitter.push_thinking(&text, out_frames);
+                                if let Some(s) = sealed {
+                                    if s.protocol == ProtocolKind::OpenAiResponses {
+                                        let mut clean = s.raw;
+                                        if let Some(m) = clean.as_object_mut() {
+                                            m.remove("content");
+                                            m.remove("status");
+                                        }
+                                        if clean
+                                            .get("encrypted_content")
+                                            .and_then(Value::as_str)
+                                            .is_some_and(|e| !e.is_empty())
+                                        {
+                                            if parsed.thinking_signature.is_none() {
+                                                parsed.thinking_signature = Some(clean.to_string());
+                                            }
+                                            parsed.responses_reasoning_items.push(clean);
+                                        }
+                                    } else if s.protocol == ProtocolKind::Anthropic {
+                                        parsed.redacted_thinking.push(s.raw.clone());
+                                        emitter.push_redacted_thinking(s.raw, out_frames);
+                                    }
+                                }
+                                if let Some(sig) = signature
+                                    && !sig.is_empty()
+                                {
+                                    parsed.thinking_signature = Some(sig);
+                                }
                             }
+                            CanonicalPart::Text(t) => {
+                                parsed.text.push_str(&t);
+                                emitter.push_text(&t, out_frames);
+                            }
+                            CanonicalPart::ToolCall {
+                                id,
+                                name,
+                                arguments,
+                                thought_signature,
+                            } => {
+                                let idx = next_idx;
+                                next_idx += 1;
+                                tools.insert(
+                                    idx,
+                                    RoundToolCall {
+                                        id,
+                                        name,
+                                        args_raw: arguments.to_string(),
+                                        thought_signature,
+                                    },
+                                );
+                            }
+                            _ => {}
                         }
-                        CanonicalPart::Text(t) => {
-                            parsed.text.push_str(&t);
-                            emitter.push_text(&t, out_frames);
-                        }
-                        CanonicalPart::ToolCall {
-                            id,
-                            name,
-                            arguments,
-                            thought_signature,
-                        } => {
-                            let idx = next_idx;
-                            next_idx += 1;
-                            tools.insert(
-                                idx,
-                                RoundToolCall {
-                                    id,
-                                    name,
-                                    args_raw: arguments.to_string(),
-                                    thought_signature,
-                                },
-                            );
-                        }
-                        _ => {}
                     }
+                }
+                Err(e) => {
+                    tools.clear();
+                    parsed.finish_reason = "error".to_string();
+                    parsed.error = Some(("api_error".into(), e.message.clone()));
+                    emitter.push_error("api_error", &e.message, out_frames);
+                    break;
                 }
             }
         }

@@ -1,14 +1,16 @@
-//! `agent-goose`：Block Goose 接入（Plan-Only）。
-
 use serde_json::{Value, json};
+use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::agent::{
-    BackupScope, Entry, Gateway, ModelCleanup, Profile, Scope, Structured, entry, is_zenpie_url,
-    jsonc_str_at, parse_jsonc, yaml_top_scalar,
+    BackupScope, Entry, Gateway, ModelCleanup, OwnedFile, OwnedFileAction, Profile, Scope,
+    Structured, entry, yaml_top_scalar,
 };
 
-fn custom_provider_entries(gw: &Gateway) -> Vec<Entry> {
+fn render_custom_provider(
+    gw: &Gateway,
+    _base: Option<&str>,
+) -> Result<OwnedFileAction, PluginError> {
     if !gw.sync_models {
-        return Vec::new();
+        return Ok(OwnedFileAction::DeleteIfExists);
     }
     let resolved = gw.unique_resolved_models();
     let models: Vec<Value> = resolved
@@ -21,19 +23,22 @@ fn custom_provider_entries(gw: &Gateway) -> Vec<Entry> {
             item
         })
         .collect();
-    let mut edits = vec![
-        entry(&["name"], json!("zenpie")),
-        entry(&["engine"], json!("openai")),
-        entry(&["display_name"], json!("ZenPie")),
-        entry(&["base_url"], json!(gw.v1)),
-        entry(&["requires_auth"], json!(false)),
-        entry(&["dynamic_models"], json!(true)),
-        entry(&["models"], Value::Array(models)),
-    ];
+    let mut doc = json!({
+        "name": "zenpie",
+        "engine": "openai",
+        "display_name": "ZenPie",
+        "base_url": gw.v1,
+        "requires_auth": false,
+        "dynamic_models": true,
+        "models": models,
+    });
     if let Some(b) = gw.bearer() {
-        edits.push(entry(&["headers"], json!({ "Authorization": b })));
+        doc["headers"] = json!({ "Authorization": b });
     }
-    edits
+    let mut rendered = serde_json::to_string_pretty(&doc)
+        .map_err(|e| PluginError::internal(format!("serialize goose provider: {e}")))?;
+    rendered.push('\n');
+    Ok(OwnedFileAction::Write(rendered))
 }
 
 fn config_yaml_entries(gw: &Gateway) -> Vec<Entry> {
@@ -72,35 +77,11 @@ fn config_yaml_entries(gw: &Gateway) -> Vec<Entry> {
     edits
 }
 
-const PROVIDER_OWNED: &[&[&str]] = &[
-    &["name"],
-    &["engine"],
-    &["display_name"],
-    &["base_url"],
-    &["requires_auth"],
-    &["dynamic_models"],
-    &["models"],
-    &["headers"],
-];
-
 const CONFIG_OWNED: &[&[&str]] = &[
     &["GOOSE_PROVIDER"],
     &["GOOSE_MODEL"],
     &["extensions", "zenpie"],
 ];
-
-fn cleanup_custom_provider(raw: &str, gw: &Gateway) -> Vec<&'static [&'static str]> {
-    let Some(doc) = parse_jsonc(raw) else {
-        return Vec::new();
-    };
-    let is_zenpie = jsonc_str_at(&doc, &["name"]) == Some("zenpie")
-        || jsonc_str_at(&doc, &["base_url"]).is_some_and(|u| is_zenpie_url(u, &gw.v1));
-    if is_zenpie {
-        PROVIDER_OWNED.to_vec()
-    } else {
-        Vec::new()
-    }
-}
 
 fn cleanup_config_yaml(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
     if yaml_top_scalar(raw, "GOOSE_PROVIDER").as_deref() == Some("zenpie") {
@@ -110,22 +91,21 @@ fn cleanup_config_yaml(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]>
     }
 }
 
-const GOOSE_CLEANUPS: &[ModelCleanup] = &[
-    ModelCleanup {
-        scope: BackupScope::Global,
-        path: "~/.config/goose/custom_providers/zenpie.json",
-        format: "jsonc",
-        keys_to_remove: cleanup_custom_provider,
-    },
-    ModelCleanup {
-        scope: BackupScope::Global,
-        path: "~/.config/goose/config.yaml",
-        format: "yaml",
-        keys_to_remove: cleanup_config_yaml,
-    },
-];
+const GOOSE_CLEANUPS: &[ModelCleanup] = &[ModelCleanup {
+    scope: BackupScope::Global,
+    path: "~/.config/goose/config.yaml",
+    format: "yaml",
+    keys_to_remove: cleanup_config_yaml,
+}];
 
-/// Goose 接入描述。
+const GOOSE_OWNED_FILES: &[OwnedFile] = &[OwnedFile {
+    scope: BackupScope::Global,
+    path: "~/.config/goose/custom_providers/zenpie.json",
+    format: "json",
+    base_path: None,
+    render: render_custom_provider,
+}];
+
 pub static PROFILE: Profile = Profile {
     plugin_id: "agent-goose",
     agent_id: "goose",
@@ -134,20 +114,12 @@ pub static PROFILE: Profile = Profile {
     aliases: &["block-goose", "goose-cli"],
     binary: "goose",
     global: Scope {
-        structured: &[
-            Structured {
-                path: "~/.config/goose/custom_providers/zenpie.json",
-                format: "jsonc",
-                entries: custom_provider_entries,
-                owned: PROVIDER_OWNED,
-            },
-            Structured {
-                path: "~/.config/goose/config.yaml",
-                format: "yaml",
-                entries: config_yaml_entries,
-                owned: CONFIG_OWNED,
-            },
-        ],
+        structured: &[Structured {
+            path: "~/.config/goose/config.yaml",
+            format: "yaml",
+            entries: config_yaml_entries,
+            owned: CONFIG_OWNED,
+        }],
         rules: Some("~/.config/goose/AGENTS.md"),
         skills: Some("~/.config/goose/skills"),
     },
@@ -156,6 +128,7 @@ pub static PROFILE: Profile = Profile {
         rules: Some("$WORKSPACE/.goosehints"),
         skills: None,
     }),
+    owned_files: GOOSE_OWNED_FILES,
     model_cleanups: GOOSE_CLEANUPS,
     progressive_skills: true,
     ..Profile::DEFAULTS
@@ -235,12 +208,26 @@ mod tests {
                 _ => Ok(None),
             })
             .unwrap();
-        assert_eq!(cleaned["operations"].as_array().unwrap().len(), 2);
+        let ops = cleaned["operations"].as_array().unwrap();
+        assert!(ops.iter().any(|op| {
+            op["kind"] == "manage_owned_file"
+                && op["path"] == "~/.config/goose/custom_providers/zenpie.json"
+                && op["content"].is_null()
+        }));
+        assert!(ops.iter().any(|op| {
+            op["kind"] == "edit_structured" && op["path"] == "~/.config/goose/config.yaml"
+        }));
         let own = zenpie_plugins_kit::agent::plan_with_reader(&PROFILE, &off, false, |p| match p {
             "~/.config/goose/config.yaml" => Ok(Some("GOOSE_PROVIDER: anthropic\n".into())),
             _ => Ok(None),
         })
         .unwrap();
-        assert!(own["operations"].as_array().unwrap().is_empty());
+        assert!(
+            own["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|op| op["kind"] != "edit_structured" && op["kind"] != "manage_owned_file")
+        );
     }
 }

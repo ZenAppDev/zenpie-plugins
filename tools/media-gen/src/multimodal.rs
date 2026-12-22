@@ -1,20 +1,16 @@
-//! 多模态生图模型识别、请求构造（`:generateContent` / `/v1/chat/completions`）与响应提取。
-
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::media::{
     build_gemini_generate_content_image_body, extract_gemini_generate_content_images,
-    parse_data_url,
+    parse_data_url, size_to_aspect_ratio,
 };
 use zenpie_plugins_kit::str_of;
 
 use crate::AvailableMediaModel;
 
-/// 判断模型名是否属于需要多模态生图协议兼容的 Gemini 家族（复用 `kit::media` 统一判定）。
 pub fn is_gemini_multimodal_image_model(model: &str) -> bool {
     zenpie_plugins_kit::media::is_gemini_multimodal_image_model(model)
 }
 
-/// 判断候选模型是否支持经多模态对话/Gemini 端点生图（优先依据 `output_modalities`、`protocols` 与 `preferred_api`）。
 pub fn is_multimodal_image_candidate(model: &AvailableMediaModel) -> bool {
     let has_text = model
         .output_modalities
@@ -34,7 +30,6 @@ pub fn is_multimodal_image_candidate(model: &AvailableMediaModel) -> bool {
         || is_gemini_multimodal_image_model(&model.id)
 }
 
-/// 判断 `/v1/images/*` 报错是否表示该供应商不支持标准图像端点，值得降级到多模态对话/Gemini 端点。
 pub fn should_fallback_from_images_endpoint(err_or_status: Result<u16, &str>) -> bool {
     match err_or_status {
         Ok(status) => matches!(status, 404 | 405 | 501),
@@ -48,10 +43,10 @@ pub fn should_fallback_from_images_endpoint(err_or_status: Result<u16, &str>) ->
     }
 }
 
-/// 构造 Gemini `:generateContent` 多模态生图路径与请求体（`responseModalities: ["TEXT", "IMAGE"]`）。
 pub fn build_gemini_generate_content_image_request(
     upstream_model: &str,
     prompt: &str,
+    n: u64,
     size: Option<&str>,
     resolution: Option<&str>,
     ref_images: &[String],
@@ -61,8 +56,7 @@ pub fn build_gemini_generate_content_image_request(
         .trim_start_matches("models/")
         .trim_matches('/');
     let path = format!("/v1beta/models/{model}:generateContent");
-    // pass_other_refs_as_file_uri = true 保证不返回错误（unwrap_or_default 仅作不可达兜底）。
-    let body = build_gemini_generate_content_image_body(
+    let mut body = build_gemini_generate_content_image_body(
         prompt,
         ref_images,
         size,
@@ -72,13 +66,22 @@ pub fn build_gemini_generate_content_image_request(
         true,
     )
     .unwrap_or_default();
+    if n > 1
+        && let Some(cfg) = body
+            .get_mut("generationConfig")
+            .and_then(Value::as_object_mut)
+    {
+        cfg.insert("candidateCount".into(), json!(n.clamp(1, 4)));
+    }
     (path, body)
 }
 
-/// 构造 OpenAI 兼容 `/v1/chat/completions` 多模态生图请求体（`modalities: ["text", "image"]`）。
 pub fn build_chat_multimodal_image_request(
     upstream_model: &str,
     prompt: &str,
+    n: u64,
+    size: Option<&str>,
+    resolution: Option<&str>,
     ref_images: &[String],
 ) -> Value {
     let content = if ref_images.is_empty() {
@@ -90,11 +93,30 @@ pub fn build_chat_multimodal_image_request(
         }
         Value::Array(parts)
     };
-    json!({
+    let mut body = json!({
         "model": upstream_model,
         "modalities": ["text", "image"],
         "messages": [{"role": "user", "content": content}],
-    })
+    });
+    if let Some(obj) = body.as_object_mut() {
+        if n > 1 {
+            obj.insert("n".into(), json!(n.clamp(1, 4)));
+        }
+        let mut img_cfg = Map::new();
+        if let Some(ratio) = size.and_then(size_to_aspect_ratio) {
+            img_cfg.insert("aspect_ratio".into(), json!(ratio));
+        }
+        if let Some(res) = resolution
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| matches!(s.as_str(), "1K" | "2K" | "4K"))
+        {
+            img_cfg.insert("image_size".into(), json!(res));
+        }
+        if !img_cfg.is_empty() {
+            obj.insert("image_config".into(), Value::Object(img_cfg));
+        }
+    }
+    body
 }
 
 /// 将 Gemini `:generateContent` 或 OpenAI 多模态 `/v1/chat/completions` 响应归一化为 `{data: [...]}`。

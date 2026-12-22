@@ -228,14 +228,12 @@ fn is_kimi_locked_sampling_model(lower_model: &str) -> bool {
         || lower_model.contains("kimi-for-coding")
 }
 
-/// 剥离 Claude Code 在 `system` 首块或首行注入的每轮动态计费头
-/// （匹配 `^x-anthropic-billing-header:(\s*[A-Za-z_]+=[^;\s]*;)*\s*`），防止动态 `cch` 击穿跨厂商前缀缓存。
-fn strip_billing_header(mut s: &str) -> &str {
+pub(crate) fn strip_billing_header(mut s: &str) -> &str {
     while let Some(rest) = s.strip_prefix("x-anthropic-billing-header:") {
         let mut cur = rest;
         let mut pairs = 0usize;
         loop {
-            let trimmed = cur.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            let trimmed = cur.trim_start_matches([' ', '\t']);
             let key_len = trimmed
                 .bytes()
                 .take_while(|b| b.is_ascii_alphabetic() || *b == b'_')
@@ -252,11 +250,17 @@ fn strip_billing_header(mut s: &str) -> &str {
                 .take_while(|b| *b != b';' && !b.is_ascii_whitespace())
                 .count();
             let after_val = &after_eq[val_len..];
-            let Some(after_semi) = after_val.strip_prefix(';') else {
+            if let Some(after_semi) = after_val.strip_prefix(';') {
+                cur = after_semi;
+                pairs += 1;
+            } else {
+                let tail = after_val.trim_start_matches([' ', '\t']);
+                if tail.is_empty() || tail.starts_with('\n') || tail.starts_with("\r\n") {
+                    cur = tail;
+                    pairs += 1;
+                }
                 break;
-            };
-            cur = after_semi;
-            pairs += 1;
+            }
         }
         let after_ws = cur.trim_start_matches([' ', '\t']);
         let line_end_only =

@@ -326,7 +326,7 @@ async fn stage4_routes_all_four_protocols_v1_dedup_and_granted_hosts() {
     assert_eq!(tested["models_count"], 1);
     assert_eq!(
         fx.http.sent()[8].url,
-        "https://gm.example.com/v1beta/models"
+        "https://gm.example.com/v1beta/models?pageSize=1000"
     );
 }
 
@@ -436,8 +436,8 @@ async fn stage4_keyless_lan_quick_form_auth_override_and_models_404() {
     let meta_err = metadata
         .inference("custom", json!({}), "/v1/chat/completions", &[], br#"{}"#)
         .await
-        .expect_err("cloud metadata address must be denied by host SSRF guard");
-    assert_eq!(meta_err.code, ErrorCode::CapabilityDenied);
+        .expect_err("cloud metadata address must be rejected");
+    assert_eq!(meta_err.code, ErrorCode::InvalidInput);
 }
 
 #[tokio::test]

@@ -105,7 +105,11 @@ fn send_ark_json(
             return Err(e);
         }
     };
-    let (outcome, retry) = key_outcome(status, retry_after_ms(&headers));
+    let (outcome, retry) = zenpie_plugins_kit::key_outcome_for_response(
+        status,
+        retry_after_ms(&headers),
+        Some(&parsed),
+    );
     host::keypool_report(pool, key_id, outcome, retry);
     Ok((status, parsed))
 }
@@ -139,10 +143,8 @@ fn call_media(
             if status >= 400 {
                 return Ok(json_response(status, &upstream));
             }
-            Ok(json_response(
-                200,
-                &translate_ark_image_response(&model, &upstream),
-            ))
+            let normalized = translate_ark_image_response(&model, &upstream)?;
+            Ok(json_response(200, &normalized))
         }
         MediaRoute::VideoCreate => {
             let req_json = read_media_req_json(req)?;
@@ -192,9 +194,10 @@ fn call_media(
                 ));
             }
             let bearer_val = format!("Bearer {key}");
-            let auth = video_url
-                .starts_with("https://ark.cn-beijing.volces.com/")
-                .then_some(("authorization", bearer_val.as_str()));
+            let same_origin = zenpie_plugins_kit::net::parse_http_url(video_url).is_ok_and(|p| {
+                p.scheme == "https" && p.host_lower() == "ark.cn-beijing.volces.com"
+            });
+            let auth = same_origin.then_some(("authorization", bearer_val.as_str()));
             forward_video_content_download(
                 req,
                 video_url,

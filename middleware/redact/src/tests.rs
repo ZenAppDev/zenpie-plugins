@@ -210,7 +210,7 @@ fn describe_lists_switches_fixed_values_and_recent_replacements() {
     );
     assert!(
         reps.iter()
-            .any(|item| item["kind"] == "自定义词/用户名" && item["original"] == "ProjectNebula")
+            .any(|item| item["kind"] == "自定义词" && item["original"] == "ProjectNebula")
     );
     let mut st = RedactStats::new();
     st.record(&BTreeMap::from([("secret", 2), ("ip", 1)]));
@@ -310,7 +310,7 @@ fn history_encryption_merge_time_backfill_and_fallback_restore_work() {
         },
     ];
     let mut records = Vec::new();
-    merge_history(&mut records, &items1, "req_1", None);
+    merge_history(&mut records, &items1, "req_1", "", None);
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].last_seen, "刚刚");
 
@@ -333,6 +333,7 @@ fn history_encryption_merge_time_backfill_and_fallback_restore_work() {
         &mut records,
         &items2,
         "req_2",
+        "",
         Some("2026-12-14 07:25:00 UTC"),
     );
     assert_eq!(records.len(), 2);
@@ -348,7 +349,7 @@ fn history_encryption_merge_time_backfill_and_fallback_restore_work() {
     assert!(decode_history(&[9; 32], &sealed).is_empty());
 
     // 当次请求 meta 为空时，仍能通过历史记录构造完整还原表
-    let combined = build_combined_restore_map(&records, &[], None);
+    let combined = build_combined_restore_map(&records, &[], "", None);
     assert_eq!(combined.get("xadfas").map(String::as_str), Some("admin"));
     assert_eq!(
         combined.get("{{SECRET_11223344}}").map(String::as_str),

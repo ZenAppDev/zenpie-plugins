@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 
-use super::{Gateway, MAX_TAKEOVER_BACKUP_BYTES, Scope};
+use super::{Gateway, MAX_TAKEOVER_BACKUP_BYTES, Scope, Structured};
 
 type ReadFile<'a> = dyn FnMut(&str) -> Result<Option<String>, PluginError> + 'a;
 
@@ -73,11 +73,40 @@ fn strip_owned_blocks(raw: &str, owner: &str) -> Option<Option<String>> {
         cursor = end;
     }
     out.push_str(&raw[cursor..]);
-    if out.trim().is_empty() {
+    if out.trim_start_matches('\u{feff}').trim().is_empty() {
         Some(None)
     } else {
         Some(Some(out))
     }
+}
+
+pub(super) fn mcp_owned_keys(s: &Structured, gw: &Gateway) -> Vec<&'static [&'static str]> {
+    let mut probe = gw.clone();
+    probe.full_takeover = false;
+    probe.sync_mcp = false;
+    let off_keys = written_keys((s.entries)(&probe));
+    probe.sync_mcp = true;
+    let on_keys = written_keys((s.entries)(&probe));
+
+    let mut targets: Vec<&'static [&'static str]> = Vec::new();
+    for k in on_keys {
+        if off_keys.binary_search(&k).is_ok() {
+            continue;
+        }
+        let matched = s
+            .owned
+            .iter()
+            .filter(|o| !o.is_empty() && k.starts_with(o))
+            .max_by_key(|o| o.len())
+            .copied()
+            .or_else(|| s.owned.is_empty().then_some(k));
+        if let Some(target) = matched
+            && !targets.contains(&target)
+        {
+            targets.push(target);
+        }
+    }
+    targets
 }
 
 #[inline(never)]
@@ -90,34 +119,9 @@ pub(super) fn append_mcp_cleanup_ops(
     let Some(gw) = gw.filter(|g| !g.sync_mcp) else {
         return Ok(());
     };
-    let mut probe = gw.clone();
-    probe.full_takeover = false;
-    probe.sync_mcp = false;
 
     for s in scope.structured {
-        let off_keys = written_keys((s.entries)(&probe));
-        probe.sync_mcp = true;
-        let on_keys = written_keys((s.entries)(&probe));
-        probe.sync_mcp = false;
-
-        let mut targets: Vec<&[&str]> = Vec::new();
-        for k in on_keys {
-            if off_keys.binary_search(&k).is_ok() {
-                continue;
-            }
-            let matched = s
-                .owned
-                .iter()
-                .filter(|o| !o.is_empty() && k.starts_with(o))
-                .max_by_key(|o| o.len())
-                .copied()
-                .or_else(|| s.owned.is_empty().then_some(k));
-            if let Some(target) = matched
-                && !targets.contains(&target)
-            {
-                targets.push(target);
-            }
-        }
+        let targets = mcp_owned_keys(s, gw);
         if targets.is_empty() {
             continue;
         }

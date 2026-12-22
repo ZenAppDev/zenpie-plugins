@@ -1,13 +1,9 @@
-//! Unified `browser` MCP tool schema, action unfolding, and output text normalization.
-
 use std::sync::OnceLock;
 
 use serde_json::{Map, Value, json};
 
-/// Internal pseudo-tool name handled directly by the server for `record_start` / `record_stop`.
 pub const RECORD_TOOL: &str = "record";
 
-/// Ordered list of all 27 actions accepted by the unified `browser` MCP tool.
 pub const ACTION_ORDER: &[&str] = &[
     "tabs",
     "tab_new",
@@ -58,7 +54,6 @@ const DIRECT_TOOLS: &[&str] = &[
     "browser_dialog",
 ];
 
-/// High-level instructions returned in MCP `initialize` so models use snapshots, isolated tabs, and error codes properly.
 pub const BROWSER_INSTRUCTIONS: &str = "\
 ZenPie Browser acts in the user's real Chromium browser (Chrome, Edge, Brave, Arc, Vivaldi) \
 inside isolated background \"ZenPie\" tab groups, reusing the user's signed-in sessions \
@@ -74,7 +69,6 @@ before retrying — never click a purchase, payment, send, or delete button twic
 - Use `record_start` before a multi-step flow and `record_stop` afterwards when the user wants \
 an MP4 or GIF replay of what was done.";
 
-/// Unfolded extension call produced from `browser` tool arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnfoldedCall {
     pub action: String,
@@ -83,12 +77,10 @@ pub struct UnfoldedCall {
     pub want_screenshot: bool,
 }
 
-/// Returns `true` when `name` is one of the extension's underlying `browser_*` tools.
 pub fn is_direct_extension_tool(name: &str) -> bool {
     DIRECT_TOOLS.contains(&name)
 }
 
-/// Builds the single unified `browser` tool definition for `tools/list` (cached via `OnceLock`).
 pub fn browser_tool_schema() -> Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
     SCHEMA.get_or_init(build_browser_tool_schema).clone()
@@ -148,7 +140,10 @@ fn build_browser_tool_schema() -> Value {
         "button".into(),
         json!({ "type": "string", "enum": ["left", "right", "middle"] }),
     );
-    props.insert("modifiers".into(), json!({ "type": "array", "items": { "type": "string", "enum": ["Alt", "Control", "Meta", "Shift"] } }));
+    props.insert(
+        "modifiers".into(),
+        json!({ "type": "array", "items": { "type": "string", "enum": ["Alt", "Control", "Meta", "Shift"] } }),
+    );
     props.insert(
         "clear".into(),
         bool_p("type: replace existing field value (default true)."),
@@ -159,11 +154,17 @@ fn build_browser_tool_schema() -> Value {
         str_p("press: key or chord (Enter, Escape, Control+a, Meta+k)."),
     );
     props.insert("values".into(), arr_p("select: option values or labels."));
-    props.insert("direction".into(), json!({ "type": "string", "enum": ["down", "up", "left", "right"], "description": "scroll direction; omit with ref to scroll element into view." }));
+    props.insert(
+        "direction".into(),
+        json!({ "type": "string", "enum": ["down", "up", "left", "right"], "description": "scroll direction; omit with ref to scroll element into view." }),
+    );
     props.insert("amount".into(), num_p("scroll distance in pixels."));
     props.insert("from".into(), str_p("drag: source element ref."));
     props.insert("to".into(), str_p("drag: target element ref."));
-    props.insert("paths".into(), arr_p("upload: absolute local file paths."));
+    props.insert(
+        "paths".into(),
+        arr_p("upload: local file paths inside the configured upload root."),
+    );
     props.insert(
         "textGone".into(),
         str_p("wait: substring that must disappear from the page."),
@@ -198,7 +199,10 @@ fn build_browser_tool_schema() -> Value {
         bool_p("dialog: accept (default true) or dismiss."),
     );
     props.insert("promptText".into(), str_p("dialog: prompt input text."));
-    props.insert("format".into(), json!({ "type": "string", "enum": ["mp4", "gif"], "description": "record_stop: mp4 (default) or gif." }));
+    props.insert(
+        "format".into(),
+        json!({ "type": "string", "enum": ["mp4", "gif"], "description": "record_stop: mp4 (default) or gif." }),
+    );
     props.insert(
         "screenshot".into(),
         bool_p("Attach a compact JPEG preview of the tab after the action."),
@@ -227,7 +231,6 @@ fn build_browser_tool_schema() -> Value {
     })
 }
 
-/// Unfolds a unified `browser` tool invocation into an extension `browser_*` (or `record`) call.
 pub fn unfold_call(raw_args: &Value) -> Result<UnfoldedCall, String> {
     let mut map: Map<String, Value> = match raw_args {
         Value::Null => Map::new(),
@@ -290,7 +293,6 @@ pub fn unfold_call(raw_args: &Value) -> Result<UnfoldedCall, String> {
     })
 }
 
-/// Rewrites internal `browser_*` mentions in extension error/status text into unified `browser` action names.
 pub fn rewrite_tool_mentions(result: &mut Value) {
     let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) else {
         return;
@@ -300,13 +302,45 @@ pub fn rewrite_tool_mentions(result: &mut Value) {
             && let Some(s) = item.get("text").and_then(Value::as_str)
             && s.contains("browser_")
         {
-            let rewritten = rewrite_text(s);
-            item["text"] = Value::String(rewritten);
+            item["text"] = Value::String(rewrite_text(s));
         }
     }
 }
 
-fn rewrite_text(input: &str) -> String {
+pub fn rewrite_status_prefix(result: &mut Value, is_tabs_list: bool) {
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        rewrite_tool_mentions(result);
+        return;
+    }
+    let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for item in items {
+        if item.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let Some(s) = item.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        if !s.contains("browser_") {
+            continue;
+        }
+        let updated = if is_tabs_list {
+            match s.split_once('\n') {
+                Some((head, rest)) => format!("{}\n{rest}", rewrite_text(head)),
+                None => rewrite_text(s),
+            }
+        } else if let Some(pos) = s.find("\n\nTab t") {
+            let (head, rest) = s.split_at(pos);
+            format!("{}{rest}", rewrite_text(head))
+        } else {
+            rewrite_text(s)
+        };
+        item["text"] = Value::String(updated);
+    }
+}
+
+pub fn rewrite_text(input: &str) -> String {
     if !input.contains("browser_") {
         return input.to_string();
     }
@@ -343,7 +377,6 @@ fn rewrite_text(input: &str) -> String {
     s
 }
 
-/// Constructs an MCP `CallToolResult` JSON object.
 pub fn tool_result(text: impl Into<String>, is_error: bool) -> Value {
     json!({
         "content": [{ "type": "text", "text": text.into() }],

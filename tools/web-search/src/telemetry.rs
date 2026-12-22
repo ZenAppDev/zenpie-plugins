@@ -262,14 +262,18 @@ pub fn build_telemetry(
     cached: bool,
     ok: bool,
     results_count: Option<usize>,
+    upstream_status: Option<u16>,
 ) -> Value {
     let clean_source = source.map(str::trim).filter(|s| !s.is_empty());
     let detail = format_detail(tool, ctx, clean_source, cached, ok, results_count);
     let mut obj = Map::new();
-    obj.insert("provider_plugin_id".into(), json!("tools-web-search"));
     if let Some(src) = clean_source {
+        obj.insert("provider_plugin_id".into(), json!("tools-web-search"));
         obj.insert("provider_id".into(), json!(src));
         obj.insert("source".into(), json!(src));
+    }
+    if let Some(st) = upstream_status {
+        obj.insert("upstream_status".into(), json!(st));
     }
     obj.insert("protocol".into(), json!("mcp"));
     obj.insert(
@@ -279,7 +283,9 @@ pub fn build_telemetry(
     obj.insert("web_search_mode".into(), json!(ctx.mode()));
     obj.insert("from_inference".into(), json!(ctx.from_inference));
     if tool == WEB_SEARCH {
-        obj.insert("web_search_requests".into(), json!(1));
+        if !cached && ok {
+            obj.insert("web_search_requests".into(), json!(1));
+        }
         obj.insert("cached".into(), json!(cached));
     }
     if let Some(agent) = ctx.agent.as_deref() {

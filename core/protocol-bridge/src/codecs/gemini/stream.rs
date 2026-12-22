@@ -260,11 +260,11 @@ struct PendingGeminiTool {
     args_buf: String,
 }
 
-/// Google Gemini 增量 SSE 编码器。
 pub struct StreamEncoder {
     id: String,
     model: String,
     finished: bool,
+    pending_anth_sig: String,
     pending_tools: BTreeMap<usize, PendingGeminiTool>,
     grounding_queries: Vec<String>,
     grounding_hits: Vec<CanonicalSearchHit>,
@@ -281,11 +281,32 @@ impl StreamEncoder {
             },
             model: meta.inbound_model,
             finished: false,
+            pending_anth_sig: String::new(),
             pending_tools: BTreeMap::new(),
             grounding_queries: Vec::new(),
             grounding_hits: Vec::new(),
             usage: CanonicalUsage::default(),
         }
+    }
+
+    fn flush_pending_anth_sig(&mut self, out: &mut Vec<Vec<u8>>) {
+        if self.pending_anth_sig.is_empty() {
+            return;
+        }
+        let raw_sig = std::mem::take(&mut self.pending_anth_sig);
+        let wire_sig = wrap_foreign_signature(ProtocolKind::Anthropic, &raw_sig);
+        let chunk = json!({
+            "candidates": [{
+                "index": 0,
+                "content": {
+                    "role": "model",
+                    "parts": [{"text": "", "thought": true, "thoughtSignature": wire_sig}]
+                },
+            }],
+            "modelVersion": self.model,
+            "responseId": self.id,
+        });
+        out.push(format_sse(None, &chunk.to_string()));
     }
 
     fn flush_tool(&mut self, index: usize, out: &mut Vec<Vec<u8>>) {
@@ -335,6 +356,7 @@ impl StreamEncoder {
             }
             CanonicalStreamEvent::TextDelta(t) => {
                 if !t.is_empty() {
+                    self.flush_pending_anth_sig(&mut out);
                     let chunk = json!({
                         "candidates": [{
                             "index": 0,
@@ -348,6 +370,7 @@ impl StreamEncoder {
             }
             CanonicalStreamEvent::ThinkingDelta(t) => {
                 if !t.is_empty() {
+                    self.flush_pending_anth_sig(&mut out);
                     let chunk = json!({
                         "candidates": [{
                             "index": 0,
@@ -364,31 +387,38 @@ impl StreamEncoder {
                 signature,
             } => {
                 if !signature.is_empty() {
-                    let wire_sig = if protocol == ProtocolKind::Gemini {
-                        signature
+                    if protocol == ProtocolKind::Anthropic {
+                        self.pending_anth_sig.push_str(&signature);
                     } else {
-                        wrap_foreign_signature(protocol, &signature)
-                    };
-                    let chunk = json!({
-                        "candidates": [{
-                            "index": 0,
-                            "content": {
-                                "role": "model",
-                                "parts": [{"text": "", "thought": true, "thoughtSignature": wire_sig}]
-                            },
-                        }],
-                        "modelVersion": self.model,
-                        "responseId": self.id,
-                    });
-                    out.push(format_sse(None, &chunk.to_string()));
+                        self.flush_pending_anth_sig(&mut out);
+                        let wire_sig = if protocol == ProtocolKind::Gemini {
+                            signature
+                        } else {
+                            wrap_foreign_signature(protocol, &signature)
+                        };
+                        let chunk = json!({
+                            "candidates": [{
+                                "index": 0,
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": "", "thought": true, "thoughtSignature": wire_sig}]
+                                },
+                            }],
+                            "modelVersion": self.model,
+                            "responseId": self.id,
+                        });
+                        out.push(format_sse(None, &chunk.to_string()));
+                    }
                 }
             }
+            CanonicalStreamEvent::RedactedThinking { .. } => {}
             CanonicalStreamEvent::ToolCallStart {
                 index,
                 id,
                 name,
                 thought_signature,
             } => {
+                self.flush_pending_anth_sig(&mut out);
                 if self.pending_tools.contains_key(&index) {
                     self.flush_tool(index, &mut out);
                 }
@@ -436,6 +466,7 @@ impl StreamEncoder {
                 if let Some(u) = usage {
                     self.usage.merge_from(u);
                 }
+                self.flush_pending_anth_sig(&mut out);
                 let remaining: Vec<usize> = self.pending_tools.keys().copied().collect();
                 for idx in remaining {
                     self.flush_tool(idx, &mut out);
@@ -466,6 +497,7 @@ impl StreamEncoder {
                 message,
             } => {
                 self.finished = true;
+                self.pending_anth_sig.clear();
                 self.pending_tools.clear();
                 let (code, status) = match error_type.to_ascii_lowercase().as_str() {
                     "invalid_request_error" | "invalid_argument" => (400, "INVALID_ARGUMENT"),
@@ -503,6 +535,7 @@ impl StreamEncoder {
             "id": self.id,
             "model": self.model,
             "finished": self.finished,
+            "pending_anth_sig": self.pending_anth_sig,
             "queries": self.grounding_queries,
             "hits": self.grounding_hits.iter().map(CanonicalSearchHit::to_json).collect::<Vec<_>>(),
             "usage": self.usage.to_json(),
@@ -516,6 +549,11 @@ impl StreamEncoder {
             id: obj.get("id")?.as_str()?.to_string(),
             model: obj.get("model")?.as_str()?.to_string(),
             finished: obj.get("finished")?.as_bool()?,
+            pending_anth_sig: obj
+                .get("pending_anth_sig")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
             pending_tools: BTreeMap::new(),
             grounding_queries: obj
                 .get("queries")
