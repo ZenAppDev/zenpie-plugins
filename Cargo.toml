@@ -105,10 +105,9 @@ regex = { version = "1", default-features = false, features = ["std", "perf", "u
 tokio = "1"
 
 [workspace.lints.cargo]
-# 插件只在 wasm32 目标上使用 SDK 的宿主导入；原生目标（单测）下这些依赖看似未使用
-unused_dependencies = "allow"
-unused_workspace_dependencies = "allow"
-unused_workspace_package_fields = "allow"
+unused_dependencies = "deny"
+unused_workspace_dependencies = "deny"
+unused_workspace_package_fields = "deny"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

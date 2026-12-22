@@ -603,9 +603,9 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugin::{PluginError, result};
+    use zenpie_plugins_kit::action_call;
     use zenpie_plugins_kit::net::{cas_pack, cas_unpack};
-    use zenpie_plugins_kit::wasm::{http_json, settings};
-    use zenpie_plugins_kit::{action_call, header, key_outcome, retry_after_ms};
+    use zenpie_plugins_kit::wasm::{http_post_json_with_optional_pool, settings};
 
     const CAS_MAX_RETRIES: usize = 8;
 
@@ -665,39 +665,14 @@ mod wasm {
     }
 
     fn post_otlp(cfg: &OtelSettings, url: &str, payload: &Value) -> Result<u16, String> {
-        let mut headers = Vec::new();
-        if let Ok((key_id, secret)) = host::keypool_acquire(AUTH_SECRET_POOL) {
-            let trimmed = secret.trim();
-            let val = if cfg.auth_bearer_prefix {
-                format!("Bearer {trimmed}")
-            } else {
-                trimmed.to_string()
-            };
-            headers.push(header(&cfg.auth_header, &val));
-            match http_json("POST", url, headers, Some(payload), cfg.timeout_ms) {
-                Ok((status, hdrs, _)) => {
-                    let (outcome, retry_ms) = key_outcome(status, retry_after_ms(&hdrs));
-                    host::keypool_report(AUTH_SECRET_POOL, &key_id, outcome, retry_ms);
-                    if (200..300).contains(&status) {
-                        Ok(status)
-                    } else {
-                        Err(format!("HTTP {status}"))
-                    }
-                }
-                Err(e) => {
-                    host::keypool_report(AUTH_SECRET_POOL, &key_id, "transient-error", None);
-                    Err(e.message)
-                }
-            }
-        } else {
-            let (status, _, _) = http_json("POST", url, headers, Some(payload), cfg.timeout_ms)
-                .map_err(|e| e.message)?;
-            if (200..300).contains(&status) {
-                Ok(status)
-            } else {
-                Err(format!("HTTP {status}"))
-            }
-        }
+        http_post_json_with_optional_pool(
+            url,
+            payload,
+            AUTH_SECRET_POOL,
+            &cfg.auth_header,
+            cfg.auth_bearer_prefix,
+            cfg.timeout_ms,
+        )
     }
 
     fn export_batch_http(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Result<usize, String> {

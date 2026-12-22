@@ -263,11 +263,6 @@ impl QuotaReply {
         self
     }
 
-    pub fn message(mut self, v: Option<String>) -> Self {
-        self.message = clean_opt_string(v);
-        self
-    }
-
     pub fn quota_pool(mut self, v: Option<String>) -> Self {
         self.quota_pool = clean_opt_string(v);
         self
@@ -379,7 +374,7 @@ impl QuotaReply {
 
 /// 按货币代码格式化金额展示字符串（2 位小数），如 `¥12.50`、`-$2.50`。
 pub fn format_currency_display(currency: &str, amount: f64) -> String {
-    crate::format_money(amount, currency)
+    format_currency_display_dp(currency, amount, 2)
 }
 
 /// 按货币代码与自定义小数位格式化金额展示字符串（如 4 位小数的 `$12.3456`）。

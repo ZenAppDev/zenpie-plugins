@@ -11,7 +11,7 @@
 
 ## 清单与权限（`plugin.toml`）
 
-- 插件 ID：`tools-web-search`（版本 `0.0.8`，要求宿主 `>= 0.0.6`）
+- 插件 ID：`tools-web-search`（版本 `0.0.9`，要求宿主 `>= 0.0.6`）
 - 槽位：`tools`（多例模块 `default`）
 - 最小权限：`http_allow_hosts`（各官方搜索 API 域名，自建 SearXNG 与自定义接口域名由用户在设置页放行）与 `storage = true`
 - 超时限制：`call_timeout_ms = 60000`

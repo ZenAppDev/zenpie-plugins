@@ -607,9 +607,9 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugin::{PluginError, result};
+    use zenpie_plugins_kit::action_call;
     use zenpie_plugins_kit::net::{cas_pack, cas_unpack};
-    use zenpie_plugins_kit::wasm::{http_json, settings};
-    use zenpie_plugins_kit::{action_call, header, key_outcome, retry_after_ms};
+    use zenpie_plugins_kit::wasm::{http_post_json_with_optional_pool, settings};
 
     const WEBHOOK_TIMEOUT_MS: u32 = 5_000;
     const CAS_MAX_RETRIES: usize = 8;
@@ -652,33 +652,14 @@ mod wasm {
         let Some(url) = cfg.valid_webhook_url()? else {
             return Err("未配置告警通知地址".into());
         };
-        let mut headers = Vec::new();
-        if let Ok((key_id, token)) = host::keypool_acquire(WEBHOOK_SECRET_POOL) {
-            headers.push(header("authorization", &format!("Bearer {}", token.trim())));
-            match http_json("POST", url, headers, Some(payload), WEBHOOK_TIMEOUT_MS) {
-                Ok((status, hdrs, _)) => {
-                    let (outcome, retry_ms) = key_outcome(status, retry_after_ms(&hdrs));
-                    host::keypool_report(WEBHOOK_SECRET_POOL, &key_id, outcome, retry_ms);
-                    if (200..300).contains(&status) {
-                        Ok(status)
-                    } else {
-                        Err(format!("HTTP {status}"))
-                    }
-                }
-                Err(e) => {
-                    host::keypool_report(WEBHOOK_SECRET_POOL, &key_id, "transient-error", None);
-                    Err(e.message)
-                }
-            }
-        } else {
-            let (status, _, _) = http_json("POST", url, headers, Some(payload), WEBHOOK_TIMEOUT_MS)
-                .map_err(|e| e.message)?;
-            if (200..300).contains(&status) {
-                Ok(status)
-            } else {
-                Err(format!("HTTP {status}"))
-            }
-        }
+        http_post_json_with_optional_pool(
+            url,
+            payload,
+            WEBHOOK_SECRET_POOL,
+            "authorization",
+            true,
+            WEBHOOK_TIMEOUT_MS,
+        )
     }
 
     pub fn on_event(args: Value) -> Option<Value> {

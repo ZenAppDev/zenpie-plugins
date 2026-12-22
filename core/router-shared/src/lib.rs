@@ -20,6 +20,8 @@ mod routing;
 #[cfg(test)]
 mod tests;
 mod ui;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm_host;
 
 use serde_json::{Value, json};
 use zenpie_plugin::PluginError;

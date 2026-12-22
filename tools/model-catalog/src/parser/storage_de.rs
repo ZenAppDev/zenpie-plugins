@@ -6,49 +6,11 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
+use super::ignore_other_types;
 use super::{
     CompactModelEntry, ModelLimit, ModelModalities, ModelPricing, ModelsDevReasoning, OptBool,
     OptF64, OptString, OptStringVec, OptU64, ParsedCatalog,
 };
-
-macro_rules! ignore_storage_types {
-    ($default:expr, $($kind:ident),* $(,)?) => {
-        $(
-            ignore_storage_types!(@one $default, $kind);
-        )*
-    };
-    (@one $default:expr, bool) => {
-        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok($default) }
-    };
-    (@one $default:expr, i64) => {
-        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok($default) }
-    };
-    (@one $default:expr, u64) => {
-        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok($default) }
-    };
-    (@one $default:expr, f64) => {
-        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok($default) }
-    };
-    (@one $default:expr, str) => {
-        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok($default) }
-    };
-    (@one $default:expr, unit) => {
-        fn visit_none<E>(self) -> Result<Self::Value, E> { Ok($default) }
-        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok($default) }
-    };
-    (@one $default:expr, seq) => {
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            while seq.next_element::<IgnoredAny>()?.is_some() {}
-            Ok($default)
-        }
-    };
-    (@one $default:expr, map) => {
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-            Ok($default)
-        }
-    };
-}
 
 pub(super) fn decode_storage_stream(raw: &[u8]) -> Option<ParsedCatalog> {
     let mut de = serde_json::Deserializer::from_slice(raw);
@@ -92,7 +54,7 @@ impl<'de> Deserialize<'de> for StorageReasoningDe {
                 };
                 Ok(StorageReasoningDe(parsed))
             }
-            ignore_storage_types!(
+            ignore_other_types!(
                 StorageReasoningDe(None),
                 bool,
                 i64,
@@ -135,7 +97,7 @@ impl<'de> Deserialize<'de> for StorageLimitDe {
                     },
                 )))
             }
-            ignore_storage_types!(StorageLimitDe(None), bool, i64, u64, f64, str, unit, map);
+            ignore_other_types!(StorageLimitDe(None), bool, i64, u64, f64, str, unit, map);
         }
         deserializer.deserialize_any(V)
     }
@@ -174,7 +136,7 @@ impl<'de> Deserialize<'de> for StorageModalityDe {
                         .then_some(ModelModalities { input, output }),
                 ))
             }
-            ignore_storage_types!(StorageModalityDe(None), bool, i64, u64, f64, str, unit, seq);
+            ignore_other_types!(StorageModalityDe(None), bool, i64, u64, f64, str, unit, seq);
         }
         deserializer.deserialize_any(V)
     }
@@ -206,7 +168,7 @@ impl<'de> Deserialize<'de> for StoragePricingDe {
                 }
                 Ok(StoragePricingDe((!p.is_empty()).then_some(p)))
             }
-            ignore_storage_types!(StoragePricingDe(None), bool, i64, u64, f64, str, unit, seq);
+            ignore_other_types!(StoragePricingDe(None), bool, i64, u64, f64, str, unit, seq);
         }
         deserializer.deserialize_any(V)
     }
@@ -247,7 +209,7 @@ impl<'de> Deserialize<'de> for StorageEntryDe {
                 }
                 Ok(StorageEntryDe(entry.is_useful().then_some(entry)))
             }
-            ignore_storage_types!(StorageEntryDe(None), bool, i64, u64, f64, str, unit, seq);
+            ignore_other_types!(StorageEntryDe(None), bool, i64, u64, f64, str, unit, seq);
         }
         deserializer.deserialize_any(V)
     }
@@ -272,7 +234,7 @@ impl<'de> Deserialize<'de> for StorageProviderModelsDe {
                 }
                 Ok(StorageProviderModelsDe(models))
             }
-            ignore_storage_types!(
+            ignore_other_types!(
                 StorageProviderModelsDe(BTreeMap::new()),
                 bool,
                 i64,
@@ -306,7 +268,7 @@ impl<'de> Deserialize<'de> for StorageProvidersDe {
                 }
                 Ok(StorageProvidersDe(providers))
             }
-            ignore_storage_types!(
+            ignore_other_types!(
                 StorageProvidersDe(BTreeMap::new()),
                 bool,
                 i64,

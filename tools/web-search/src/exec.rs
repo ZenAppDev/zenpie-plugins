@@ -225,6 +225,55 @@ pub struct SearchOutcome {
     pub cached: bool,
 }
 
+struct FallbackQuery<'a> {
+    io: &'a dyn SearchIo,
+    query: &'a str,
+    max: u64,
+    scope: &'a SearchScope,
+    cache_key: &'a str,
+    now_unix_secs: u64,
+}
+
+impl FallbackQuery<'_> {
+    fn run<'s>(
+        &self,
+        sources: impl Iterator<Item = &'s Source>,
+        failures: &mut Vec<String>,
+        last_code: &mut &'static str,
+    ) -> Result<SearchOutcome, (&'static str, String)> {
+        for src in sources {
+            match run_single_source(
+                self.io,
+                src,
+                self.query,
+                self.max,
+                self.scope,
+                self.now_unix_secs,
+            ) {
+                Ok(hits) => {
+                    let out = json!({"source": src.id, "query": self.query, "results": hits});
+                    write_search_cache(self.io.store(), self.cache_key, &out, self.now_unix_secs);
+                    return Ok(SearchOutcome {
+                        payload: out,
+                        cached: false,
+                    });
+                }
+                Err((code, msg, can_retry)) => {
+                    if !can_retry {
+                        return Err((code, msg));
+                    }
+                    failures.push(msg);
+                    *last_code = code;
+                }
+            }
+        }
+        Err((
+            *last_code,
+            format!("全部搜索源均失败：{}", failures.join("；")),
+        ))
+    }
+}
+
 /// 完整执行 `web_search`（含缓存、域名过滤、Mix 融合去重与按状态码冷却）。
 pub fn execute_search(
     io: &dyn SearchIo,
@@ -263,6 +312,14 @@ pub fn execute_search(
 
     let mut failures: Vec<String> = Vec::new();
     let mut last_code = "internal";
+    let fallback = FallbackQuery {
+        io,
+        query: &query,
+        max,
+        scope: &scope,
+        cache_key: &cache_key,
+        now_unix_secs,
+    };
 
     if mix_active {
         let mut lists: Vec<Vec<Value>> = Vec::new();
@@ -298,53 +355,12 @@ pub fn execute_search(
                 cached: false,
             });
         }
-        for src in list.iter().filter(|s| !s.mix) {
-            match run_single_source(io, src, &query, max, &scope, now_unix_secs) {
-                Ok(hits) => {
-                    let out = json!({"source": src.id, "query": query, "results": hits});
-                    write_search_cache(io.store(), &cache_key, &out, now_unix_secs);
-                    return Ok(SearchOutcome {
-                        payload: out,
-                        cached: false,
-                    });
-                }
-                Err((code, msg, can_retry)) => {
-                    if !can_retry {
-                        return Err((code, msg));
-                    }
-                    failures.push(msg);
-                    last_code = code;
-                }
-            }
-        }
-        return Err((
-            last_code,
-            format!("全部搜索源均失败：{}", failures.join("；")),
-        ));
+        return fallback.run(
+            list.iter().filter(|s| !s.mix),
+            &mut failures,
+            &mut last_code,
+        );
     }
 
-    for src in &list {
-        match run_single_source(io, src, &query, max, &scope, now_unix_secs) {
-            Ok(hits) => {
-                let out = json!({"source": src.id, "query": query, "results": hits});
-                write_search_cache(io.store(), &cache_key, &out, now_unix_secs);
-                return Ok(SearchOutcome {
-                    payload: out,
-                    cached: false,
-                });
-            }
-            Err((code, msg, can_retry)) => {
-                if !can_retry {
-                    return Err((code, msg));
-                }
-                failures.push(msg);
-                last_code = code;
-            }
-        }
-    }
-
-    Err((
-        last_code,
-        format!("全部搜索源均失败：{}", failures.join("；")),
-    ))
+    fallback.run(list.iter(), &mut failures, &mut last_code)
 }

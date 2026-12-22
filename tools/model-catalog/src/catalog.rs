@@ -666,6 +666,42 @@ impl SiblingRank<'_> {
     }
 }
 
+struct SiblingPickContext<'a> {
+    models: &'a BTreeMap<String, CompactModelEntry>,
+    same_major_only: bool,
+    want_major: u32,
+    is_agg_cat: bool,
+    keys: &'a ResolvedLookupKeys,
+    prio: u8,
+}
+
+fn pick_sibling_candidate<'a>(
+    cand: &'a SiblingRef,
+    tier: u8,
+    ctx: &SiblingPickContext<'a>,
+) -> Option<(SiblingRank<'a>, &'a ModelsDevReasoning)> {
+    if ctx.same_major_only && cand.ver.first().copied().unwrap_or(0) != ctx.want_major {
+        return None;
+    }
+    if (ctx.is_agg_cat || cand.vendor_head.is_some())
+        && !vendor_matches_target(cand.vendor_head.as_deref(), ctx.keys)
+    {
+        return None;
+    }
+    let reasoning = ctx
+        .models
+        .get(&cand.model_key)
+        .and_then(|e| e.reasoning.as_ref())
+        .filter(|r| r.is_inheritable_kin() || matches!(r, ModelsDevReasoning::Disabled))?;
+    let rank = SiblingRank {
+        tier,
+        ver: cand.ver.as_slice(),
+        prio: ctx.prio,
+        extra: reasoning_effort_count(reasoning),
+    };
+    Some((rank, reasoning))
+}
+
 /// 同家族兄弟模型推理档位启发式查找。
 ///
 /// 优先顺序：精确同族（如 `deepseek-v-flash`）> 规范基础家族（如 `deepseek-v`）> 更老版本变体；
@@ -701,6 +737,15 @@ pub(crate) fn lookup_sibling_reasoning(
             continue;
         };
 
+        let ctx = SiblingPickContext {
+            models,
+            same_major_only,
+            want_major,
+            is_agg_cat: *is_agg_cat,
+            keys,
+            prio: *prio,
+        };
+
         // Tier 1: 精确同族键（如 `deepseek-v-flash`、`claude-sonnet`、`gpt-sol`）
         if let Some(bucket) = indexed
             .kin_by_provider
@@ -711,31 +756,10 @@ pub(crate) fn lookup_sibling_reasoning(
                 if cmp_version_tuple(&cand.ver, &want_ver) == Ordering::Greater {
                     continue;
                 }
-                if same_major_only && cand.ver.first().copied().unwrap_or(0) != want_major {
-                    continue;
-                }
-                if (*is_agg_cat || cand.vendor_head.is_some())
-                    && !vendor_matches_target(cand.vendor_head.as_deref(), keys)
+                if let Some(pair) = pick_sibling_candidate(cand, 2, &ctx)
+                    && best.as_ref().is_none_or(|(b, _)| pair.0.beats(b))
                 {
-                    continue;
-                }
-                let Some(reasoning) = models
-                    .get(&cand.model_key)
-                    .and_then(|e| e.reasoning.as_ref())
-                    .filter(|r| {
-                        r.is_inheritable_kin() || matches!(r, ModelsDevReasoning::Disabled)
-                    })
-                else {
-                    continue;
-                };
-                let rank = SiblingRank {
-                    tier: 2,
-                    ver: cand.ver.as_slice(),
-                    prio: *prio,
-                    extra: reasoning_effort_count(reasoning),
-                };
-                if best.as_ref().is_none_or(|(b, _)| rank.beats(b)) {
-                    best = Some((rank, reasoning));
+                    best = Some(pair);
                 }
             }
         }
@@ -759,31 +783,10 @@ pub(crate) fn lookup_sibling_reasoning(
                 } else {
                     continue;
                 };
-                if same_major_only && cand.ver.first().copied().unwrap_or(0) != want_major {
-                    continue;
-                }
-                if (*is_agg_cat || cand.vendor_head.is_some())
-                    && !vendor_matches_target(cand.vendor_head.as_deref(), keys)
+                if let Some(pair) = pick_sibling_candidate(cand, tier, &ctx)
+                    && best.as_ref().is_none_or(|(b, _)| pair.0.beats(b))
                 {
-                    continue;
-                }
-                let Some(reasoning) = models
-                    .get(&cand.model_key)
-                    .and_then(|e| e.reasoning.as_ref())
-                    .filter(|r| {
-                        r.is_inheritable_kin() || matches!(r, ModelsDevReasoning::Disabled)
-                    })
-                else {
-                    continue;
-                };
-                let rank = SiblingRank {
-                    tier,
-                    ver: cand.ver.as_slice(),
-                    prio: *prio,
-                    extra: reasoning_effort_count(reasoning),
-                };
-                if best.as_ref().is_none_or(|(b, _)| rank.beats(b)) {
-                    best = Some((rank, reasoning));
+                    best = Some(pair);
                 }
             }
         }

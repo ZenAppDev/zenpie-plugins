@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
+use super::model_cleanup::{toml_table_headers, unquote_ident};
 use super::{
     Entry, Gateway, ResolvedModel, clamp_thinking_level, clamp_token_limits, entry,
     has_reasoning_effort,
@@ -218,16 +219,6 @@ fn push_mcp_map_keys(out: &mut BTreeSet<String>, val: Option<&Value>, skip_serve
     }
 }
 
-fn unquote_toml_ident(raw: &str) -> String {
-    let t = raw.trim();
-    if t.len() >= 2
-        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
-    {
-        return t[1..t.len() - 1].to_string();
-    }
-    t.to_string()
-}
-
 fn parse_toml_header_server(header: &str) -> Option<String> {
     let rest = header.strip_prefix("mcp_servers")?.trim_start();
     let rest = rest.strip_prefix('.')?.trim_start();
@@ -240,7 +231,7 @@ fn parse_toml_header_server(header: &str) -> Option<String> {
         inner[..end].to_string()
     } else {
         let seg = rest.split('.').next()?.trim();
-        unquote_toml_ident(seg)
+        unquote_ident(seg).to_string()
     };
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("zenpie") {
@@ -272,19 +263,7 @@ pub fn extract_private_mcp_servers(format: &str, raw: &str) -> Vec<String> {
             }
         }
         "toml" => {
-            for line in raw.lines() {
-                let trimmed = line.trim();
-                if !trimmed.starts_with('[') || trimmed.starts_with("[[") {
-                    continue;
-                }
-                let Some(end) = trimmed.rfind(']') else {
-                    continue;
-                };
-                let after = trimmed[end + 1..].trim();
-                if !after.is_empty() && !after.starts_with('#') {
-                    continue;
-                }
-                let header = trimmed[1..end].trim();
+            for header in toml_table_headers(raw) {
                 if let Some(name) = parse_toml_header_server(header) {
                     out.insert(name);
                 }
