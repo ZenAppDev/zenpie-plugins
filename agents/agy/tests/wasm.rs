@@ -24,46 +24,47 @@ impl Drop for TempSandbox {
     }
 }
 
-fn parse_zenpie_settings(plan: &Value) -> Value {
-    let op = plan["operations"]
-        .as_array()
-        .expect("operations")
-        .iter()
-        .find(|op| {
-            op["kind"] == "manage_owned_file"
-                && op["path"] == "~/.gemini/antigravity-cli/zenpie-settings.json"
-        })
-        .expect("zenpie-settings.json op");
-    serde_json::from_str(op["content"].as_str().expect("content")).expect("valid json")
+fn assert_no_model_config_writes(ops: &[Value]) {
+    for op in ops {
+        assert_ne!(op["kind"], "keychain");
+        let path = op["path"]
+            .as_str()
+            .or_else(|| op["target"].as_str())
+            .unwrap_or("");
+        assert!(
+            !path.contains("antigravity-cli") || path.ends_with("zenpie-settings.json"),
+            "不得写 antigravity-cli 配置：{path}"
+        );
+        if path.ends_with("zenpie-settings.json") {
+            assert_eq!(op["kind"], "manage_owned_file");
+            assert!(
+                op["content"].is_null(),
+                "zenpie-settings.json 只允许删除清理"
+            );
+        }
+        assert!(!path.ends_with("settings.json") || path.ends_with("zenpie-settings.json"));
+    }
 }
 
 #[tokio::test]
-async fn stage4_agy_contract_thinking_levels_and_unsync() {
+async fn stage4_agy_syncs_flat_mcp_gemini_and_skills_and_cleans_disabled_dimensions() {
     let fx = Fixture::new(&[]);
     let listed = zenpie_plugins_test_support::assert_agent_stage4_contract!(fx, "agy", "agent-agy");
     assert_eq!(listed[0]["label"], "Antigravity CLI");
-    assert_eq!(listed[0]["short_label"], "agy");
-    assert_eq!(
-        listed[0]["aliases"],
-        json!(["antigravity-cli", "antigravity", "antigravity_cli"])
-    );
+    assert_eq!(listed[0]["probe_paths"], json!([]));
     assert_eq!(listed[0]["skills_dir"], "~/.gemini/config/skills");
-    assert_eq!(listed[0]["auth_delivery"]["kind"], "env_vars");
-    assert_eq!(listed[0]["auth_delivery"]["agent_key_id"], "agy");
+    assert_eq!(listed[0]["progressive_skills"], json!(false));
     assert_eq!(
-        listed[0]["launch"],
-        json!({
-            "env": {
-                "GEMINI_API_KEY": "{key}",
-                "GOOGLE_GEMINI_BASE_URL": "{url}",
-            },
-            "args": ["--settings", "{config}"],
-            "config_path": "~/.gemini/antigravity-cli/zenpie-settings.json",
-            "model_field": "model",
-            "model_flag": "--model",
-            "plain_args": ["remote-control", "--remote-control", "-remote-control"],
-        })
+        listed[0]["rules_paths"],
+        json!(["~/.gemini/config/GEMINI.md"])
     );
+    assert_eq!(listed[0]["scopes"], json!(["global"]));
+    assert!(listed[0].get("launch").is_none());
+    assert_eq!(listed[0]["auth_delivery"]["kind"], "manual_override");
+    let notice = listed[0]["auth_delivery"]["notice"]
+        .as_str()
+        .expect("notice");
+    assert!(notice.contains("不支持模型接入"));
 
     let plan = fx
         .agent(
@@ -74,19 +75,10 @@ async fn stage4_agy_contract_thinking_levels_and_unsync() {
                     "gateway": {
                         "base_url": "http://127.0.0.1:3625",
                         "api_key": "zpk_agy_wasm",
-                        "reasoning_effort": "high",
-                        "models": ["sf/gemini-4-neon", "kimi/k2"],
-                        "model_details": [
-                            {
-                                "id": "sf/gemini-4-neon",
-                                "reasoning_efforts": ["low", "medium", "high", "xhigh"]
-                            },
-                            {
-                                "id": "kimi/k2",
-                                "reasoning_efforts": ["none", "high"]
-                            }
-                        ]
+                        "models": ["deepseek/pro"]
                     },
+                    "rules": "Use ZenPie MCP.",
+                    "skills": [{ "name": "pdf", "files": { "SKILL.md": "# pdf\n" } }],
                     "dynamic_skills": [
                         {
                             "name": "img-guide",
@@ -100,96 +92,86 @@ async fn stage4_agy_contract_thinking_levels_and_unsync() {
         .await
         .expect("plan-sync");
 
-    let doc = parse_zenpie_settings(&plan);
-    assert_eq!(doc["model"], "zenpie/sf/gemini-4-neon:high");
-    assert_eq!(doc["modelProvider"], "gemini");
-    assert_eq!(
-        doc["customModelsConfig"]["customModels"]["zenpie/sf/gemini-4-neon:xhigh"],
-        json!({
-            "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
-            "modelName": "sf/gemini-4-neon",
-            "thinkingLevel": "xhigh"
-        })
-    );
-    assert!(
-        doc["customModelsConfig"]["customModels"]
-            .get("zenpie/kimi/k2:high")
-            .is_none(),
-        "仅 1 档 agy 思考强度的模型不应展开 :level 变体"
-    );
-
     let ops = plan["operations"].as_array().expect("ops");
-    assert_eq!(ops[1]["path"], "~/.gemini/config/mcp_config.json");
+    assert_no_model_config_writes(ops);
+    let mcp_op = ops
+        .iter()
+        .find(|op| op["kind"] == "edit_structured")
+        .expect("mcp edit");
+    assert_eq!(mcp_op["path"], "~/.gemini/config/mcp_config.json");
     assert_eq!(
-        ops[1]["edits"][0]["value"],
+        mcp_op["edits"][0]["value"],
         json!({
-            "url": "http://127.0.0.1:3625/mcp",
+            "serverUrl": "http://127.0.0.1:3625/mcp",
             "headers": { "Authorization": "Bearer zpk_agy_wasm" }
         })
     );
-    assert_eq!(ops[2]["kind"], "sync_skill");
-    assert_eq!(ops[2]["name"], "zenpie-skills");
-    assert_eq!(ops[2]["target"], "~/.gemini/config/skills");
+    assert!(ops.iter().any(|op| {
+        op["kind"] == "edit_managed_markdown"
+            && op["path"] == "~/.gemini/config/GEMINI.md"
+            && op["body"] == "Use ZenPie MCP."
+    }));
+    assert!(ops.iter().any(|op| {
+        op["kind"] == "sync_skill"
+            && op["name"] == "pdf"
+            && op["target"] == "~/.gemini/config/skills"
+    }));
+    assert!(ops.iter().any(|op| {
+        op["kind"] == "sync_skill"
+            && op["name"] == "img-guide"
+            && op["target"] == "~/.gemini/config/skills"
+    }));
+    assert!(ops.iter().all(|op| op["name"] != "zenpie-skills"));
 
     let unsync = fx
-        .agent("plan-unsync", json!({ "input": { "scope": "global" } }))
+        .agent(
+            "plan-unsync",
+            json!({ "input": { "scope": "global", "skills": ["pdf"] } }),
+        )
         .await
         .expect("plan-unsync");
-    assert_eq!(
-        unsync["operations"][0],
-        json!({
-            "kind": "manage_owned_file",
-            "path": "~/.gemini/antigravity-cli/zenpie-settings.json",
-            "content": null
-        })
+    let uops = unsync["operations"].as_array().expect("unsync ops");
+    assert_no_model_config_writes(uops);
+    assert!(
+        uops.iter()
+            .any(|op| op["edits"] == json!([{ "keys": ["mcpServers", "zenpie"] }]))
     );
+    assert!(uops.iter().any(|op| op["kind"] == "edit_managed_markdown"
+        && op["path"] == "~/.gemini/config/GEMINI.md"
+        && op["body"].is_null()));
 }
 
 #[tokio::test]
-async fn stage4_agy_carries_user_custom_models_and_detects_private_mcp_via_local_probe() {
+async fn stage4_agy_cleans_legacy_v004_files_and_removes_mcp_on_real_fs() {
     use std::path::Path;
     use std::sync::Arc;
     use zenpie_plugins_test_support::{FsLocalProbe, WasmFixture};
 
-    let sandbox = TempSandbox::new("local-probe");
+    let sandbox = TempSandbox::new("legacy-fs");
     let home = sandbox.0.join("home");
-    let workspace = sandbox.0.join("workspace");
-    let base_settings = home.join(".gemini/antigravity-cli/settings.json");
-    let mcp_cfg = home.join(".gemini/config/mcp_config.json");
-    std::fs::create_dir_all(base_settings.parent().expect("parent")).expect("mkdir agy");
-    std::fs::create_dir_all(mcp_cfg.parent().expect("parent")).expect("mkdir config");
-    std::fs::create_dir_all(&workspace).expect("mkdir ws");
-
+    let cfg_dir = home.join(".gemini/config");
+    let agy_dir = home.join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&cfg_dir).expect("mkdir config");
+    std::fs::create_dir_all(&agy_dir).expect("mkdir antigravity-cli");
     std::fs::write(
-        &base_settings,
-        r#"{
-  // existing user settings
-  "model": "gemini-4-neon-high",
-  "customModelsConfig": {
-    "customModels": {
-      "my-claude": {
-        "apiProvider": "API_PROVIDER_ANTHROPIC",
-        "modelName": "claude-sonnet-4-5"
-      },
-      "zenpie/stale": {
-        "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
-        "modelName": "stale"
-      }
-    }
-  }
-}
-"#,
-    )
-    .expect("write settings.json");
-    std::fs::write(
-        &mcp_cfg,
-        r#"{"mcpServers":{"sqlite-helper":{"command":"sqlite-mcp-server"}}}"#,
+        cfg_dir.join("mcp_config.json"),
+        r#"{"mcpServers":{"zenpie":{"url":"http://old/mcp"},"mine":{"command":"npx"}}}"#,
     )
     .expect("write mcp_config.json");
+    std::fs::write(
+        agy_dir.join("zenpie-settings.json"),
+        r#"{"modelProvider":"gemini"}"#,
+    )
+    .expect("write legacy zenpie-settings.json");
+    let legacy_md = format!(
+        "user preamble\n<!-- zenpie:begin owner=\"agent-agy\" sha256=\"{}\" -->\nold\n<!-- zenpie:end -->\nuser tail\n",
+        zenpie_plugins_kit::sha256_hex(b"old\n")
+    );
+    std::fs::write(cfg_dir.join("AGENTS.md"), legacy_md).expect("write legacy AGENTS.md");
 
     let probe = Arc::new(
         FsLocalProbe::new(&home)
-            .with_workspace(Some(workspace))
+            .with_workspace(None)
             .with_path_env(None),
     );
     let fx = WasmFixture::load_with_local_probe(
@@ -198,145 +180,65 @@ async fn stage4_agy_carries_user_custom_models_and_detects_private_mcp_via_local
         probe,
     );
 
-    // 1. detect 应发现原 settings.json 与 mcp_config.json 中的私有 MCP
     let detected = fx.agent("detect", json!({})).await.expect("detect");
-    let configs = detected["configs"].as_array().expect("configs");
-    assert!(configs.contains(&json!("~/.gemini/antigravity-cli/settings.json")));
-    assert!(configs.contains(&json!("~/.gemini/config/mcp_config.json")));
-    assert_eq!(detected["private_mcp_servers"], json!(["sqlite-helper"]));
+    assert_eq!(detected["private_mcp_servers"], json!(["mine"]));
 
-    // 2. merge 模式携带用户自有 my-claude，不保留陈旧 zenpie/stale，也不改动原 settings.json
-    let merge = fx
+    let clean = fx
         .agent(
             "plan-sync",
             json!({
                 "input": {
                     "scope": "global",
-                    "mode": "merge",
-                    "gateway": {
-                        "base_url": "http://127.0.0.1:3625",
-                        "api_key": "zpk_merge",
-                        "models": ["deepseek/pro"]
-                    }
+                    "sync_mcp": false,
+                    "gateway": { "base_url": "http://127.0.0.1:3625" }
                 }
             }),
         )
         .await
-        .expect("merge plan");
-    assert!(
-        merge["operations"]
-            .as_array()
-            .expect("ops")
-            .iter()
-            .all(|op| op["path"] != "~/.gemini/antigravity-cli/settings.json"),
-        "绝不能写入用户原 settings.json"
-    );
-    let merge_doc = parse_zenpie_settings(&merge);
-    assert_eq!(
-        merge_doc["customModelsConfig"]["customModels"],
-        json!({
-            "my-claude": {
-                "apiProvider": "API_PROVIDER_ANTHROPIC",
-                "modelName": "claude-sonnet-4-5"
-            },
-            "zenpie/deepseek/pro": {
-                "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
-                "modelName": "deepseek/pro"
-            }
-        })
-    );
+        .expect("plan-sync cleanup");
+    let ops = clean["operations"].as_array().expect("ops");
+    assert_no_model_config_writes(ops);
+    assert!(ops.iter().any(|op| {
+        op["kind"] == "edit_structured"
+            && op["path"] == "~/.gemini/config/mcp_config.json"
+            && op["edits"] == json!([{ "keys": ["mcpServers", "zenpie"] }])
+    }));
+    assert!(ops.iter().any(|op| {
+        op["kind"] == "manage_owned_file"
+            && op["path"] == "~/.gemini/antigravity-cli/zenpie-settings.json"
+            && op["content"].is_null()
+    }));
+    assert!(ops.iter().any(|op| {
+        op["kind"] == "manage_owned_file" && op["path"] == "~/.gemini/config/AGENTS.md"
+    }));
 
-    // 3. full_takeover 模式只保留 ZenPie 模型并整块接管 mcpServers
-    let takeover = fx
+    let empty_home_sandbox = TempSandbox::new("absent-fs");
+    let empty_home = empty_home_sandbox.0.join("home");
+    std::fs::create_dir_all(&empty_home).expect("mkdir empty home");
+    let empty_probe = Arc::new(
+        FsLocalProbe::new(&empty_home)
+            .with_workspace(None)
+            .with_path_env(None),
+    );
+    let fx_absent = WasmFixture::load_with_local_probe(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        env!("CARGO_PKG_NAME"),
+        empty_probe,
+    );
+    let plan_absent = fx_absent
         .agent(
             "plan-sync",
             json!({
                 "input": {
                     "scope": "global",
-                    "mode": "full_takeover",
-                    "gateway": {
-                        "base_url": "http://127.0.0.1:3625",
-                        "api_key": "zpk_tk",
-                        "models": ["deepseek/pro"]
-                    }
+                    "sync_mcp": false,
+                    "gateway": { "base_url": "http://127.0.0.1:3625" }
                 }
             }),
         )
         .await
-        .expect("takeover plan");
-    let tk_doc = parse_zenpie_settings(&takeover);
-    assert_eq!(
-        tk_doc["customModelsConfig"]["customModels"],
-        json!({
-            "zenpie/deepseek/pro": {
-                "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
-                "modelName": "deepseek/pro"
-            }
-        })
-    );
-    assert_eq!(
-        takeover["operations"][1]["edits"][0]["keys"],
-        json!(["mcpServers"])
-    );
-
-    // 4. 取消勾选 sync_models（保持 Agent 原有官方模型）时：
-    //    - 若 zenpie-settings.json 尚不存在 -> 不生成多余删除操作；
-    //    - 若 zenpie-settings.json 已存在 -> 删除该伴随文件并继续同步 MCP，原 settings.json 全程不改。
-    let disable_absent = fx
-        .agent(
-            "plan-sync",
-            json!({
-                "input": {
-                    "scope": "global",
-                    "sync_models": false,
-                    "gateway": {
-                        "base_url": "http://127.0.0.1:3625",
-                        "api_key": "zpk_mcp"
-                    }
-                }
-            }),
-        )
-        .await
-        .expect("disable models when absent");
-    assert!(
-        disable_absent["operations"]
-            .as_array()
-            .expect("ops")
-            .iter()
-            .all(|op| op["kind"] != "manage_owned_file")
-    );
-
-    let zenpie_settings = home.join(".gemini/antigravity-cli/zenpie-settings.json");
-    std::fs::write(&zenpie_settings, "{\"modelProvider\":\"gemini\"}\n")
-        .expect("write zenpie-settings.json");
-    let disable_present = fx
-        .agent(
-            "plan-sync",
-            json!({
-                "input": {
-                    "scope": "global",
-                    "sync_models": false,
-                    "gateway": {
-                        "base_url": "http://127.0.0.1:3625",
-                        "api_key": "zpk_mcp"
-                    }
-                }
-            }),
-        )
-        .await
-        .expect("disable models when present");
-    let ops = disable_present["operations"].as_array().expect("ops");
-    assert_eq!(
-        ops[0],
-        json!({
-            "kind": "manage_owned_file",
-            "path": "~/.gemini/antigravity-cli/zenpie-settings.json",
-            "content": null
-        })
-    );
-    assert_eq!(ops[1]["path"], "~/.gemini/config/mcp_config.json");
-    assert!(
-        ops.iter()
-            .all(|op| op["path"] != "~/.gemini/antigravity-cli/settings.json")
-    );
+        .expect("plan-sync absent files");
+    let aops = plan_absent["operations"].as_array().expect("ops");
+    assert!(aops.iter().all(|op| op["kind"] != "edit_structured"));
+    assert!(aops.iter().all(|op| op["kind"] != "manage_owned_file"));
 }

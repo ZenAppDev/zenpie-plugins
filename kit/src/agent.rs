@@ -29,8 +29,8 @@
 //!
 //! - `mode`：`"merge"`（缺省，保留 Agent 原有私有配置，合并写入 ZenPie 受管项）或
 //!   `"full_takeover"`（由 ZenPie 接管已勾选维度的全部配置，落盘前仍展示完整 Diff 并自动创建回滚快照）；
-//! - `sync_models` / `sync_mcp`：缺省均为 `true`，关闭时对应结构化配置键完全跳过；
-//! - `rules` 缺省时不碰规则文件，显式 `null` 时移除本插件的受管区块；`full_takeover` 下覆盖整份规则文件；
+//! - `sync_models`：缺省为 `true`，关闭时按 `model_cleanups` 清理模型键；`sync_mcp` 缺省为 `true`（用 clean 模式宏导出时关闭会移除 MCP 受管键）；
+//! - `rules` 传入非空字符串时写入受管规则区块，`null` 时移除；clean 模式（`plan_clean`）下缺省或纯空白也移除；`full_takeover` 下非空规则覆盖整份规则文件；
 //! - `skills` 包含静态模式（`static`）技能；可选 `dynamic_skills` 包含按需模式（`dynamic`）技能，
 //!   非空时自动合成为单个 `zenpie-skills` 路由技能（`SKILL.md` 索引 + `.skills/<name>/*` 隐藏正文）；
 //!   [`Profile::progressive_skills`] 为 `false` 的 Agent 不生成路由，改为把带 `files` 的按需技能逐个按普通技能写入；
@@ -40,6 +40,7 @@
 //!   现状再追加编辑（键路径可含动态段，如 `modelSettings.<model>`），文件不存在时不产生任何操作。
 
 mod backup;
+mod cleanup;
 mod detect;
 mod export;
 mod file_edits;
@@ -405,6 +406,10 @@ pub struct Profile {
     pub model_cleanups: &'static [ModelCleanup],
     /// 同步与解绑时需要先读取目标文件现有内容的结构化编辑（键路径可含动态段）。
     pub file_edits: &'static [FileEdits],
+    /// 历史版本遗留文件路径：clean 模式（`agent_plugin!(clean_dimensions(...))`）下同步与解绑时若仍存在则删除（仅清理，不写入，不在 `describe` 展示）。
+    pub legacy_cleanup_files: &'static [&'static str],
+    /// 历史版本规则文件路径：同步与解绑时若含本插件受管区块则移除该区块（不改 `rules_paths`）。
+    pub legacy_cleanup_rules: &'static [&'static str],
     pub progressive_skills: bool,
 }
 
@@ -430,6 +435,8 @@ impl Profile {
         owned_files: &[],
         model_cleanups: &[],
         file_edits: &[],
+        legacy_cleanup_files: &[],
+        legacy_cleanup_rules: &[],
         progressive_skills: true,
     };
 
@@ -692,12 +699,19 @@ fn skill_op(target: &str, name: &str, files: Map<String, Value>) -> Value {
 /// 不执行 [`Profile::file_edits`]：声明了它的插件要用 [`agent_plugin_with_file_edits!`][macro@agent_plugin_with_file_edits]
 /// 导出，走 [`plan_file_edits`]。
 pub fn plan(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginError> {
-    plan_with::<false>(p, input, unsync)
+    plan_with::<false, false>(p, input, unsync)
+}
+
+/// [`plan`] 的增强维度清理版本：关闭「同步 MCP」移除本插件 MCP 受管键（保留模型键与用户自有配置），
+/// 规则缺省、`null` 或纯空白移除受管规则区块，并执行 `legacy_cleanup_files` / `legacy_cleanup_rules` 遗留清理。
+/// 由 `agent_plugin!(clean_dimensions(PROFILE));` 宏调用；通过 const 泛型单态化，未使用的插件 Wasm 不含这段代码。
+pub fn plan_clean(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginError> {
+    plan_with::<false, true>(p, input, unsync)
 }
 
 /// [`plan`]，另按 [`Profile::file_edits`] 追加读取文件现状后才能定的编辑。
 pub fn plan_file_edits(p: &Profile, input: &Value, unsync: bool) -> Result<Value, PluginError> {
-    plan_with::<true>(p, input, unsync)
+    plan_with::<true, false>(p, input, unsync)
 }
 
 /// 带自定义只读文件读取器的 [`plan`]（供原生单测验证覆盖本地改名备份等分支）。
@@ -710,7 +724,20 @@ pub fn plan_with_reader<F>(
 where
     F: FnMut(&str) -> Result<Option<String>, PluginError>,
 {
-    plan_inner::<false, _>(p, input, unsync, read_file)
+    plan_inner::<false, false, _>(p, input, unsync, read_file)
+}
+
+/// [`plan_clean`] 带自定义只读文件读取器的版本（供原生单测验证）。
+pub fn plan_clean_with_reader<F>(
+    p: &Profile,
+    input: &Value,
+    unsync: bool,
+    read_file: F,
+) -> Result<Value, PluginError>
+where
+    F: FnMut(&str) -> Result<Option<String>, PluginError>,
+{
+    plan_inner::<false, true, _>(p, input, unsync, read_file)
 }
 
 /// 带自定义只读文件读取器的 [`plan_file_edits`]。
@@ -723,26 +750,26 @@ pub fn plan_file_edits_with_reader<F>(
 where
     F: FnMut(&str) -> Result<Option<String>, PluginError>,
 {
-    plan_inner::<true, _>(p, input, unsync, read_file)
+    plan_inner::<true, false, _>(p, input, unsync, read_file)
 }
 
 /// 按目标平台选读取器：Wasm 宿主经 `host-local-probe` 只读，原生目标默认不读盘。
-fn plan_with<const FILE_EDITS: bool>(
+fn plan_with<const FILE_EDITS: bool, const CLEAN: bool>(
     p: &Profile,
     input: &Value,
     unsync: bool,
 ) -> Result<Value, PluginError> {
     #[cfg(target_arch = "wasm32")]
     {
-        plan_inner::<FILE_EDITS, _>(p, input, unsync, backup::read_file_wasm)
+        plan_inner::<FILE_EDITS, CLEAN, _>(p, input, unsync, backup::read_file_wasm)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        plan_inner::<FILE_EDITS, _>(p, input, unsync, |_| Ok(None))
+        plan_inner::<FILE_EDITS, CLEAN, _>(p, input, unsync, |_| Ok(None))
     }
 }
 
-fn plan_inner<const FILE_EDITS: bool, F>(
+fn plan_inner<const FILE_EDITS: bool, const CLEAN: bool, F>(
     p: &Profile,
     input: &Value,
     unsync: bool,
@@ -789,6 +816,18 @@ where
         &mut ops,
         &mut read_file,
     )?;
+    if CLEAN {
+        cleanup::append_mcp_cleanup_ops(scope, gw.as_ref(), &mut ops, &mut read_file)?;
+    }
+    if CLEAN && (!p.legacy_cleanup_files.is_empty() || !p.legacy_cleanup_rules.is_empty()) {
+        cleanup::append_legacy_cleanup_ops(
+            p.plugin_id,
+            p.legacy_cleanup_files,
+            p.legacy_cleanup_rules,
+            &mut ops,
+            &mut read_file,
+        )?;
+    }
     backup::append_takeover_backup_ops(
         p.takeover_backups,
         backup_scope,
@@ -813,7 +852,8 @@ where
             (true, _) | (false, Some(Value::Null)) => {
                 ops.push(json!({"kind": "edit_managed_markdown", "path": path, "body": null}));
             }
-            (false, Some(Value::String(body))) => {
+            (false, None) if !CLEAN => {}
+            (false, Some(Value::String(body))) if !CLEAN || !body.trim().is_empty() => {
                 if gw.as_ref().is_some_and(|g| g.full_takeover) {
                     let mut normalized = body.replace("\r\n", "\n").replace('\r', "\n");
                     if !normalized.is_empty() && !normalized.ends_with('\n') {
@@ -828,8 +868,10 @@ where
                     ops.push(json!({"kind": "edit_managed_markdown", "path": path, "body": body}));
                 }
             }
+            (false, None) | (false, Some(Value::String(_))) => {
+                ops.push(json!({"kind": "edit_managed_markdown", "path": path, "body": null}));
+            }
             (false, Some(other)) => return Err(invalid(format!("rules 必须是字符串：{other}"))),
-            (false, None) => {}
         }
     }
     if let Some(target) = scope.skills {
@@ -981,19 +1023,21 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
                 "skills": [{"name": "s", "files": {"SKILL.md": "x"}}],
                 "dynamic_skills": [{"name": "dyn", "description": "on-demand", "files": {"SKILL.md": "y"}}],
             });
-            let plan = plan(p, &input, unsync).map_err(|e| e.message)?;
-            for op in plan["operations"].as_array().into_iter().flatten() {
-                let path = match op["kind"].as_str() {
-                    Some("sync_skill") => format!(
-                        "{}/{}/.zenpie-managed.json",
-                        op["target"].as_str().unwrap_or_default(),
-                        op["name"].as_str().unwrap_or_default()
-                    ),
-                    Some("keychain") => continue,
-                    _ => op["path"].as_str().unwrap_or_default().to_string(),
-                };
-                if !path_allowed(&path, &entries) {
-                    return Err(format!("{scope} 计划写入 {path}，不在 agent_paths 内"));
+            for plan in [plan(p, &input, unsync), plan_clean(p, &input, unsync)] {
+                let plan = plan.map_err(|e| e.message)?;
+                for op in plan["operations"].as_array().into_iter().flatten() {
+                    let path = match op["kind"].as_str() {
+                        Some("sync_skill") => format!(
+                            "{}/{}/.zenpie-managed.json",
+                            op["target"].as_str().unwrap_or_default(),
+                            op["name"].as_str().unwrap_or_default()
+                        ),
+                        Some("keychain") => continue,
+                        _ => op["path"].as_str().unwrap_or_default().to_string(),
+                    };
+                    if !path_allowed(&path, &entries) {
+                        return Err(format!("{scope} 计划写入 {path}，不在 agent_paths 内"));
+                    }
                 }
             }
         }
@@ -1022,6 +1066,11 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
             return Err(format!("文件感知编辑路径 {} 不在 agent_paths 内", f.path));
         }
     }
+    for path in p.legacy_cleanup_files.iter().chain(p.legacy_cleanup_rules) {
+        if !path_allowed(path, &entries) {
+            return Err(format!("遗留清理路径 {path} 不在 agent_paths 内"));
+        }
+    }
     if let Some(path) = p.launch.and_then(|l| l.config_path)
         && !path_allowed(path, &entries)
     {
@@ -1030,6 +1079,8 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+mod dimension_cleanup_tests;
 #[cfg(test)]
 mod file_edits_tests;
 #[cfg(test)]

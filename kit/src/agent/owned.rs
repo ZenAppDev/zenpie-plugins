@@ -1,7 +1,6 @@
 //! 插件独立管理的整文件（通过 `manage_owned_file` 写入、解绑或关闭维度时删除）。
 //!
-//! 适用于像 Antigravity CLI（`agy`）这类需要生成独立伴随配置文件（如 `zenpie-settings.json`）
-//! 且可选只读参考用户主配置文件（`base_path`，如 `settings.json`）的 Agent：
+//! 适用于需要生成独立伴随配置文件、且可选只读参考用户主配置文件（`base_path`）的 Agent：
 //! - 同步时按需只读读取 `base_path`（绝不写入或删除 `base_path`），将内容传给 `render`：
 //!   - [`OwnedFileAction::Write`]：追加 `manage_owned_file` 写入操作；
 //!   - [`OwnedFileAction::DeleteIfExists`]：若目标文件已存在，追加 `manage_owned_file`（`content: null`）清理。

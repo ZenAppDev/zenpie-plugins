@@ -10,6 +10,9 @@
 /// [`agent_plugin_with_file_edits!`] 导出，否则单测会报出来。
 #[macro_export]
 macro_rules! agent_plugin {
+    (clean_dimensions($profile:path)) => {
+        $crate::__zenpie_agent_plugin!($profile, plan_clean, true);
+    };
     ($profile:path) => {
         $crate::__zenpie_agent_plugin!($profile, plan, true);
     };
