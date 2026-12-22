@@ -28,81 +28,81 @@
     },
     {
       "abi_version": "1.1",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.10",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/protocol-bridge-v0.0.11",
       "decl_version": "1.0",
       "description": "在 OpenAI Chat、OpenAI Responses、Anthropic Claude 与 Google Gemini 四种接口格式之间自动互转（支持流式输出）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.10/protocol-bridge-0.0.10.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/protocol-bridge-v0.0.11/protocol-bridge-0.0.11.zenpie-plugin",
       "id": "protocol-bridge",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "接口格式转换",
       "path": "core/protocol-bridge",
-      "published_at": "2026-12-15T07:04:43Z",
-      "sha256": "ff6761a5f222a22d4e758514e36084f30cfab1205b2f6dde3f031d8e250f563f",
+      "published_at": "2026-12-22T08:26:16Z",
+      "sha256": "2c1e72c85750bf43ecd5179190a4126fccc2fa0fdb6d7d26b6c44e0b7043da39",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "protocol"
         }
       ],
-      "tag": "protocol-bridge-v0.0.10",
+      "tag": "protocol-bridge-v0.0.11",
       "targets": [
         "*"
       ],
-      "version": "0.0.10"
+      "version": "0.0.11"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-auto-v0.0.2",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-auto-v0.0.3",
       "decl_version": "1.0",
       "description": "独占路由插件：复用 router-core 的选路、熔断与连续会话保持，额外把多个供应商的同名模型自动组合成 auto/<model> 派生路由组。与 router-core 二选一启用。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-auto-v0.0.2/router-auto-0.0.2.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-auto-v0.0.3/router-auto-0.0.3.zenpie-plugin",
       "id": "router-auto",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "模型路由 · 自动组合",
       "path": "core/router-auto",
-      "published_at": "2026-12-21T08:11:40Z",
-      "sha256": "ad2c5398ca8b4b9f8f754e109eeaec7d438ac9e8746f4bfa6c77c4acd96cb217",
+      "published_at": "2026-12-22T08:26:16Z",
+      "sha256": "ca5eca87507df1b7e56e3dd3afdf0230bfcd242180ec335641ec6a1b77c2b427",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "router"
         }
       ],
-      "tag": "router-auto-v0.0.2",
+      "tag": "router-auto-v0.0.3",
       "targets": [
         "*"
       ],
-      "version": "0.0.2"
+      "version": "0.0.3"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.0.8",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/router-core-v0.0.9",
       "decl_version": "1.0",
       "description": "可选的模型路由增强插件：管理多供应商备用线路、故障自动切换、模型别名、智能选路与连续会话保持（不安装时仍可直接按 供应商/模型 调用并同步 AI 工具）。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.0.8/router-core-0.0.8.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/router-core-v0.0.9/router-core-0.0.9.zenpie-plugin",
       "id": "router-core",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "模型路由",
       "path": "core/router-core",
-      "published_at": "2026-12-20T14:48:21Z",
-      "sha256": "956442a148ee428a4676272aaf2257b9b25b82d0060668bae315306d134477a0",
+      "published_at": "2026-12-22T08:26:16Z",
+      "sha256": "b8289c0df42fe7dfb6c5f5bc054e831b9ca90975ea7fcf9367ce371319370c31",
       "slots": [
         {
           "cardinality": "exclusive",
           "slot": "router"
         }
       ],
-      "tag": "router-core-v0.0.8",
+      "tag": "router-core-v0.0.9",
       "targets": [
         "*"
       ],
-      "version": "0.0.8"
+      "version": "0.0.9"
     },
     {
       "abi_version": "1.0",
@@ -1565,77 +1565,51 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v0.0.8",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/middleware-redact-v0.0.9",
       "decl_version": "1.0",
       "description": "发送请求前自动将密钥、邮箱、手机号、身份证号、IP、用户名与自定义敏感词替换为占位符，并在模型回复中自动还原。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v0.0.8/middleware-redact-0.0.8.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/middleware-redact-v0.0.9/middleware-redact-0.0.9.zenpie-plugin",
       "id": "middleware-redact",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "隐私信息脱敏",
       "path": "middleware/redact",
-      "published_at": "2026-12-15T13:30:49Z",
-      "sha256": "a0593355ea7c33e1a10a5183387c0db22c8499288ef30accf6521390553ce05a",
+      "published_at": "2026-12-22T08:26:16Z",
+      "sha256": "9682a5fff032f25ccae8a9cdcbd221d19c57d5d3e4ab9a4ef5e3c34a6d687f1c",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "middleware"
         }
       ],
-      "tag": "middleware-redact-v0.0.8",
+      "tag": "middleware-redact-v0.0.9",
       "targets": [
         "*"
       ],
-      "version": "0.0.8"
+      "version": "0.0.9"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-budget-v0.0.3",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-budget-v0.0.4",
       "decl_version": "1.0",
       "description": "在本地按模型与 AI 工具统计 Token 用量和预估花费，支持设置每日/每月预算上限与 Webhook 提醒。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-budget-v0.0.3/observer-budget-0.0.3.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-budget-v0.0.4/observer-budget-0.0.4.zenpie-plugin",
       "id": "observer-budget",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "费用统计与预算提醒",
       "path": "observers/budget",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "27dd28f1628ee2c5a5f8fc2e13258b1138184b925e7df2bc1c30312721f838b6",
+      "published_at": "2026-12-22T08:26:16Z",
+      "sha256": "b0fff825a2138b556548caaf5af5c56e23f01320d4e89506fb2b83d5cdf2bb43",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "observer"
         }
       ],
-      "tag": "observer-budget-v0.0.3",
-      "targets": [
-        "*"
-      ],
-      "version": "0.0.3"
-    },
-    {
-      "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-otel-v0.0.4",
-      "decl_version": "1.0",
-      "description": "将模型调用耗时、Token 指标与链路追踪批量导出到 Grafana、Jaeger、Tempo 或 Langfuse 等 OTLP 服务。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-otel-v0.0.4/observer-otel-0.0.4.zenpie-plugin",
-      "id": "observer-otel",
-      "kind": "wasm",
-      "license": "MIT",
-      "min_host_version": "0.0.6",
-      "name": "OpenTelemetry 监控导出",
-      "path": "observers/otel",
-      "published_at": "2026-12-14T06:47:45Z",
-      "sha256": "5701f19db5526b409e745c67b0c9a2e3d9464830db7b1fd8293dc24c4645f2e6",
-      "slots": [
-        {
-          "cardinality": "multi",
-          "slot": "observer"
-        }
-      ],
-      "tag": "observer-otel-v0.0.4",
+      "tag": "observer-budget-v0.0.4",
       "targets": [
         "*"
       ],
@@ -1643,29 +1617,55 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-otel-v0.0.5",
       "decl_version": "1.0",
-      "description": "在本地记录请求历史、Token 与费用汇总、缓存命中率及上下文构成拆解（系统提示词、工具定义、文件与对话占比），并与实时流转图和托盘小窗口联动。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.0.5/observer-usage-0.0.5.zenpie-plugin",
-      "id": "observer-usage",
+      "description": "将模型调用耗时、Token 指标与链路追踪批量导出到 Grafana、Jaeger、Tempo 或 Langfuse 等 OTLP 服务。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-otel-v0.0.5/observer-otel-0.0.5.zenpie-plugin",
+      "id": "observer-otel",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
-      "name": "用量记录与上下文分析",
-      "path": "observers/usage",
-      "published_at": "2026-12-15T13:30:49Z",
-      "sha256": "72a6ec413c52c14ae958d5455e123d4bbbf2da6fe59369804f3cf6760df40bba",
+      "name": "OpenTelemetry 监控导出",
+      "path": "observers/otel",
+      "published_at": "2026-12-22T08:26:16Z",
+      "sha256": "261219fad90aa27f52782064954b9ef794447e453859af51f5a0b9c61f3ada55",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "observer"
         }
       ],
-      "tag": "observer-usage-v0.0.5",
+      "tag": "observer-otel-v0.0.5",
       "targets": [
         "*"
       ],
       "version": "0.0.5"
+    },
+    {
+      "abi_version": "1.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.0.6",
+      "decl_version": "1.0",
+      "description": "在本地记录请求历史、Token 与费用汇总、缓存命中率及上下文构成拆解（系统提示词、工具定义、文件与对话占比），并与实时流转图和托盘小窗口联动。",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.0.6/observer-usage-0.0.6.zenpie-plugin",
+      "id": "observer-usage",
+      "kind": "wasm",
+      "license": "MIT",
+      "min_host_version": "0.0.6",
+      "name": "用量记录与上下文分析",
+      "path": "observers/usage",
+      "published_at": "2026-12-22T08:26:16Z",
+      "sha256": "53765420ba1c2bd14860de171005be784ca31a35df4305e7b81b70670115f188",
+      "slots": [
+        {
+          "cardinality": "multi",
+          "slot": "observer"
+        }
+      ],
+      "tag": "observer-usage-v0.0.6",
+      "targets": [
+        "*"
+      ],
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
@@ -1721,59 +1721,59 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-model-catalog-v0.0.5",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-model-catalog-v0.0.6",
       "decl_version": "1.0",
       "description": "流式同步 models.dev 模型目录，为各供应商模型补齐厂商映射、上下文/输出上限、模态、定价、发布日期、同家族启发式推理档位矩阵与最新代推荐标记。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-model-catalog-v0.0.5/tools-model-catalog-0.0.5.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-model-catalog-v0.0.6/tools-model-catalog-0.0.6.zenpie-plugin",
       "id": "tools-model-catalog",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "模型目录与能力元数据",
       "path": "tools/model-catalog",
-      "published_at": "2026-12-15T07:04:43Z",
-      "sha256": "a7c2b3915262221ef231ab21e49264134110be91cdd86ab5e07503764646393e",
+      "published_at": "2026-12-22T08:26:16Z",
+      "sha256": "e9221457481a63745a511d20679c8a5d49cd78fdf2d3d08a4c5cbc6af35503b5",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-model-catalog-v0.0.5",
+      "tag": "tools-model-catalog-v0.0.6",
       "targets": [
         "*"
       ],
-      "version": "0.0.5"
+      "version": "0.0.6"
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-web-search-v0.0.8",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-web-search-v0.0.9",
       "decl_version": "1.0",
       "description": "提供联网搜索（web_search）与网页正文抓取（fetch）MCP 工具，支持 AnySearch、Tavily、Brave、Exa、Firecrawl、You.com、DeepSeek、Ollama、豆包搜索、元宝搜索、TinyFish、Jina、Context.dev 与自建 SearXNG 按顺序自动切换或混合融合。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-web-search-v0.0.8/tools-web-search-0.0.8.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-web-search-v0.0.9/tools-web-search-0.0.9.zenpie-plugin",
       "id": "tools-web-search",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "联网搜索与正文抓取",
       "path": "tools/web-search",
-      "published_at": "2026-12-19T05:30:38Z",
-      "sha256": "3699566a18f210535ebac9d926b0f443aeb2e332f5fc0490762beec238f75c49",
+      "published_at": "2026-12-22T08:26:16Z",
+      "sha256": "85581b2af4cf0addecd4267a0606d5e447a88d4e85a9cfec5d19fcaf356d833a",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-web-search-v0.0.8",
+      "tag": "tools-web-search-v0.0.9",
       "targets": [
         "*"
       ],
-      "version": "0.0.8"
+      "version": "0.0.9"
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 43,
+  "revision": 44,
   "schema_version": 1,
-  "updated_at": "2026-12-21T08:11:40Z"
+  "updated_at": "2026-12-22T08:26:16Z"
 }
