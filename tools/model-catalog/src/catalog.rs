@@ -1,6 +1,9 @@
 //! `tools-model-catalog` 目录缓存刷新、状态查询与批量能力富化引擎。
 
 mod names;
+mod pricing;
+
+pub(crate) use pricing::lookup_alias_sibling_pricing;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -137,7 +140,7 @@ pub const FETCH_TIMEOUT_MS: u32 = 25_000;
 
 const META_STORAGE_KEY: &str = "catalog_meta_v1";
 const INDEX_STORAGE_KEY: &str = "catalog_index_v1";
-const META_SCHEMA_VERSION: u32 = 2;
+const META_SCHEMA_VERSION: u32 = 3;
 
 /// `models.dev` 流式拉取结果。
 #[derive(Debug, Clone)]
@@ -189,6 +192,15 @@ impl CatalogMeta {
         self.provider_count > 0 && self.model_count > 0
     }
 
+    fn clear_index_stats(&mut self) {
+        self.fetched_at = 0;
+        self.etag = None;
+        self.provider_count = 0;
+        self.model_count = 0;
+        self.reasoning_count = 0;
+        self.limit_count = 0;
+    }
+
     pub fn is_stale(&self, now: u64, ttl_secs: u64) -> bool {
         if !self.populated() || self.fetched_at == 0 {
             return true;
@@ -227,7 +239,7 @@ impl CatalogMeta {
     fn from_json(v: &Value) -> Option<Self> {
         let obj = v.as_object()?;
         let version = obj.get("schema_version")?.as_u64()?;
-        if version != 1 && version != u64::from(META_SCHEMA_VERSION) {
+        if !(1..=u64::from(META_SCHEMA_VERSION)).contains(&version) {
             return None;
         }
         // 旧索引没有名称。保留离线能力数据，但下次刷新不发送旧 ETag，避免 304 永久跳过迁移。
@@ -284,7 +296,11 @@ fn save_meta(io: &dyn CatalogIo, meta: &CatalogMeta) -> Result<(), PluginError> 
     io.storage_write(META_STORAGE_KEY, &bytes)
 }
 
-/// 从存储读取紧凑目录索引。
+fn has_catalog_index(io: &dyn CatalogIo) -> bool {
+    io.storage_read(INDEX_STORAGE_KEY)
+        .is_some_and(|raw| !raw.is_empty())
+}
+
 pub fn load_catalog(io: &dyn CatalogIo) -> Option<ParsedCatalog> {
     io.storage_read(INDEX_STORAGE_KEY)
         .and_then(|raw| ParsedCatalog::decode_storage_bytes(&raw))
@@ -330,7 +346,10 @@ pub fn catalog_status(io: &dyn CatalogIo, call: &Value, settings: &Value) -> Val
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let ttl = effective_ttl_secs(settings);
-    let meta = load_meta(io);
+    let mut meta = load_meta(io);
+    if meta.populated() && !has_catalog_index(io) {
+        meta.clear_index_stats();
+    }
     let stale = meta.is_stale(now, ttl);
     let source_status = meta.source_status(now, ttl);
     json!({
@@ -397,6 +416,9 @@ pub fn refresh_catalog(
         .unwrap_or(manual_ui_click);
     let ttl = effective_ttl_secs(settings);
     let mut meta = load_meta(io);
+    if meta.populated() && !has_catalog_index(io) {
+        meta.clear_index_stats();
+    }
 
     if !should_refresh(&meta, now, ttl, force, ignore_min) {
         return Ok(json!({
@@ -421,8 +443,70 @@ pub fn refresh_catalog(
         None
     };
 
+    let apply_catalog = |meta: &mut CatalogMeta,
+                         etag: Option<String>,
+                         date_secs: Option<u64>,
+                         catalog: ParsedCatalog|
+     -> Result<Value, PluginError> {
+        let (prov_cnt, model_cnt, _, _) = catalog.counts();
+        if prov_cnt == 0 || model_cnt == 0 {
+            let err = PluginError::internal("models.dev 返回空模型目录，已保留旧缓存");
+            meta.last_attempt_at = if now > 0 {
+                now
+            } else {
+                date_secs.unwrap_or(meta.last_attempt_at)
+            };
+            meta.last_error = Some(err.message.clone());
+            let _ = save_meta(io, meta);
+            return Err(err);
+        }
+        let eff_now = if now > 0 { now } else { date_secs.unwrap_or(1) };
+        let next_meta = save_catalog_snapshot(io, &catalog, eff_now, etag)?;
+        Ok(json!({
+            "ok": true,
+            "refreshed": true,
+            "skipped": false,
+            "not_modified": false,
+            "source": "models.dev",
+            "source_status": next_meta.source_status(eff_now, ttl),
+            "provider_count": next_meta.provider_count,
+            "model_count": next_meta.model_count,
+            "reasoning_count": next_meta.reasoning_count,
+            "limit_count": next_meta.limit_count,
+            "fetched_at": next_meta.fetched_at,
+            "etag": next_meta.etag,
+        }))
+    };
+
     match io.fetch_models_dev_stream(req_etag, FETCH_TIMEOUT_MS) {
         Ok(HttpStreamOutcome::NotModified { etag, date_secs }) => {
+            if !meta.populated() || !has_catalog_index(io) {
+                meta.clear_index_stats();
+                return match io.fetch_models_dev_stream(None, FETCH_TIMEOUT_MS) {
+                    Ok(HttpStreamOutcome::Catalog {
+                        etag,
+                        date_secs,
+                        catalog,
+                    }) => apply_catalog(&mut meta, etag, date_secs, catalog),
+                    Ok(HttpStreamOutcome::NotModified { date_secs, .. }) => {
+                        let err = PluginError::internal("models.dev 返回 304 但本地目录索引缺失");
+                        meta.last_attempt_at = if now > 0 {
+                            now
+                        } else {
+                            date_secs.unwrap_or(meta.last_attempt_at)
+                        };
+                        meta.last_error = Some(err.message.clone());
+                        let _ = save_meta(io, &meta);
+                        Err(err)
+                    }
+                    Err(e) => {
+                        meta.last_attempt_at = now;
+                        meta.last_error = Some(e.message.clone());
+                        let _ = save_meta(io, &meta);
+                        Err(e)
+                    }
+                };
+            }
             let eff_now = if now > 0 {
                 now
             } else {
@@ -454,36 +538,7 @@ pub fn refresh_catalog(
             etag,
             date_secs,
             catalog,
-        }) => {
-            let (prov_cnt, model_cnt, _, _) = catalog.counts();
-            if prov_cnt == 0 || model_cnt == 0 {
-                let err = PluginError::internal("models.dev 返回空模型目录，已保留旧缓存");
-                meta.last_attempt_at = if now > 0 {
-                    now
-                } else {
-                    date_secs.unwrap_or(meta.last_attempt_at)
-                };
-                meta.last_error = Some(err.message.clone());
-                let _ = save_meta(io, &meta);
-                return Err(err);
-            }
-            let eff_now = if now > 0 { now } else { date_secs.unwrap_or(1) };
-            let next_meta = save_catalog_snapshot(io, &catalog, eff_now, etag)?;
-            Ok(json!({
-                "ok": true,
-                "refreshed": true,
-                "skipped": false,
-                "not_modified": false,
-                "source": "models.dev",
-                "source_status": next_meta.source_status(eff_now, ttl),
-                "provider_count": next_meta.provider_count,
-                "model_count": next_meta.model_count,
-                "reasoning_count": next_meta.reasoning_count,
-                "limit_count": next_meta.limit_count,
-                "fetched_at": next_meta.fetched_at,
-                "etag": next_meta.etag,
-            }))
-        }
+        }) => apply_catalog(&mut meta, etag, date_secs, catalog),
         Err(e) => {
             meta.last_attempt_at = now;
             meta.last_error = Some(e.message.clone());

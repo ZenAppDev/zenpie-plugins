@@ -1,10 +1,12 @@
 //! 搜索源请求构造、响应解析归一化、多源 Mix 融合与状态码冷却策略。
 
 use std::collections::BTreeSet;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use serde_json::{Value, json};
 use zenpie_plugins_kit::net::{
-    canonical_page_key, clean_text, is_private_or_localhost_host, parse_http_url, safe_result_url,
+    canonical_page_key, clean_text, is_bidi_or_invisible, is_private_or_localhost_host,
+    parse_http_url, safe_result_url,
 };
 use zenpie_plugins_kit::{header, join_url, key_outcome, str_of};
 
@@ -55,6 +57,58 @@ fn auth_headers(kind: &str, secret: Option<&str>) -> Vec<Value> {
 
 fn first_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+fn domain_operator_clauses(scope: &SearchScope) -> Vec<String> {
+    let mut clauses = Vec::new();
+    if scope.allowed_domains.len() == 1 {
+        clauses.push(format!("site:{}", scope.allowed_domains[0]));
+    } else if scope.allowed_domains.len() > 1 {
+        let joined = scope
+            .allowed_domains
+            .iter()
+            .map(|d| format!("site:{d}"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        clauses.push(format!("({joined})"));
+    }
+    for blocked in &scope.blocked_domains {
+        clauses.push(format!("-site:{blocked}"));
+    }
+    clauses
+}
+
+fn apply_domain_operators_bounded(query: &str, scope: &SearchScope, max_chars: usize) -> String {
+    if scope.is_empty() || max_chars == 0 {
+        return first_chars(query, max_chars);
+    }
+    let clauses = domain_operator_clauses(scope);
+    let full_ops = clauses.join(" ");
+    let ops_len = full_ops.chars().count();
+    if ops_len + 2 <= max_chars {
+        let q_part = first_chars(query, max_chars - ops_len - 1);
+        let q_trimmed = q_part.trim_end();
+        return if q_trimmed.is_empty() {
+            full_ops
+        } else {
+            format!("{q_trimmed} {full_ops}")
+        };
+    }
+    let q_budget = query.chars().count().min(max_chars / 2).max(1);
+    let mut out = first_chars(query, q_budget).trim_end().to_string();
+    let mut used = out.chars().count();
+    for clause in clauses {
+        let clen = clause.chars().count();
+        let sep = usize::from(!out.is_empty());
+        if used + sep + clen <= max_chars {
+            if sep == 1 {
+                out.push(' ');
+            }
+            out.push_str(&clause);
+            used += sep + clen;
+        }
+    }
+    out
 }
 
 fn wsa_cnt_for(n: u64) -> u64 {
@@ -175,13 +229,13 @@ pub fn build_search_scoped(
             }
         }
         "deepseek" => {
-            let scoped_q = apply_domain_operators(query, scope);
+            let scoped_q = apply_domain_operators_bounded(query, scope, 128);
             (
                 "POST".into(),
                 join_url(&src.base_url, "/v1/tools/search"),
                 headers,
                 Some(json!({
-                    "query": first_chars(&scoped_q, 128),
+                    "query": scoped_q,
                     "count": max
                 })),
             )
@@ -199,13 +253,13 @@ pub fn build_search_scoped(
             )
         }
         "volcengine" => {
-            let scoped_q = apply_domain_operators(query, scope);
+            let scoped_q = apply_domain_operators_bounded(query, scope, 100);
             (
                 "POST".into(),
                 join_url(&src.base_url, "/search_api/web_search"),
                 headers,
                 Some(json!({
-                    "Query": first_chars(&scoped_q, 100),
+                    "Query": scoped_q,
                     "SearchType": "web",
                     "Count": max,
                     "Filter": {"NeedUrl": true}
@@ -247,13 +301,13 @@ pub fn build_search_scoped(
             )
         }
         "contextdev" => {
-            let scoped_q = apply_domain_operators(query, scope);
+            let scoped_q = apply_domain_operators_bounded(query, scope, 500);
             (
                 "POST".into(),
                 join_url(&src.base_url, "/v1/web/search"),
                 headers,
                 Some(json!({
-                    "query": first_chars(&scoped_q, 500),
+                    "query": scoped_q,
                     "numResults": max
                 })),
             )
@@ -543,9 +597,96 @@ fn json_i64(value: Option<&Value>) -> Option<i64> {
     }
 }
 
-/// 上游把错误放在 200 响应体里时，返回有效状态码与错误摘要。
+fn classify_error_text_status(text: &str, fallback: u16) -> u16 {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("rate limit")
+        || lower.contains("ratelimit")
+        || lower.contains("too many")
+        || lower.contains("throttl")
+        || lower.contains("requestlimit")
+        || lower.contains("qps")
+    {
+        429
+    } else if lower.contains("payment")
+        || lower.contains("credit")
+        || lower.contains("quota")
+        || lower.contains("balance")
+        || lower.contains("arrears")
+        || lower.contains("insufficient")
+        || lower.contains("limitexceeded")
+    {
+        402
+    } else if lower.contains("unauth") || lower.contains("invalid api key") {
+        401
+    } else if lower.contains("forbidden")
+        || lower.contains("accessdenied")
+        || lower.contains("authfailure")
+        || lower.contains("invalidkey")
+        || lower.contains("signature")
+    {
+        403
+    } else {
+        fallback
+    }
+}
+
 pub fn effective_search_status(kind: &str, status: u16, body: &Value) -> (u16, Option<String>) {
     match kind {
+        "anysearch" => {
+            let Some(code) = json_i64(ci_get(body, "code")) else {
+                return (status, None);
+            };
+            if code == 0 {
+                return (status, None);
+            }
+            let detail = {
+                let m = field_ci(body, "message").trim();
+                if !m.is_empty() {
+                    m
+                } else {
+                    field_ci(body, "msg").trim()
+                }
+            };
+            let msg = if detail.is_empty() {
+                format!("AnySearch 返回错误码 {code}")
+            } else {
+                format!("AnySearch 返回错误码 {code}: {detail}")
+            };
+            let mapped = match code {
+                401 => 401,
+                402 => 402,
+                403 => 403,
+                429 => 429,
+                400..=599 => code as u16,
+                _ if status < 300 => classify_error_text_status(&msg, 502),
+                _ => status,
+            };
+            (mapped, Some(msg))
+        }
+        "firecrawl" => {
+            if body.get("success").and_then(Value::as_bool) != Some(false) {
+                return (status, None);
+            }
+            let detail = {
+                let e = field_ci(body, "error").trim();
+                if !e.is_empty() {
+                    e
+                } else {
+                    field_ci(body, "message").trim()
+                }
+            };
+            let msg = if detail.is_empty() {
+                "Firecrawl 返回失败".to_string()
+            } else {
+                detail.to_string()
+            };
+            let mapped = if status >= 400 {
+                status
+            } else {
+                classify_error_text_status(&msg, 502)
+            };
+            (mapped, Some(msg))
+        }
         "volcengine" => {
             let Some(err) = ci_get(body, "ResponseMetadata")
                 .and_then(|meta| ci_get(meta, "Error"))
@@ -553,16 +694,25 @@ pub fn effective_search_status(kind: &str, status: u16, body: &Value) -> (u16, O
             else {
                 return (status, None);
             };
-            let code = json_i64(ci_get(err, "CodeN"))
-                .or_else(|| json_i64(ci_get(err, "Code")))
-                .unwrap_or(0);
+            let code_n = json_i64(ci_get(err, "CodeN")).or_else(|| json_i64(ci_get(err, "Code")));
+            let code_str = field_ci(err, "Code").trim();
             let message = field_ci(err, "Message").trim();
-            let msg = format!("{code} {message}").trim().to_string();
-            let mapped = match code {
-                10401 | 10403 | 10409 => 403,
-                10406 | 10408 | 10410 | 10412 => 402,
-                700429 => 429,
-                _ if status < 300 => 502,
+            let label = if !code_str.is_empty() {
+                code_str.to_string()
+            } else if let Some(n) = code_n {
+                n.to_string()
+            } else {
+                String::new()
+            };
+            let msg = format!("{label} {message}").trim().to_string();
+            let mapped = match code_n {
+                Some(10401 | 10403 | 10409) => 403,
+                Some(10406 | 10408 | 10410 | 10412) => 402,
+                Some(700429) => 429,
+                _ if !code_str.is_empty() => {
+                    classify_error_text_status(code_str, if status < 300 { 502 } else { status })
+                }
+                _ if status < 300 => classify_error_text_status(message, 502),
                 _ => status,
             };
             (mapped, Some(msg))
@@ -620,8 +770,59 @@ pub fn mixed_pages(lists: &[Vec<Value>], max: usize) -> Vec<Value> {
     out
 }
 
-/// 归一化 extract 结果为 `{url, title, content, truncated, content_type}`。
+fn clean_extract_content(text: &str, max: usize) -> (String, bool) {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    let mut prev_cr = false;
+    for ch in text.chars() {
+        if is_bidi_or_invisible(ch) {
+            continue;
+        }
+        let normalized = match ch {
+            '\r' => {
+                prev_cr = true;
+                '\n'
+            }
+            '\n' if prev_cr => {
+                prev_cr = false;
+                continue;
+            }
+            '\n' | '\t' => {
+                prev_cr = false;
+                ch
+            }
+            c if c.is_control() => {
+                prev_cr = false;
+                continue;
+            }
+            c => {
+                prev_cr = false;
+                c
+            }
+        };
+        if count >= max {
+            truncated = true;
+            break;
+        }
+        out.push(normalized);
+        count += 1;
+    }
+    (out, truncated)
+}
+
+fn sanitize_extract_url(candidate: Option<&str>, requested: &str) -> Option<String> {
+    if let Some(u) = candidate.map(str::trim).filter(|u| safe_result_url(u)) {
+        return Some(u.to_string());
+    }
+    let req = requested.trim();
+    safe_result_url(req).then(|| req.to_string())
+}
+
 pub fn normalize_extract(kind: &str, body: &Value, requested: &str) -> Option<Value> {
+    if effective_search_status(kind, 200, body).0 >= 400 {
+        return None;
+    }
     if kind == "anysearch" {
         if anysearch_envelope_error(body).is_some() {
             return None;
@@ -631,15 +832,14 @@ pub fn normalize_extract(kind: &str, body: &Value, requested: &str) -> Option<Va
             .get("content")
             .and_then(Value::as_str)
             .filter(|t| !t.is_empty())?;
-        let (content, truncated) = clip(text, MAX_FETCH_CHARS);
-        let url = data
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|u| !u.is_empty())
-            .unwrap_or(requested);
+        let (content, truncated) = clean_extract_content(text, MAX_FETCH_CHARS);
+        if content.trim().is_empty() {
+            return None;
+        }
+        let url = sanitize_extract_url(data.get("url").and_then(Value::as_str), requested)?;
         return Some(json!({
             "url": url,
-            "title": str_of(data, "title"),
+            "title": clean_text(str_of(data, "title").trim(), 240),
             "content": content,
             "truncated": truncated,
             "content_type": "text/plain",
@@ -652,55 +852,51 @@ pub fn normalize_extract(kind: &str, body: &Value, requested: &str) -> Option<Va
     }
     .and_then(Value::as_str)
     .filter(|t| !t.is_empty())?;
-    let (content, truncated) = clip(text, MAX_FETCH_CHARS);
-    let url = first
-        .get("url")
-        .and_then(Value::as_str)
-        .unwrap_or(requested);
+    let (content, truncated) = clean_extract_content(text, MAX_FETCH_CHARS);
+    if content.trim().is_empty() {
+        return None;
+    }
+    let url = sanitize_extract_url(first.get("url").and_then(Value::as_str), requested)?;
     Some(json!({
         "url": url,
-        "title": str_of(first, "title"),
+        "title": clean_text(str_of(first, "title").trim(), 240),
         "content": content,
         "truncated": truncated,
         "content_type": "text/plain",
     }))
 }
 
-/// 判断 KeyPool 领 Key 失败时是否应降级为匿名无 Key 访问。
 pub fn should_fallback_anonymous(src: &Source, acquire_error_code: &str) -> bool {
     src.allows_anonymous() && acquire_error_code == "invalid-input"
 }
 
-/// 将 429 `Retry-After` 钳制在 `30s..=10m`（缺失时取 60 秒）。
 pub fn clamp_rate_limit_ms(retry_after_ms: Option<u64>) -> u64 {
     retry_after_ms
         .unwrap_or(RATE_LIMIT_DEFAULT_MS)
         .clamp(RATE_LIMIT_MIN_MS, RATE_LIMIT_MAX_MS)
 }
 
-/// 搜索源按厂商与状态码映射为 KeyPool 回报 `(outcome, retry_after_ms)`。
 pub fn search_key_outcome_for(
     kind: &str,
     status: u16,
     retry_after_ms: Option<u64>,
 ) -> (&'static str, Option<u64>) {
     match status {
-        401 | 403 => ("rate-limited", Some(AUTH_COOLDOWN_MS)),
-        402 => ("rate-limited", Some(QUOTA_COOLDOWN_MS)),
-        432 | 433 if kind == "tavily" => ("rate-limited", Some(QUOTA_COOLDOWN_MS)),
-        429 => ("rate-limited", Some(clamp_rate_limit_ms(retry_after_ms))),
+        401 => ("unauthorized", Some(AUTH_COOLDOWN_MS)),
+        403 => ("quota-exhausted", Some(AUTH_COOLDOWN_MS)),
+        402 => ("quota-exhausted", Some(QUOTA_COOLDOWN_MS)),
+        432 | 433 if kind == "tavily" => ("quota-exhausted", Some(QUOTA_COOLDOWN_MS)),
+        429 => ("quota-exhausted", Some(clamp_rate_limit_ms(retry_after_ms))),
+        200..=299 => ("ok", None),
+        300..=499 => ("transient-error", None),
         _ => key_outcome(status, retry_after_ms),
     }
 }
 
-/// 上游状态是否值得换下一个源（含 Tavily `432/433` 额度超限）。
-pub fn retryable_for(kind: &str, status: u16) -> bool {
-    matches!(status, 401 | 402 | 403 | 408 | 429)
-        || (kind == "tavily" && matches!(status, 432 | 433))
-        || status >= 500
+pub fn retryable_for(_kind: &str, status: u16) -> bool {
+    !(200..300).contains(&status)
 }
 
-/// 按厂商与状态码映射 WIT 错误码。
 pub fn error_code_for(kind: &str, status: u16) -> &'static str {
     match status {
         402 | 429 => "quota-exhausted",
@@ -712,13 +908,82 @@ pub fn error_code_for(kind: &str, status: u16) -> &'static str {
     }
 }
 
-/// 校验 `fetch` 目标：只允许公网 `http(s)`，拒绝 `localhost` 与私网 / 回环 / 链路本地 IP 字面量。
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !matches!(
+        (a, b, c),
+        (0 | 10 | 127 | 224..=255, _, _)
+            | (100, 64..=127, _)
+            | (169, 254, _)
+            | (172, 16..=31, _)
+            | (192, 0, 0 | 2)
+            | (192, 168, _)
+            | (198, 18 | 19, _)
+            | (198, 51, 100)
+            | (203, 0, 113)
+    )
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_v4(v4);
+    }
+    let [a, b, ..] = ip.segments();
+    (0x2000..=0x3fff).contains(&a) && !(a == 0x2001 && matches!(b, 0 | 0x0db8)) && a != 0x2002
+}
+
+fn is_numeric_ipv4_label(label: &str) -> bool {
+    if label.is_empty() {
+        return false;
+    }
+    if let Some(hex) = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"))
+    {
+        return !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    label.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_non_canonical_ipv4_host(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    (1..=4).contains(&labels.len()) && labels.iter().all(|l| is_numeric_ipv4_label(l))
+}
+
 pub fn check_fetch_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
     let parsed = parse_http_url(trimmed)?;
+    if parsed.has_userinfo {
+        return Err("不允许在抓取地址中包含用户名或密码".into());
+    }
     let host = parsed.host_lower();
-    if host == "localhost" || host.ends_with(".localhost") {
-        return Err("不允许抓取本机地址".into());
+    if host.is_empty() || host.contains('%') {
+        return Err("抓取地址主机无效".into());
+    }
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+    {
+        return Err("不允许抓取本机或内网保留地址".into());
+    }
+    if parsed.is_ipv6 {
+        let Ok(v6) = host.parse::<Ipv6Addr>() else {
+            return Err("抓取地址 IPv6 主机格式无效".into());
+        };
+        if !is_public_v6(v6) {
+            return Err("不允许抓取私网、回环、保留或链路本地地址".into());
+        }
+        return Ok(());
+    }
+    if let Ok(v4) = host.parse::<Ipv4Addr>() {
+        if !is_public_v4(v4) {
+            return Err("不允许抓取私网、回环、保留或链路本地地址".into());
+        }
+        return Ok(());
+    }
+    if is_non_canonical_ipv4_host(&host) || !host.contains('.') {
+        return Err("不允许抓取非规范 IP 或单段内网主机名".into());
     }
     if is_private_or_localhost_host(&parsed.host) {
         return Err("不允许抓取私网、回环或链路本地地址".into());

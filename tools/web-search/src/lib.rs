@@ -19,7 +19,10 @@ use serde_json::{Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::net::{parse_http_url, percent_encode};
 
-pub use exec::{SearchIo, SearchOutcome, execute_search, is_source_cooling};
+pub use exec::{
+    SearchFailure, SearchIo, SearchOutcome, execute_search, is_source_cooling,
+    record_source_cooldown,
+};
 pub use providers::{
     build_extract, build_search, build_search_scoped, check_fetch_url, effective_search_status,
     error_code_for, mixed_pages, normalize, normalize_extract, parse_search, retryable_for,

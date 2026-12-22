@@ -109,6 +109,6 @@ async fn stage4_zero_auth_lan_cloud_and_loopback_guard_work() {
     let err = metadata
         .inference("ollama", json!({}), "/v1/chat/completions", &[], br#"{}"#)
         .await
-        .expect_err("cloud metadata address must be denied by host SSRF guard");
-    assert_eq!(err.code, ErrorCode::CapabilityDenied);
+        .expect_err("cloud metadata address must be rejected");
+    assert_eq!(err.code, ErrorCode::InvalidInput);
 }

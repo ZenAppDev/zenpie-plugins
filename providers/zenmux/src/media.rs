@@ -76,25 +76,75 @@ fn bare_model_lower(model_id: &str) -> String {
         .to_string()
 }
 
+const VIDEO_TOKENS: &[&str] = &[
+    "video",
+    "videos",
+    "video-generation",
+    "text-to-video",
+    "image-to-video",
+    "/v1/videos",
+];
+
+const IMAGE_TOKENS: &[&str] = &[
+    "image",
+    "images",
+    "imagen",
+    "image-generation",
+    "text-to-image",
+    "image-to-image",
+    "images/generations",
+    "/v1/images/generations",
+];
+
+const PURE_VIDEO_PREFIXES: &[&str] = &[
+    "veo",
+    "sora",
+    "wan-",
+    "wan2",
+    "kling",
+    "vidu",
+    "hailuo",
+    "minimax-video",
+    "magi-",
+    "runway",
+    "luma-",
+    "cogvideo",
+];
+
+const PURE_IMAGE_PREFIXES: &[&str] = &[
+    "imagen",
+    "gpt-image",
+    "dall-e",
+    "flux",
+    "ideogram",
+    "recraft",
+    "jimeng",
+    "kolors",
+    "qwen-image",
+    "hidream",
+    "cogview",
+    "grok-2-image",
+    "grok-imagine",
+];
+
 fn token_matches_video(tok: &str) -> bool {
-    matches!(
-        tok.trim().to_ascii_lowercase().as_str(),
-        "video" | "videos" | "video-generation" | "text-to-video" | "image-to-video" | "/v1/videos"
-    )
+    let t = tok.trim();
+    VIDEO_TOKENS.iter().any(|c| t.eq_ignore_ascii_case(c))
 }
 
 fn token_matches_image(tok: &str) -> bool {
-    matches!(
-        tok.trim().to_ascii_lowercase().as_str(),
-        "image"
-            | "images"
-            | "imagen"
-            | "image-generation"
-            | "text-to-image"
-            | "image-to-image"
-            | "images/generations"
-            | "/v1/images/generations"
-    )
+    let t = tok.trim();
+    IMAGE_TOKENS.iter().any(|c| t.eq_ignore_ascii_case(c))
+}
+
+fn is_pure_video_bare(bare: &str) -> bool {
+    PURE_VIDEO_PREFIXES.iter().any(|p| bare.starts_with(p))
+        || bare.contains("happywan")
+        || bare.contains("seedance")
+}
+
+fn is_pure_image_bare(bare: &str) -> bool {
+    PURE_IMAGE_PREFIXES.iter().any(|p| bare.starts_with(p)) || bare.contains("seedream")
 }
 
 /// 从上游字段（`output_modalities` / `architecture.output_modalities` / `modalities` / `suitable_api` / 类别）
@@ -159,41 +209,13 @@ pub fn classify_media_model(
     }
 
     let bare = bare_model_lower(model_id);
-    if bare.starts_with("veo")
-        || bare.starts_with("sora")
-        || bare.starts_with("wan-")
-        || bare.starts_with("wan2")
-        || bare.contains("happywan")
-        || bare.starts_with("kling")
-        || bare.contains("seedance")
-        || bare.starts_with("vidu")
-        || bare.starts_with("hailuo")
-        || bare.starts_with("minimax-video")
-        || bare.starts_with("magi-")
-        || bare.starts_with("runway")
-        || bare.starts_with("luma-")
-        || bare.starts_with("cogvideo")
-    {
+    if is_pure_video_bare(&bare) {
         return Some(MediaKind::Video);
     }
-
     if bare.contains("nano-banana")
         || bare.contains("banana")
         || (bare.starts_with("gemini-") && (bare.contains("-image") || bare.contains("image-")))
-        || bare.starts_with("imagen")
-        || bare.starts_with("gpt-image")
-        || bare.starts_with("dall-e")
-        || bare.starts_with("flux")
-        || bare.contains("seedream")
-        || bare.starts_with("ideogram")
-        || bare.starts_with("recraft")
-        || bare.starts_with("jimeng")
-        || bare.starts_with("kolors")
-        || bare.starts_with("qwen-image")
-        || bare.starts_with("hidream")
-        || bare.starts_with("cogview")
-        || bare.starts_with("grok-2-image")
-        || bare.starts_with("grok-imagine")
+        || is_pure_image_bare(&bare)
     {
         return Some(MediaKind::Image);
     }
@@ -201,7 +223,6 @@ pub fn classify_media_model(
     None
 }
 
-/// 抽取模型上游声明的原始 `output_modalities` 数组（兼容顶层、`architecture.output_modalities` 与 `modalities.output`）。
 pub fn raw_output_modalities(obj: &Map<String, Value>) -> Option<&Vec<Value>> {
     obj.get("output_modalities")
         .and_then(Value::as_array)
@@ -217,37 +238,9 @@ pub fn raw_output_modalities(obj: &Map<String, Value>) -> Option<&Vec<Value>> {
         })
 }
 
-/// 判断是否属于已知纯图像/纯视频模型名（无对话文本能力）。
 fn is_pure_media_id(model_id: &str) -> bool {
     let bare = bare_model_lower(model_id);
-    bare.starts_with("imagen")
-        || bare.starts_with("gpt-image")
-        || bare.starts_with("dall-e")
-        || bare.starts_with("flux")
-        || bare.contains("seedream")
-        || bare.starts_with("ideogram")
-        || bare.starts_with("recraft")
-        || bare.starts_with("jimeng")
-        || bare.starts_with("kolors")
-        || bare.starts_with("qwen-image")
-        || bare.starts_with("hidream")
-        || bare.starts_with("cogview")
-        || bare.starts_with("grok-2-image")
-        || bare.starts_with("grok-imagine")
-        || bare.starts_with("veo")
-        || bare.starts_with("sora")
-        || bare.starts_with("wan-")
-        || bare.starts_with("wan2")
-        || bare.contains("happywan")
-        || bare.starts_with("kling")
-        || bare.contains("seedance")
-        || bare.starts_with("vidu")
-        || bare.starts_with("hailuo")
-        || bare.starts_with("minimax-video")
-        || bare.starts_with("magi-")
-        || bare.starts_with("runway")
-        || bare.starts_with("luma-")
-        || bare.starts_with("cogvideo")
+    is_pure_image_bare(&bare) || is_pure_video_bare(&bare)
 }
 
 /// 判断媒体模型是否同时支持文本对话输出（如 `google/gemini-nano-banana-3`、`google/gemini-3-pro-image`）。
@@ -339,29 +332,19 @@ pub fn write_output_modalities(
     );
 }
 
-/// 提取 Vertex `(publisher, name)`；如传入裸模型名则默认归到 `google`。
 fn vertex_publisher_and_model(model: &str) -> Result<(String, String), PluginError> {
     let trimmed = model.trim().trim_start_matches("models/");
     if trimmed.is_empty() {
         return Err(PluginError::invalid_input("生图请求缺少 model 参数"));
     }
-    let (publisher, name) = match trimmed.split_once('/') {
-        Some((p, n)) => (p.trim(), n.trim()),
-        None => ("google", trimmed),
+    let normalized = if trimmed.contains('/') {
+        trimmed.to_string()
+    } else {
+        format!("google/{trimmed}")
     };
-    let valid = |s: &str| {
-        !s.is_empty()
-            && s != "."
-            && s != ".."
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    if !valid(publisher) || !valid(name) {
-        return Err(PluginError::invalid_input(format!(
-            "ZenMux Vertex 生图模型名不合法：`{model}`"
-        )));
-    }
-    Ok((publisher.to_string(), name.to_string()))
+    crate::routing::split_publisher_and_model_with_slug(&normalized).ok_or_else(|| {
+        PluginError::invalid_input(format!("ZenMux Vertex 生图模型名不合法：`{model}`"))
+    })
 }
 
 /// 将 OpenAI `/v1/images/generations` 或 `/v1/images/edits` 请求转换为指定域名 ZenMux Vertex `:generateContent`。

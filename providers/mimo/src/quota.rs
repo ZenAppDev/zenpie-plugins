@@ -67,7 +67,7 @@ pub fn parse_token_plan_quota(spec: &ProviderSpec, body: &Value) -> Result<Value
             QuotaWindow::new("Credits")
                 .used(Some(used))
                 .limit(Some(limit))
-                .remaining(remaining)
+                .remaining(Some(eff_remaining))
                 .usage_percent(Some(usage_percent))
                 .resets_at(resets_at)
                 .unit(Some("credits".into()))

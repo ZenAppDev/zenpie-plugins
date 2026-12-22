@@ -1042,15 +1042,22 @@ fn finalize_entry(
         merged.insert("protocols".into(), json!(protocols));
     } else if !extracted_protos.is_empty() {
         merged.insert("protocols".into(), json!(extracted_protos));
+    } else {
+        merged.insert("protocols".into(), json!([preferred_proto]));
     }
 
-    // Builder Plan 按 Flows 计费不列 token 单价；PAYG 输出归一化单价
     if plan.id == PAYG.id {
         let flat = detail.map(|d| &d.flat_prices);
         let variable = detail
             .map(|d| d.variable_pricings.as_slice())
             .unwrap_or(&[]);
         if let Some(cost) = model_cost(merged.get("pricings"), flat, variable) {
+            if let Some(caps) = merged
+                .get_mut("capabilities")
+                .and_then(Value::as_object_mut)
+            {
+                caps.insert("pricing".into(), cost.clone());
+            }
             merged.insert("cost".into(), cost);
         }
     }

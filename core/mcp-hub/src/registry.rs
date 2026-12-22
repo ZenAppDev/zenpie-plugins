@@ -24,8 +24,8 @@ use crate::net::{LruCache, sha256_hex};
 use crate::{opt_str_val, parse_static_json};
 
 pub use curated::{
-    CuratedEntry, bundled_curated_entries, curated_matches_in, curated_meta_action,
-    curated_preview_in, parse_curated_catalog,
+    CuratedAuthMode, CuratedEntry, bundled_curated_entries, curated_matches_in,
+    curated_meta_action, curated_preview_in, infer_listing_category, parse_curated_catalog,
 };
 pub use external::{
     glama_detail_url, glama_search_url, parse_glama_preview, parse_glama_search,
@@ -45,7 +45,8 @@ pub use official::{
 pub const CURATED_CATALOG_URL: &str =
     "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/catalogs/mcp-curated.json";
 /// Compile-time offline fallback for the curated catalog (lives in plugin Wasm, never in host).
-pub const BUNDLED_CURATED_JSON: &str = include_str!("../../../catalogs/mcp-curated.json");
+pub const BUNDLED_CURATED_JSON: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/mcp-curated.min.json"));
 /// Official MCP Registry v0.1 endpoint.
 pub const OFFICIAL_REGISTRY_URL: &str = "https://registry.modelcontextprotocol.io/v0.1/servers";
 /// Glama MCP Directory v1 endpoint.
@@ -235,7 +236,6 @@ impl Endpoint {
     }
 }
 
-/// Pinned version preview (`zenpie_api::mcp_registry::Preview`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     pub listing: Listing,
@@ -243,10 +243,10 @@ pub struct Preview {
     pub unavailable: Vec<String>,
     pub sha256: String,
     pub attribution: Option<String>,
+    pub auth_mode: Option<String>,
 }
 
 impl Preview {
-    /// Build a preview with deterministic canonical SHA-256 digest.
     pub fn build(
         listing: Listing,
         endpoints: Vec<Endpoint>,
@@ -266,10 +266,15 @@ impl Preview {
             unavailable,
             sha256,
             attribution,
+            auth_mode: None,
         }
     }
 
-    /// Serialize to `zenpie_api::mcp_registry::Preview` wire JSON.
+    pub fn with_auth_mode(mut self, mode: CuratedAuthMode) -> Self {
+        self.auth_mode = Some(mode.as_str().to_string());
+        self
+    }
+
     pub fn to_json(&self) -> Value {
         let mut obj = jobj!(
             "listing": self.listing.to_json(),
@@ -279,6 +284,10 @@ impl Preview {
         );
         if let Some(attr) = &self.attribution {
             obj["attribution"] = Value::String(attr.clone());
+        }
+        if let Some(mode) = &self.auth_mode {
+            obj["auth_mode"] = Value::String(mode.clone());
+            obj["oauth_supported"] = Value::Bool(mode == "oauth");
         }
         obj
     }

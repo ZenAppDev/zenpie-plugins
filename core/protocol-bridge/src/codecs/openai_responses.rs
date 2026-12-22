@@ -13,6 +13,9 @@ pub use stream_decode::StreamDecoder;
 pub use stream_encode::StreamEncoder;
 
 use crate::codecs::openai_chat::clamp_chat_effort;
+use crate::codecs::openai_chat::models::{
+    is_adaptive_openai_reasoning_model, is_fixed_reasoning_model, is_non_reasoning_openai_model,
+};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,31 +68,13 @@ fn instructions_after_input(model: &str) -> bool {
 }
 
 fn responses_reasoning_tier(model: &str) -> ResponsesReasoningTier {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
-    if bare.starts_with("gpt-4")
-        || bare.starts_with("gpt-3.5")
-        || bare.starts_with("chatgpt-4o")
-        || (bare.starts_with("gpt-5") && (bare.contains("-chat-latest") || bare.ends_with("-chat")))
-    {
+    if is_non_reasoning_openai_model(model) {
         return ResponsesReasoningTier::None;
     }
-    if bare.starts_with("o1")
-        || bare.starts_with("o3")
-        || bare.starts_with("o4")
-        || bare.starts_with("codex-mini")
-        || bare == "gpt-5"
-        || bare.starts_with("gpt-5-mini")
-        || bare.starts_with("gpt-5-nano")
-        || bare.starts_with("gpt-5-2025")
-        || (bare.starts_with("gpt-5") && (bare.contains("-codex") || bare.contains("-pro")))
-    {
+    if is_fixed_reasoning_model(model) {
         return ResponsesReasoningTier::Fixed;
     }
-    if bare.starts_with("gpt-5")
-        || bare.starts_with("gpt-6")
-        || parse_gpt_version(bare).is_some_and(|(major, _)| major >= 5)
-    {
+    if is_adaptive_openai_reasoning_model(model) {
         return ResponsesReasoningTier::Adaptive;
     }
     ResponsesReasoningTier::Compatible

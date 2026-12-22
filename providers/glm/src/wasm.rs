@@ -3,19 +3,29 @@ mod oauth_flow;
 use zenpie_plugin::guest::host;
 use zenpie_plugin::result;
 use zenpie_plugins_kit::wasm::{
-    acquire_key as acquire, drop_req_body, http, read_body_bounded, report_send_failure,
+    BoundedInspectDecision, acquire_key as acquire, drop_req_body, http,
+    inspect_bounded_200_response, inspect_small_error_body, read_body_bounded, report_send_failure,
     run_test_connection, settings,
 };
-use zenpie_plugins_kit::{header, retry_after_ms, str_of};
+use zenpie_plugins_kit::{header, is_confirmed_quota_exhaustion, retry_after_ms, str_of};
 
 use super::*;
+use crate::routing::{extract_error_code_from_value, map_biz_http_status};
 use oauth_flow::resolve_key_or_report;
 pub use oauth_flow::{authorize, finish, refresh};
 
 const METADATA_TIMEOUT_MS: u32 = 15_000;
 const CALL_TIMEOUT_MS: u64 = 600_000;
-const CHUNK: usize = 8 * 1024;
+const CHUNK: usize = 16 * 1024;
 const MAX_PAT_RETRY_BODY_BYTES: usize = 32 * 1024 * 1024;
+const ERROR_INSPECT_CAP: usize = 16 * 1024;
+
+fn now_unix_secs(args: &Value) -> u64 {
+    args.get("now-unix-secs")
+        .and_then(Value::as_i64)
+        .filter(|&n| n > 0)
+        .map_or(0, |n| n as u64)
+}
 
 fn current_settings() -> Result<PluginSettings, PluginError> {
     PluginSettings::parse(&settings("default"))
@@ -87,13 +97,14 @@ pub fn models(args: Value) -> Option<Value> {
     result((|| {
         let spec = spec_of(&args)?;
         let pool = pool_of(spec, &args);
+        let now = now_unix_secs(&args);
         let (key_id, cred) = acquire_cred(spec, &pool)?;
         let is_pat = matches!(cred, StoredCredential::OAuthPat { .. });
         let url = format!("{}/models", spec.openai_base());
 
         let mut force_refresh = false;
         loop {
-            let active_key = resolve_key_or_report(&pool, &key_id, &cred, force_refresh)?;
+            let active_key = resolve_key_or_report(&pool, &key_id, &cred, force_refresh, now)?;
             let headers = vec![
                 header("accept", "application/json"),
                 header("authorization", &format!("Bearer {active_key}")),
@@ -161,13 +172,47 @@ pub fn models(args: Value) -> Option<Value> {
     })())
 }
 
-/// 检查 `/v1/responses` 的非流式 JSON `200` 响应体是否包裹了智谱业务拒绝信封。
-/// 若响应体超过 64 KiB 则视为真实正常回复，拼接回句柄原样透传（不截断）。
-fn inspect_responses_200(mut resp: Value) -> Result<(Value, u16, Option<i64>), PluginError> {
-    let Some(handle) = resp.get("body").and_then(Value::as_u64) else {
-        return Ok((resp, 200, None));
+enum Responses200Action {
+    RetryPat,
+    Done(Option<Value>),
+}
+
+fn handle_responses_200(
+    mut resp: Value,
+    pool: &str,
+    key_id: &str,
+    can_retry_pat: bool,
+) -> Responses200Action {
+    if !can_retry_pat {
+        let out = inspect_bounded_200_response(
+            resp,
+            ENVELOPE_INSPECT_CAP,
+            pool,
+            Some(key_id),
+            |bytes, headers| {
+                if let Some(env) = parse_zhipu_envelope(bytes) {
+                    let mapped = zhipu_code_status(env.code);
+                    let normalized = zhipu_error_body(&env);
+                    let (outcome, retry) =
+                        key_outcome(mapped, Some(env.code), retry_after_ms(headers));
+                    BoundedInspectDecision::Replace {
+                        status: mapped,
+                        body: normalized,
+                        outcome,
+                        retry_after_ms: retry,
+                    }
+                } else {
+                    BoundedInspectDecision::PassThrough
+                }
+            },
+        );
+        return Responses200Action::Done(out);
+    }
+
+    let Some(handle) = resp.get("body").and_then(Value::as_u64).map(|h| h as u32) else {
+        host::keypool_report(pool, key_id, "ok", None);
+        return Responses200Action::Done(result(Ok(resp)));
     };
-    let handle = handle as u32;
     let mut bytes = Vec::new();
     let mut buf = [0u8; CHUNK];
     let mut exceeded = false;
@@ -183,13 +228,25 @@ fn inspect_responses_200(mut resp: Value) -> Result<(Value, u16, Option<i64>), P
             Ok(None) => break,
             Err(e) => {
                 host::body_drop(handle);
-                return Err(e);
+                report_send_failure(pool, key_id, &e);
+                return Responses200Action::Done(result(Err(e)));
             }
         }
     }
     if exceeded {
+        host::keypool_report(pool, key_id, "ok", None);
         let (read_h, write_h) = host::body_new_pipe();
-        let mut pipe_err: Option<PluginError> = host::body_write_chunk(write_h, &bytes).err();
+        if let Some(obj) = resp.as_object_mut() {
+            obj.insert("body".into(), json!(read_h));
+        }
+        host::early_return(&json!({"ok": resp}));
+        let mut pipe_err: Option<PluginError> = None;
+        for chunk in bytes.chunks(CHUNK) {
+            if let Err(e) = host::body_write_chunk(write_h, chunk) {
+                pipe_err = Some(e);
+                break;
+            }
+        }
         if pipe_err.is_none() {
             loop {
                 match host::body_read_chunk(handle, &mut buf) {
@@ -208,141 +265,160 @@ fn inspect_responses_200(mut resp: Value) -> Result<(Value, u16, Option<i64>), P
             }
         }
         host::body_drop(handle);
-        if let Some(err) = pipe_err {
-            host::body_finish(write_h, Some(&err));
-            host::body_drop(read_h);
-            return Err(err);
-        }
-        host::body_finish(write_h, None);
-        if let Some(obj) = resp.as_object_mut() {
-            obj.insert("body".into(), json!(read_h));
-        }
-        return Ok((resp, 200, None));
+        host::body_finish(write_h, pipe_err.as_ref());
+        return Responses200Action::Done(None);
     }
     host::body_drop(handle);
     if let Some(env) = parse_zhipu_envelope(&bytes) {
         let mapped = zhipu_code_status(env.code);
+        if mapped == 401 {
+            return Responses200Action::RetryPat;
+        }
         let normalized = zhipu_error_body(&env);
+        let (outcome, retry) =
+            key_outcome(mapped, Some(env.code), retry_after_ms(&resp["headers"]));
+        host::keypool_report(pool, key_id, outcome, retry);
         let rebuilt = host::body_from_bytes(&normalized);
         if let Some(obj) = resp.as_object_mut() {
             obj.insert("status".into(), json!(mapped));
             obj.insert("body".into(), json!(rebuilt));
         }
-        return Ok((resp, mapped, Some(env.code)));
+        return Responses200Action::Done(result(Ok(resp)));
     }
+    host::keypool_report(pool, key_id, "ok", None);
     let rebuilt = host::body_from_bytes(&bytes);
     if let Some(obj) = resp.as_object_mut() {
         obj.insert("body".into(), json!(rebuilt));
     }
-    Ok((resp, 200, None))
+    Responses200Action::Done(result(Ok(resp)))
 }
 
 pub fn call(args: Value) -> Option<Value> {
-    result((|| {
-        let req = &args["req"];
-        let spec = match spec_of(&args) {
-            Ok(s) => s,
-            Err(e) => {
-                drop_req_body(req);
-                return Err(e);
-            }
-        };
-        let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
-        if !is_allowed_inference_method(method) {
+    let req = &args["req"];
+    let spec = match spec_of(&args) {
+        Ok(s) => s,
+        Err(e) => {
             drop_req_body(req);
-            return Err(PluginError::invalid_input(format!(
-                "provider-glm 推理接口只支持 POST，收到 `{method}`"
-            )));
+            return result(Err(e));
         }
-        let gateway_path = str_of(req, "url");
-        let url = match upstream_url(spec, gateway_path) {
-            Some(u) => u,
-            None => {
-                drop_req_body(req);
-                return Err(
-                    if gateway_path == RESPONSES_PATH && spec.plan == PlanKind::Payg {
-                        PluginError::invalid_input(format!(
-                            "`{}`（按量付费）不支持 {RESPONSES_PATH}，请改用 {CHAT_PATH} / {MESSAGES_PATH} 或切换到 Coding Plan",
-                            spec.id
-                        ))
-                    } else {
-                        PluginError::invalid_input(format!(
-                            "provider-glm 不支持推理路径 `{gateway_path}`"
-                        ))
-                    },
-                );
-            }
+    };
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
+    if !is_allowed_inference_method(method) {
+        drop_req_body(req);
+        return result(Err(PluginError::invalid_input(format!(
+            "provider-glm 推理接口只支持 POST，收到 `{method}`"
+        ))));
+    }
+    let gateway_path = str_of(req, "url");
+    let url = match upstream_url(spec, gateway_path) {
+        Some(u) => u,
+        None => {
+            drop_req_body(req);
+            return result(Err(
+                if gateway_path == RESPONSES_PATH && spec.plan == PlanKind::Payg {
+                    PluginError::invalid_input(format!(
+                        "`{}`（按量付费）不支持 {RESPONSES_PATH}，请改用 {CHAT_PATH} / {MESSAGES_PATH} 或切换到 Coding Plan",
+                        spec.id
+                    ))
+                } else {
+                    PluginError::invalid_input(format!(
+                        "provider-glm 不支持推理路径 `{gateway_path}`"
+                    ))
+                },
+            ));
+        }
+    };
+    let pool = pool_of(spec, &args);
+    let now = now_unix_secs(&args);
+    let (key_id, cred) = match acquire_cred(spec, &pool) {
+        Ok(pair) => pair,
+        Err(e) => {
+            drop_req_body(req);
+            return result(Err(e));
+        }
+    };
+    let is_pat = matches!(cred, StoredCredential::OAuthPat { .. });
+    let timeout = req
+        .get("timeout-ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(CALL_TIMEOUT_MS);
+
+    let buffered_req = if is_pat {
+        match req.get("body").and_then(Value::as_u64) {
+            Some(h) => match read_body_bounded(
+                h as u32,
+                MAX_PAT_RETRY_BODY_BYTES,
+                "GLM OAuth PAT 请求体超过 32 MiB 上限",
+            ) {
+                Ok(b) => Some(b),
+                Err(e) => return result(Err(e)),
+            },
+            None => Some(Vec::new()),
+        }
+    } else {
+        None
+    };
+
+    let mut force_refresh = false;
+    loop {
+        let active_key = match resolve_key_or_report(&pool, &key_id, &cred, force_refresh, now) {
+            Ok(k) => k,
+            Err(e) => return result(Err(e)),
         };
-        let pool = pool_of(spec, &args);
-        let (key_id, cred) = match acquire_cred(spec, &pool) {
-            Ok(pair) => pair,
+        let body_val = match &buffered_req {
+            Some(bytes) => json!(host::body_from_bytes(bytes)),
+            None => req.get("body").cloned().unwrap_or(Value::Null),
+        };
+        let resp = match host::http_send(&json!({
+            "method": "POST",
+            "url": url,
+            "headers": auth_headers(&req["headers"], &active_key, gateway_path),
+            "body": body_val,
+            "timeout-ms": timeout,
+        })) {
+            Ok(r) => r,
             Err(e) => {
-                drop_req_body(req);
-                return Err(e);
+                report_send_failure(&pool, &key_id, &e);
+                return result(Err(e));
             }
         };
-        let is_pat = matches!(cred, StoredCredential::OAuthPat { .. });
-        let timeout = req
-            .get("timeout-ms")
-            .and_then(Value::as_u64)
-            .unwrap_or(CALL_TIMEOUT_MS);
-
-        // PAT 模式可能因短期令牌过期触发一次 401 自动刷新重试，按上限读取请求体；
-        // 普通 API Key / 持久化 OAuth Key 走零拷贝句柄直通（字节不进 Wasm 内存）。
-        let buffered_req = if is_pat {
-            match req.get("body").and_then(Value::as_u64) {
-                Some(h) => Some(read_body_bounded(
-                    h as u32,
-                    MAX_PAT_RETRY_BODY_BYTES,
-                    "GLM OAuth PAT 请求体超过 32 MiB 上限",
-                )?),
-                None => Some(Vec::new()),
-            }
-        } else {
-            None
-        };
-
-        let mut force_refresh = false;
-        loop {
-            let active_key = resolve_key_or_report(&pool, &key_id, &cred, force_refresh)?;
-            let body_val = match &buffered_req {
-                Some(bytes) => json!(host::body_from_bytes(bytes)),
-                None => req.get("body").cloned().unwrap_or(Value::Null),
-            };
-            let resp = match host::http_send(&json!({
-                "method": "POST",
-                "url": url,
-                "headers": auth_headers(&req["headers"], &active_key, gateway_path),
-                "body": body_val,
-                "timeout-ms": timeout,
-            })) {
-                Ok(r) => r,
-                Err(e) => {
-                    report_send_failure(&pool, &key_id, &e);
-                    return Err(e);
+        let raw_status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+        if raw_status == 200
+            && matches!(gateway_path, RESPONSES_PATH | CHAT_PATH | MESSAGES_PATH)
+            && should_inspect_responses_200(&resp["headers"])
+        {
+            match handle_responses_200(resp, &pool, &key_id, is_pat && !force_refresh) {
+                Responses200Action::RetryPat => {
+                    force_refresh = true;
+                    continue;
                 }
-            };
-            let raw_status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-            let (resp, status, biz_code) = if raw_status == 200
-                && matches!(gateway_path, RESPONSES_PATH | CHAT_PATH | MESSAGES_PATH)
-                && should_inspect_responses_200(&resp["headers"])
-            {
-                inspect_responses_200(resp)?
-            } else {
-                (resp, raw_status, None)
-            };
-            if is_pat && status == 401 && !force_refresh {
-                if let Some(h) = resp.get("body").and_then(Value::as_u64) {
-                    host::body_drop(h as u32);
-                }
-                force_refresh = true;
-                continue;
+                Responses200Action::Done(out) => return out,
             }
-            let (outcome, retry) = key_outcome(status, biz_code, retry_after_ms(&resp["headers"]));
-            host::keypool_report(&pool, &key_id, outcome, retry);
-            return Ok(resp);
         }
-    })())
+        if is_pat && raw_status == 401 && !force_refresh {
+            if let Some(h) = resp.get("body").and_then(Value::as_u64) {
+                host::body_drop(h as u32);
+            }
+            force_refresh = true;
+            continue;
+        }
+        let (resp, biz_code, quota_hit) = if matches!(raw_status, 400 | 403 | 429) {
+            let (rebuilt, parsed) = inspect_small_error_body(resp, ERROR_INSPECT_CAP);
+            let code = parsed.as_ref().and_then(extract_error_code_from_value);
+            let exhausted = parsed.as_ref().is_some_and(is_confirmed_quota_exhaustion);
+            (rebuilt, code, exhausted)
+        } else {
+            (resp, None, false)
+        };
+        let retry_ms = retry_after_ms(&resp["headers"]);
+        let (outcome, retry) = if quota_hit && matches!(raw_status, 400 | 429) {
+            ("quota-exhausted", retry_ms)
+        } else {
+            key_outcome(raw_status, biz_code, retry_ms)
+        };
+        host::keypool_report(&pool, &key_id, outcome, retry);
+        return result(Ok(resp));
+    }
 }
 
 pub fn quota(args: Value) -> Option<Value> {
@@ -368,10 +444,11 @@ pub fn quota(args: Value) -> Option<Value> {
         };
         let is_pat = matches!(cred, StoredCredential::OAuthPat { .. });
         let origin = spec.site.api_origin();
+        let now = now_unix_secs(&args);
 
         let mut force_refresh = false;
         loop {
-            let active_key = resolve_key_or_report(&pool, &key_id, &cred, force_refresh)?;
+            let active_key = resolve_key_or_report(&pool, &key_id, &cred, force_refresh, now)?;
 
             if spec.plan == PlanKind::Payg {
                 let url = format!("{origin}/api/biz/account/query-customer-account-report");
@@ -398,7 +475,7 @@ pub fn quota(args: Value) -> Option<Value> {
                     }
                     Err(e) => {
                         let biz_code = extract_error_code(&raw);
-                        let mapped = biz_code.map(zhipu_code_status).unwrap_or(status);
+                        let mapped = map_biz_http_status(status, biz_code);
                         if is_pat && mapped == 401 && !force_refresh {
                             force_refresh = true;
                             continue;
@@ -412,7 +489,6 @@ pub fn quota(args: Value) -> Option<Value> {
                 return payg_balance_view(spec, &data);
             }
 
-            // Coding Plan：查 /api/monitor/usage/quota/limit + 可选 /api/biz/subscription/list
             let limit_url = format!("{origin}/api/monitor/usage/quota/limit");
             let (status, resp_headers, raw) = match http(
                 "GET",
@@ -437,7 +513,7 @@ pub fn quota(args: Value) -> Option<Value> {
                 }
                 Err(e) => {
                     let biz_code = extract_error_code(&raw);
-                    let mapped = biz_code.map(zhipu_code_status).unwrap_or(status);
+                    let mapped = map_biz_http_status(status, biz_code);
                     if is_pat && mapped == 401 && !force_refresh {
                         force_refresh = true;
                         continue;

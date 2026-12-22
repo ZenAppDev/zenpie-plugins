@@ -7,8 +7,8 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
 use crate::catalog::{
-    CatalogIo, IndexedCatalog, load_catalog, lookup_catalog_metadata, lookup_exact_reasoning_entry,
-    lookup_sibling_metadata, lookup_sibling_reasoning,
+    CatalogIo, IndexedCatalog, load_catalog, lookup_alias_sibling_pricing, lookup_catalog_metadata,
+    lookup_exact_reasoning_entry, lookup_sibling_metadata, lookup_sibling_reasoning,
 };
 use crate::keys::{
     base_family_from_kin, cmp_version_tuple, is_catalog_aggregator, normalize_maker_catalog,
@@ -165,6 +165,7 @@ struct EnrichedCandidate {
     reasoning_efforts: Vec<String>,
     default_reasoning_effort: Option<String>,
     limit: Option<ModelLimit>,
+    pricing: Option<ModelPricing>,
 }
 
 fn enrich_single_model(
@@ -318,7 +319,7 @@ fn enrich_single_model(
                                 }
                             }
                             Some(OfflineReasoningProfile::Reasoning(_)) => {
-                                if existing_efforts.is_empty() || is_agg {
+                                if existing_efforts.is_empty() || is_agg || is_generic_fallback {
                                     efforts.clear();
                                 }
                             }
@@ -490,7 +491,7 @@ fn enrich_single_model(
         && !legacy_gen
         && !is_finetuned_id(bare);
 
-    let pricing = obj
+    let provider_pricing = obj
         .get("pricing")
         .or_else(|| obj.get("cost"))
         .and_then(ModelPricing::from_json)
@@ -499,8 +500,38 @@ fn enrich_single_model(
                 .as_ref()
                 .and_then(|c| c.get("pricing").or_else(|| c.get("cost")))
                 .and_then(ModelPricing::from_json)
-        })
-        .or_else(|| exact_md_meta.as_ref().and_then(|m| m.pricing.clone()));
+        });
+    let catalog_pricing = exact_md_meta
+        .as_ref()
+        .and_then(|m| m.pricing.clone())
+        .or_else(|| {
+            catalog
+                .zip(keys.as_ref())
+                .and_then(|(cat, k)| lookup_alias_sibling_pricing(cat, provider_id, k))
+        });
+    let has_provider_pricing = provider_pricing.is_some();
+    let pricing = match (provider_pricing, catalog_pricing) {
+        (Some(mut prov), Some(cat)) => {
+            if prov.source.is_none() {
+                prov.source = Some("provider".into());
+            }
+            prov.merge_missing(&cat);
+            Some(prov)
+        }
+        (Some(mut prov), None) => {
+            if prov.source.is_none() {
+                prov.source = Some("provider".into());
+            }
+            Some(prov)
+        }
+        (None, Some(mut cat)) => {
+            if cat.source.is_none() {
+                cat.source = Some("catalog".into());
+            }
+            Some(cat)
+        }
+        (None, None) => None,
+    };
 
     let release_date = obj
         .get("release_date")
@@ -573,7 +604,7 @@ fn enrich_single_model(
         cap_map.insert("attachment".into(), Value::Bool(att));
     }
     if let Some(ref p) = pricing
-        && !cap_map.contains_key("pricing")
+        && (has_provider_pricing || !cap_map.contains_key("pricing"))
     {
         cap_map.insert("pricing".into(), p.to_json());
     }
@@ -610,7 +641,7 @@ fn enrich_single_model(
             }),
         );
     }
-    if let Some(p) = pricing {
+    if let Some(ref p) = pricing {
         out_obj.insert("pricing".into(), p.to_json());
     }
     if let Some(rd) = release_date {
@@ -656,6 +687,7 @@ fn enrich_single_model(
         reasoning_efforts,
         default_reasoning_effort,
         limit: final_limit,
+        pricing,
     })
 }
 
@@ -670,6 +702,7 @@ struct BatchDonor {
     reasoning_disabled: bool,
     default_effort: Option<String>,
     limit: Option<ModelLimit>,
+    pricing: Option<ModelPricing>,
 }
 
 /// 在同一供应商批次内为仍缺思考档位、默认档位或上下文上限的新版本模型执行同家族兄弟兜底继承。
@@ -692,6 +725,7 @@ fn apply_batch_sibling_inheritance(candidates: &mut [EnrichedCandidate]) {
                 && !reasoning_disabled
                 && c.default_reasoning_effort.is_none()
                 && c.limit.is_none()
+                && c.pricing.is_none()
             {
                 return None;
             }
@@ -709,6 +743,7 @@ fn apply_batch_sibling_inheritance(candidates: &mut [EnrichedCandidate]) {
                 reasoning_disabled,
                 default_effort: c.default_reasoning_effort.clone(),
                 limit: c.limit.clone(),
+                pricing: c.pricing.clone(),
             })
         })
         .collect();
@@ -728,7 +763,8 @@ fn apply_batch_sibling_inheritance(candidates: &mut [EnrichedCandidate]) {
         let needs_default =
             !cand.reasoning_efforts.is_empty() && cand.default_reasoning_effort.is_none();
         let needs_limit = cand.limit.is_none();
-        if !needs_reasoning && !needs_default && !needs_limit {
+        let needs_pricing = cand.pricing.is_none();
+        if !needs_reasoning && !needs_default && !needs_limit && !needs_pricing {
             continue;
         }
         let Some((want_kin, want_ver)) = cand.kin_ver.as_ref() else {
@@ -822,6 +858,28 @@ fn apply_batch_sibling_inheritance(candidates: &mut [EnrichedCandidate]) {
                 obj.insert("limit".into(), Value::Object(lobj));
             }
             cand.limit = Some(lim);
+        }
+
+        if needs_pricing
+            && let Some(donor) = donors.iter().find(|d| {
+                d.idx != idx
+                    && d.pricing.is_some()
+                    && d.exact_kin == *want_kin
+                    && cmp_version_tuple(&d.ver, want_ver) == Ordering::Equal
+                    && !(cand.vendor_scope.is_some()
+                        && d.vendor_scope.is_some()
+                        && cand.vendor_scope != d.vendor_scope)
+            })
+            && let Some(p) = donor.pricing.clone()
+        {
+            let pj = p.to_json();
+            if let Some(obj) = cand.out.as_object_mut() {
+                obj.insert("pricing".into(), pj.clone());
+                if let Some(cap) = obj.get_mut("capabilities").and_then(Value::as_object_mut) {
+                    cap.insert("pricing".into(), pj);
+                }
+            }
+            cand.pricing = Some(p);
         }
     }
 }

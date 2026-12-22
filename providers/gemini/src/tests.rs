@@ -259,6 +259,7 @@ fn parse_models_handles_native_models_reasoning_media_web_search_and_allowlist()
             "imagen-3.0-generate-002",
             "imagen-4.0-fast-generate-001",
             "veo-2.0-generate-001",
+            "embedding-001",
         ]
     );
 

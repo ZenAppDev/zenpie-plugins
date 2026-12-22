@@ -58,6 +58,9 @@ async fn stage4_agy_syncs_flat_mcp_gemini_and_skills_and_cleans_disabled_dimensi
         listed[0]["rules_paths"],
         json!(["~/.gemini/config/GEMINI.md"])
     );
+    assert_eq!(listed[0]["model_support"], json!("none"));
+    assert_eq!(listed[0]["supports_mcp"], json!(true));
+    assert_eq!(listed[0]["supports_reasoning_effort"], json!(false));
     assert_eq!(listed[0]["scopes"], json!(["global"]));
     assert!(listed[0].get("launch").is_none());
     assert_eq!(listed[0]["auth_delivery"]["kind"], "manual_override");

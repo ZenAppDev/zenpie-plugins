@@ -9,6 +9,7 @@ use crate::net::clean_text;
 use crate::registry::safe_header;
 use crate::{cat2, cat3, cat4};
 
+use super::cli::{is_benign_header, is_env_placeholder, strip_bearer_prefix};
 use super::{
     MAX_ENV_VARS, MAX_HEADERS, MAX_TEXT_BYTES, ParsedSecret, ParsedServer, SCRUBBED_PLACEHOLDER,
     derive_label_from_command, derive_label_from_url, scrub_url_secrets, validate_mcp_endpoint_url,
@@ -30,6 +31,7 @@ fn scrub_server_obj(obj: &mut serde_json::Map<String, Value>) -> bool {
         for value in env.values_mut() {
             if let Some(s) = value.as_str()
                 && !s.is_empty()
+                && !is_env_placeholder(s)
                 && !s.contains(SCRUBBED_PLACEHOLDER)
             {
                 *value = Value::String(SCRUBBED_PLACEHOLDER.to_string());
@@ -38,13 +40,19 @@ fn scrub_server_obj(obj: &mut serde_json::Map<String, Value>) -> bool {
         }
     }
     if let Some(headers) = obj.get_mut("headers").and_then(Value::as_object_mut) {
-        for hval in headers.values_mut() {
-            if let Some(s) = hval.as_str()
-                && !s.trim().is_empty()
-                && !s.contains(SCRUBBED_PLACEHOLDER)
-            {
-                *hval = Value::String(SCRUBBED_PLACEHOLDER.to_string());
-                scrubbed = true;
+        for (hname, hval) in headers.iter_mut() {
+            if is_benign_header(&hname.trim().to_ascii_lowercase()) {
+                continue;
+            }
+            if let Some(s) = hval.as_str() {
+                let check = strip_bearer_prefix(s).unwrap_or(s.trim());
+                if !check.is_empty()
+                    && !is_env_placeholder(check)
+                    && !s.contains(SCRUBBED_PLACEHOLDER)
+                {
+                    *hval = Value::String(SCRUBBED_PLACEHOLDER.to_string());
+                    scrubbed = true;
+                }
             }
         }
     }
@@ -160,9 +168,6 @@ fn parse_json_server_entry(
                 let Some(val_str) = value.as_str() else {
                     return Err(cat3(&scope, " 的 env.", &cat2(name, " 必须是字符串")));
                 };
-                if val_str.is_empty() {
-                    return Err(cat4(&scope, " 的环境变量 `", env_name, "` 不能为空"));
-                }
                 if val_str.len() > MAX_TEXT_BYTES || val_str.contains('\0') {
                     return Err(cat4(
                         &scope,
@@ -171,14 +176,20 @@ fn parse_json_server_entry(
                         "` 包含非法字符或过长",
                     ));
                 }
-                if val_str != SCRUBBED_PLACEHOLDER {
-                    env_secrets.push(ParsedSecret {
-                        kind: "env",
-                        name: env_name.to_string(),
-                        bearer: false,
-                        value: val_str.to_string(),
-                    });
+                if val_str.is_empty() || val_str == SCRUBBED_PLACEHOLDER {
+                    continue;
                 }
+                let secret_value = if is_env_placeholder(val_str) {
+                    String::new()
+                } else {
+                    val_str.to_string()
+                };
+                env_secrets.push(ParsedSecret {
+                    kind: "env",
+                    name: env_name.to_string(),
+                    bearer: false,
+                    value: secret_value,
+                });
             }
         }
         Some(_) => return Err(cat2(&scope, " 的 env 必须是键值对对象")),
@@ -213,6 +224,9 @@ fn parse_json_server_entry(
                         continue;
                     }
                     let lower = hname.trim().to_ascii_lowercase();
+                    if is_benign_header(&lower) {
+                        continue;
+                    }
                     if !safe_header(&lower) {
                         return Err(cat4(
                             &scope,
@@ -224,26 +238,29 @@ fn parse_json_server_entry(
                     if !seen_headers.insert(lower.clone()) {
                         return Err(cat4(&scope, " 的请求头 `", &lower, "` 重复声明"));
                     }
-                    let (bearer, value) = if lower == "authorization" {
-                        if let Some(rest) = raw_val
-                            .strip_prefix("Bearer ")
-                            .or_else(|| raw_val.strip_prefix("bearer "))
-                        {
-                            (true, rest.trim().to_string())
+                    let (bearer, raw_secret) = if lower == "authorization" {
+                        if let Some(rest) = strip_bearer_prefix(raw_val) {
+                            (true, rest)
                         } else {
-                            (false, raw_val.to_string())
+                            (false, raw_val)
                         }
                     } else {
-                        (false, raw_val.to_string())
+                        (false, raw_val)
                     };
-                    if !value.is_empty() && value != SCRUBBED_PLACEHOLDER {
-                        secrets.push(ParsedSecret {
-                            kind: "header",
-                            name: hname.trim().to_string(),
-                            bearer,
-                            value,
-                        });
+                    if raw_secret.is_empty() || raw_secret == SCRUBBED_PLACEHOLDER {
+                        continue;
                     }
+                    let value = if is_env_placeholder(raw_secret) {
+                        String::new()
+                    } else {
+                        raw_secret.to_string()
+                    };
+                    secrets.push(ParsedSecret {
+                        kind: "header",
+                        name: hname.trim().to_string(),
+                        bearer,
+                        value,
+                    });
                 }
             }
             Some(_) => return Err(cat2(&scope, " 的 headers 必须是键值对对象")),
@@ -352,7 +369,9 @@ pub(super) fn parse_json_import(
     if servers.is_empty() {
         return Err("未在 JSON 中找到包含 `url` 或 `command` 字段的 MCPs".into());
     }
-    let has_secrets = servers.iter().any(|s| !s.secrets.is_empty());
+    let has_secrets = servers
+        .iter()
+        .any(|s| s.secrets.iter().any(|sec| !sec.value.is_empty()));
     let scrubbed_changed = scrub_json_value(&mut root);
     let scrubbed_text = if scrubbed_changed {
         serde_json::to_string_pretty(&root).unwrap_or_else(|_| trimmed.to_string())

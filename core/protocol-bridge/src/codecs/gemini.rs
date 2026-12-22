@@ -13,18 +13,6 @@ pub use stream::{StreamDecoder, StreamEncoder};
 
 const GEMINI_NAME_LEAD: &str = "_x_";
 
-/// 解析 Gemini 主版本号（如 `gemini-3.5-flash` -> 3、`gemini-4-pro` -> 4、`gemini-2.5-pro` -> 2）。
-fn gemini_generation(model: &str) -> u32 {
-    let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.strip_prefix("models/").unwrap_or(&lower);
-    let Some(pos) = bare.find("gemini-") else {
-        return 0;
-    };
-    let rest = &bare[pos + "gemini-".len()..];
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().unwrap_or(0)
-}
-
 fn is_gemini_2_5_pro(model: &str) -> bool {
     let lower = model.trim().to_ascii_lowercase();
     let bare = lower.strip_prefix("models/").unwrap_or(&lower);

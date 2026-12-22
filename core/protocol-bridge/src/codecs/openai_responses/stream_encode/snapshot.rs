@@ -1,11 +1,11 @@
-//! `openai_responses::StreamEncoder` 状态快照序列化与反序列化（供多轮仿真搜索持久化恢复）。
-
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
 use super::{ActiveItem, StreamEncoder};
-use crate::ir::{CanonicalUsage, LineCiter};
+use crate::ir::{
+    CanonicalUsage, LineCiter, decode_responses_tools_map, encode_responses_tools_map,
+};
 
 impl StreamEncoder {
     #[inline(never)]
@@ -29,7 +29,7 @@ impl StreamEncoder {
             }
             Some(ActiveItem::ToolCall { .. }) | None => Value::Null,
         };
-        json!({
+        let mut snap = json!({
             "id": self.id,
             "model": self.model,
             "seq": self.seq,
@@ -37,12 +37,17 @@ impl StreamEncoder {
             "finished": self.finished,
             "next_oi": self.next_output_index,
             "active": active,
+            "pending_anth_sig": self.pending_anth_sig,
             "completed": self.completed_output,
             "all_text": self.all_text,
             "had_tool": self.had_tool,
             "citer": self.citer.to_json(),
             "usage": self.usage.to_json(),
-        })
+        });
+        if !self.responses_tools.is_empty() {
+            snap["responses_tools"] = encode_responses_tools_map(&self.responses_tools);
+        }
+        snap
     }
 
     #[inline(never)]
@@ -75,13 +80,19 @@ impl StreamEncoder {
         Some(Self {
             id: obj.get("id")?.as_str()?.to_string(),
             model: obj.get("model")?.as_str()?.to_string(),
-            responses_tools: BTreeMap::new(),
+            responses_tools: decode_responses_tools_map(obj.get("responses_tools")),
             seq: obj.get("seq")?.as_u64()?,
             created: obj.get("created")?.as_bool()?,
             finished: obj.get("finished")?.as_bool()?,
             next_output_index: obj.get("next_oi")?.as_u64()? as usize,
             active,
             queued_tools: BTreeMap::new(),
+            pending_anth_sig: obj
+                .get("pending_anth_sig")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            pending_citations: Vec::new(),
             completed_output: obj
                 .get("completed")
                 .and_then(Value::as_array)

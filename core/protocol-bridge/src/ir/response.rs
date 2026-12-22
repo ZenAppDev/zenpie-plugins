@@ -289,6 +289,10 @@ pub enum CanonicalStreamEvent {
         protocol: ProtocolKind,
         signature: String,
     },
+    RedactedThinking {
+        protocol: ProtocolKind,
+        raw: serde_json::Value,
+    },
     ToolCallStart {
         index: usize,
         id: String,

@@ -7,9 +7,10 @@
 **agy 不支持通过本插件接入 ZenPie 模型网关或思考档位。**
 
 - 插件不会写入 `~/.gemini/antigravity-cli/settings.json` 或任何 `settings.json`，也不会注入环境变量或包装启动命令（0.0.5 起移除 `shell_wrapper`）。
-- `list-agents` 返回的 `auth_delivery` 为：
-  - `kind = "manual_override"`、`agent_key_id = "agy"`
-  - `notice`：「agy 不支持模型接入，请在 agy 内使用官方模型与登录配置；ZenPie 仅同步 MCP、GEMINI.md 规则与技能。」
+- `list-agents` 返回能力声明：
+  - `model_support = "none"`、`supports_mcp = true`、`supports_reasoning_effort = false`
+  - `auth_delivery.kind = "manual_override"`、`agent_key_id = "agy"`
+  - `auth_delivery.notice`：「agy 不支持模型接入，请在 agy 内使用官方模型与登录配置；ZenPie 仅同步 MCP、GEMINI.md 规则与技能。」
 - 模型与登录方式请在 agy 自身配置中完成。
 
 ## 同步落点（仅全局）
@@ -18,13 +19,13 @@
 
 | 维度 | 路径 | 写入格式 |
 | --- | --- | --- |
-| MCP | `~/.gemini/config/mcp_config.json` | `mcpServers.zenpie`，HTTP 地址写 `serverUrl`（不是 `url`），有网关 Key 时写 `headers.Authorization = "Bearer <key>"`。与 `agy mcp add --header "Authorization: Bearer ..." zenpie <mcp-url>` 生成的格式一致。 |
+| MCP | `~/.gemini/config/mcp_config.json` | 合并模式写 `mcpServers.zenpie`，全权接管模式替换 `mcpServers`；HTTP 地址写 `serverUrl`，有网关 Key 时写 `headers.Authorization = "Bearer <key>"`。 |
 | 规则 | `~/.gemini/config/GEMINI.md` | 受管 Markdown 区块（不写 `AGENTS.md`）。 |
 | 技能 | `~/.gemini/config/skills/<name>` | `progressive_skills = false`：技能直接平铺成独立的原生技能目录，不包 `zenpie-skills` 路由，由 agy 原生按需加载。 |
 
 ### 维度开关与解绑
 
-本插件用 `agent_plugin!(clean_dimensions(PROFILE))`（kit `plan_clean`）导出，开启维度关闭清理：
+本插件通过 `agent_plugin!(PROFILE)` 导出：
 
 - 关闭「同步 MCP」（`sync_mcp = false`）或解绑：删除 `mcp_config.json` 中的 `mcpServers.zenpie`，保留用户其它 MCP 服务器和文件内其它键；若文件或该键不存在则不产生删除操作。
 - 关闭「同步规则」或规则文本为空（输入缺省 `rules`、`rules: null` 或纯空白，或解绑）：移除 `GEMINI.md` 中属于本插件的受管区块，保留区块外用户内容；移除与写入均由宿主受管区块编辑器执行（宿主校验当前区块 sha256，手改过 GEMINI.md 区块时按宿主规则提示 Drift 并中止该文件写入）。

@@ -203,7 +203,11 @@ pub fn handle_ws_parse_emit_round(raw_body: &[u8]) -> Result<Vec<u8>, PluginErro
             .get("request_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        EmulatedClientEmitter::new(inbound_proto, model, req_id)
+        let responses_tools = crate::ir::decode_responses_tools_map(
+            meta.get("responses_tools")
+                .or_else(|| meta.pointer("/request_meta/responses_tools")),
+        );
+        EmulatedClientEmitter::new_with_tools(inbound_proto, model, req_id, responses_tools)
     };
 
     let mut frames = Vec::new();

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
-use super::model_cleanup::{toml_table_headers, unquote_ident};
+use super::model_cleanup::{split_toml_table_path, toml_table_headers};
 use super::{
     Entry, Gateway, ResolvedModel, clamp_thinking_level, clamp_token_limits, entry,
     has_reasoning_effort,
@@ -115,8 +115,8 @@ pub fn build_pi_family_model_base(
     item
 }
 
-/// Strip JSONC comments (`//`, `/* ... */`) and trailing commas outside string literals.
 fn strip_jsonc(raw: &str) -> String {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let bytes = raw.as_bytes();
     let mut no_comments = String::with_capacity(raw.len());
     let mut i = 0usize;
@@ -220,20 +220,13 @@ fn push_mcp_map_keys(out: &mut BTreeSet<String>, val: Option<&Value>, skip_serve
 }
 
 fn parse_toml_header_server(header: &str) -> Option<String> {
-    let rest = header.strip_prefix("mcp_servers")?.trim_start();
-    let rest = rest.strip_prefix('.')?.trim_start();
-    if rest.is_empty() {
-        return None;
-    }
-    let name = if let Some(q @ ('"' | '\'')) = rest.chars().next() {
-        let inner = &rest[1..];
-        let end = inner.find(q)?;
-        inner[..end].to_string()
-    } else {
-        let seg = rest.split('.').next()?.trim();
-        unquote_ident(seg).to_string()
+    let segs = split_toml_table_path(header);
+    let candidate = match segs.as_slice() {
+        [first, name, ..] if first == "mcp_servers" => name.as_str(),
+        [first, second, name, ..] if first == "mcp" && second == "servers" => name.as_str(),
+        _ => return None,
     };
-    let trimmed = name.trim();
+    let trimmed = candidate.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("zenpie") {
         None
     } else {

@@ -12,6 +12,22 @@ use zenpie_plugin::{PluginError, result};
 use crate::str_of;
 
 const READ_CHUNK_BYTES: usize = 16 * 1024;
+pub const DEFAULT_HTTP_MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_MODEL_PAGES: usize = 20;
+
+fn has_header(headers: &[Value], name: &str) -> bool {
+    headers.iter().any(|h| {
+        h.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    })
+}
+
+fn push_header_if_absent(headers: &mut Vec<Value>, name: &str, value: &str) {
+    if !has_header(headers, name) {
+        headers.push(crate::header(name, value));
+    }
+}
 
 /// 增量读完 `BodyHandle` 并在所有退出路径（EOF / 超限 / 读取出错）强制释放句柄，防止句柄泄漏与 OOM。
 pub fn read_body_bounded(
@@ -86,13 +102,13 @@ pub fn json_response(status: u16, body: &Value) -> Value {
     })
 }
 
-/// 发请求并读完整个响应体，返回 `(status, headers, body bytes)`；读取出错也会释放响应句柄。
-pub fn http(
+pub fn http_bounded(
     method: &str,
     url: &str,
     headers: Vec<Value>,
     body: Option<&[u8]>,
     timeout_ms: u32,
+    max_bytes: usize,
 ) -> Result<(u16, Value, Vec<u8>), PluginError> {
     let handle = body.map(host::body_from_bytes);
     let resp = host::http_send(&json!({
@@ -100,7 +116,7 @@ pub fn http(
     }))?;
     let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
     let body_handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let body = read_body_bounded(body_handle, usize::MAX, "响应体过大")?;
+    let body = read_body_bounded(body_handle, max_bytes, "响应体超过上限")?;
     Ok((
         status,
         resp.get("headers").cloned().unwrap_or(Value::Null),
@@ -108,7 +124,23 @@ pub fn http(
     ))
 }
 
-/// 发 JSON 请求并把响应解析成 JSON（非 JSON 时返回原文字符串）。
+pub fn http(
+    method: &str,
+    url: &str,
+    headers: Vec<Value>,
+    body: Option<&[u8]>,
+    timeout_ms: u32,
+) -> Result<(u16, Value, Vec<u8>), PluginError> {
+    http_bounded(
+        method,
+        url,
+        headers,
+        body,
+        timeout_ms,
+        DEFAULT_HTTP_MAX_BYTES,
+    )
+}
+
 pub fn http_json(
     method: &str,
     url: &str,
@@ -118,9 +150,9 @@ pub fn http_json(
 ) -> Result<(u16, Value, Value), PluginError> {
     let bytes = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
     if bytes.is_some() {
-        headers.push(crate::header("content-type", "application/json"));
+        push_header_if_absent(&mut headers, "content-type", "application/json");
     }
-    headers.push(crate::header("accept", "application/json"));
+    push_header_if_absent(&mut headers, "accept", "application/json");
     let (status, h, raw) = http(method, url, headers, bytes.as_deref(), timeout_ms)?;
     let v = serde_json::from_slice(&raw)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned()));
@@ -265,15 +297,18 @@ pub fn optional_key(pool: &str) -> Result<Option<(String, String)>, PluginError>
 fn send_gemini_media_json(
     method: &str,
     url: &str,
-    secret: Option<&str>,
+    auth_header: Option<(&str, &str)>,
     body: Option<&Value>,
     timeout_ms: u32,
     pool: &str,
     key_id: Option<&str>,
 ) -> Result<(u16, Value), PluginError> {
     let mut headers = Vec::new();
-    if let Some(s) = secret.filter(|s| !s.is_empty()) {
-        headers.push(crate::header("x-goog-api-key", s));
+    if let Some((name, val)) = auth_header
+        && !name.is_empty()
+        && !val.is_empty()
+    {
+        headers.push(crate::header(name, val));
     }
     let (status, resp_headers, parsed) = match http_json(method, url, headers, body, timeout_ms) {
         Ok(r) => r,
@@ -295,15 +330,24 @@ fn send_gemini_media_json(
     Ok((status, parsed))
 }
 
-/// 统一执行 Google Gemini 规范媒体接口（Imagen `:predict`、Nano Banana `:generateContent`、
-/// Veo `:predictLongRunning` / 状态轮询 / 零拷贝视频流下载）并按需向 KeyPool 回报。
-pub fn call_gemini_media(
+fn should_attach_gemini_download_auth(base_url: &str, download_url: &str) -> bool {
+    let Ok(parsed) = crate::net::parse_http_url(download_url) else {
+        return false;
+    };
+    if parsed.host_lower() == "generativelanguage.googleapis.com" {
+        return true;
+    }
+    crate::net::parse_http_url(crate::provider::gemini_api_root(base_url))
+        .is_ok_and(|base| parsed.same_origin(&base))
+}
+
+pub fn call_gemini_media_with_auth(
     base_url: &str,
     route: crate::media::MediaRoute,
     req: &Value,
     pool: &str,
     key_id: Option<&str>,
-    secret: Option<&str>,
+    auth_header: Option<(&str, &str)>,
 ) -> Result<Value, PluginError> {
     use crate::media::{
         MAX_MEDIA_REQ_BYTES, MediaRoute, build_gemini_image_request,
@@ -338,7 +382,7 @@ pub fn call_gemini_media(
             let (status, upstream) = send_gemini_media_json(
                 "POST",
                 &url,
-                secret,
+                auth_header,
                 Some(&body),
                 timeout_ms,
                 pool,
@@ -368,7 +412,7 @@ pub fn call_gemini_media(
             let (status, upstream) = send_gemini_media_json(
                 "POST",
                 &url,
-                secret,
+                auth_header,
                 Some(&body),
                 timeout_ms,
                 pool,
@@ -384,7 +428,7 @@ pub fn call_gemini_media(
             drop_req_body(req);
             let url = gemini_veo_operation_url(base_url, &op_id)?;
             let (status, upstream) =
-                send_gemini_media_json("GET", &url, secret, None, timeout_ms, pool, key_id)?;
+                send_gemini_media_json("GET", &url, auth_header, None, timeout_ms, pool, key_id)?;
             if status >= 400 {
                 return Ok(json_response(status, &upstream));
             }
@@ -394,8 +438,15 @@ pub fn call_gemini_media(
         MediaRoute::VideoContent(op_id) => {
             drop_req_body(req);
             let poll_url = gemini_veo_operation_url(base_url, &op_id)?;
-            let (status, upstream) =
-                send_gemini_media_json("GET", &poll_url, secret, None, timeout_ms, pool, key_id)?;
+            let (status, upstream) = send_gemini_media_json(
+                "GET",
+                &poll_url,
+                auth_header,
+                None,
+                timeout_ms,
+                pool,
+                key_id,
+            )?;
             if status >= 400 {
                 return Ok(json_response(status, &upstream));
             }
@@ -411,11 +462,12 @@ pub fn call_gemini_media(
             if let Some(range) = crate::header_value(&req["headers"], "range") {
                 headers.push(crate::header("range", &range));
             }
-            if let Some(s) = secret.filter(|s| !s.is_empty())
-                && (download_url.contains("generativelanguage.googleapis.com")
-                    || download_url.starts_with(crate::provider::gemini_api_root(base_url)))
+            if let Some((name, val)) = auth_header
+                && !name.is_empty()
+                && !val.is_empty()
+                && should_attach_gemini_download_auth(base_url, &download_url)
             {
-                headers.push(crate::header("x-goog-api-key", s));
+                headers.push(crate::header(name, val));
             }
             let resp = match host::http_send(&json!({
                 "method": "GET",
@@ -427,14 +479,34 @@ pub fn call_gemini_media(
                 Ok(r) => r,
                 Err(e) => {
                     if let Some(kid) = key_id {
-                        host::keypool_report(pool, kid, "transient-error", None);
+                        report_send_failure(pool, kid, &e);
                     }
                     return Err(e);
                 }
             };
+            if let Some(kid) = key_id {
+                let dl_status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+                let (outcome, retry) =
+                    crate::key_outcome(dl_status, crate::retry_after_ms(&resp["headers"]));
+                host::keypool_report(pool, kid, outcome, retry);
+            }
             Ok(resp)
         }
     }
+}
+
+pub fn call_gemini_media(
+    base_url: &str,
+    route: crate::media::MediaRoute,
+    req: &Value,
+    pool: &str,
+    key_id: Option<&str>,
+    secret: Option<&str>,
+) -> Result<Value, PluginError> {
+    let auth = secret
+        .filter(|s| !s.is_empty())
+        .map(|s| ("x-goog-api-key", s));
+    call_gemini_media_with_auth(base_url, route, req, pool, key_id, auth)
 }
 
 /// [`forward_inference_call`] 的调用参数包。
@@ -448,11 +520,17 @@ pub struct ForwardCall<'a> {
     pub default_timeout_ms: u64,
 }
 
-/// 零拷贝转发推理请求并统一保障请求体句柄释放、传输错误回报与 KeyPool 状态上报。
 pub fn forward_inference_call(
     call: ForwardCall<'_>,
     outcome_fn: impl FnOnce(u16, Option<u64>) -> (&'static str, Option<u64>),
 ) -> Result<Value, PluginError> {
+    let gateway_path = str_of(call.req, "url");
+    if !gateway_path.is_empty() && !crate::provider::is_safe_gateway_path(gateway_path) {
+        drop_req_body(call.req);
+        return Err(PluginError::invalid_input(format!(
+            "非法网关请求路径：`{gateway_path}`"
+        )));
+    }
     let is_get = call.method.eq_ignore_ascii_case("GET");
     let body = if is_get {
         drop_req_body(call.req);
@@ -488,7 +566,157 @@ pub fn forward_inference_call(
     Ok(resp)
 }
 
-/// [`fetch_json_with_keypool`] 的元数据 JSON 请求参数包。
+pub enum BoundedInspectDecision {
+    PassThrough,
+    Replace {
+        status: u16,
+        body: Vec<u8>,
+        outcome: &'static str,
+        retry_after_ms: Option<u64>,
+    },
+}
+
+pub fn inspect_bounded_200_response(
+    mut resp: Value,
+    inspect_cap: usize,
+    pool: &str,
+    key_id: Option<&str>,
+    inspect: impl FnOnce(&[u8], &Value) -> BoundedInspectDecision,
+) -> Option<Value> {
+    let Some(handle) = resp.get("body").and_then(Value::as_u64).map(|h| h as u32) else {
+        if let Some(kid) = key_id {
+            host::keypool_report(pool, kid, "ok", None);
+        }
+        return result(Ok(resp));
+    };
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; READ_CHUNK_BYTES];
+    let mut exceeded = false;
+    loop {
+        match host::body_read_chunk(handle, &mut buf) {
+            Ok(Some(n)) => {
+                bytes.extend_from_slice(&buf[..n]);
+                if bytes.len() > inspect_cap {
+                    exceeded = true;
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                host::body_drop(handle);
+                if let Some(kid) = key_id {
+                    report_send_failure(pool, kid, &e);
+                }
+                return result(Err(e));
+            }
+        }
+    }
+    if exceeded {
+        if let Some(kid) = key_id {
+            host::keypool_report(pool, kid, "ok", None);
+        }
+        let (read_h, write_h) = host::body_new_pipe();
+        if let Some(obj) = resp.as_object_mut() {
+            obj.insert("body".into(), json!(read_h));
+        }
+        host::early_return(&json!({"ok": resp}));
+        let mut pipe_err: Option<PluginError> = None;
+        for chunk in bytes.chunks(READ_CHUNK_BYTES) {
+            if let Err(e) = host::body_write_chunk(write_h, chunk) {
+                pipe_err = Some(e);
+                break;
+            }
+        }
+        if pipe_err.is_none() {
+            loop {
+                match host::body_read_chunk(handle, &mut buf) {
+                    Ok(Some(n)) => {
+                        if let Err(e) = host::body_write_chunk(write_h, &buf[..n]) {
+                            pipe_err = Some(e);
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        pipe_err = Some(e);
+                        break;
+                    }
+                }
+            }
+        }
+        host::body_drop(handle);
+        host::body_finish(write_h, pipe_err.as_ref());
+        return None;
+    }
+    host::body_drop(handle);
+    match inspect(&bytes, &resp["headers"]) {
+        BoundedInspectDecision::PassThrough => {
+            if let Some(kid) = key_id {
+                host::keypool_report(pool, kid, "ok", None);
+            }
+            let rebuilt = host::body_from_bytes(&bytes);
+            if let Some(obj) = resp.as_object_mut() {
+                obj.insert("body".into(), json!(rebuilt));
+            }
+            result(Ok(resp))
+        }
+        BoundedInspectDecision::Replace {
+            status,
+            body,
+            outcome,
+            retry_after_ms,
+        } => {
+            if let Some(kid) = key_id {
+                host::keypool_report(pool, kid, outcome, retry_after_ms);
+            }
+            let rebuilt = host::body_from_bytes(&body);
+            if let Some(obj) = resp.as_object_mut() {
+                obj.insert("status".into(), json!(status));
+                obj.insert("body".into(), json!(rebuilt));
+            }
+            result(Ok(resp))
+        }
+    }
+}
+
+pub fn inspect_small_error_body(mut resp: Value, max_bytes: usize) -> (Value, Option<Value>) {
+    let Some(handle) = resp.get("body").and_then(Value::as_u64).map(|h| h as u32) else {
+        return (resp, None);
+    };
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; READ_CHUNK_BYTES];
+    let mut read_err = false;
+    loop {
+        match host::body_read_chunk(handle, &mut buf) {
+            Ok(Some(n)) => {
+                let keep = n.min(max_bytes.saturating_sub(bytes.len()));
+                if keep > 0 {
+                    bytes.extend_from_slice(&buf[..keep]);
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                read_err = true;
+                break;
+            }
+        }
+    }
+    host::body_drop(handle);
+    let parsed = if read_err {
+        None
+    } else {
+        serde_json::from_slice::<Value>(&bytes).ok().or_else(|| {
+            let text = String::from_utf8_lossy(&bytes).trim().to_string();
+            (!text.is_empty()).then_some(Value::String(text))
+        })
+    };
+    let rebuilt = host::body_from_bytes(&bytes);
+    if let Some(obj) = resp.as_object_mut() {
+        obj.insert("body".into(), json!(rebuilt));
+    }
+    (resp, parsed)
+}
+
 pub struct KeyedJsonReq<'a> {
     pub method: &'a str,
     pub url: &'a str,
@@ -500,7 +728,6 @@ pub struct KeyedJsonReq<'a> {
     pub error_prefix: &'a str,
 }
 
-/// 带 KeyPool 健康状态回报的元数据 JSON 请求（自动检查 402/429 额度耗尽响应体并映射为规范错误）。
 pub fn fetch_json_with_keypool(req: KeyedJsonReq<'_>) -> Result<Value, PluginError> {
     let (status, resp_headers, parsed) =
         match http_json(req.method, req.url, req.headers, req.body, req.timeout_ms) {
@@ -510,6 +737,22 @@ pub fn fetch_json_with_keypool(req: KeyedJsonReq<'_>) -> Result<Value, PluginErr
                 return Err(e);
             }
         };
+    if status < 400 && crate::is_json_error_envelope(&parsed) {
+        let retry = crate::retry_after_ms(&resp_headers);
+        let outcome = if crate::is_confirmed_quota_exhaustion(&parsed) {
+            "quota-exhausted"
+        } else {
+            "transient-error"
+        };
+        host::keypool_report(req.pool, req.key_id, outcome, retry);
+        let detail = parsed
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .or_else(|| parsed.get("message").and_then(Value::as_str))
+            .unwrap_or("上游返回错误信封");
+        let msg = format!("{}：{detail}", req.error_prefix);
+        return Err(http_status_error(outcome, retry, msg));
+    }
     let (outcome, retry) = crate::key_outcome_for_response(
         status,
         crate::retry_after_ms(&resp_headers),
@@ -523,7 +766,136 @@ pub fn fetch_json_with_keypool(req: KeyedJsonReq<'_>) -> Result<Value, PluginErr
     Ok(parsed)
 }
 
-/// 零拷贝转发视频流内容下载（保留客户端 `Range` 头，并按需附加鉴权头）。
+pub fn fetch_anthropic_models_paginated(
+    base_url: &str,
+    headers: &[Value],
+    timeout_ms: u32,
+    pool: &str,
+    key_id: Option<&str>,
+    error_prefix: &str,
+) -> Result<Value, PluginError> {
+    let mut all = Vec::new();
+    let mut after_id: Option<String> = None;
+    for _ in 0..MAX_MODEL_PAGES {
+        let sep = if base_url.contains('?') { '&' } else { '?' };
+        let url = match after_id.as_deref() {
+            Some(cursor) => format!(
+                "{base_url}{sep}limit=1000&after_id={}",
+                crate::percent_encode(cursor)
+            ),
+            None => format!("{base_url}{sep}limit=1000"),
+        };
+        let page = match key_id {
+            Some(kid) => fetch_json_with_keypool(KeyedJsonReq {
+                method: "GET",
+                url: &url,
+                headers: headers.to_vec(),
+                body: None,
+                timeout_ms,
+                pool,
+                key_id: kid,
+                error_prefix,
+            })?,
+            None => {
+                let (status, _, parsed) =
+                    http_json("GET", &url, headers.to_vec(), None, timeout_ms)?;
+                if status >= 400 {
+                    return Err(PluginError::internal(format!(
+                        "{error_prefix}：上游返回 {status}"
+                    )));
+                }
+                parsed
+            }
+        };
+        if let Some(items) = page
+            .get("data")
+            .and_then(Value::as_array)
+            .or_else(|| page.as_array())
+        {
+            all.extend(items.iter().cloned());
+        } else if all.is_empty() {
+            return Ok(page);
+        }
+        let has_more = page
+            .get("has_more")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let next_cursor = page
+            .get("last_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (has_more, next_cursor) {
+            (true, Some(cursor)) if after_id.as_deref() != Some(cursor) => {
+                after_id = Some(cursor.to_string());
+            }
+            _ => break,
+        }
+    }
+    Ok(json!({ "data": all }))
+}
+
+pub fn fetch_gemini_models_paginated(
+    base_url: &str,
+    headers: &[Value],
+    timeout_ms: u32,
+    pool: &str,
+    key_id: Option<&str>,
+    error_prefix: &str,
+) -> Result<Value, PluginError> {
+    let mut all = Vec::new();
+    let mut page_token: Option<String> = None;
+    for _ in 0..MAX_MODEL_PAGES {
+        let sep = if base_url.contains('?') { '&' } else { '?' };
+        let url = match page_token.as_deref() {
+            Some(tok) => format!(
+                "{base_url}{sep}pageSize=1000&pageToken={}",
+                crate::percent_encode(tok)
+            ),
+            None => format!("{base_url}{sep}pageSize=1000"),
+        };
+        let page = match key_id {
+            Some(kid) => fetch_json_with_keypool(KeyedJsonReq {
+                method: "GET",
+                url: &url,
+                headers: headers.to_vec(),
+                body: None,
+                timeout_ms,
+                pool,
+                key_id: kid,
+                error_prefix,
+            })?,
+            None => {
+                let (status, _, parsed) =
+                    http_json("GET", &url, headers.to_vec(), None, timeout_ms)?;
+                if status >= 400 {
+                    return Err(PluginError::internal(format!(
+                        "{error_prefix}：上游返回 {status}"
+                    )));
+                }
+                parsed
+            }
+        };
+        if let Some(items) = page.get("models").and_then(Value::as_array) {
+            all.extend(items.iter().cloned());
+        } else if all.is_empty() {
+            return Ok(page);
+        }
+        let next_tok = page
+            .get("nextPageToken")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match next_tok {
+            Some(tok) if page_token.as_deref() != Some(tok) => {
+                page_token = Some(tok.to_string());
+            }
+            _ => break,
+        }
+    }
+    Ok(json!({ "models": all }))
+}
+
 pub fn forward_video_content_download(
     req: &Value,
     download_url: &str,
@@ -559,6 +931,11 @@ pub fn forward_video_content_download(
             return Err(e);
         }
     };
+    if let Some(kid) = key_id {
+        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+        let (outcome, retry) = crate::key_outcome(status, crate::retry_after_ms(&resp["headers"]));
+        host::keypool_report(pool, kid, outcome, retry);
+    }
     Ok(resp)
 }
 

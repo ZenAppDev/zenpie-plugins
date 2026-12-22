@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 
 use router_shared::affinity::StorageBackend;
-use router_shared::normalize_protocol;
+use router_shared::{is_passthrough_only_protocol, normalize_protocol};
 
 /// 目录缓存键（易失内存，不写盘）。
 pub const CATALOG_KEY: &str = "mem.auto.catalog.v1";
@@ -155,10 +155,7 @@ impl AutoConfig {
             .filter(|s| !s.is_empty())
     }
 
-    /// 本次选路需要派生的模型 key（不含前缀）：模型名本身、别名目标或默认路由指向派生组。
     fn wanted_key<'a>(&self, settings: &'a Value, ctx: &'a Value) -> Option<&'a str> {
-        // `default_only` 时选路只看 `default_route`，忽略模型名与别名：
-        // 原始模型可能是另一个 `auto/` 名，不能让它抢占派生目标。
         if ctx.get("default_only").and_then(Value::as_bool) == Some(true) {
             return settings
                 .get("default_route")
@@ -169,13 +166,74 @@ impl AutoConfig {
         if let Some(key) = self.strip(model) {
             return Some(key);
         }
-        settings
+        if let Some(key) = settings
             .get("aliases")
             .and_then(Value::as_object)
             .and_then(|m| m.get(model))
             .and_then(Value::as_str)
             .and_then(|target| self.strip(target))
+        {
+            return Some(key);
+        }
+        let exact_only = ctx
+            .get("exact_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !exact_only && !exact_route_matches(settings, model) {
+            return settings
+                .get("default_route")
+                .and_then(Value::as_str)
+                .and_then(|def| self.strip(def));
+        }
+        None
     }
+}
+
+fn exact_route_matches(settings: &Value, model: &str) -> bool {
+    if model.is_empty() {
+        return false;
+    }
+    if settings
+        .get("routes")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter().any(|r| {
+                r.get("enabled").and_then(Value::as_bool) != Some(false)
+                    && r.get("name").and_then(Value::as_str) == Some(model)
+            })
+        })
+    {
+        return true;
+    }
+    if settings
+        .get("aliases")
+        .and_then(Value::as_object)
+        .is_some_and(|m| m.contains_key(model))
+    {
+        return true;
+    }
+    if let Some((provider_prefix, upstream_model)) = model.split_once('/')
+        && !provider_prefix.is_empty()
+        && !upstream_model.is_empty()
+        && let Some(routes) = settings.get("routes").and_then(Value::as_array)
+    {
+        return routes.iter().any(|r| {
+            r.get("enabled").and_then(Value::as_bool) != Some(false)
+                && r.get("candidates")
+                    .and_then(Value::as_array)
+                    .is_some_and(|cands| {
+                        cands.iter().any(|c| {
+                            c.get("enabled").and_then(Value::as_bool) != Some(false)
+                                && c.get("target").and_then(Value::as_str) != Some("peer")
+                                && c.get("plugin").and_then(Value::as_str) != Some("peer")
+                                && c.get("provider").and_then(Value::as_str)
+                                    == Some(provider_prefix)
+                                && c.get("model").and_then(Value::as_str) == Some(upstream_model)
+                        })
+                    })
+        });
+    }
+    false
 }
 
 /// 目录拉取能力：Wasm 下走 `host::bus_invoke`，单测下挂桩。
@@ -197,9 +255,51 @@ fn normalize_protocols(v: Option<&Value>) -> Vec<String> {
     out
 }
 
-/// 归一化一个来源的 `models` 返回：支持数组 / `{data:[]}` / `{models:[]}`，条目为字符串或对象。
-///
-/// 只保留选路必需的 `id` 与 `protocols`，不复制宿主的限额、定价等富化。
+fn protocol_from_supported_api(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let tail = trimmed.trim_start_matches('/');
+    let stripped = tail
+        .strip_prefix("v1beta/")
+        .or_else(|| tail.strip_prefix("v1/"))
+        .unwrap_or(tail);
+    match stripped {
+        "chat.completions" | "chat/completions" | "chat_completions" | "chat" | "openai"
+        | "openai_chat" | "openai-chat" => Some("openai_chat"),
+        "responses" | "openai_responses" | "openai-responses" => Some("openai_responses"),
+        "messages" | "anthropic" | "anthropic_messages" | "anthropic-messages" => Some("anthropic"),
+        "generatecontent" | "streamgeneratecontent" | "gemini" | "google" | "google_gemini" => {
+            Some("gemini")
+        }
+        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
+            Some("embeddings")
+        }
+        "rerank" | "reranking" | "openai_rerank" | "cohere_rerank" => Some("rerank"),
+        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
+            Some("systemone")
+        }
+        "images" | "image" | "images/generations" | "images/edits" | "openai_images"
+        | "openai-images" => Some("images"),
+        "videos" | "video" | "videos/generations" | "openai_videos" | "openai-videos" => {
+            Some("videos")
+        }
+        _ => None,
+    }
+}
+
+fn protocols_from_supported_apis(v: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = v.and_then(Value::as_array) {
+        for item in arr.iter().filter_map(Value::as_str) {
+            if let Some(proto) = protocol_from_supported_api(item)
+                && !out.iter().any(|existing| existing == proto)
+            {
+                out.push(proto.to_string());
+            }
+        }
+    }
+    out
+}
+
 pub fn normalize_models(raw: &Value, source: &Source) -> Vec<Value> {
     let Some(items) = raw
         .as_array()
@@ -211,8 +311,8 @@ pub fn normalize_models(raw: &Value, source: &Source) -> Vec<Value> {
     let mut seen = Vec::new();
     let mut out = Vec::new();
     for item in items {
-        let (id, protocols) = match item {
-            Value::String(s) => (s.trim().to_string(), Vec::new()),
+        let (id, mut protocols, derived) = match item {
+            Value::String(s) => (s.trim().to_string(), Vec::new(), Vec::new()),
             Value::Object(obj) => {
                 let id = obj
                     .get("id")
@@ -221,7 +321,11 @@ pub fn normalize_models(raw: &Value, source: &Source) -> Vec<Value> {
                     .map(str::trim)
                     .unwrap_or_default()
                     .to_string();
-                (id, normalize_protocols(obj.get("protocols")))
+                (
+                    id,
+                    normalize_protocols(obj.get("protocols")),
+                    protocols_from_supported_apis(obj.get("supported_apis")),
+                )
             }
             _ => continue,
         };
@@ -229,15 +333,22 @@ pub fn normalize_models(raw: &Value, source: &Source) -> Vec<Value> {
             continue;
         }
         seen.push(id.clone());
-        let protocols = if protocols.is_empty() {
-            if source.protocols.is_empty() {
-                vec!["openai_chat".to_string()]
-            } else {
-                source.protocols.clone()
-            }
+        if !derived.is_empty() && derived.iter().all(|p| is_passthrough_only_protocol(p)) {
+            protocols = derived;
         } else {
-            protocols
-        };
+            if protocols.is_empty() {
+                protocols = if source.protocols.is_empty() {
+                    vec!["openai_chat".to_string()]
+                } else {
+                    source.protocols.clone()
+                };
+            }
+            for dp in derived {
+                if !protocols.contains(&dp) {
+                    protocols.push(dp);
+                }
+            }
+        }
         out.push(json!({"id": id, "protocols": protocols}));
     }
     out

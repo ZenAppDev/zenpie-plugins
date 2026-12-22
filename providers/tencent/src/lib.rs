@@ -248,6 +248,7 @@ pub fn providers_payload() -> Value {
                 )
                 .brand_label("腾讯云 TokenHub")
                 .short_label(c.short_label)
+                .aggregator(true)
                 .region(c.region)
                 .plan(c.plan_id, c.plan_label)
                 .aliases(c.aliases)
@@ -360,13 +361,14 @@ mod wasm {
     use super::*;
     use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
-        key_outcome,
+        is_confirmed_quota_exhaustion, is_json_error_envelope, key_outcome,
+        key_outcome_for_response,
         provider::parse_simple_allowlist,
         retry_after_ms, str_of,
         wasm::{
             ForwardCall, acquire_valid_key, bearer_json_headers, drop_req_body,
-            forward_inference_call, http, pool_of as kit_pool_of, report_send_failure,
-            run_test_connection, settings,
+            forward_inference_call, http_json, http_status_error, pool_of as kit_pool_of,
+            report_send_failure, run_test_connection, settings,
         },
     };
 
@@ -393,7 +395,7 @@ mod wasm {
             let allowlist = parse_simple_allowlist(&settings("default"));
             let (key_id, key) = acquire_valid_key(&pool, check_key)?;
             let url = format!("{}/models", spec.openai_base);
-            let (status, resp_headers, body) = match http(
+            let (status, resp_headers, parsed) = match http_json(
                 "GET",
                 &url,
                 bearer_json_headers(&key),
@@ -410,18 +412,30 @@ mod wasm {
                 host::keypool_report(&pool, &key_id, "ok", None);
                 return Ok(Value::Array(curated_models(spec, allowlist.as_deref())));
             }
-            let (outcome, retry) = key_outcome(status, retry_after_ms(&resp_headers));
+            if status < 400 && is_json_error_envelope(&parsed) {
+                let retry = retry_after_ms(&resp_headers);
+                let outcome = if is_confirmed_quota_exhaustion(&parsed) {
+                    "quota-exhausted"
+                } else {
+                    "transient-error"
+                };
+                host::keypool_report(&pool, &key_id, outcome, retry);
+                return Err(http_status_error(
+                    outcome,
+                    retry,
+                    "获取腾讯云 TokenHub 模型列表失败：上游返回错误信封".to_string(),
+                ));
+            }
+            let (outcome, retry) =
+                key_outcome_for_response(status, retry_after_ms(&resp_headers), Some(&parsed));
             host::keypool_report(&pool, &key_id, outcome, retry);
             if status >= 400 {
-                let msg = format!("获取腾讯云 TokenHub 模型列表失败：上游返回 {status}");
-                return Err(match outcome {
-                    "unauthorized" => PluginError::new("unauthorized", msg),
-                    "quota-exhausted" | "rate-limited" => PluginError::quota_exhausted(msg, retry),
-                    _ => PluginError::internal(msg),
-                });
+                return Err(http_status_error(
+                    outcome,
+                    retry,
+                    format!("获取腾讯云 TokenHub 模型列表失败：上游返回 {status}"),
+                ));
             }
-            let parsed: Value = serde_json::from_slice(&body)
-                .map_err(|_| PluginError::internal("腾讯云 TokenHub 模型列表不是合法 JSON"))?;
             Ok(Value::Array(parse_models(
                 spec,
                 &parsed,

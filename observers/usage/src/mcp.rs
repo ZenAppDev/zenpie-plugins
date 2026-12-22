@@ -1,11 +1,9 @@
-//! MCP 协议握手/目录发现噪声识别、真实工具名提取与同 `request_id` 多事件无损归并。
-
 use serde_json::Value;
 use zenpie_plugins_kit::str_of;
 
-use crate::ledger::{UsageTraceRecord, round_usd};
+use crate::settings::round_usd;
+use crate::trace::UsageTraceRecord;
 
-/// 同 `request_id` 多事件归并（如 `mcp.tool_called` + `request.completed`）时的账本增量。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MergeDelta {
     pub newly_failed: bool,
@@ -14,12 +12,15 @@ pub struct MergeDelta {
     pub reasoning_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    pub cache_write_1h_tokens: u64,
     pub latency_ms: u64,
-    pub cost_usd: f64,
+    pub generation_ms: u64,
+    pub billed_cost_usd: f64,
+    pub list_cost_usd: f64,
+    pub cache_saved_usd: f64,
 }
 
 impl MergeDelta {
-    /// 计算归并前后两条追踪记录之间的新增量（绝不重复累加请求次数）。
     pub fn between(before: &UsageTraceRecord, after: &UsageTraceRecord) -> Self {
         Self {
             newly_failed: !before.is_error() && after.is_error(),
@@ -43,8 +44,22 @@ impl MergeDelta {
                 .cache_write_tokens
                 .unwrap_or(0)
                 .saturating_sub(before.cache_write_tokens.unwrap_or(0)),
+            cache_write_1h_tokens: after
+                .cache_write_1h_tokens
+                .unwrap_or(0)
+                .saturating_sub(before.cache_write_1h_tokens.unwrap_or(0)),
             latency_ms: after.total_ms.saturating_sub(before.total_ms),
-            cost_usd: round_usd((after.estimated_cost_usd - before.estimated_cost_usd).max(0.0)),
+            generation_ms: after
+                .generation_ms
+                .unwrap_or(0)
+                .saturating_sub(before.generation_ms.unwrap_or(0)),
+            billed_cost_usd: round_usd(
+                (after.effective_billed_cost() - before.effective_billed_cost()).max(0.0),
+            ),
+            list_cost_usd: round_usd(
+                (after.effective_list_cost() - before.effective_list_cost()).max(0.0),
+            ),
+            cache_saved_usd: round_usd((after.cache_saved_usd - before.cache_saved_usd).max(0.0)),
         }
     }
 
@@ -55,12 +70,15 @@ impl MergeDelta {
             && self.reasoning_tokens == 0
             && self.cache_read_tokens == 0
             && self.cache_write_tokens == 0
+            && self.cache_write_1h_tokens == 0
             && self.latency_ms == 0
-            && self.cost_usd <= 0.0
+            && self.generation_ms == 0
+            && self.billed_cost_usd <= 0.0
+            && self.list_cost_usd <= 0.0
+            && self.cache_saved_usd <= 0.0
     }
 }
 
-/// 判断给定方法名是否属于 MCP 协议握手、心跳、通知或目录发现控制消息。
 pub fn is_mcp_control_method(raw: &str) -> bool {
     let s = raw.trim();
     matches!(
@@ -77,7 +95,6 @@ pub fn is_mcp_control_method(raw: &str) -> bool {
     ) || s.starts_with("notifications/")
 }
 
-/// 判断给定目标名是否为空、占位符、内部工具发现名、通用 RPC 方法名或控制消息（不可作为真实 MCP 工具名）。
 pub fn is_mcp_noise_target(raw: &str) -> bool {
     let s = raw.trim();
     s.is_empty()
@@ -85,7 +102,6 @@ pub fn is_mcp_noise_target(raw: &str) -> bool {
         || is_mcp_control_method(s)
 }
 
-/// 判断持久化记录是否属于历史遗留的 MCP 握手/发现/无工具名噪声记录。
 pub fn is_legacy_mcp_noise_trace(tr: &UsageTraceRecord) -> bool {
     if tr.kind != "mcp" {
         return false;
@@ -176,7 +192,6 @@ pub(crate) fn extract_mcp_tool_name(payload: &Value, hops: &[Value]) -> Option<S
 }
 
 impl UsageTraceRecord {
-    /// 将同一请求的后续补充事件非破坏性地归并到当前记录（保留已解析出的真实 MCP 工具名与跳点明细）。
     pub fn merge_from(&mut self, incoming: Self) {
         if self.instance_id.is_empty() && !incoming.instance_id.is_empty() {
             self.instance_id = incoming.instance_id;
@@ -192,11 +207,35 @@ impl UsageTraceRecord {
         {
             self.kind = incoming.kind;
         }
+        if !incoming.purpose.is_empty() && (self.purpose.is_empty() || self.purpose == "other") {
+            self.purpose = incoming.purpose;
+        }
+        if let Some(v) = incoming.purpose_tag {
+            self.purpose_tag = Some(v);
+        }
         if let Some(v) = incoming.agent {
             self.agent = Some(v);
         }
+        if let Some(v) = incoming.parent_agent {
+            self.parent_agent = Some(v);
+        }
+        if let Some(v) = incoming.subagent {
+            self.subagent = Some(v);
+        }
         if let Some(v) = incoming.key_id {
             self.key_id = Some(v);
+        }
+        if let Some(v) = incoming.key_label {
+            self.key_label = Some(v);
+        }
+        if let Some(v) = incoming.session_id {
+            self.session_id = Some(v);
+        }
+        if let Some(v) = incoming.route_name {
+            self.route_name = Some(v);
+        }
+        if let Some(v) = incoming.route_kind {
+            self.route_kind = Some(v);
         }
         if self.kind == "mcp" {
             if let Some(v) = incoming.model.filter(|m| !is_mcp_noise_target(m)) {
@@ -234,6 +273,17 @@ impl UsageTraceRecord {
         if let Some(v) = incoming.served_model {
             self.served_model = Some(v);
         }
+        if let Some(v) = incoming.provider_plugin {
+            self.provider_plugin = Some(v);
+        }
+        if let Some(v) = incoming.pool {
+            self.pool = Some(v);
+        }
+        if !incoming.billing_mode.is_empty() && self.billing_mode.is_empty() {
+            self.billing_mode = incoming.billing_mode;
+        }
+        self.has_images |= incoming.has_images;
+        self.is_compact |= incoming.is_compact;
         if let Some(v) = incoming.upstream_protocol {
             self.upstream_protocol = Some(v);
         }
@@ -248,6 +298,12 @@ impl UsageTraceRecord {
         self.total_ms = self.total_ms.max(incoming.total_ms);
         if let Some(v) = incoming.ttft_ms {
             self.ttft_ms = Some(v);
+        }
+        if let Some(v) = incoming.first_text_ms {
+            self.first_text_ms = Some(v);
+        }
+        if let Some(v) = incoming.generation_ms {
+            self.generation_ms = Some(v);
         }
         if let Some(v) = incoming.input_tokens {
             self.input_tokens = Some(v);
@@ -265,8 +321,17 @@ impl UsageTraceRecord {
         if let Some(v) = incoming.cache_write_tokens {
             self.cache_write_tokens = Some(v);
         }
+        if let Some(v) = incoming.cache_write_1h_tokens {
+            self.cache_write_1h_tokens = Some(v);
+        }
+        if let Some(v) = incoming.asked_effort {
+            self.asked_effort = Some(v);
+        }
         if let Some(v) = incoming.reasoning_effort {
             self.reasoning_effort = Some(v);
+        }
+        if let Some(v) = incoming.service_tier {
+            self.service_tier = Some(v);
         }
         if let Some(v) = incoming.stop_reason {
             self.stop_reason = Some(v);
@@ -296,9 +361,16 @@ impl UsageTraceRecord {
         if let Some(v) = incoming.decision {
             self.decision = Some(v);
         }
-        if incoming.estimated_cost_usd > self.estimated_cost_usd {
-            self.estimated_cost_usd = incoming.estimated_cost_usd;
+        if incoming.billed_cost_usd > self.billed_cost_usd {
+            self.billed_cost_usd = incoming.billed_cost_usd;
         }
+        if incoming.list_cost_usd > self.list_cost_usd {
+            self.list_cost_usd = incoming.list_cost_usd;
+        }
+        if incoming.cache_saved_usd > self.cache_saved_usd {
+            self.cache_saved_usd = incoming.cache_saved_usd;
+        }
+        self.estimated_cost_usd = self.effective_billed_cost();
         if let Some(v) = incoming.context_breakdown {
             self.context_breakdown = Some(v);
         }

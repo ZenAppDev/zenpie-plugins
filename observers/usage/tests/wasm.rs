@@ -110,8 +110,8 @@ async fn records_calibrated_usage_traces_volatile_preview_and_clears_cleanly() {
         .await
         .expect("clear");
     assert_eq!(cleared["ok"], true);
-    assert!(fx.storage.read_json("ledger-v1.json").is_none());
-    assert!(fx.storage.read_json("traces-v1.json").is_none());
+    assert!(fx.storage.read_json("usage-v2.json").is_none());
+    assert!(fx.storage.read_json("traces-v2.json").is_none());
 }
 
 #[tokio::test]
@@ -212,9 +212,9 @@ async fn ignores_mcp_handshake_merges_real_tool_calls_and_filters_legacy_storage
     }))
     .unwrap();
     fx.storage
-        .write_raw("traces-v1.json", &cas_pack(1, &legacy_traces));
+        .write_raw("traces-v2.json", &cas_pack(1, &legacy_traces));
     fx.storage
-        .write_raw("ledger-v1.json", &cas_pack(1, &legacy_ledger));
+        .write_raw("usage-v2.json", &cas_pack(1, &legacy_ledger));
 
     // Emit live MCP handshake / discovery events: all must be ignored
     for (req_id, method, status) in [

@@ -322,7 +322,6 @@ pub fn b64_encode(data: &[u8]) -> String {
     out
 }
 
-/// 标准 Base64 解码；非法输入返回 `None`。
 pub fn b64_decode(text: &str) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
@@ -338,12 +337,20 @@ pub fn b64_decode(text: &str) -> Option<Vec<u8>> {
     if !bytes.len().is_multiple_of(4) {
         return None;
     }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.chunks(4) {
+    let chunk_count = bytes.len() / 4;
+    let mut out = Vec::with_capacity(chunk_count * 3);
+    let (chunks, _) = bytes.as_chunks::<4>();
+    for (chunk_idx, chunk) in chunks.iter().enumerate() {
         let pad = chunk.iter().rev().take_while(|b| **b == b'=').count();
+        if pad > 2 || (pad > 0 && chunk_idx + 1 != chunk_count) {
+            return None;
+        }
+        if chunk[..4 - pad].contains(&b'=') {
+            return None;
+        }
         let mut n = 0u32;
-        for (i, b) in chunk.iter().enumerate() {
-            let v = if *b == b'=' { 0 } else { val(*b)? };
+        for (i, &b) in chunk.iter().enumerate() {
+            let v = if b == b'=' { 0 } else { val(b)? };
             n |= v << (18 - 6 * i);
         }
         let all = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
@@ -440,7 +447,6 @@ fn max_day_in_month(y: i64, m: i64) -> i64 {
     }
 }
 
-/// 从 JSON 数值或数字字符串解析有限浮点数。
 pub fn parse_json_f64(v: Option<&Value>) -> Option<f64> {
     let val = v?;
     let n = val
@@ -620,35 +626,40 @@ pub fn without_headers(headers: &Value, names: &[&str]) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// 判断上游错误文本是否明确确认配额 / 余额耗尽（而非瞬时 RPM/TPM 并发限流）。
+pub const QUOTA_EXHAUSTION_MARKERS: &[&str] = &[
+    "insufficient_quota",
+    "exceeded your current quota",
+    "quota_exceeded",
+    "quota exceeded",
+    "quote_exceeded",
+    "insufficient_balance",
+    "insufficient balance",
+    "out_of_credits",
+    "out of credits",
+    "billing_hard_limit",
+    "credit_balance_too_low",
+    "credit balance is too low",
+    "account_deactivated",
+    "balance_not_enough",
+    "no_credit",
+    "reject_no_credit",
+    "arrears",
+    "余额不足",
+    "额度不足",
+    "额度已用完",
+    "配额已用尽",
+    "配额不足",
+    "欠费",
+];
+
 pub fn is_confirmed_quota_exhaustion_text(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return false;
     }
-    const MARKERS: &[&str] = &[
-        "insufficient_quota",
-        "quota_exceeded",
-        "quote_exceeded",
-        "insufficient_balance",
-        "out_of_credits",
-        "billing_hard_limit",
-        "credit_balance_too_low",
-        "account_deactivated",
-        "balance_not_enough",
-        "no_credit",
-        "reject_no_credit",
-        "arrears",
-        "余额不足",
-        "额度已用完",
-        "配额已用尽",
-        "配额不足",
-        "欠费",
-    ];
-    MARKERS.iter().any(|m| lower.contains(m))
+    QUOTA_EXHAUSTION_MARKERS.iter().any(|m| lower.contains(m))
 }
 
-/// 判断上游 JSON 响应体是否明确确认配额 / 余额耗尽。
 pub fn is_confirmed_quota_exhaustion(body: &Value) -> bool {
     let fields = [
         body.as_str(),
@@ -656,6 +667,8 @@ pub fn is_confirmed_quota_exhaustion(body: &Value) -> bool {
         body.pointer("/error/type").and_then(Value::as_str),
         body.pointer("/error/status").and_then(Value::as_str),
         body.pointer("/error/message").and_then(Value::as_str),
+        body.pointer("/base_resp/status_msg")
+            .and_then(Value::as_str),
         body.get("code").and_then(Value::as_str),
         body.get("type").and_then(Value::as_str),
         body.get("message").and_then(Value::as_str),
@@ -667,14 +680,18 @@ pub fn is_confirmed_quota_exhaustion(body: &Value) -> bool {
         .any(is_confirmed_quota_exhaustion_text)
 }
 
-/// 结合可选上游响应体判定 KeyPool 回报：`(outcome, retry_after_ms)`。
-///
-/// 与宿主 `KeyOutcome` 约定一致：
-/// - `401/403`：凭证失效立即摘除（`unauthorized`）；
-/// - `402`：明确计费 / 配额耗尽，上报 `quota-exhausted` 触发冷却与切 Key；
-/// - `429`：仅当响应体明确确认配额 / 余额耗尽时上报 `quota-exhausted`；瞬时并发限流上报
-///   `rate-limited`（宿主不拉黑 Key，仅记录指标，并由网关检查响应体或短暂退避重试）；
-/// - `500..=599`（含 `502/503/504`）：上报 `transient-error`（宿主不拉黑 Key，允许网关直接重试）。
+pub fn is_json_error_envelope(body: &Value) -> bool {
+    if body.get("type").and_then(Value::as_str) == Some("error") {
+        return true;
+    }
+    match body.get("error") {
+        Some(Value::Null) | Some(Value::Bool(false)) | None => false,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+        Some(_) => true,
+    }
+}
+
 pub fn key_outcome_for_response(
     status: u16,
     retry_after_ms: Option<u64>,
@@ -683,7 +700,7 @@ pub fn key_outcome_for_response(
     match status {
         401 | 403 => ("unauthorized", None),
         402 => ("quota-exhausted", retry_after_ms),
-        429 if body.is_some_and(is_confirmed_quota_exhaustion) => {
+        400 | 429 if body.is_some_and(is_confirmed_quota_exhaustion) => {
             ("quota-exhausted", retry_after_ms)
         }
         429 => ("rate-limited", retry_after_ms),
@@ -692,23 +709,118 @@ pub fn key_outcome_for_response(
     }
 }
 
-/// 上游状态码对应的 KeyPool 回报：`(outcome, retry_after_ms)`。
-///
-/// 流式透传路径无法读取响应体，因此：
-/// - `401/403` 立即摘除失效凭证（`unauthorized`）；
-/// - `402` 明确配额 / 余额耗尽触发冷却（`quota-exhausted`）；
-/// - `429` 上报 `rate-limited`、`500..=599` 上报 `transient-error`（宿主均不拉黑 Key，由网关重试并在确认配额耗尽时再冷却）。
 pub fn key_outcome(status: u16, retry_after_ms: Option<u64>) -> (&'static str, Option<u64>) {
     key_outcome_for_response(status, retry_after_ms, None)
 }
 
-/// 解析 `Retry-After`（只支持秒数形式）为毫秒。
+fn parse_http_month(mon: &str) -> Option<i64> {
+    match mon.to_ascii_lowercase().as_str() {
+        "jan" => Some(1),
+        "feb" => Some(2),
+        "mar" => Some(3),
+        "apr" => Some(4),
+        "may" => Some(5),
+        "jun" => Some(6),
+        "jul" => Some(7),
+        "aug" => Some(8),
+        "sep" => Some(9),
+        "oct" => Some(10),
+        "nov" => Some(11),
+        "dec" => Some(12),
+        _ => None,
+    }
+}
+
+pub fn parse_http_date_secs(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    let rest = s.split_once(',').map_or(s, |(_, tail)| tail.trim());
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    let (day, month, year, time_str) = match parts.as_slice() {
+        [d, m, y, t, ..] if d.len() <= 2 && y.len() == 4 => (
+            d.parse::<i64>().ok()?,
+            parse_http_month(m)?,
+            y.parse::<i64>().ok()?,
+            *t,
+        ),
+        [dmy, t, ..] if dmy.contains('-') => {
+            let mut it = dmy.split('-');
+            let d = it.next()?.parse::<i64>().ok()?;
+            let m = parse_http_month(it.next()?)?;
+            let yy = it.next()?.parse::<i64>().ok()?;
+            (d, m, if yy < 100 { 2000 + yy } else { yy }, *t)
+        }
+        [_, m, d, t, y] if y.len() == 4 => (
+            d.parse::<i64>().ok()?,
+            parse_http_month(m)?,
+            y.parse::<i64>().ok()?,
+            *t,
+        ),
+        _ => return None,
+    };
+    if day < 1 || day > max_day_in_month(year, month) {
+        return None;
+    }
+    let mut tp = time_str.split(':');
+    let (hh, mm, ss) = (
+        tp.next()?.parse::<i64>().ok()?,
+        tp.next()?.parse::<i64>().ok()?,
+        tp.next()?.parse::<i64>().ok()?,
+    );
+    if tp.next().is_some()
+        || !(0..=23).contains(&hh)
+        || !(0..=59).contains(&mm)
+        || !(0..=59).contains(&ss)
+    {
+        return None;
+    }
+    Some(days_from_civil(year, month, day) * 86_400 + hh * 3_600 + mm * 60 + ss)
+}
+
+fn parse_decimal_scaled_ceil(s: &str, frac_digits: usize) -> Option<u64> {
+    let scale = 10u64.pow(frac_digits as u32);
+    if let Ok(v) = s.parse::<u64>() {
+        return Some(v.saturating_mul(scale));
+    }
+    let (whole, frac) = s.split_once('.')?;
+    if (whole.is_empty() && frac.is_empty())
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let w = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<u64>().ok()?
+    };
+    let fb = frac.as_bytes();
+    let mut frac_val = 0u64;
+    for i in 0..frac_digits {
+        frac_val = frac_val * 10 + fb.get(i).map_or(0, |b| u64::from(b - b'0'));
+    }
+    let extra = u64::from(fb.len() > frac_digits && fb[frac_digits..].iter().any(|&b| b != b'0'));
+    Some(
+        w.saturating_mul(scale)
+            .saturating_add(frac_val)
+            .saturating_add(extra),
+    )
+}
+
 pub fn retry_after_ms(headers: &Value) -> Option<u64> {
-    header_value(headers, "retry-after")?
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(|s| s * 1000)
+    if let Some(raw_ms) = header_value(headers, "retry-after-ms")
+        && let Some(ms) = parse_decimal_scaled_ceil(raw_ms.trim(), 0)
+    {
+        return Some(ms);
+    }
+    let raw = header_value(headers, "retry-after")?;
+    let trimmed = raw.trim();
+    if let Some(ms) = parse_decimal_scaled_ceil(trimmed, 3) {
+        return Some(ms);
+    }
+    let target = parse_http_date_secs(trimmed)?;
+    let now = header_value(headers, "date").and_then(|d| parse_http_date_secs(&d))?;
+    let delta = target.saturating_sub(now);
+    (delta > 0).then(|| (delta as u64).saturating_mul(1_000))
 }
 
 /// 拼接基础地址与路径，避免双斜杠。
@@ -770,17 +882,10 @@ pub fn infer_protocol_from_path(path: &str) -> Option<&'static str> {
     None
 }
 
-/// 网关向量嵌入透传入口。
 pub const EMBEDDINGS_PATH: &str = "/v1/embeddings";
-/// 网关文档重排透传入口。
 pub const RERANK_PATH: &str = "/v1/rerank";
-/// 网关结构化判定（TypeSafe Jev `systemone`）透传入口。
 pub const SYSTEMONE_PATH: &str = "/v1/systemone";
 
-/// 将上游 `supported_apis` / `protocols` / `type` / `output_modalities` 字符串映射为插件目录协议名。
-///
-/// 对话协议保持插件目录既有惯例（OpenAI Chat 用 `"openai"`），透传协议统一用规范 ID
-/// （`"embeddings"`、`"rerank"`、`"systemone"`）。
 pub fn normalize_catalog_protocol(raw: &str) -> Option<&'static str> {
     let lower = raw.trim().to_ascii_lowercase();
     let stripped = lower
@@ -807,8 +912,8 @@ pub fn normalize_catalog_protocol(raw: &str) -> Option<&'static str> {
         "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
             Some("embeddings")
         }
-        "rerank" | "reranking" | "openai_rerank" | "openai-rerank" | "cohere_rerank"
-        | "cohere-rerank" => Some("rerank"),
+        "rerank" | "reranker" | "rerankers" | "reranking" | "openai_rerank" | "openai-rerank"
+        | "cohere_rerank" | "cohere-rerank" => Some("rerank"),
         "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
             Some("systemone")
         }
@@ -876,13 +981,6 @@ fn push_unique_protocol(protocols: &mut Vec<String>, p: &str) {
     }
 }
 
-/// 从上游单条模型 JSON 对象中提取显式声明或推导出的透传/多协议元数据。
-///
-/// 返回 `(recognized_protocols, preserved_supported_apis)`：
-/// - `preserved_supported_apis` 原样保留上游 `supported_apis` 非空字符串项；若上游未给 `supported_apis`
-///   但由 `type` / `output_modalities` / 模型 ID 识别出纯透传协议，则填入对应规范 API 名。
-/// - `recognized_protocols` 按规范顺序去重输出识别到的协议列表；若上游未给出任何协议线索且模型 ID
-///   也不属于已知透传命名，返回空列表（由各供应商插件按自身默认对话协议补齐）。
 pub fn extract_model_protocols_and_apis(
     model_id: &str,
     obj: &serde_json::Map<String, Value>,

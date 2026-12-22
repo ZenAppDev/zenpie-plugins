@@ -160,6 +160,10 @@ impl StreamDecoder {
                                 }),
                             });
                         }
+                        events.push(CanonicalStreamEvent::RedactedThinking {
+                            protocol: ProtocolKind::Anthropic,
+                            raw: block.clone(),
+                        });
                     }
                     "tool_use" => {
                         self.had_tool = true;

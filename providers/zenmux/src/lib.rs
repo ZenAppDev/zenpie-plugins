@@ -351,6 +351,7 @@ pub fn providers_payload_for_host(host: &str) -> Value {
                     ("payg", "Pay As You Go", PAYG_CONSOLE_URL)
                 };
                 ProviderDescriptor::new(p.id, p.label, "zenmux", &PROTOCOLS, &["api_key"], true)
+                    .aggregator(true)
                     .brand_label("ZenMux")
                     .short_label("ZenMux")
                     .aliases(&["zen-mux"])

@@ -28,13 +28,12 @@ pub use catalog::{
 };
 pub use enrich::enrich_catalog;
 pub use parser::{
-    CompactModelEntry, ModelLimit, ModelModalities, ModelPricing, ModelsDevReasoning,
-    ParsedCatalog, parse_models_dev_reader, parse_models_dev_slice,
+    CompactModelEntry, ModelLimit, ModelModalities, ModelPricing, ModelPricingTier,
+    ModelsDevReasoning, ParsedCatalog, parse_models_dev_reader, parse_models_dev_slice,
 };
 pub use ui::describe_ui;
 
-/// 插件版本号（与 `plugin.toml` 同步）。
-pub const PLUGIN_VERSION: &str = "0.0.4";
+pub const PLUGIN_VERSION: &str = "0.0.7";
 
 /// 声明模型目录能力元信息（供宿主动态发现，无需硬编码插件 ID）。
 pub fn backend_info_json() -> Value {

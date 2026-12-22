@@ -2,12 +2,11 @@
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
+use zenpie_plugins_kit::catalog::{attach_reasoning_metadata, upstream_model_name};
 use zenpie_plugins_kit::provider::{
     apply_pure_passthrough_metadata, parse_scoped_allowlist, positive_u64,
 };
-use zenpie_plugins_kit::{
-    catalog::upstream_model_name, extract_model_protocols_and_apis, is_passthrough_protocol,
-};
+use zenpie_plugins_kit::{extract_model_protocols_and_apis, is_passthrough_protocol};
 
 use crate::ProviderSpec;
 
@@ -188,24 +187,28 @@ fn enrich_entry(mut obj: Map<String, Value>) -> Value {
         return Value::Object(obj);
     }
 
-    let reasoning = meta.as_ref().is_some_and(|m| m.reasoning);
-    let supports_images = meta.as_ref().is_some_and(|m| m.supports_images);
-
-    obj.insert(
-        "capabilities".into(),
-        json!({
-            "reasoning": reasoning,
-            "tool_call": true,
-            "supports_images": supports_images,
-            "attachment": supports_images,
-        }),
-    );
-
-    if let Some(m) = &meta
-        && !m.efforts.is_empty()
-        && !obj.contains_key("reasoning_efforts")
-    {
-        obj.insert("reasoning_efforts".into(), json!(m.efforts));
+    if let Some(m) = &meta {
+        obj.insert(
+            "capabilities".into(),
+            json!({
+                "reasoning": m.reasoning,
+                "tool_call": true,
+                "supports_images": m.supports_images,
+                "attachment": m.supports_images,
+            }),
+        );
+        if !m.efforts.is_empty() && !obj.contains_key("reasoning_efforts") {
+            obj.insert("reasoning_efforts".into(), json!(m.efforts));
+        }
+    } else {
+        let src = obj.clone();
+        obj.insert(
+            "capabilities".into(),
+            json!({
+                "tool_call": true,
+            }),
+        );
+        attach_reasoning_metadata(&id, &src, &mut obj);
     }
 
     let mut apis: Vec<String> = CHAT_APIS.iter().map(|s| (*s).to_string()).collect();

@@ -1,7 +1,7 @@
 //! `agent-trae`：Trae IDE 接入（Plan-Only）。
 
 use zenpie_plugins_kit::agent::{
-    AuthDeliverySpec, Entry, Gateway, MCP_SERVERS_OWNED, Profile, Scope, Structured,
+    AuthDeliverySpec, Entry, Gateway, MCP_SERVERS_OWNED, ModelSupport, Profile, Scope, Structured,
     http_mcp_server_entries,
 };
 
@@ -44,6 +44,7 @@ pub static PROFILE: Profile = Profile {
         skills: Some("$WORKSPACE/.trae/skills"),
     }),
     progressive_skills: true,
+    model_support: ModelSupport::Manual,
     ..Profile::DEFAULTS
 };
 

@@ -52,21 +52,6 @@ const ENDPOINTS_JSON: &str = r#"[
   {"id":"videos","label":"Videos","aliases":["videos","video_generations"],"supported_api_aliases":["videos"],"method":"POST","path":"/v1/videos","stream_path":"/v1/videos/generations","path_prefixes":["/v1/videos"],"stream_action_suffix":null,"error_style":"openai","is_passthrough":true,"auth_headers":["authorization"],"allow_query_api_key":false,"supports_native_web_search_with_function_tools":false}
 ]"#;
 
-const QUOTA_EXHAUSTED_MARKERS: &[&str] = &[
-    "insufficient_quota",
-    "exceeded your current quota",
-    "quota exceeded",
-    "credit balance is too low",
-    "insufficient balance",
-    "insufficient_balance",
-    "billing_hard_limit_reached",
-    "usage_limit_reached",
-    "out of credits",
-    "余额不足",
-    "额度不足",
-    "配额已用完",
-];
-
 const WEB_SEARCH_MARKERS: &[&str] = &[
     "web_search",
     "google_search",
@@ -123,7 +108,7 @@ pub fn capabilities_json() -> Value {
             "pairs": pairs,
             "endpoints": endpoints,
             "supports_strict": true,
-            "quota_exhausted_markers": QUOTA_EXHAUSTED_MARKERS,
+            "quota_exhausted_markers": zenpie_plugins_kit::QUOTA_EXHAUSTION_MARKERS,
             "web_search_markers": WEB_SEARCH_MARKERS,
             "reasoning_markers": REASONING_MARKERS,
             "telemetry_specs": telemetry_spec::telemetry_specs_json(),
@@ -255,14 +240,17 @@ pub fn translate_request_pure(
     if let Some(eff) = ir::get_non_empty_str_val(ctx, &["reasoning_effort"]) {
         if reasoning::should_skip_post_translation_effort(&warnings_vec, eff) {
             reasoning_skipped_by_safety = true;
-        } else if reasoning::inject_reasoning_effort_with_caps(
+        } else if reasoning::inject_reasoning_effort_detailed(
             &mut encoded,
             to,
             &effective_target_model,
             effective_output_cap,
             eff,
             ctx.get("model_capabilities"),
-        ) {
+            canonical.max_tokens.is_none(),
+        )
+        .applied
+        {
             applied_reasoning_effort = Some(eff.to_string());
             if effective_output_cap.is_some() {
                 reasoning::clamp_request_token_limits(
@@ -369,7 +357,9 @@ pub fn plan_response_wire(ctx: &Value, resp_headers: &Value, status: u16) -> Res
     }
     if let Some(ct) = zenpie_plugins_kit::header_value(resp_headers, "content-type") {
         let lower = ct.to_ascii_lowercase();
-        if lower.contains("application/json") && !lower.contains("text/event-stream") {
+        if (lower.contains("application/json") || lower.contains("+json"))
+            && !lower.contains("text/event-stream")
+        {
             return ResponseWirePlan::WholeJsonToClientSse;
         }
     }
@@ -634,8 +624,7 @@ fn wasm_translate_request(args: Value) -> Option<Value> {
 fn wasm_translate_response(args: Value) -> Option<Value> {
     use zenpie_plugin::guest::v1_1::host;
 
-    use crate::codecs::{SseParser, StreamDecoder, StreamEncoder};
-    use crate::response_pipeline::raw_looks_like_sse;
+    use crate::response_pipeline::{StreamTranslator, raw_looks_like_sse};
 
     let ctx = &args["ctx"];
     let resp = &args["resp"];
@@ -807,9 +796,7 @@ fn wasm_translate_response(args: Value) -> Option<Value> {
         }
     }));
 
-    let mut parser = SseParser::default();
-    let mut decoder = StreamDecoder::new(from);
-    let mut encoder = StreamEncoder::new(to, meta);
+    let mut translator = StreamTranslator::new(from, to, meta);
     let mut buf = vec![0u8; 8192];
     let mut out_batch = Vec::with_capacity(4096);
 
@@ -825,12 +812,8 @@ fn wasm_translate_response(args: Value) -> Option<Value> {
     loop {
         match host::body_read_chunk(upstream_h, &mut buf) {
             Ok(Some(n)) => {
-                for frame in parser.push(&buf[..n]) {
-                    for ev in decoder.decode_frame(&frame) {
-                        for out_frame in encoder.encode_event(ev) {
-                            out_batch.extend_from_slice(&out_frame);
-                        }
-                    }
+                for out_frame in translator.push(&buf[..n]) {
+                    out_batch.extend_from_slice(&out_frame);
                 }
                 if !flush_batch(&mut out_batch) {
                     host::body_drop(upstream_h);
@@ -847,19 +830,7 @@ fn wasm_translate_response(args: Value) -> Option<Value> {
         }
     }
 
-    for frame in parser.finish() {
-        for ev in decoder.decode_frame(&frame) {
-            for out_frame in encoder.encode_event(ev) {
-                out_batch.extend_from_slice(&out_frame);
-            }
-        }
-    }
-    for ev in decoder.finish() {
-        for out_frame in encoder.encode_event(ev) {
-            out_batch.extend_from_slice(&out_frame);
-        }
-    }
-    for out_frame in encoder.finish() {
+    for out_frame in translator.finish() {
         out_batch.extend_from_slice(&out_frame);
     }
     let _ = flush_batch(&mut out_batch);

@@ -13,33 +13,71 @@ use crate::provider::oauth::{
 use crate::{header, header_value, str_of};
 
 const ENTROPY_KEY: &str = "oauth-entropy-v1";
+const VOLATILE_ENTROPY_NONCE_KEY: &str = "mem.oauth-entropy-nonce";
 
-/// Advance plugin persistent entropy and return a fresh 32-byte digest (Core Wasm has no `getrandom`).
+fn next_volatile_nonce() -> u64 {
+    for _ in 0..16 {
+        let (ver, cur) = match host::storage_read(VOLATILE_ENTROPY_NONCE_KEY) {
+            Ok(Some(raw)) => {
+                let (v, payload) = crate::net::cas_unpack(&raw);
+                let n = if payload.len() == 8 {
+                    let mut b = [0u8; 8];
+                    b.copy_from_slice(payload);
+                    u64::from_le_bytes(b)
+                } else {
+                    0
+                };
+                (v, n)
+            }
+            _ => (0, 0),
+        };
+        let next = cur.wrapping_add(1).max(1);
+        let framed = crate::net::cas_pack(ver, &next.to_le_bytes());
+        match host::storage_write(VOLATILE_ENTROPY_NONCE_KEY, &framed) {
+            Ok(()) => return next,
+            Err(e) if e.code == "state-mismatch" => continue,
+            Err(_) => return next,
+        }
+    }
+    1
+}
+
 pub fn next_entropy(initial_seed: &str, label: &str, extra: &str) -> [u8; 32] {
+    next_entropy_at(initial_seed, 0, label, extra)
+}
+
+pub fn next_entropy_at(
+    initial_seed: &str,
+    now_unix_secs: u64,
+    label: &str,
+    extra: &str,
+) -> [u8; 32] {
     let mut st = load_json(ENTROPY_KEY);
     let prev = st
         .get("seed")
         .and_then(Value::as_str)
         .unwrap_or(initial_seed);
     let counter = st.get("counter").and_then(Value::as_u64).unwrap_or(0) + 1;
-    let material = format!("{prev}\0{counter}\0{label}\0{extra}");
-    let digest = crate::sha256_digest(material.as_bytes());
-    let next_hex = crate::hex_lower(&digest);
-    st = json!({ "seed": next_hex, "counter": counter });
+    let volatile_nonce = next_volatile_nonce();
+    let key = crate::sha256_digest(format!("{prev}\0{initial_seed}").as_bytes());
+    let ctx = format!("{counter}\0{volatile_nonce}\0{now_unix_secs}\0{label}\0{extra}");
+    let out = crate::hmac_sha256(&key, format!("out\0{ctx}").as_bytes());
+    let rekey = crate::hmac_sha256(&key, format!("rekey\0{ctx}").as_bytes());
+    st = json!({ "seed": crate::hex_lower(&rekey), "counter": counter });
     let _ = save_json(ENTROPY_KEY, &st);
-    digest
+    out
 }
 
-/// Mix response headers (`date`, `x-request-id`, `cf-ray`) and salt into persistent entropy.
 pub fn mix_server_entropy(initial_seed: &str, headers: &Value, salt: &str) {
     let date = header_value(headers, "date").unwrap_or_default();
     let req_id = header_value(headers, "x-request-id")
         .or_else(|| header_value(headers, "cf-ray"))
         .unwrap_or_default();
+    let etag = header_value(headers, "etag").unwrap_or_default();
     let _ = next_entropy(
         initial_seed,
         "server-mix",
-        &format!("{date}|{req_id}|{salt}"),
+        &format!("{date}|{req_id}|{etag}|{salt}"),
     );
 }
 
@@ -56,18 +94,28 @@ pub fn oauth_token_cache_key(pool: &str, key_id: &str) -> String {
     )
 }
 
-/// Send an `application/x-www-form-urlencoded` POST request and parse JSON (falling back to text).
 pub fn post_form_json(
     url: &str,
     mut extra_headers: Vec<Value>,
     form_body: &str,
     timeout_ms: u32,
 ) -> Result<(u16, Value, Value), PluginError> {
-    let mut headers = vec![
-        header("accept", "application/json"),
-        header("content-type", "application/x-www-form-urlencoded"),
-    ];
+    let mut headers = Vec::with_capacity(extra_headers.len() + 2);
     headers.append(&mut extra_headers);
+    if !headers.iter().any(|h| {
+        h.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.eq_ignore_ascii_case("accept"))
+    }) {
+        headers.push(header("accept", "application/json"));
+    }
+    if !headers.iter().any(|h| {
+        h.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.eq_ignore_ascii_case("content-type"))
+    }) {
+        headers.push(header("content-type", "application/x-www-form-urlencoded"));
+    }
     let (status, resp_headers, raw) =
         http("POST", url, headers, Some(form_body.as_bytes()), timeout_ms)?;
     let parsed = serde_json::from_slice(&raw)

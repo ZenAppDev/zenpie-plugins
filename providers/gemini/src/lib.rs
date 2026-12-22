@@ -22,7 +22,7 @@ use zenpie_plugins_kit::{
     media::parse_media_route_with_operation_id,
     provider::{
         AuthMethodSpec, ProviderDescriptor, bearer_auth_headers, gemini_native_auth_headers,
-        is_safe_gateway_path, parse_simple_allowlist,
+        is_safe_gateway_path, is_valid_gemini_gateway_path, parse_simple_allowlist,
     },
 };
 
@@ -70,7 +70,7 @@ pub fn upstream_url(method: &str, gateway_path: &str) -> Option<String> {
     if !is_safe_gateway_path(gateway_path) || !is_allowed_inference_method(method, gateway_path) {
         return None;
     }
-    if is_gemini_native_path(gateway_path) {
+    if is_valid_gemini_gateway_path(gateway_path) {
         return Some(join_url(API_BASE, gateway_path));
     }
     if !method.eq_ignore_ascii_case("POST") {
@@ -221,8 +221,8 @@ mod wasm {
     use zenpie_plugins_kit::{
         header, key_outcome, str_of,
         wasm::{
-            ForwardCall, KeyedJsonReq, acquire_valid_key, call_gemini_media, drop_req_body,
-            fetch_json_with_keypool, forward_inference_call, pool_of as kit_pool_of,
+            ForwardCall, acquire_valid_key, call_gemini_media, drop_req_body,
+            fetch_gemini_models_paginated, forward_inference_call, pool_of as kit_pool_of,
             run_test_connection, settings,
         },
     };
@@ -240,19 +240,18 @@ mod wasm {
             let cfg = settings("default");
             let allowlist = parse_simple_allowlist(&cfg);
             let (key_id, key) = acquire_valid_key(&pool, check_key)?;
-            let parsed = fetch_json_with_keypool(KeyedJsonReq {
-                method: "GET",
-                url: MODELS_URL,
-                headers: vec![
-                    header("accept", "application/json"),
-                    header("x-goog-api-key", &key),
-                ],
-                body: None,
-                timeout_ms: METADATA_TIMEOUT_MS,
-                pool: &pool,
-                key_id: &key_id,
-                error_prefix: "获取 Google Gemini 模型列表失败",
-            })?;
+            let headers = [
+                header("accept", "application/json"),
+                header("x-goog-api-key", &key),
+            ];
+            let parsed = fetch_gemini_models_paginated(
+                MODELS_URL,
+                &headers,
+                METADATA_TIMEOUT_MS,
+                &pool,
+                Some(&key_id),
+                "获取 Google Gemini 模型列表失败",
+            )?;
             Ok(Value::Array(parse_models(&parsed, allowlist.as_deref())?))
         })())
     }

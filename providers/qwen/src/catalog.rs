@@ -322,8 +322,15 @@ pub fn alibaba_plan_models(allowlist: Option<&[String]>) -> Vec<Value> {
     )
 }
 
-/// 合并上游 `/models` 响应并应用白名单过滤。
 pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
+    catalog_models_for_site(models_body, allowlist, true)
+}
+
+pub fn catalog_models_for_site(
+    models_body: &Value,
+    allowlist: Option<&[String]>,
+    include_media_seeds: bool,
+) -> Vec<Value> {
     if allowlist.is_some_and(<[String]>::is_empty) {
         return Vec::new();
     }
@@ -350,19 +357,21 @@ pub fn catalog_models(models_body: &Value, allowlist: Option<&[String]>) -> Vec<
         by_id.insert(id.to_string(), obj.clone());
     }
 
-    for seed in DASHSCOPE_MEDIA_SEEDS {
-        if !by_id.contains_key(seed.id) {
-            order.push(seed.id.to_string());
-            let mut obj = Map::new();
-            obj.insert("id".into(), json!(seed.id));
-            obj.insert("object".into(), json!("model"));
-            obj.insert("owned_by".into(), json!("alibaba"));
-            let modality = match seed.kind {
-                MediaKind::Image => "image",
-                MediaKind::Video => "video",
-            };
-            obj.insert("output_modalities".into(), json!([modality]));
-            by_id.insert(seed.id.to_string(), obj);
+    if include_media_seeds {
+        for seed in DASHSCOPE_MEDIA_SEEDS {
+            if !by_id.contains_key(seed.id) {
+                order.push(seed.id.to_string());
+                let mut obj = Map::new();
+                obj.insert("id".into(), json!(seed.id));
+                obj.insert("object".into(), json!("model"));
+                obj.insert("owned_by".into(), json!("alibaba"));
+                let modality = match seed.kind {
+                    MediaKind::Image => "image",
+                    MediaKind::Video => "video",
+                };
+                obj.insert("output_modalities".into(), json!([modality]));
+                by_id.insert(seed.id.to_string(), obj);
+            }
         }
     }
 

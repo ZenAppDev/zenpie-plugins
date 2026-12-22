@@ -68,6 +68,7 @@ pub fn providers_payload() -> Value {
         )
         .brand_label("Nebius Token Factory")
         .short_label("Nebius")
+        .aggregator(true)
         .aliases(&["nebius-token-factory", "nebius-studio"])
         .default_base_url(API_BASE)
         .console_url(CONSOLE_URL)

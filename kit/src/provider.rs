@@ -71,25 +71,15 @@ pub fn is_loopback_url(url: &str) -> bool {
     host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-/// 校验并规范化 `http://` / `https://` 基础地址，去掉尾部斜杠。
 pub fn normalize_http_base_url(raw: &str, label: &str) -> Result<String, PluginError> {
-    let trimmed = raw.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+    let parsed =
+        crate::net::validate_user_http_url(raw, 2048, label).map_err(PluginError::invalid_input)?;
+    if parsed.path_and_query.contains('?') {
         return Err(PluginError::invalid_input(format!(
-            "{label} 必须以 http:// 或 https:// 开头"
+            "{label} 不能包含查询参数 `?`"
         )));
     }
-    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return Err(PluginError::invalid_input(format!(
-            "{label} 包含非法空白或控制字符"
-        )));
-    }
-    if crate::catalog::url_host_lower(trimmed).is_empty() {
-        return Err(PluginError::invalid_input(format!(
-            "{label} 缺少有效主机地址"
-        )));
-    }
-    Ok(trimmed.trim_end_matches('/').to_string())
+    Ok(raw.trim().trim_end_matches('/').to_string())
 }
 
 /// 组装 Bearer 鉴权转发头：剥离客户端凭据与逐跳头（保留 `User-Agent` 等业务头）并写入 `Authorization: Bearer <key>`。
@@ -394,6 +384,7 @@ pub fn apply_pure_passthrough_metadata(
     );
     obj.remove("reasoning_efforts");
     obj.remove("default_reasoning_effort");
+    obj.remove("web_search");
     if !obj.get("supported_apis").is_some_and(Value::is_array) && !extracted_apis.is_empty() {
         obj.insert("supported_apis".into(), json!(extracted_apis));
     }
@@ -590,6 +581,21 @@ impl ProviderDescriptor {
         if yes {
             self.obj
                 .insert("supports_custom_endpoints".into(), json!(true));
+        }
+        self
+    }
+
+    pub fn aggregator(mut self, yes: bool) -> Self {
+        if yes {
+            self.obj.insert("kind".into(), json!("aggregator"));
+        }
+        self
+    }
+
+    pub fn quota_exhausted_markers(mut self, markers: &[&str]) -> Self {
+        if !markers.is_empty() {
+            self.obj
+                .insert("quota_exhausted_markers".into(), json!(markers));
         }
         self
     }

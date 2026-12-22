@@ -176,6 +176,14 @@ fn is_image_block_type(ty: Option<&str>) -> bool {
     matches!(ty, Some("image" | "image_url" | "input_image"))
 }
 
+fn value_has_images(val: &Value) -> bool {
+    match val {
+        Value::Array(arr) => array_has_images(arr),
+        Value::Object(_) => array_has_images(std::slice::from_ref(val)),
+        _ => false,
+    }
+}
+
 #[inline(never)]
 fn array_has_images(blocks: &[Value]) -> bool {
     for block in blocks {
@@ -184,8 +192,23 @@ fn array_has_images(blocks: &[Value]) -> bool {
             return true;
         }
         if ty == Some("tool_result")
-            && let Some(nested) = block.get("content").and_then(Value::as_array)
-            && array_has_images(nested)
+            && let Some(nested) = block.get("content")
+            && value_has_images(nested)
+        {
+            return true;
+        }
+        if matches!(ty, Some("function_call_output" | "custom_tool_call_output"))
+            && let Some(nested) = block.get("output")
+            && value_has_images(nested)
+        {
+            return true;
+        }
+        if let Some(fr) = block
+            .get("functionResponse")
+            .or_else(|| block.get("function_response"))
+            .and_then(Value::as_object)
+            && let Some(parts) = fr.get("parts").and_then(Value::as_array)
+            && array_has_images(parts)
         {
             return true;
         }
@@ -199,7 +222,7 @@ fn array_has_images(blocks: &[Value]) -> bool {
                 .or_else(|| inline.get("mime_type"))
                 .and_then(Value::as_str)
                 .unwrap_or("image/png");
-            if mime.starts_with("image/") {
+            if mime.to_ascii_lowercase().starts_with("image/") {
                 return true;
             }
         }
@@ -211,7 +234,7 @@ fn array_has_images(blocks: &[Value]) -> bool {
                 .get("mimeType")
                 .or_else(|| file.get("mime_type"))
                 .and_then(Value::as_str)
-                .is_some_and(|m| m.starts_with("image/"))
+                .is_some_and(|m| m.to_ascii_lowercase().starts_with("image/"))
         {
             return true;
         }
@@ -281,7 +304,11 @@ pub fn extract_routing_features(
     request: &Value,
 ) -> Value {
     let system_segments = collect_system_segments(request, protocol);
-    let system_first_segment = system_segments.first().copied().unwrap_or("");
+    let system_first_segment = system_segments
+        .iter()
+        .map(|seg| crate::codecs::anthropic::strip_billing_header(seg))
+        .find(|seg| !seg.trim().is_empty())
+        .unwrap_or("");
 
     let mut has_images = false;
     let mut first_user_text: Option<String> = None;
@@ -325,8 +352,8 @@ pub fn extract_routing_features(
                 Some(Value::Array(items)) => {
                     for item in items {
                         if !has_images
-                            && let Some(blocks) = item.get("content").and_then(Value::as_array)
-                            && array_has_images(blocks)
+                            && (item.get("content").is_some_and(value_has_images)
+                                || item.get("output").is_some_and(value_has_images))
                         {
                             has_images = true;
                         }

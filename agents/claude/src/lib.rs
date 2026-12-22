@@ -234,7 +234,6 @@ fn top_effort(gw: &Gateway) -> Option<&'static str> {
         .find(|level| *level == norm && *level != "max")
 }
 
-/// 思考强度：其余档位写顶层 `effortLevel`（别家模型只读它）；`max` 只能经环境变量持久。
 fn effort(gw: &Gateway) -> Vec<Entry> {
     if !gw.reasoning_effort_changed {
         return Vec::new();
@@ -245,10 +244,13 @@ fn effort(gw: &Gateway) -> Vec<Entry> {
         .map(|e| e.trim().to_ascii_lowercase())
         .filter(|e| !e.is_empty())
     else {
-        return Vec::new();
+        return vec![
+            entry(&["alwaysThinkingEnabled"], Value::Null),
+            entry(&["effortLevel"], Value::Null),
+            entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], Value::Null),
+        ];
     };
     if matches!(norm.as_str(), "off" | "none") {
-        // Claude Code 不认 `effortLevel: "off"`，用 alwaysThinkingEnabled 关闭思考
         return vec![
             entry(&["alwaysThinkingEnabled"], Value::Bool(false)),
             entry(&["effortLevel"], Value::Null),
@@ -257,12 +259,17 @@ fn effort(gw: &Gateway) -> Vec<Entry> {
     }
     if let Some(level) = top_effort(gw) {
         return vec![
+            entry(&["alwaysThinkingEnabled"], Value::Null),
             text(&["effortLevel"], level),
             entry(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], Value::Null),
         ];
     }
     if norm == "max" {
-        return vec![text(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], "max")];
+        return vec![
+            entry(&["alwaysThinkingEnabled"], Value::Null),
+            entry(&["effortLevel"], Value::Null),
+            text(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], "max"),
+        ];
     }
     Vec::new()
 }
@@ -477,10 +484,8 @@ fn v009_permission_edits(doc: &Value) -> Vec<FileEdit> {
     out
 }
 
-/// `~/.claude/settings.json` 里要读了现状才能定的编辑。`modelPicker` 只在用户级设置里生效，所以只写在这里；
-/// 0.0.9 版留下的权限组也在这里清，解绑或关闭「同步模型配置」时同样清。
-fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
-    let Some(doc) = parse_jsonc(raw) else {
+fn settings_file_edits(raw: Option<&str>, gw: Option<&Gateway>) -> Vec<FileEdit> {
+    let Some(doc) = raw.and_then(parse_jsonc) else {
         return Vec::new();
     };
     let yolo_active = gw.is_some_and(|gw| gw.sync_models && gw.yolo_mode);
@@ -490,7 +495,6 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
         v009_permission_edits(&doc)
     };
     let Some(gw) = gw.filter(|gw| gw.sync_models) else {
-        // 解绑或关闭「同步模型配置」：只删 ZenPie 自己写下的列表
         if picker_ours(&doc) {
             out.push(FileEdit::remove(&["modelPicker"]));
         }
@@ -500,7 +504,6 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
     let picker_main = models.first();
     let has_picker = doc.get("modelPicker").is_some();
     if !has_picker || picker_ours(&doc) {
-        // 用户自己加的那一行（ANTHROPIC_CUSTOM_MODEL_OPTION）会随内置列表一起被藏起来，这时只追加
         let custom_option = jsonc_str_at(&doc, &["env", "ANTHROPIC_CUSTOM_MODEL_OPTION"])
             .is_some_and(|v| !v.trim().is_empty());
         match picker_main.and_then(|main| {
@@ -514,22 +517,27 @@ fn settings_file_edits(raw: &str, gw: Option<&Gateway>) -> Vec<FileEdit> {
             }
         }
     }
-    // 旧版替用户定过子代理模型；当前策略指定了子代理模型时保留
     let sub_override = tier_override(gw, "subagent");
     if jsonc_str_at(&doc, &["env", "CLAUDE_CODE_SUBAGENT_MODEL"])
         .is_some_and(|v| sub_override != Some(v) && models.iter().any(|m| m.id == v))
     {
         out.push(FileEdit::remove(&["env", "CLAUDE_CODE_SUBAGENT_MODEL"]));
     }
-    // 新款 Claude 模型只读 modelSettings.<模型名>.effortLevel
     if gw.reasoning_effort_changed
-        && let (Some(level), Some(name)) =
-            (top_effort(gw), picker_main.and_then(|m| claude_name(&m.id)))
+        && let Some(name) = picker_main.and_then(|m| claude_name(&m.id))
     {
-        out.push(FileEdit::set(
-            &["modelSettings", name.as_str(), "effortLevel"],
-            Value::String(level.to_string()),
-        ));
+        if let Some(level) = top_effort(gw) {
+            out.push(FileEdit::set(
+                &["modelSettings", name.as_str(), "effortLevel"],
+                Value::String(level.to_string()),
+            ));
+        } else if jsonc_value_at(&doc, &["modelSettings", name.as_str(), "effortLevel"]).is_some() {
+            out.push(FileEdit::remove(&[
+                "modelSettings",
+                name.as_str(),
+                "effortLevel",
+            ]));
+        }
     }
     out
 }
@@ -555,6 +563,7 @@ const ENV_OWNED: &[&[&str]] = &[
     &["env", "ANTHROPIC_DEFAULT_SONNET_MODEL"],
     &["env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"],
     &["env", "ANTHROPIC_SMALL_FAST_MODEL"],
+    &["env", "CLAUDE_CODE_SUBAGENT_MODEL"],
     &["env", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
     &["env", "CLAUDE_CODE_AUTO_MODE_SERVER"],
     &["skipWebFetchPreflight"],
@@ -651,6 +660,7 @@ pub static PROFILE: Profile = Profile {
     model_cleanups: CLAUDE_CLEANUPS,
     file_edits: FILE_EDITS,
     progressive_skills: true,
+    supports_reasoning_effort: true,
     ..Profile::DEFAULTS
 };
 

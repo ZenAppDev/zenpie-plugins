@@ -291,11 +291,17 @@ pub fn instances(settings: &Value) -> Vec<CustomInstance> {
 
     if let Some(map) = settings.get("instances").and_then(Value::as_object) {
         for (raw_id, entry) in map {
-            let trimmed = raw_id.trim();
-            if trimmed.is_empty() {
+            let Some(id) = normalize_provider_id(raw_id) else {
+                continue;
+            };
+            if out
+                .iter()
+                .any(|existing: &CustomInstance| existing.id == id)
+            {
                 continue;
             }
-            if let Some(inst) = parse_instance_entry(trimmed.to_string(), entry, trimmed) {
+            let default_label = raw_id.trim();
+            if let Some(inst) = parse_instance_entry(id, entry, default_label) {
                 out.push(inst);
             }
         }
@@ -313,9 +319,10 @@ pub fn instances(settings: &Value) -> Vec<CustomInstance> {
 
 /// 按 ID 查找单个自定义实例（纯函数）。
 pub fn instance(settings: &Value, id: &str) -> Result<CustomInstance, PluginError> {
+    let target = normalize_provider_id(id).unwrap_or_else(|| id.trim().to_ascii_lowercase());
     instances(settings)
         .into_iter()
-        .find(|i| i.id == id)
+        .find(|i| i.id == target)
         .ok_or_else(|| PluginError::invalid_input(format!("未知自定义模型接口 `{id}`")))
 }
 

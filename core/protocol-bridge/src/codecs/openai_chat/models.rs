@@ -1,21 +1,29 @@
 use crate::ir::CanonicalThinking;
 pub(super) use crate::ir::bound_chat_call_id;
 use serde_json::{Value, json};
+use zenpie_plugins_kit::catalog::bare_model_id;
 
-/// 模型名去首尾空白并转 ASCII 小写。
 fn model_lower(model: &str) -> String {
     model.trim().to_ascii_lowercase()
 }
 
-/// 从已转小写的模型名里去掉 `<owner>/` 前缀。
 fn bare_of_lower(lower: &str) -> &str {
     lower.rsplit('/').next().unwrap_or(lower)
 }
 
-/// 判断目标模型是否使用 `max_completion_tokens`（OpenAI o1/o3/o4/gpt-5+ 等模型在 Chat API 拒绝 `max_tokens`）。
+fn parse_gpt_major_minor(bare: &str) -> Option<(u32, u32)> {
+    let rest = bare.strip_prefix("gpt-")?;
+    let ver_token = rest.split(['-', '_']).next().unwrap_or_default();
+    if let Some((maj_s, min_s)) = ver_token.split_once('.') {
+        let min_head = min_s.split('.').next().unwrap_or(min_s);
+        Some((maj_s.parse::<u32>().ok()?, min_head.parse::<u32>().ok()?))
+    } else {
+        Some((ver_token.parse::<u32>().ok()?, 0))
+    }
+}
+
 pub(super) fn uses_max_completion_tokens(model: &str) -> bool {
-    let lower = model_lower(model);
-    let bare = bare_of_lower(&lower);
+    let bare = bare_model_id(model);
     bare.starts_with("o1")
         || bare.starts_with("o3")
         || bare.starts_with("o4")
@@ -23,21 +31,18 @@ pub(super) fn uses_max_completion_tokens(model: &str) -> bool {
         || bare.starts_with("gpt-6")
 }
 
-/// 判断目标模型是否为非推理 OpenAI 模型（gpt-4o / gpt-4.1 / gpt-4 / gpt-3.5 / gpt-5*-chat* 拒绝 `reasoning_effort`）。
-pub(super) fn is_non_reasoning_openai_model(model: &str) -> bool {
-    let lower = model_lower(model);
-    let bare = bare_of_lower(&lower);
+pub(crate) fn is_non_reasoning_openai_model(model: &str) -> bool {
+    let bare = bare_model_id(model);
     bare.starts_with("gpt-4")
         || bare.starts_with("gpt-3.5")
         || bare.starts_with("chatgpt-4o")
-        || (bare.starts_with("gpt-5") && (bare.contains("-chat-latest") || bare.ends_with("-chat")))
+        || ((bare.starts_with("gpt-5") || bare.starts_with("gpt-6"))
+            && (bare.contains("-chat-latest") || bare.ends_with("-chat")))
 }
 
-/// 判断目标模型是否为固定推理模型（o1/o3/o4、codex-mini、初代 gpt-5 及 codex/pro 变体拒绝采样参数与 `reasoning_effort: "none"`）。
-pub(super) fn is_fixed_reasoning_model(model: &str) -> bool {
-    let lower = model_lower(model);
-    let bare = bare_of_lower(&lower);
-    bare.starts_with("o1")
+pub(crate) fn is_fixed_reasoning_model(model: &str) -> bool {
+    let bare = bare_model_id(model);
+    if bare.starts_with("o1")
         || bare.starts_with("o3")
         || bare.starts_with("o4")
         || bare.starts_with("codex-mini")
@@ -45,21 +50,35 @@ pub(super) fn is_fixed_reasoning_model(model: &str) -> bool {
         || bare.starts_with("gpt-5-mini")
         || bare.starts_with("gpt-5-nano")
         || bare.starts_with("gpt-5-2025")
-        || (bare.starts_with("gpt-5") && (bare.contains("-codex") || bare.contains("-pro")))
+    {
+        return true;
+    }
+    if bare.starts_with("gpt-") {
+        if bare
+            .split(['-', '_'])
+            .any(|seg| matches!(seg, "pro" | "astra"))
+            || bare.starts_with("gpt-6.1-sol")
+            || bare.starts_with("gpt-6.2")
+        {
+            return true;
+        }
+        if bare.split(['-', '_']).any(|seg| seg == "codex")
+            && let Some((maj, min)) = parse_gpt_major_minor(&bare)
+            && maj == 5
+            && min <= 2
+        {
+            return true;
+        }
+    }
+    false
 }
 
-/// 判断目标模型是否为自适应推理 OpenAI 模型（gpt-5.1 / gpt-5.2 / gpt-5.3 / gpt-6+）：
-/// 开启推理时拒绝 `temperature` / `top_p`。
-pub(super) fn is_adaptive_openai_reasoning_model(model: &str) -> bool {
-    let lower = model_lower(model);
-    let bare = bare_of_lower(&lower);
-    let gpt_major_ge_5 = bare
-        .strip_prefix("gpt-")
-        .and_then(|rest| {
-            let end = rest.bytes().take_while(u8::is_ascii_digit).count();
-            (end > 0).then(|| rest[..end].parse::<u32>().ok()).flatten()
-        })
-        .is_some_and(|major| major >= 5);
+pub(crate) fn is_adaptive_openai_reasoning_model(model: &str) -> bool {
+    let bare = bare_model_id(model);
+    if bare.starts_with("gpt-daybreak") {
+        return true;
+    }
+    let gpt_major_ge_5 = parse_gpt_major_minor(&bare).is_some_and(|(maj, _)| maj >= 5);
     (bare.starts_with("gpt-5") || bare.starts_with("gpt-6") || gpt_major_ge_5)
         && !is_non_reasoning_openai_model(model)
         && !is_fixed_reasoning_model(model)
@@ -86,7 +105,7 @@ pub(super) fn bare_model_lower(model: &str) -> String {
     bare_of_lower(&model_lower(model)).to_string()
 }
 
-pub(super) fn is_deepseek_model(model: &str) -> bool {
+pub(crate) fn is_deepseek_model(model: &str) -> bool {
     let lower = model_lower(model);
     let bare = bare_of_lower(&lower);
     bare.contains("deepseek") || lower.starts_with("deepseek/") || lower.starts_with("deepseek-ai/")
@@ -165,13 +184,15 @@ fn is_kimi_modern_k_series(bare: &str) -> bool {
                 let after_major = &rest[digits.len()..];
                 if let Some(minor_rest) = after_major
                     .strip_prefix('.')
-                    .or_else(|| after_major.strip_prefix('d'))
+                    .or_else(|| after_major.strip_prefix('-'))
                 {
                     let m_digits: String = minor_rest
                         .chars()
                         .take_while(|c| c.is_ascii_digit())
                         .collect();
-                    if let Ok(minor) = m_digits.parse::<u32>() {
+                    if (1..=2).contains(&m_digits.len())
+                        && let Ok(minor) = m_digits.parse::<u32>()
+                    {
                         return minor >= 5;
                     }
                 }
@@ -182,7 +203,7 @@ fn is_kimi_modern_k_series(bare: &str) -> bool {
 }
 
 /// Moonshot 对 `kimi-k2.5+`、`kimi-k2-thinking*`、`kimi-k3*`、`kimi-for-coding*` 锁死采样参数，传 `temperature`/`top_p` 会触发 400。
-pub(super) fn is_kimi_locked_sampling_model(model: &str) -> bool {
+pub(crate) fn is_kimi_locked_sampling_model(model: &str) -> bool {
     let bare = bare_model_lower(model);
     bare.starts_with("kimi-k2-thinking") || is_kimi_modern_k_series(&bare)
 }
@@ -256,7 +277,7 @@ pub(super) fn wants_tool_reasoning_fallback(
     }
 }
 
-fn gemini_generation_and_minor(model: &str) -> (u32, u32) {
+pub(crate) fn gemini_generation_and_minor(model: &str) -> (u32, u32) {
     let bare = bare_model_lower(model);
     let Some(pos) = bare.find("gemini-") else {
         return (0, 0);
@@ -524,7 +545,7 @@ pub(crate) fn clamp_chat_effort(model: &str, effort: &str) -> &'static str {
 }
 
 /// 判断目标模型在 Chat 请求历史中是否应避免附带非标准 `reasoning_content` 字段（OpenAI / Mistral / Claude / Grok / Gemini 严格校验消息字段）。
-pub(super) fn rejects_request_reasoning_content(model: &str) -> bool {
+pub(crate) fn rejects_request_reasoning_content(model: &str) -> bool {
     let lower = model_lower(model);
     let bare = bare_of_lower(&lower);
     is_openai_family_model(model)

@@ -1,6 +1,3 @@
-// Keys as Input.dispatchKeyEvent expects them. Supports single keys ("Enter",
-// "a", "ArrowDown") and modifier chords ("Control+a", "Meta+Shift+K").
-
 import { send, sleep } from "./cdp.js";
 
 const KEYS = {
@@ -60,6 +57,17 @@ function describe(k, shift) {
   return { key: ch, code, keyCode: /[a-z0-9]/i.test(n) ? up.charCodeAt(0) : 0, text: ch };
 }
 
+function abortIfStopped(t) {
+  if (t.stoppedByUser) {
+    throw new Error("the user stopped ZenPie Browser in this tab (Cancel on Chrome's bar)");
+  }
+  if (t.dialog || !t.attached || (t.inputSignal && t.inputSignal.aborted)) {
+    const e = new Error("input aborted");
+    e.aborted = true;
+    throw e;
+  }
+}
+
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
 
 export async function press(t, combo) {
@@ -83,51 +91,74 @@ export async function press(t, combo) {
   }
 
   const hold = (min, max) => sleep(min + Math.random() * (max - min));
+  const pressedMods = [];
   let held = 0;
-  for (const m of mods) {
-    held |= MODS[m];
-    await send(t.tabId, "Input.dispatchKeyEvent", {
-      type: "rawKeyDown",
-      modifiers: held,
-      key: m,
-      code: KEYS[m].code,
-      location: 1,
-      windowsVirtualKeyCode: KEYS[m].keyCode,
-    });
-    await hold(30, 80);
-  }
+  try {
+    for (const m of mods) {
+      abortIfStopped(t);
+      held |= MODS[m];
+      await send(t.tabId, "Input.dispatchKeyEvent", {
+        type: "rawKeyDown",
+        modifiers: held,
+        key: m,
+        code: KEYS[m].code,
+        location: 1,
+        windowsVirtualKeyCode: KEYS[m].keyCode,
+      });
+      pressedMods.push(m);
+      await hold(30, 80);
+    }
 
-  const typed = k.text && !(modifiers & 7);
-  await send(t.tabId, "Input.dispatchKeyEvent", {
-    type: typed ? "keyDown" : "rawKeyDown",
-    modifiers,
-    key: k.key,
-    code: k.code,
-    location: k.location || 0,
-    windowsVirtualKeyCode: k.keyCode,
-    ...(typed ? { text: k.text, unmodifiedText: k.text } : {}),
-    ...(commands.length ? { commands } : {}),
-  });
-  await hold(50, 120);
-  await send(t.tabId, "Input.dispatchKeyEvent", {
-    type: "keyUp",
-    modifiers,
-    key: k.key,
-    code: k.code,
-    location: k.location || 0,
-    windowsVirtualKeyCode: k.keyCode,
-  });
-
-  for (const m of mods.reverse()) {
-    await hold(20, 60);
-    held &= ~MODS[m];
+    abortIfStopped(t);
+    const typed = k.text && !(modifiers & 7);
     await send(t.tabId, "Input.dispatchKeyEvent", {
-      type: "keyUp",
-      modifiers: held,
-      key: m,
-      code: KEYS[m].code,
-      location: 1,
-      windowsVirtualKeyCode: KEYS[m].keyCode,
+      type: typed ? "keyDown" : "rawKeyDown",
+      modifiers,
+      key: k.key,
+      code: k.code,
+      location: k.location || 0,
+      windowsVirtualKeyCode: k.keyCode,
+      ...(typed ? { text: k.text, unmodifiedText: k.text } : {}),
+      ...(commands.length ? { commands } : {}),
     });
+    await hold(50, 120);
+    if (t.attached && !t.dialog) {
+      await send(
+        t.tabId,
+        "Input.dispatchKeyEvent",
+        {
+          type: "keyUp",
+          modifiers,
+          key: k.key,
+          code: k.code,
+          location: k.location || 0,
+          windowsVirtualKeyCode: k.keyCode,
+        },
+        undefined,
+        2000,
+      ).catch(() => {});
+    }
+  } finally {
+    for (let i = pressedMods.length - 1; i >= 0; i--) {
+      const m = pressedMods[i];
+      held &= ~MODS[m];
+      if (t.attached && !t.dialog) {
+        await hold(20, 60);
+        await send(
+          t.tabId,
+          "Input.dispatchKeyEvent",
+          {
+            type: "keyUp",
+            modifiers: held,
+            key: m,
+            code: KEYS[m].code,
+            location: 1,
+            windowsVirtualKeyCode: KEYS[m].keyCode,
+          },
+          undefined,
+          2000,
+        ).catch(() => {});
+      }
+    }
   }
 }

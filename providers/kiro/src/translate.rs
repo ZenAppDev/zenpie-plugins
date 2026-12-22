@@ -14,13 +14,14 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
-use zenpie_plugins_kit::header;
+use zenpie_plugins_kit::{header, is_confirmed_quota_exhaustion};
 
 use crate::RATE_LIMIT_RETRY_MS;
 use crate::oauth::AuthKind;
 
 pub use response::{
     AnthropicStreamConverter, TRUNCATED_SSE_ERROR, aggregate_eventstream_to_anthropic_json,
+    format_anthropic_sse_error, key_outcome_for_stream_error,
 };
 pub use thinking::NativeEffort;
 
@@ -42,19 +43,75 @@ pub fn is_allowed_inference_method(method: &str) -> bool {
     method.eq_ignore_ascii_case("POST")
 }
 
-/// 将上游 HTTP 状态码映射为 KeyPool `outcome` 与退避毫秒数。
-pub fn key_outcome(status: u16, retry_after: Option<u64>) -> (&'static str, Option<u64>) {
+fn kiro_body_text(body: &Value) -> String {
+    let mut parts = Vec::new();
+    for ptr in [
+        "/message",
+        "/Message",
+        "/reason",
+        "/error/message",
+        "/error/code",
+        "/__type",
+        "/code",
+    ] {
+        if let Some(s) = body.pointer(ptr).and_then(Value::as_str) {
+            parts.push(s);
+        }
+    }
+    if let Some(s) = body.as_str() {
+        parts.push(s);
+    }
+    parts.join(" ").to_ascii_lowercase()
+}
+
+pub fn key_outcome_for_body(
+    status: u16,
+    retry_after: Option<u64>,
+    body: Option<&Value>,
+) -> (&'static str, Option<u64>) {
     match status {
         200..=299 => ("ok", None),
-        401 | 403 => ("unauthorized", None),
+        401 => ("unauthorized", None),
+        402 => ("quota-exhausted", retry_after),
+        403 => {
+            if let Some(v) = body {
+                if is_confirmed_quota_exhaustion(v) {
+                    return ("quota-exhausted", retry_after);
+                }
+                let lower = kiro_body_text(v);
+                if lower.contains("monthly_request_count")
+                    || lower.contains("temporarily_suspended")
+                    || lower.contains("servicequotaexceeded")
+                    || lower.contains("quota")
+                    || lower.contains("limit exceeded")
+                    || lower.contains("credit")
+                {
+                    return ("quota-exhausted", retry_after);
+                }
+                if lower.contains("expiredtoken")
+                    || lower.contains("invalidtoken")
+                    || lower.contains("unauthorized")
+                    || lower.contains("invalidsignature")
+                    || lower.contains("unrecognizedclient")
+                {
+                    return ("unauthorized", None);
+                }
+            }
+            ("ok", None)
+        }
+        400 if body.is_some_and(is_confirmed_quota_exhaustion) => ("quota-exhausted", retry_after),
+        429 if body.is_some_and(is_confirmed_quota_exhaustion) => ("quota-exhausted", retry_after),
         429 => (
             "rate-limited",
             Some(retry_after.unwrap_or(RATE_LIMIT_RETRY_MS)),
         ),
-        402 => ("quota-exhausted", retry_after),
         500..=599 => ("transient-error", retry_after),
         _ => ("ok", None),
     }
+}
+
+pub fn key_outcome(status: u16, retry_after: Option<u64>) -> (&'static str, Option<u64>) {
+    key_outcome_for_body(status, retry_after, None)
 }
 
 /// 构造发往 Kiro Runtime / Management 接口的标准请求头。
@@ -462,7 +519,17 @@ pub fn build_kiro_request(
         }
     }
 
-    // 校验每一轮 assistant.toolUses 与紧随其后的 user.toolResults 一一配对
+    if turns.is_empty() {
+        return Err(PluginError::invalid_input(
+            "Anthropic /v1/messages 请求的 `messages` 不能为空",
+        ));
+    }
+    if matches!(turns.last(), Some(Turn::Assistant(_))) {
+        let mut cont = UserTurn::default();
+        cont.text_parts.push("Continue.".to_string());
+        turns.push(Turn::User(cont));
+    }
+
     for idx in 0..turns.len() {
         let expected_ids: Vec<String> = if idx > 0
             && let Turn::Assistant(prev) = &turns[idx - 1]
@@ -504,20 +571,10 @@ pub fn build_kiro_request(
         }
     }
 
-    // 确保最后一轮为 userInputMessage（Kiro currentMessage 必须是 user）
-    let current_user = match turns.pop() {
-        Some(Turn::User(u)) => u,
-        Some(Turn::Assistant(a)) => {
-            turns.push(Turn::Assistant(a));
-            let mut cont = UserTurn::default();
-            cont.text_parts.push("Continue.".to_string());
-            cont
-        }
-        None => {
-            return Err(PluginError::invalid_input(
-                "Anthropic /v1/messages 请求的 `messages` 不能为空",
-            ));
-        }
+    let Some(Turn::User(current_user)) = turns.pop() else {
+        return Err(PluginError::invalid_input(
+            "Anthropic /v1/messages 请求的 `messages` 不能为空",
+        ));
     };
 
     let history: Vec<Value> = turns

@@ -187,6 +187,7 @@ async fn relay_enforces_origin_handles_multi_browser_screenshots_recordings_and_
         public_url: None,
         key: None,
         mcp_token: None,
+        upload_root: None,
     })
     .await
     .expect("start server");

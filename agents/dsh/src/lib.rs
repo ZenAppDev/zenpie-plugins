@@ -14,8 +14,16 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         if gw.full_takeover {
             v.push(entry(&["providers"], Value::Null));
         }
+        let models: Vec<Value> = gw
+            .unique_resolved_models()
+            .into_iter()
+            .map(|m| json!(m.id))
+            .collect();
         v.push(entry(&["providers", "zenpie", "base_url"], json!(gw.v1)));
-        v.push(entry(&["providers", "zenpie", "models"], json!(gw.models)));
+        v.push(entry(
+            &["providers", "zenpie", "models"],
+            Value::Array(models),
+        ));
         if let Some(k) = &gw.key {
             v.push(entry(&["providers", "zenpie", "api_key"], json!(k)));
         }
@@ -25,6 +33,12 @@ fn config(gw: &Gateway) -> Vec<Entry> {
             v.push(entry(&["mcp_servers"], Value::Null));
         }
         v.push(entry(&["mcp_servers", "zenpie", "url"], json!(gw.mcp)));
+        if let Some(b) = gw.bearer() {
+            v.push(entry(
+                &["mcp_servers", "zenpie", "headers"],
+                json!({ "Authorization": b }),
+            ));
+        }
     }
     v
 }

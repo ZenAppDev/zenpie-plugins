@@ -1,19 +1,19 @@
-//! 紧凑目录持久化字节的零 DOM 流式反序列化器（供 `ParsedCatalog::decode_storage_bytes` 调用）。
-
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::Read;
 
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use super::ignore_other_types;
 use super::{
-    CompactModelEntry, ModelLimit, ModelModalities, ModelPricing, ModelsDevReasoning, OptBool,
-    OptF64, OptString, OptStringVec, OptU64, ParsedCatalog,
+    CompactModelEntry, ModelLimit, ModelModalities, ModelsDevReasoning, OptBool, OptString,
+    OptStringVec, OptU64, ParsedCatalog, ParsedCostField,
 };
 
-pub(super) fn decode_storage_stream(raw: &[u8]) -> Option<ParsedCatalog> {
-    let mut de = serde_json::Deserializer::from_slice(raw);
+pub(super) fn decode_storage_stream(mut raw: &[u8]) -> Option<ParsedCatalog> {
+    let reader: &mut dyn Read = &mut raw;
+    let mut de = serde_json::Deserializer::from_reader(reader);
     let root = StorageRootDe::deserialize(&mut de).ok()?;
     (root.version == Some(1)).then_some(ParsedCatalog {
         providers: root.providers,
@@ -142,38 +142,6 @@ impl<'de> Deserialize<'de> for StorageModalityDe {
     }
 }
 
-struct StoragePricingDe(Option<ModelPricing>);
-
-impl<'de> Deserialize<'de> for StoragePricingDe {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = StoragePricingDe;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("compact pricing")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut p = ModelPricing::default();
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "input" => p.input = map.next_value::<OptF64>()?.0,
-                        "output" => p.output = map.next_value::<OptF64>()?.0,
-                        "cache_read" => p.cache_read = map.next_value::<OptF64>()?.0,
-                        "cache_write" => p.cache_write = map.next_value::<OptF64>()?.0,
-                        "reasoning" => p.reasoning = map.next_value::<OptF64>()?.0,
-                        _ => {
-                            let _ = map.next_value::<IgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(StoragePricingDe((!p.is_empty()).then_some(p)))
-            }
-            ignore_other_types!(StoragePricingDe(None), bool, i64, u64, f64, str, unit, seq);
-        }
-        deserializer.deserialize_any(V)
-    }
-}
-
 struct StorageEntryDe(Option<CompactModelEntry>);
 
 impl<'de> Deserialize<'de> for StorageEntryDe {
@@ -192,7 +160,7 @@ impl<'de> Deserialize<'de> for StorageEntryDe {
                         "r" => entry.reasoning = map.next_value::<StorageReasoningDe>()?.0,
                         "l" => entry.limit = map.next_value::<StorageLimitDe>()?.0,
                         "m" => entry.modalities = map.next_value::<StorageModalityDe>()?.0,
-                        "p" => entry.pricing = map.next_value::<StoragePricingDe>()?.0,
+                        "p" => entry.pricing = map.next_value::<ParsedCostField>()?.0,
                         "d" => {
                             entry.release_date = map
                                 .next_value::<OptString>()?

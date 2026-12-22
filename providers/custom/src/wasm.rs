@@ -5,11 +5,14 @@ use zenpie_plugin::{PluginError, guest::host, result};
 use zenpie_plugins_kit::{
     check_non_blank_key, key_outcome, key_outcome_for_response,
     media::parse_media_route_with_operation_id,
-    provider::{AuthMethodSpec, ProviderDescriptor, is_allowed_inference_method},
+    provider::{
+        AuthMethodSpec, ProviderDescriptor, is_allowed_inference_method, is_safe_gateway_path,
+    },
     retry_after_ms, str_of,
     wasm::{
-        ForwardCall, call_gemini_media, drop_req_body, forward_inference_call, http_json,
-        http_status_error, optional_key, pool_of as kit_pool_of, report_send_failure, settings,
+        ForwardCall, call_gemini_media_with_auth, drop_req_body, fetch_anthropic_models_paginated,
+        fetch_gemini_models_paginated, forward_inference_call, http_json, http_status_error,
+        optional_key, pool_of as kit_pool_of, report_send_failure, settings,
     },
 };
 
@@ -75,33 +78,79 @@ pub fn models(args: Value) -> Option<Value> {
         let pool = pool_of(&args, &inst.id);
         let cred = acquire_optional_valid_key(&pool, &inst.label, inst.auth_mode)?;
         let req_path = inst.models_request_path();
+        let Some(models_url) = inst.upstream_url(req_path) else {
+            return Err(PluginError::invalid_input(format!(
+                "provider-custom 拒绝非法模型路径 `{req_path}`"
+            )));
+        };
+        let key_id = cred.as_ref().map(|(id, _)| id.as_str());
         let secret = cred.as_ref().map(|(_, s)| s.as_str());
         let headers = inst.auth_headers_for_path(&Value::Null, secret, req_path);
-        let (status, resp_headers, body) =
-            match http_json("GET", &inst.upstream_url(req_path), headers, None, 15_000) {
-                Ok(r) => r,
-                Err(e) => {
-                    if let Some((key_id, _)) = &cred {
-                        report_send_failure(&pool, key_id, &e);
-                    }
-                    return Err(e);
+        let err_prefix = format!("获取 {} 模型列表失败", inst.id);
+        let body = if req_path == "/v1beta/models" {
+            match fetch_gemini_models_paginated(
+                &models_url,
+                &headers,
+                15_000,
+                &pool,
+                key_id,
+                &err_prefix,
+            ) {
+                Ok(v) => v,
+                Err(e)
+                    if e.code == "internal"
+                        && (e.message.ends_with(" 404") || e.message.ends_with(" 405")) =>
+                {
+                    return Ok(Value::Array(Vec::new()));
                 }
-            };
-        if matches!(status, 404 | 405) {
-            if let Some((key_id, _)) = &cred {
-                host::keypool_report(&pool, key_id, "ok", None);
+                Err(e) => return Err(e),
             }
-            return Ok(Value::Array(Vec::new()));
-        }
-        let (outcome, retry) =
-            key_outcome_for_response(status, retry_after_ms(&resp_headers), Some(&body));
-        if let Some((key_id, _)) = &cred {
-            host::keypool_report(&pool, key_id, outcome, retry);
-        }
-        if status >= 400 {
-            let msg = format!("获取 {} 模型列表失败：上游返回 {status}", inst.id);
-            return Err(http_status_error(outcome, retry, msg));
-        }
+        } else if inst.kind == "anthropic" {
+            match fetch_anthropic_models_paginated(
+                &models_url,
+                &headers,
+                15_000,
+                &pool,
+                key_id,
+                &err_prefix,
+            ) {
+                Ok(v) => v,
+                Err(e)
+                    if e.code == "internal"
+                        && (e.message.ends_with(" 404") || e.message.ends_with(" 405")) =>
+                {
+                    return Ok(Value::Array(Vec::new()));
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            let (status, resp_headers, body) =
+                match http_json("GET", &models_url, headers, None, 15_000) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        if let Some(kid) = key_id {
+                            report_send_failure(&pool, kid, &e);
+                        }
+                        return Err(e);
+                    }
+                };
+            if matches!(status, 404 | 405) {
+                if let Some(kid) = key_id {
+                    host::keypool_report(&pool, kid, "ok", None);
+                }
+                return Ok(Value::Array(Vec::new()));
+            }
+            let (outcome, retry) =
+                key_outcome_for_response(status, retry_after_ms(&resp_headers), Some(&body));
+            if let Some(kid) = key_id {
+                host::keypool_report(&pool, kid, outcome, retry);
+            }
+            if status >= 400 {
+                let msg = format!("{err_prefix}：上游返回 {status}");
+                return Err(http_status_error(outcome, retry, msg));
+            }
+            body
+        };
         Ok(Value::Array(inst.parse_models_response(&body)?))
     })();
     result(outcome)
@@ -119,6 +168,12 @@ pub fn call(args: Value) -> Option<Value> {
         };
         let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
         let gateway_path = str_of(req, "url");
+        if !is_safe_gateway_path(gateway_path) {
+            drop_req_body(req);
+            return Err(PluginError::invalid_input(format!(
+                "provider-custom 拒绝非法路径 `{gateway_path}`"
+            )));
+        }
         if !is_allowed_inference_method(method, gateway_path) {
             drop_req_body(req);
             return Err(PluginError::invalid_input(format!(
@@ -139,10 +194,24 @@ pub fn call(args: Value) -> Option<Value> {
         if inst.kind == "gemini"
             && let Some(route) = parse_media_route_with_operation_id(method, gateway_path, true)
         {
-            return call_gemini_media(&inst.base_url, route, req, &pool, key_id, secret);
+            let auth_owned = inst.gemini_media_auth_header(secret);
+            let auth_ref = auth_owned.as_ref().map(|(k, v)| (*k, v.as_str()));
+            return call_gemini_media_with_auth(
+                &inst.base_url,
+                route,
+                req,
+                &pool,
+                key_id,
+                auth_ref,
+            );
         }
 
-        let upstream_url = inst.upstream_url(gateway_path);
+        let Some(upstream_url) = inst.upstream_url(gateway_path) else {
+            drop_req_body(req);
+            return Err(PluginError::invalid_input(format!(
+                "provider-custom 拒绝非法路径 `{gateway_path}`"
+            )));
+        };
         forward_inference_call(
             ForwardCall {
                 req,

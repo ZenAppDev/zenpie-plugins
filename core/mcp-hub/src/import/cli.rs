@@ -1,5 +1,3 @@
-//! 命令行（`claude mcp add`、`curl -H`）与裸 URL 粘贴解析与脱敏。
-
 use std::collections::BTreeSet;
 
 use zenpie_plugins_kit::tokenize_shell_like;
@@ -13,39 +11,67 @@ use super::{
     validate_stdio_args, validate_stdio_command,
 };
 
-fn parse_header_assignment(raw_header: &str) -> Option<ParsedSecret> {
+pub(super) fn is_benign_header(lower: &str) -> bool {
+    matches!(lower, "content-type" | "accept" | "user-agent")
+}
+
+pub(super) fn strip_bearer_prefix(raw: &str) -> Option<&str> {
+    let mut s = raw.trim();
+    let mut stripped = false;
+    while s.len() >= 7 && s[..7].eq_ignore_ascii_case("bearer ") {
+        s = s[7..].trim_start();
+        stripped = true;
+    }
+    stripped.then_some(s)
+}
+
+pub(super) fn is_env_placeholder(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() > 3
+        && trimmed.starts_with("${")
+        && trimmed.ends_with('}')
+        && is_valid_env_name(&trimmed[2..trimmed.len() - 1])
+}
+
+fn parse_header_assignment(raw_header: &str) -> Option<(ParsedSecret, bool)> {
     let (hname, hval) = raw_header.split_once(':')?;
     let name_clean = hname.trim().to_string();
     let val_clean = hval.trim();
     let lower = name_clean.to_ascii_lowercase();
-    if matches!(lower.as_str(), "content-type" | "accept" | "user-agent")
+    if is_benign_header(&lower)
         || !safe_header(&lower)
         || val_clean.is_empty()
         || val_clean == SCRUBBED_PLACEHOLDER
     {
         return None;
     }
-    let (bearer, value) = if lower == "authorization" {
-        if let Some(rest) = val_clean
-            .strip_prefix("Bearer ")
-            .or_else(|| val_clean.strip_prefix("bearer "))
-        {
-            (true, rest.trim().to_string())
+    let (bearer, raw_val) = if lower == "authorization" {
+        if let Some(rest) = strip_bearer_prefix(val_clean) {
+            (true, rest)
         } else {
-            (false, val_clean.to_string())
+            (false, val_clean)
         }
     } else {
-        (false, val_clean.to_string())
+        (false, val_clean)
     };
-    if value.is_empty() || value == SCRUBBED_PLACEHOLDER {
+    if raw_val.is_empty() || raw_val == SCRUBBED_PLACEHOLDER {
         return None;
     }
-    Some(ParsedSecret {
-        kind: "header",
-        name: name_clean,
-        bearer,
-        value,
-    })
+    let is_placeholder = is_env_placeholder(raw_val);
+    let value = if is_placeholder {
+        String::new()
+    } else {
+        raw_val.to_string()
+    };
+    Some((
+        ParsedSecret {
+            kind: "header",
+            name: name_clean,
+            bearer,
+            value,
+        },
+        !is_placeholder,
+    ))
 }
 
 fn valid_gh_segment(s: &str) -> bool {
@@ -57,18 +83,18 @@ fn valid_gh_segment(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-pub(super) fn looks_like_github_skill_repo(raw: &str) -> bool {
+fn is_github_url_or_slug(raw: &str) -> bool {
     let trimmed = raw.trim().trim_end_matches('/').trim_end_matches(".git");
     if let Some(rest) = trimmed
         .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("https://www.github.com/"))
         .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("http://www.github.com/"))
         .or_else(|| trimmed.strip_prefix("github.com/"))
+        .or_else(|| trimmed.strip_prefix("www.github.com/"))
     {
         let segs: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
         return segs.len() >= 2 && valid_gh_segment(segs[0]) && valid_gh_segment(segs[1]);
-    }
-    if trimmed.contains("skills ") && trimmed.contains('/') {
-        return true;
     }
     if !trimmed.chars().any(char::is_whitespace)
         && let Some((owner, rest)) = trimmed.split_once('/')
@@ -77,6 +103,74 @@ pub(super) fn looks_like_github_skill_repo(raw: &str) -> bool {
         return !repo.contains('/') && valid_gh_segment(owner) && valid_gh_segment(repo);
     }
     false
+}
+
+pub(super) fn looks_like_github_skill_repo(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if is_github_url_or_slug(trimmed) {
+        return true;
+    }
+    let tokens = tokenize_shell_like(trimmed);
+    let Some(first) = tokens.first() else {
+        return false;
+    };
+    let launcher = matches!(
+        first.to_ascii_lowercase().as_str(),
+        "npx" | "pnpx" | "pnpm" | "bunx" | "yarn" | "npm" | "skills" | "zenpie"
+    );
+    if !launcher {
+        return false;
+    }
+    let has_skills_cmd = tokens.windows(2).any(|w| {
+        w[0].eq_ignore_ascii_case("skills")
+            && (w[1].eq_ignore_ascii_case("add") || w[1].eq_ignore_ascii_case("install"))
+    });
+    has_skills_cmd && tokens.iter().any(|tok| is_github_url_or_slug(tok))
+}
+
+fn parse_env_pair(
+    pair: &str,
+    seen_env: &mut BTreeSet<String>,
+    env_secrets: &mut Vec<ParsedSecret>,
+    had_inline_secrets: &mut bool,
+) -> Result<String, String> {
+    let Some((k, v)) = pair.split_once('=') else {
+        return Err(crate::cat3(
+            "环境变量参数 `",
+            pair,
+            "` 应使用 KEY=VALUE 格式",
+        ));
+    };
+    let key = k.trim();
+    if !is_valid_env_name(key) {
+        return Err(crate::cat3("环境变量名 `", k, "` 不合法"));
+    }
+    if !seen_env.insert(key.to_ascii_lowercase()) {
+        return Err(crate::cat3("环境变量 `", key, "` 重复声明"));
+    }
+    if v.is_empty() {
+        return Err(crate::cat3("环境变量 `", key, "` 不能为空"));
+    }
+    if v == SCRUBBED_PLACEHOLDER {
+        return Ok(crate::cat3(key, "=", SCRUBBED_PLACEHOLDER));
+    }
+    if is_env_placeholder(v) {
+        env_secrets.push(ParsedSecret {
+            kind: "env",
+            name: key.to_string(),
+            bearer: false,
+            value: String::new(),
+        });
+        return Ok(pair.to_string());
+    }
+    *had_inline_secrets = true;
+    env_secrets.push(ParsedSecret {
+        kind: "env",
+        name: key.to_string(),
+        bearer: false,
+        value: v.to_string(),
+    });
+    Ok(crate::cat3(key, "=", SCRUBBED_PLACEHOLDER))
 }
 
 pub(super) fn parse_claude_mcp_add(
@@ -135,43 +229,47 @@ pub(super) fn parse_claude_mcp_add(
             continue;
         }
         if matches!(tok, "-e" | "--env") && i + 1 < tokens.len() {
-            let pair = &tokens[i + 1];
-            let Some((k, v)) = pair.split_once('=') else {
-                return Some(Err(crate::cat3(
-                    "环境变量参数 `",
-                    pair,
-                    "` 应使用 KEY=VALUE 格式",
-                )));
-            };
-            let key = k.trim();
-            if !is_valid_env_name(key) {
-                return Some(Err(crate::cat3("环境变量名 `", k, "` 不合法")));
-            }
-            if !seen_env.insert(key.to_ascii_lowercase()) {
-                return Some(Err(crate::cat3("环境变量 `", key, "` 重复声明")));
-            }
-            if v.is_empty() {
-                return Some(Err(crate::cat3("环境变量 `", key, "` 不能为空")));
-            }
-            scrubbed_tokens.push(tok.to_string());
-            scrubbed_tokens.push(crate::cat3(key, "=", SCRUBBED_PLACEHOLDER));
-            if v != SCRUBBED_PLACEHOLDER {
-                had_inline_secrets = true;
-                env_secrets.push(ParsedSecret {
-                    kind: "env",
-                    name: key.to_string(),
-                    bearer: false,
-                    value: v.to_string(),
-                });
+            match parse_env_pair(
+                &tokens[i + 1],
+                &mut seen_env,
+                &mut env_secrets,
+                &mut had_inline_secrets,
+            ) {
+                Ok(scrubbed) => {
+                    scrubbed_tokens.push(tok.to_string());
+                    scrubbed_tokens.push(scrubbed);
+                }
+                Err(e) => return Some(Err(e)),
             }
             i += 2;
             continue;
         }
+        if let Some((flag, pair)) = tok
+            .strip_prefix("--env=")
+            .map(|p| ("--env=", p))
+            .or_else(|| tok.strip_prefix("-e=").map(|p| ("-e=", p)))
+        {
+            match parse_env_pair(
+                pair,
+                &mut seen_env,
+                &mut env_secrets,
+                &mut had_inline_secrets,
+            ) {
+                Ok(scrubbed) => scrubbed_tokens.push(crate::cat2(flag, &scrubbed)),
+                Err(e) => return Some(Err(e)),
+            }
+            i += 1;
+            continue;
+        }
         if matches!(tok, "-H" | "--header") && i + 1 < tokens.len() {
-            if let Some(hdr) = parse_header_assignment(&tokens[i + 1]) {
-                had_inline_secrets = true;
+            if let Some((hdr, inline)) = parse_header_assignment(&tokens[i + 1]) {
                 scrubbed_tokens.push(tok.to_string());
-                scrubbed_tokens.push(crate::cat3(&hdr.name, ": ", SCRUBBED_PLACEHOLDER));
+                if inline {
+                    had_inline_secrets = true;
+                    scrubbed_tokens.push(crate::cat3(&hdr.name, ": ", SCRUBBED_PLACEHOLDER));
+                } else {
+                    scrubbed_tokens.push(tokens[i + 1].clone());
+                }
                 header_secrets.push(hdr);
             } else {
                 scrubbed_tokens.push(tok.to_string());
@@ -180,10 +278,38 @@ pub(super) fn parse_claude_mcp_add(
             i += 2;
             continue;
         }
+        if let Some((flag, raw_hdr)) = tok
+            .strip_prefix("--header=")
+            .map(|h| ("--header=", h))
+            .or_else(|| tok.strip_prefix("-H=").map(|h| ("-H=", h)))
+        {
+            if let Some((hdr, inline)) = parse_header_assignment(raw_hdr) {
+                if inline {
+                    had_inline_secrets = true;
+                    scrubbed_tokens.push(crate::cat4(flag, &hdr.name, ": ", SCRUBBED_PLACEHOLDER));
+                } else {
+                    scrubbed_tokens.push(tok.to_string());
+                }
+                header_secrets.push(hdr);
+            } else {
+                scrubbed_tokens.push(tok.to_string());
+            }
+            i += 1;
+            continue;
+        }
         if tok.starts_with('-') {
             scrubbed_tokens.push(tok.to_string());
             i += 1;
             continue;
+        }
+        let tok_low = tok.to_ascii_lowercase();
+        let explicit_http = matches!(transport.as_deref(), Some("http" | "sse"));
+        let looks_url = tok_low.starts_with("http://") || tok_low.starts_with("https://");
+        if positional.len() == 1 && !explicit_http && !looks_url {
+            let tail = tokens[i..].to_vec();
+            scrubbed_tokens.extend(tail.iter().cloned());
+            command_tail = Some(tail);
+            break;
         }
         positional.push(tok.to_string());
         scrubbed_tokens.push(tok.to_string());
@@ -300,14 +426,14 @@ pub(super) fn parse_curl_or_raw_url(raw: &str) -> Option<(String, Vec<ParsedSecr
     while i < tokens.len() {
         let tok = tokens[i].as_str();
         if matches!(tok, "-H" | "--header") && i + 1 < tokens.len() {
-            if let Some(hdr) = parse_header_assignment(&tokens[i + 1]) {
+            if let Some((hdr, _)) = parse_header_assignment(&tokens[i + 1]) {
                 headers.push(hdr);
             }
             i += 2;
             continue;
         }
         if let Some(inline) = tok.strip_prefix("--header=") {
-            if let Some(hdr) = parse_header_assignment(inline) {
+            if let Some((hdr, _)) = parse_header_assignment(inline) {
                 headers.push(hdr);
             }
             i += 1;

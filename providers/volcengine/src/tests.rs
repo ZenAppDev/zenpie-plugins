@@ -197,7 +197,8 @@ fn ark_media_routing_and_request_response_translations() {
     let img_resp = translate_ark_image_response(
         "doubao-seedream-5-0-260128",
         &json!({"data": [{"b64_json": "iVBORw0KGgo="}]}),
-    );
+    )
+    .expect("img resp");
     assert_eq!(img_resp["model"], "doubao-seedream-5-0-260128");
     assert_eq!(img_resp["data"][0]["mime_type"], "image/png");
 

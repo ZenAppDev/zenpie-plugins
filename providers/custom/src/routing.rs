@@ -8,6 +8,7 @@ use zenpie_plugins_kit::{
     header, header_value, join_url,
     provider::{
         DEFAULT_ANTHROPIC_VERSION, gemini_api_root, is_anthropic_path, is_gemini_native_path,
+        is_safe_gateway_path, is_valid_gemini_gateway_path,
     },
     without_headers,
 };
@@ -44,32 +45,48 @@ impl CustomInstance {
     /// - Gemini 原生路径（`/v1beta/models/...` 等）：剥离 `base_url` 尾部 `/v1beta/openai`、`/v1beta`、`/v1` 后直拼；
     /// - `base_url` 以 `/v1beta/openai` 结尾且路径为 `/v1/...`：剥离路径前导 `/v1` 后拼接；
     /// - 通用路径若 `base_url` 已以 `/v1` 结尾且路径以 `/v1/` 开头：自动防 `/v1/v1` 重复拼接。
-    pub fn upstream_url(&self, path: &str) -> String {
+    pub fn upstream_url(&self, path: &str) -> Option<String> {
+        if !is_safe_gateway_path(path) {
+            return None;
+        }
         let trimmed = self.base_url.trim_end_matches('/');
         if is_gemini_native_path(path) {
+            if !is_valid_gemini_gateway_path(path) {
+                return None;
+            }
             let root = gemini_api_root(trimmed);
-            return join_url(root, path);
+            return Some(join_url(root, path));
         }
         if trimmed.ends_with("/v1beta/openai") {
-            return match strip_leading_v1(path) {
+            return Some(match strip_leading_v1(path) {
                 Some("") => trimmed.to_string(),
                 Some(rest) if rest.starts_with('?') => format!("{trimmed}{rest}"),
                 Some(rest) => join_url(trimmed, rest),
                 None => join_url(trimmed, path),
-            };
+            });
         }
         if trimmed.ends_with("/v1")
             && let Some(rest) = strip_leading_v1(path)
         {
-            return if rest.is_empty() {
+            return Some(if rest.is_empty() {
                 trimmed.to_string()
             } else if rest.starts_with('?') {
                 format!("{trimmed}{rest}")
             } else {
                 join_url(trimmed, rest)
-            };
+            });
         }
-        join_url(trimmed, path)
+        Some(join_url(trimmed, path))
+    }
+
+    pub fn gemini_media_auth_header(&self, secret: Option<&str>) -> Option<(&'static str, String)> {
+        let key = secret.map(str::trim).filter(|s| !s.is_empty())?;
+        match self.auth_mode {
+            AuthMode::None => None,
+            AuthMode::Bearer => Some(("authorization", format!("Bearer {key}"))),
+            AuthMode::XApiKey => Some(("x-api-key", key.to_string())),
+            AuthMode::XGoogApiKey | AuthMode::Auto => Some(("x-goog-api-key", key.to_string())),
+        }
     }
 
     /// 供 `provider.models` 调用的上游模型列表路径：

@@ -23,21 +23,21 @@ pub use engine::{
     MediaIo, execute_generate_image, execute_generate_video, execute_generation_result,
     parse_video_job_id,
 };
+pub use jobs::mint_job_id;
 pub use ui::describe_ui;
 
-/// 生图工具名。
 pub const GENERATE_IMAGE: &str = "generate_image";
-/// 生视频工具名。
 pub const GENERATE_VIDEO: &str = "generate_video";
-/// 异步任务结果查询工具名。
 pub const GENERATION_RESULT: &str = "generation_result";
-/// 全部导出工具名。
 pub const TOOLS: [&str; 3] = [GENERATE_IMAGE, GENERATE_VIDEO, GENERATION_RESULT];
 
-/// 单次调用等待上限（20 秒，避免触发 MCP 客户端 30 秒超时）。
 pub const WAIT_BUDGET_MS: u64 = 20_000;
-/// 异步视频状态轮询间隔（5 秒）。
+pub const INITIAL_VIDEO_WAIT_BUDGET_MS: u64 = 15_000;
 pub const POLL_INTERVAL_MS: u64 = 5_000;
+pub const VIDEO_CREATE_TIMEOUT_MS: u32 = 15_000;
+pub const POLL_HTTP_TIMEOUT_MS: u32 = 4_000;
+pub const IMAGE_SINGLE_TIMEOUT_MS: u32 = 45_000;
+pub const IMAGE_FALLBACK_STEP_TIMEOUT_MS: u32 = 16_000;
 /// 内联返回 MCP `image` 内容块的最大原始字节数（5 MiB）。
 pub const MAX_INLINE_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 /// 单次生图最多张数。
@@ -180,28 +180,31 @@ pub fn parse_available_media_models(ctx: &Value) -> Vec<AvailableMediaModel> {
         .unwrap_or_default()
 }
 
-/// 校验参考图输入：只允许公网 `https://` URL 或 `data:image/...;base64,...`（绝不读取本机文件路径）。
 pub fn validate_media_ref(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("参考图片不能为空".into());
     }
-    if trimmed.starts_with("data:") {
+    if trimmed
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+    {
         if trimmed.len() > MAX_DATA_URL_CHARS {
             return Err("参考图片 data URL 体积超过上限".into());
         }
-        let lower_prefix: String = trimmed
-            .chars()
-            .take(64)
-            .collect::<String>()
-            .to_ascii_lowercase();
-        let Some((header, _)) = trimmed.split_once(',') else {
+        let Some((header, payload)) = trimmed.split_once(',') else {
             return Err("参考图片 data URL 缺少逗号分隔符".into());
         };
-        if !lower_prefix.starts_with("data:image/")
-            || !header.to_ascii_lowercase().contains(";base64")
-        {
-            return Err("仅支持 data:image/<type>;base64,... 格式的参考图片".into());
+        if payload.trim().is_empty() {
+            return Err("参考图片 data URL 缺少数据内容".into());
+        }
+        let header_lower = header.to_ascii_lowercase();
+        let meta = header_lower.strip_prefix("data:").unwrap_or_default();
+        let mut parts = meta.split(';');
+        let mime = parts.next().unwrap_or_default().trim();
+        let has_base64 = parts.any(|p| p.trim() == "base64");
+        if !mime.starts_with("image/") || mime.contains("svg") || !has_base64 {
+            return Err("仅支持非 SVG 的 data:image/<type>;base64,... 格式参考图片".into());
         }
         return Ok(trimmed.to_string());
     }

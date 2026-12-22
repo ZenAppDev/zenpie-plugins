@@ -1,7 +1,6 @@
-//! Streamable HTTP MCP endpoint (`/mcp`), health probe (`/healthz`), extension
-//! WebSocket relay (`/v1/browser/extension`), and media recording server (`/v1/media/{id}`).
-
+use std::fs;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
@@ -19,37 +18,39 @@ use crate::media::{
     encode_mp4, is_recording_worthy, media_download_handler, recording_caption,
     render_recording_frame_from_image,
 };
-use crate::relay::{BrowserRelay, bearer_token, ws_upgrade_handler};
+use crate::relay::{
+    BrowserRelay, bearer_token, is_loopback_host_header, is_valid_host_header, single_host_header,
+    ws_upgrade_handler,
+};
 use crate::schema::{
     BROWSER_INSTRUCTIONS, RECORD_TOOL, browser_tool_schema, is_direct_extension_tool,
-    rewrite_tool_mentions, tool_result, unfold_call,
+    rewrite_status_prefix, rewrite_text, rewrite_tool_mentions, tool_result, unfold_call,
 };
 
-/// Header carrying the calling agent's session identifier so tabs stay isolated per session.
 pub const SESSION_HEADER: &str = "x-zenpie-browser-session";
-
-/// Default local listen address (`127.0.0.1:3627`).
 pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:3627";
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_MCP_BODY_BYTES: usize = 2 * 1024 * 1024;
+const EPHEMERAL_PORT_START: u16 = 32768;
 
-/// Configuration for [`start_server`] and [`run_server`].
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub listen: SocketAddr,
     pub public_url: Option<String>,
     pub key: Option<String>,
     pub mcp_token: Option<String>,
+    pub upload_root: Option<PathBuf>,
 }
 
-/// Shared application state across all HTTP and WebSocket handlers.
 pub struct AppState {
     pub relay: Arc<BrowserRelay>,
     pub media: Arc<MediaStore>,
     pub recordings: RecordingBook,
+    pub bound_addr: SocketAddr,
     pub public_http_base: Option<String>,
     pub mcp_token: Option<String>,
+    pub upload_root: Option<PathBuf>,
 }
 
 impl AppState {
@@ -64,17 +65,27 @@ impl AppState {
             Some(base) => normalize_ws_url(base),
             None => format!("ws://{bound_addr}"),
         };
+        let allow_ext_refresh =
+            config.listen.port() != 0 && config.listen.port() < EPHEMERAL_PORT_START;
         Arc::new(Self {
-            relay: Arc::new(BrowserRelay::new(ws_url, config.key.clone())),
+            relay: Arc::new(BrowserRelay::new(
+                ws_url,
+                config.key.clone(),
+                allow_ext_refresh,
+            )),
             media: Arc::new(MediaStore::new()),
             recordings: RecordingBook::default(),
+            bound_addr,
             public_http_base,
             mcp_token: config.mcp_token.clone().filter(|t| !t.trim().is_empty()),
+            upload_root: config
+                .upload_root
+                .clone()
+                .filter(|p| !p.as_os_str().is_empty()),
         })
     }
 }
 
-/// Running server handle returned by [`start_server`].
 pub struct RunningServer {
     pub local_addr: SocketAddr,
     pub state: Arc<AppState>,
@@ -83,7 +94,6 @@ pub struct RunningServer {
 }
 
 impl RunningServer {
-    /// Signals graceful shutdown and awaits background listener tasks.
     pub async fn shutdown(self) {
         let _ = self.shutdown_tx.send(true);
         for task in self.tasks {
@@ -92,7 +102,6 @@ impl RunningServer {
     }
 }
 
-/// Builds the Axum router serving `/healthz`, `/v1/browser/extension`, `/mcp`, and `/v1/media/{id}`.
 pub fn build_router(state: Arc<AppState>) -> Router {
     let ws_routes = Router::new()
         .route("/v1/browser/extension", get(ws_upgrade_handler))
@@ -117,7 +126,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(mcp_routes)
 }
 
-/// Binds the TCP listener (plus opportunistic `[::1]:port` dual-stack loopback) and spawns the server.
 pub async fn start_server(config: ServerConfig) -> Result<RunningServer, String> {
     let primary = TcpListener::bind(config.listen)
         .await
@@ -141,7 +149,6 @@ pub async fn start_server(config: ServerConfig) -> Result<RunningServer, String>
             .await;
     }));
 
-    // Opportunistically bind [::1]:<bound_port> when bound to IPv4 loopback so `localhost` works on IPv6-first hosts.
     if let IpAddr::V4(v4) = bound_addr.ip()
         && v4.is_loopback()
     {
@@ -167,7 +174,6 @@ pub async fn start_server(config: ServerConfig) -> Result<RunningServer, String>
     })
 }
 
-/// Runs the persistent daemon until `SIGINT` / `Ctrl+C` is received.
 pub async fn run_server(config: ServerConfig) -> Result<(), String> {
     let server = start_server(config).await?;
     eprintln!(
@@ -258,18 +264,33 @@ async fn mcp_post_handler(
 }
 
 fn authorize_mcp_caller(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
-    let required = state.mcp_token.as_deref().or_else(|| {
-        (!peer.ip().is_loopback())
-            .then(|| state.relay.access_key())
-            .flatten()
-    });
-    if let Some(expected) = required {
-        let Some(actual) = bearer_token(headers) else {
-            return false;
-        };
-        return zenpie_x::crypto::constant_time_eq(actual.as_bytes(), expected.as_bytes());
+    let Some(host) = single_host_header(headers) else {
+        return false;
+    };
+    if !is_valid_host_header(host) {
+        return false;
     }
-    peer.ip().is_loopback()
+    let peer_loopback = peer.ip().to_canonical().is_loopback();
+    let host_loopback = is_loopback_host_header(host);
+    let auth_required = state.mcp_token.is_some()
+        || state.relay.access_key().is_some()
+        || state.public_http_base.is_some()
+        || !peer_loopback
+        || !host_loopback;
+    if !auth_required {
+        return true;
+    }
+    let Some(expected) = state
+        .mcp_token
+        .as_deref()
+        .or_else(|| state.relay.access_key())
+    else {
+        return false;
+    };
+    let Some(actual) = bearer_token(headers) else {
+        return false;
+    };
+    zenpie_x::crypto::constant_time_eq(actual.as_bytes(), expected.as_bytes())
 }
 
 async fn dispatch_rpc(state: &AppState, headers: &HeaderMap, msg: &Value) -> Option<Value> {
@@ -289,7 +310,6 @@ async fn dispatch_rpc(state: &AppState, headers: &HeaderMap, msg: &Value) -> Opt
         ));
     };
 
-    // JSON-RPC notifications carry no `id` and expect HTTP 202 with no response body.
     if id.is_none() || method.starts_with("notifications/") {
         return None;
     }
@@ -346,7 +366,7 @@ async fn handle_tool_call(
     let session = resolve_session(headers, params);
 
     let is_unified = name == "browser";
-    let (action_label, ext_tool, ext_args, want_shot) = if is_unified {
+    let (action_label, ext_tool, mut ext_args, want_shot) = if is_unified {
         match unfold_call(raw_args) {
             Ok(u) => {
                 if u.tool == RECORD_TOOL {
@@ -373,7 +393,7 @@ async fn handle_tool_call(
         return Err((-32602, format!("unknown tool: {name}")));
     };
 
-    let finalize = |mut res: Value| -> Value {
+    let finalize_wrapper = |mut res: Value| -> Value {
         if is_unified {
             rewrite_tool_mentions(&mut res);
         }
@@ -393,7 +413,7 @@ async fn handle_tool_call(
     if ext_tool == "browser_tabs" {
         match tabs_action.as_str() {
             "browsers" => {
-                return Ok(finalize(tool_result(
+                return Ok(finalize_wrapper(tool_result(
                     state.relay.list_browsers_text(&session),
                     false,
                 )));
@@ -404,7 +424,7 @@ async fn handle_tool_call(
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 return match state.relay.choose_browser(&session, target) {
-                    Ok(conn) => Ok(finalize(tool_result(
+                    Ok(conn) => Ok(finalize_wrapper(tool_result(
                         format!(
                             "Calls now go to {} ({}). browser_tabs lists its tabs.",
                             conn.id,
@@ -412,10 +432,24 @@ async fn handle_tool_call(
                         ),
                         false,
                     ))),
-                    Err(err) => Ok(finalize(tool_result(err, true))),
+                    Err(err) => Ok(finalize_wrapper(tool_result(err, true))),
                 };
             }
             _ => {}
+        }
+    }
+
+    if ext_tool == "browser_upload" {
+        match validate_upload_args(state.upload_root.clone(), &ext_args).await {
+            Ok(canonical_paths) => {
+                if let Some(obj) = ext_args.as_object_mut() {
+                    obj.insert(
+                        "paths".to_string(),
+                        Value::Array(canonical_paths.into_iter().map(Value::String).collect()),
+                    );
+                }
+            }
+            Err(err) => return Ok(finalize_wrapper(tool_result(err, true))),
         }
     }
 
@@ -425,7 +459,7 @@ async fn handle_tool_call(
         .await
     {
         Ok(val) => val,
-        Err(err) => return Ok(finalize(tool_result(err, true))),
+        Err(err) => return Ok(finalize_wrapper(tool_result(err, true))),
     };
 
     if result.get("content").and_then(Value::as_array).is_none() {
@@ -435,50 +469,65 @@ async fn handle_tool_call(
         ));
     }
 
-    // Annotate tab listing when multiple browsers are connected so the model knows which browser owns them.
-    if ext_tool == "browser_tabs" && (tabs_action.is_empty() || tabs_action == "list") {
+    let is_err = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let is_tabs_list =
+        ext_tool == "browser_tabs" && (tabs_action.is_empty() || tabs_action == "list");
+    let is_content_tool = matches!(
+        ext_tool.as_str(),
+        "browser_snapshot"
+            | "browser_text"
+            | "browser_evaluate"
+            | "browser_console"
+            | "browser_screenshot"
+    );
+
+    if is_unified {
+        if is_err {
+            rewrite_tool_mentions(&mut result);
+        } else if !is_content_tool {
+            rewrite_status_prefix(&mut result, is_tabs_list);
+        }
+    }
+
+    if is_tabs_list {
         let all = state.relay.all_browsers();
         if all.len() > 1
             && let Some(active) = state.relay.for_session(&session)
             && let Some(arr) = result.get_mut("content").and_then(Value::as_array_mut)
         {
-            arr.insert(
-                0,
-                json!({
-                    "type": "text",
-                    "text": format!(
-                        "These are {}'s tabs ({}); {} browsers are connected: browser_tabs with action browsers lists them.",
-                        active.id,
-                        active.display_name(),
-                        all.len()
-                    )
-                }),
+            let header_text = format!(
+                "These are {}'s tabs ({}); {} browsers are connected: browser_tabs with action browsers lists them.",
+                active.id,
+                active.display_name(),
+                all.len()
             );
+            let final_header = if is_unified {
+                rewrite_text(&header_text)
+            } else {
+                header_text
+            };
+            arr.insert(0, json!({ "type": "text", "text": final_header }));
         }
     }
 
-    let is_err = result
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let record_frame = state.recordings.is_active(&session)
-        && !is_err
-        && is_recording_worthy(&ext_tool, &tabs_action);
+    let record_slot = if !is_err && is_recording_worthy(&ext_tool, &tabs_action) {
+        state.recordings.reserve_step(&session)
+    } else {
+        None
+    };
 
-    if (want_shot || record_frame) && !is_err {
+    if (want_shot || record_slot.is_some()) && !is_err {
         let (pic_b64, why) = capture_window_base64(&state.relay, &session).await;
         if pic_b64.is_empty() {
             if want_shot {
                 append_inline_screenshot_result(&mut result, None, &why);
             }
         } else {
-            let caption = if record_frame {
-                let step = state.recordings.frame_count(&session) + 1;
-                Some(recording_caption(step, &action_label, raw_args))
-            } else {
-                None
-            };
-            // Decode PNG once and run CPU-bound image scaling/encoding off the async reactor.
+            let caption =
+                record_slot.map(|(_, step)| recording_caption(step, &action_label, raw_args));
             let processed = tokio::task::spawn_blocking(move || {
                 let img = decode_screenshot_image(&pic_b64).ok()?;
                 let inline_jpeg = want_shot.then(|| downscale_decoded_jpeg(&img)).flatten();
@@ -495,17 +544,118 @@ async fn handle_tool_call(
             if want_shot {
                 append_inline_screenshot_result(&mut result, inline_jpeg, &why);
             }
-            if let Some(frame) = rec_frame {
-                state.recordings.push_frame(&session, frame);
+            if let (Some((rec_gen, _)), Some(frame)) = (record_slot, rec_frame) {
+                state.recordings.push_frame(&session, rec_gen, frame);
             }
         }
     }
 
-    let mut out = finalize(result);
     state
         .relay
-        .maybe_prepend_outdated_notice(&session, &mut out);
-    Ok(out)
+        .maybe_prepend_outdated_notice(&session, &mut result);
+    Ok(result)
+}
+
+fn is_unc_or_device_path(raw: &str) -> bool {
+    if raw.starts_with(r"\\") || raw.starts_with("//") || raw.starts_with('\\') {
+        return true;
+    }
+    let mut comps = Path::new(raw).components();
+    if let Some(Component::Prefix(prefix)) = comps.next() {
+        if !matches!(prefix.kind(), Prefix::Disk(_)) {
+            return true;
+        }
+        if !matches!(comps.next(), Some(Component::RootDir)) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn validate_upload_args(
+    upload_root: Option<PathBuf>,
+    ext_args: &Value,
+) -> Result<Vec<String>, String> {
+    let Some(root) = upload_root else {
+        return Err(
+            "UNACTIONABLE: file uploads are disabled; start zenpie-browser serve with --upload-root <dir> (or ZENPIE_BROWSER_UPLOAD_ROOT) to allow uploads from that directory"
+                .to_string(),
+        );
+    };
+    let Some(items) = ext_args.get("paths").and_then(Value::as_array) else {
+        return Err("BAD_ARGS: paths is needed".to_string());
+    };
+    if items.is_empty() {
+        return Err("BAD_ARGS: paths must be a non-empty array of file paths".to_string());
+    }
+    let mut raw_paths = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(s) = item.as_str() else {
+            return Err("BAD_ARGS: every entry in paths must be a string".to_string());
+        };
+        if s.is_empty() || s.contains('\0') {
+            return Err("BAD_ARGS: upload path is empty or invalid".to_string());
+        }
+        if is_unc_or_device_path(s) {
+            return Err(
+                "UNACTIONABLE: UNC, device, and drive-relative paths are not allowed for upload"
+                    .to_string(),
+            );
+        }
+        raw_paths.push(s.to_string());
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let root_str = root.to_string_lossy();
+        if is_unc_or_device_path(&root_str) {
+            return Err(
+                "UNACTIONABLE: configured upload root may not be a UNC or device path".to_string(),
+            );
+        }
+        let root_canon = fs::canonicalize(&root)
+            .map_err(|e| format!("UNACTIONABLE: upload root is unavailable: {e}"))?;
+        if !root_canon.is_dir() {
+            return Err("UNACTIONABLE: configured upload root is not a directory".to_string());
+        }
+        let mut out = Vec::with_capacity(raw_paths.len());
+        for raw in raw_paths {
+            let p = Path::new(&raw);
+            let candidate = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root_canon.join(p)
+            };
+            let canon = fs::canonicalize(&candidate).map_err(|_| {
+                format!("UNACTIONABLE: upload file does not exist or cannot be accessed: {raw}")
+            })?;
+            if !canon.starts_with(&root_canon) || canon == root_canon {
+                return Err(format!(
+                    "UNACTIONABLE: upload path escapes configured upload root: {raw}"
+                ));
+            }
+            let meta = fs::metadata(&canon).map_err(|_| {
+                format!("UNACTIONABLE: upload file metadata could not be read: {raw}")
+            })?;
+            if !meta.is_file() {
+                return Err(format!(
+                    "UNACTIONABLE: upload path is not a regular file: {raw}"
+                ));
+            }
+            let clean = zenpie_x::strip_verbatim_prefix(&canon);
+            let clean_str = clean
+                .to_str()
+                .ok_or_else(|| "BAD_ARGS: upload path is not valid UTF-8".to_string())?;
+            if is_unc_or_device_path(clean_str) {
+                return Err(
+                    "UNACTIONABLE: resolved upload path is not a local file path".to_string(),
+                );
+            }
+            out.push(clean_str.to_string());
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("upload path validation failed: {e}"))?
 }
 
 async fn capture_window_base64(relay: &Arc<BrowserRelay>, session: &str) -> (String, String) {
@@ -646,12 +796,12 @@ fn media_base_url(state: &AppState, headers: &HeaderMap) -> String {
     if let Some(base) = &state.public_http_base {
         return base.clone();
     }
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_LISTEN_ADDR);
-    format!("http://{host}")
+    if let Some(host) = single_host_header(headers)
+        && is_valid_host_header(host)
+    {
+        return format!("http://{host}");
+    }
+    format!("http://{}", state.bound_addr)
 }
 
 fn resolve_session(headers: &HeaderMap, params: &Value) -> String {

@@ -95,9 +95,10 @@ pub fn validate_stdio_command(raw: &str) -> Result<String, String> {
     if cmd.chars().any(char::is_control) {
         return Err("stdio 启动命令不能包含控制字符".into());
     }
-    if Path::new(cmd)
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
+    if cmd.split(['/', '\\']).any(|seg| seg == "..")
+        || Path::new(cmd)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
     {
         return Err("stdio 启动命令不能包含 `..` 路径穿越片段".into());
     }
@@ -295,10 +296,6 @@ pub fn parse_mcp_import(input: &Value) -> Result<Value, String> {
         ));
     }
 
-    if looks_like_github_skill_repo(raw) {
-        return Err("这是技能仓库地址，请切换到「技能库」页导入".into());
-    }
-
     if let Some(res) = parse_claude_mcp_add(raw) {
         let (server, scrubbed_text, had_inline_secrets) = res?;
         return Ok(import_result_json(
@@ -306,6 +303,10 @@ pub fn parse_mcp_import(input: &Value) -> Result<Value, String> {
             had_inline_secrets,
             vec![server],
         ));
+    }
+
+    if looks_like_github_skill_repo(raw) {
+        return Err("这是技能仓库地址，请切换到「技能库」页导入".into());
     }
 
     if let Some((clean_url, secrets)) = parse_curl_or_raw_url(raw) {

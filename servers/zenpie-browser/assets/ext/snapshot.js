@@ -1,8 +1,4 @@
-// Accessibility-tree snapshot renderer with stable e1/e2/... element refs,
-// multi-frame (same-process + cross-site OOPIF) traversal, and zero-DOM-mutation
-// pointer-cursor element discovery inside ZenPie's isolated world.
-
-import { evaluate, fault, read, resolve, send } from "./cdp.js";
+import { evaluate, fault, read, releaseObjectGroup, resolve, send } from "./cdp.js";
 
 const INTERACTIVE = new Set([
   "button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox",
@@ -23,18 +19,33 @@ const STATES = ["checked", "selected", "expanded", "pressed", "disabled", "requi
 
 const CLICKABLE = `(() => {
   const inter = 'a,button,input,select,textarea,summary,label,[role],[contenteditable=""],[contenteditable="true"]';
+  const ignoreTag = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'META', 'LINK', 'HEAD', 'BR', 'HR', 'PATH', 'G', 'DEFS', 'USE']);
   const out = [];
-  const all = document.querySelectorAll('body *');
-  for (let i = 0; i < all.length && out.length < 300; i++) {
-    const el = all[i];
-    if (el.closest(inter)) continue;
-    const cs = getComputedStyle(el);
-    if (cs.cursor !== 'pointer' && !el.hasAttribute('onclick')) continue;
-    const p = el.parentElement;
-    if (p && p !== document.body && getComputedStyle(p).cursor === 'pointer') continue;
-    const r = el.getBoundingClientRect();
+  const pointerEls = new WeakSet();
+  const MAX_SCAN = 2000;
+  const MAX_OUT = 100;
+  let scanned = 0;
+  const stack = document.body ? [document.body] : [];
+  while (stack.length && scanned < MAX_SCAN && out.length < MAX_OUT) {
+    const root = stack.pop();
+    const children = root.children;
+    for (let i = children.length - 1; i >= 0; i--) {
+      const el = children[i];
+      if (!ignoreTag.has(el.tagName)) stack.push(el);
+    }
+    if (root.shadowRoot) stack.push(root.shadowRoot);
+    if (root === document.body || !(root instanceof Element)) continue;
+    scanned++;
+    if (root.closest(inter)) continue;
+    const cs = getComputedStyle(root);
+    const isPointer = cs.cursor === 'pointer';
+    if (isPointer) pointerEls.add(root);
+    if (!isPointer && !root.hasAttribute('onclick')) continue;
+    const p = root.parentElement;
+    if (p && p !== document.body && (pointerEls.has(p) || getComputedStyle(p).cursor === 'pointer')) continue;
+    const r = root.getBoundingClientRect();
     if (r.width < 4 || r.height < 4 || cs.visibility === 'hidden') continue;
-    out.push(el);
+    out.push(root);
   }
   return out;
 })()`;
@@ -57,7 +68,7 @@ async function clickables(t) {
         }),
     );
   } catch {} finally {
-    send(tabId, "Runtime.releaseObjectGroup", { objectGroup: "zenpie-snap" }).catch(() => {});
+    releaseObjectGroup(t, "zenpie-snap");
   }
   return ids;
 }
@@ -120,6 +131,7 @@ async function frames(t) {
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 const val = (v) => (v && v.value !== undefined && v.value !== null ? String(v.value) : "");
 const q = (s) => JSON.stringify(s);
+const nodeKeyOf = (sid, frame, backend) => (sid || "") + "|" + (frame || "") + "|" + backend;
 
 export async function take(t, opts = {}) {
   const tabId = t.tabId;
@@ -134,7 +146,16 @@ export async function take(t, opts = {}) {
   if (doc !== t.doc) {
     t.doc = doc;
     t.keys = new Map();
+    t.refs = new Map();
     t.next = 1;
+  }
+  const isSubtree = Boolean(opts.ref);
+  const existingByNode = new Map();
+  if (isSubtree) {
+    for (const [existingRef, entry] of t.refs) {
+      const nk = nodeKeyOf(entry.sid, entry.frame, entry.backend);
+      if (!existingByNode.has(nk)) existingByNode.set(nk, existingRef);
+    }
   }
   const refs = new Map();
   const seen = new Map();
@@ -150,6 +171,17 @@ export async function take(t, opts = {}) {
   let sid;
   let frame;
   const refFor = (role, name, backend) => {
+    if (isSubtree) {
+      const nk = nodeKeyOf(sid, frame, backend);
+      const matched = existingByNode.get(nk);
+      let ref = matched && !refs.has(matched) ? matched : "";
+      let key = ref ? (t.refs.get(ref)?.key || "") : "";
+      if (!ref) {
+        ref = "e" + t.next++;
+      }
+      refs.set(ref, { backend, role, name, key, ...(sid ? { sid } : {}), ...(frame ? { frame } : {}) });
+      return ref;
+    }
     const k = role + "|" + name;
     const nth = seen.get(k) || 0;
     seen.set(k, nth + 1);
@@ -259,20 +291,24 @@ export async function take(t, opts = {}) {
 
   let list = nodes;
   let root = nodes.find((n) => !n.parentId) || nodes[0];
-  if (opts.ref) {
-    const r = t.refs.get(opts.ref);
-    const f = r && (r.sid || r.frame) ? [...inner.values()].find((x) => x && x.sid === r.sid && x.frame === r.frame) : null;
-    if (f) {
+  if (isSubtree) {
+    const m = /^(?:ref=)?(e\d+)$/i.exec(String(opts.ref).trim());
+    const targetRef = m ? m[1].toLowerCase() : String(opts.ref);
+    const r = t.refs.get(targetRef);
+    if (!r) throw fault("STALE_REF", `ref ${opts.ref} isn't on the page now: take a snapshot without ref`);
+    if (r.sid || r.frame) {
+      const f = [...inner.values()].find((x) => x && x.sid === r.sid && x.frame === r.frame);
+      if (!f) throw fault("STALE_REF", `ref ${opts.ref} isn't on the page now: take a snapshot without ref`);
       list = f.nodes;
       [sid, frame] = [f.sid, f.frame];
     }
-    const n = r && list.find((x) => x.backendDOMNodeId === r.backend);
+    const n = list.find((x) => x.backendDOMNodeId === r.backend);
     if (!n) throw fault("STALE_REF", `ref ${opts.ref} isn't on the page now: take a snapshot without ref`);
     root = n;
   }
   walk(index(list), root, 0, "");
   [sid, frame] = [undefined, undefined];
-  if (opts.ref) {
+  if (isSubtree) {
     for (const [k, v] of refs) t.refs.set(k, v);
   } else {
     t.refs = refs;

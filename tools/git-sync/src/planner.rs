@@ -83,7 +83,33 @@ impl Resolution {
     }
 }
 
-fn read_resolutions(val: Option<&Value>) -> Result<BTreeMap<String, Resolution>, PluginError> {
+struct PinnedResolution {
+    choice: Resolution,
+    pinned_hashes: Option<(Option<String>, Option<String>)>,
+}
+
+impl PinnedResolution {
+    fn matches(&self, local_h: Option<&str>, remote_h: Option<&str>) -> bool {
+        match &self.pinned_hashes {
+            None => true,
+            Some((l, r)) => l.as_deref() == local_h && r.as_deref() == remote_h,
+        }
+    }
+}
+
+fn parse_resolution_str(raw: &str, key: &str) -> Result<Resolution, PluginError> {
+    match raw.trim() {
+        "keep_local" => Ok(Resolution::KeepLocal),
+        "accept_remote" => Ok(Resolution::AcceptRemote),
+        _ => Err(PluginError::invalid_input(format!(
+            "resolutions.{key} 仅支持 keep_local 或 accept_remote"
+        ))),
+    }
+}
+
+fn read_resolutions(
+    val: Option<&Value>,
+) -> Result<BTreeMap<String, PinnedResolution>, PluginError> {
     let mut out = BTreeMap::new();
     let Some(v) = val.filter(|v| !v.is_null()) else {
         return Ok(out);
@@ -92,16 +118,38 @@ fn read_resolutions(val: Option<&Value>) -> Result<BTreeMap<String, Resolution>,
         return Err(PluginError::invalid_input("resolutions 必须是对象"));
     };
     for (k, rv) in obj {
-        let res = match rv.as_str().map(str::trim) {
-            Some("keep_local") => Resolution::KeepLocal,
-            Some("accept_remote") => Resolution::AcceptRemote,
+        let entry = match rv {
+            Value::String(s) => PinnedResolution {
+                choice: parse_resolution_str(s, k)?,
+                pinned_hashes: None,
+            },
+            Value::Object(m) => {
+                let choice_str = m.get("choice").and_then(Value::as_str).unwrap_or_default();
+                let choice = parse_resolution_str(choice_str, k)?;
+                let l = m
+                    .get("local_hash")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let r = m
+                    .get("remote_hash")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                PinnedResolution {
+                    choice,
+                    pinned_hashes: Some((l, r)),
+                }
+            }
             _ => {
                 return Err(PluginError::invalid_input(format!(
                     "resolutions.{k} 仅支持 keep_local 或 accept_remote"
                 )));
             }
         };
-        out.insert(k.clone(), res);
+        out.insert(k.clone(), entry);
     }
     Ok(out)
 }
@@ -168,8 +216,11 @@ pub fn plan_merge(call: &Value) -> Result<Value, PluginError> {
         } else if local_h == remote_h {
             converged.push(path.clone());
             "converged"
-        } else if let Some(res) = resolutions.get(&path) {
-            match res {
+        } else if let Some(res) = resolutions
+            .get(&path)
+            .filter(|r| r.matches(local_h.as_deref(), remote_h.as_deref()))
+        {
+            match res.choice {
                 Resolution::KeepLocal => {
                     local_ahead.push(path.clone());
                     "local_ahead"

@@ -336,14 +336,13 @@ fn execute_search_handles_mix_cache_and_cooldowns() {
     assert!(cached.cached);
     assert_eq!(io.calls.borrow().len(), 2);
 
-    // Rate-limit clamping & Tavily 432 quota cooldown
     assert_eq!(
         search_key_outcome_for("tavily", 432, None),
-        ("rate-limited", Some(QUOTA_COOLDOWN_MS))
+        ("quota-exhausted", Some(QUOTA_COOLDOWN_MS))
     );
     assert_eq!(
         search_key_outcome_for("brave", 429, Some(5_000)),
-        ("rate-limited", Some(RATE_LIMIT_MIN_MS))
+        ("quota-exhausted", Some(RATE_LIMIT_MIN_MS))
     );
     assert_eq!(header("x-test", "1")["name"], json!("x-test"));
 }

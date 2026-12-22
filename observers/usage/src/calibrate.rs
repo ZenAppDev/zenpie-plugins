@@ -1,132 +1,267 @@
-//! 上下文窗口构成模型与供应商实测 Token 线性校准算法。
-//!
-//! - 持久化结构 [`ContextBreakdown`] 仅保存分区类型、条目名称/标签、归并计数与 Token 数，
-//!   绝不包含任何提示词原文。
-//! - 原文预览 [`ContextPreview`] 仅在用户显式开启且经宿主脱敏后，存放于 `mem.*` 易失内存键。
+use serde_json::{Map, Value};
+use zenpie_plugins_kit::str_of;
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
-/// 上游追加判定倍率阈值：实测输入达到估算 2.0 倍且差值 >= 1024 时视为上游额外注入。
 const UPSTREAM_RATIO: f64 = 2.0;
-/// 上游追加判定最小差值（Token）。
 const UPSTREAM_MIN_DELTA: u64 = 1_024;
 
-/// 单个上下文分区内的细粒度条目（如某个工具、MCP 服务组、指令文件、读取文件或对话轮次）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextItem {
-    /// 条目名称（工具名、MCP 服务名、文件路径或轮次号）。
     pub name: String,
-    /// 语义标签（`mcp` / `read` / `shell` / `result` / `user` / `project` / `local` / `memory` / `skills` / `reminder` / `image` / `turn` / `turns` / `more`）。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tag: String,
-    /// 归并计数（如 MCP 服务包含的工具数、同名工具返回次数或折叠的早期轮次数；`0` 或 `1` 时省略）。
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub n: u32,
-    /// 该条目占用的 Token 数（响应完成后按供应商实测值校准）。
     pub tokens: u64,
 }
 
-/// 上下文窗口的一个分区（8 类之一）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl ContextItem {
+    pub fn from_json(v: &Value) -> Option<Self> {
+        if !v.is_object() {
+            return None;
+        }
+        Some(Self {
+            name: str_of(v, "name").to_string(),
+            tag: str_of(v, "tag").to_string(),
+            n: v.get("n")
+                .and_then(Value::as_u64)
+                .map(|x| x.min(u64::from(u32::MAX)) as u32)
+                .unwrap_or(0),
+            tokens: v.get("tokens").and_then(Value::as_u64).unwrap_or(0),
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::with_capacity(4);
+        obj.insert("name".into(), Value::String(self.name.clone()));
+        if !self.tag.is_empty() {
+            obj.insert("tag".into(), Value::String(self.tag.clone()));
+        }
+        if self.n != 0 {
+            obj.insert("n".into(), Value::from(self.n));
+        }
+        obj.insert("tokens".into(), Value::from(self.tokens));
+        Value::Object(obj)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextPart {
-    /// 分区标识（`system` / `tools` / `skills` / `memory` / `files` / `results` / `chat` / `upstream`）。
     pub kind: String,
-    /// 分区总 Token 数。
     pub tokens: u64,
-    /// 按占用降序排列的细粒度条目（`chat` 按轮次升序）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ContextItem>,
 }
 
-/// 单次推理请求的上下文窗口构成快照（仅含元数据与 Token 占比，无原文）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl ContextPart {
+    pub fn from_json(v: &Value) -> Option<Self> {
+        if !v.is_object() {
+            return None;
+        }
+        let items = v
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(ContextItem::from_json).collect())
+            .unwrap_or_default();
+        Some(Self {
+            kind: str_of(v, "kind").to_string(),
+            tokens: v.get("tokens").and_then(Value::as_u64).unwrap_or(0),
+            items,
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::with_capacity(3);
+        obj.insert("kind".into(), Value::String(self.kind.clone()));
+        obj.insert("tokens".into(), Value::from(self.tokens));
+        if !self.items.is_empty() {
+            obj.insert(
+                "items".into(),
+                Value::Array(self.items.iter().map(ContextItem::to_json).collect()),
+            );
+        }
+        Value::Object(obj)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextBreakdown {
-    /// 目标模型上下文窗口大小（未知时为 `None`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<u64>,
-    /// 当前总输入 Token（未校准前为估算值，校准后等于供应商实测总输入 Token）。
     pub tokens: u64,
-    /// 是否已使用供应商实测用量完成校准。
-    #[serde(default, skip_serializing_if = "is_false")]
     pub counted: bool,
-    /// 请求是否引用了服务端持久化历史（如 Responses `previous_response_id`）。
-    #[serde(default, skip_serializing_if = "is_false")]
     pub held: bool,
-    /// 用户有效对话轮次数。
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub turns: u32,
-    /// 8 大分区明细。
-    #[serde(default)]
     pub parts: Vec<ContextPart>,
 }
 
-/// 内存易失预览中的单个文本片段（已脱敏）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptPiece {
-    /// 片段角色（`system` / `user` / `assistant` / `thinking` / `call` / `result` / `tool` / `image` / `sealed`）。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub role: String,
-    /// 关联工具名（可选）。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
-    /// 已脱敏且长度受限的文本内容。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
-    /// 密封块或被截断内容的原始字节数。
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub size: u64,
 }
 
-/// 内存易失预览中的一个条目的片段集合。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl PromptPiece {
+    pub fn from_json(v: &Value) -> Option<Self> {
+        if !v.is_object() {
+            return None;
+        }
+        Some(Self {
+            role: str_of(v, "role").to_string(),
+            name: str_of(v, "name").to_string(),
+            text: str_of(v, "text").to_string(),
+            size: v.get("size").and_then(Value::as_u64).unwrap_or(0),
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::with_capacity(4);
+        if !self.role.is_empty() {
+            obj.insert("role".into(), Value::String(self.role.clone()));
+        }
+        if !self.name.is_empty() {
+            obj.insert("name".into(), Value::String(self.name.clone()));
+        }
+        if !self.text.is_empty() {
+            obj.insert("text".into(), Value::String(self.text.clone()));
+        }
+        if self.size != 0 {
+            obj.insert("size".into(), Value::from(self.size));
+        }
+        Value::Object(obj)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextPreviewSection {
-    /// 所属分区（`system` / `tools` / `skills` / `memory` / `files` / `results` / `chat`）。
     pub kind: String,
-    /// 条目名（与 [`ContextItem::name`] 对应）。
     pub item_name: String,
-    /// 条目标签（与 [`ContextItem::tag`] 对应）。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tag: String,
-    /// 组成该条目的已脱敏片段。
-    #[serde(default)]
     pub pieces: Vec<PromptPiece>,
 }
 
-/// 单条请求在 `mem.preview.<request_id>` 中保存的易失预览集合。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl ContextPreviewSection {
+    pub fn from_json(v: &Value) -> Option<Self> {
+        if !v.is_object() {
+            return None;
+        }
+        let pieces = v
+            .get("pieces")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(PromptPiece::from_json).collect())
+            .unwrap_or_default();
+        Some(Self {
+            kind: str_of(v, "kind").to_string(),
+            item_name: str_of(v, "item_name").to_string(),
+            tag: str_of(v, "tag").to_string(),
+            pieces,
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::with_capacity(4);
+        obj.insert("kind".into(), Value::String(self.kind.clone()));
+        obj.insert("item_name".into(), Value::String(self.item_name.clone()));
+        if !self.tag.is_empty() {
+            obj.insert("tag".into(), Value::String(self.tag.clone()));
+        }
+        obj.insert(
+            "pieces".into(),
+            Value::Array(self.pieces.iter().map(PromptPiece::to_json).collect()),
+        );
+        Value::Object(obj)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextPreview {
     pub request_id: String,
-    #[serde(default)]
     pub sections: Vec<ContextPreviewSection>,
 }
 
-fn is_false(v: &bool) -> bool {
-    !*v
-}
+impl ContextPreview {
+    pub fn from_json(v: &Value) -> Option<Self> {
+        if !v.is_object() {
+            return None;
+        }
+        let sections = v
+            .get("sections")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(ContextPreviewSection::from_json)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            request_id: str_of(v, "request_id").to_string(),
+            sections,
+        })
+    }
 
-fn is_zero_u32(v: &u32) -> bool {
-    *v == 0
-}
-
-fn is_zero_u64(v: &u64) -> bool {
-    *v == 0
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::with_capacity(2);
+        obj.insert("request_id".into(), Value::String(self.request_id.clone()));
+        obj.insert(
+            "sections".into(),
+            Value::Array(
+                self.sections
+                    .iter()
+                    .map(ContextPreviewSection::to_json)
+                    .collect(),
+            ),
+        );
+        Value::Object(obj)
+    }
 }
 
 impl ContextBreakdown {
-    /// 从事件载荷 JSON 解析上下文构成；空值或非法结构返回 `None`。
     pub fn from_value(v: &Value) -> Option<Self> {
-        if v.is_null() {
+        if !v.is_object() {
             return None;
         }
-        let parsed: Self = serde_json::from_value(v.clone()).ok()?;
+        let parts = v
+            .get("parts")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(ContextPart::from_json).collect())
+            .unwrap_or_default();
+        let parsed = Self {
+            window: v.get("window").and_then(Value::as_u64),
+            tokens: v.get("tokens").and_then(Value::as_u64).unwrap_or(0),
+            counted: v.get("counted").and_then(Value::as_bool).unwrap_or(false),
+            held: v.get("held").and_then(Value::as_bool).unwrap_or(false),
+            turns: v
+                .get("turns")
+                .and_then(Value::as_u64)
+                .map(|x| x.min(u64::from(u32::MAX)) as u32)
+                .unwrap_or(0),
+            parts,
+        };
         if parsed.tokens == 0 && parsed.parts.is_empty() {
             return None;
         }
         Some(parsed)
     }
 
-    /// 返回当前记录中已归属到 `upstream` 分区的 Token 数。
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::with_capacity(6);
+        if let Some(w) = self.window {
+            obj.insert("window".into(), Value::from(w));
+        }
+        obj.insert("tokens".into(), Value::from(self.tokens));
+        if self.counted {
+            obj.insert("counted".into(), Value::Bool(true));
+        }
+        if self.held {
+            obj.insert("held".into(), Value::Bool(true));
+        }
+        if self.turns != 0 {
+            obj.insert("turns".into(), Value::from(self.turns));
+        }
+        obj.insert(
+            "parts".into(),
+            Value::Array(self.parts.iter().map(ContextPart::to_json).collect()),
+        );
+        Value::Object(obj)
+    }
+
     pub fn upstream_tokens(&self) -> u64 {
         self.parts
             .iter()
@@ -134,12 +269,6 @@ impl ContextBreakdown {
             .map_or(0, |p| p.tokens)
     }
 
-    /// 使用供应商实测总输入 Token 与模型上下文窗口校准各分区和条目。
-    ///
-    /// - 若未 `held`、当前尚未含 `upstream`、且 `counted >= 2.0 * est` 并且 `counted - est >= 1024`，
-    ///   保留请求体估算的各分区大小，将多出的部分单独记入 `upstream` 分区；
-    /// - 否则通过最大余数法（Hamilton）将各分区和条目按比例缩放至 `counted`，
-    ///   严格保证各分区之和等于 `counted` 且每个分区下条目之和等于该分区大小。
     pub fn calibrate(&mut self, counted_input: Option<u64>, model_window: Option<u64>) {
         if let Some(win) = model_window.filter(|&w| w > 0) {
             self.window = Some(win);
@@ -192,9 +321,27 @@ impl ContextBreakdown {
         self.tokens = counted;
         true
     }
+
+    pub fn summary_only(&self) -> Self {
+        Self {
+            window: self.window,
+            tokens: self.tokens,
+            counted: self.counted,
+            held: self.held,
+            turns: self.turns,
+            parts: self
+                .parts
+                .iter()
+                .map(|p| ContextPart {
+                    kind: p.kind.clone(),
+                    tokens: p.tokens,
+                    items: Vec::new(),
+                })
+                .collect(),
+        }
+    }
 }
 
-/// Hamilton 最大余数法：按 `weights` 比例把 `target` 精确分配为整数，严格保证总和等于 `target`。
 fn distribute_hamilton(weights: &[u64], target: u64) -> Vec<u64> {
     let n = weights.len();
     if n == 0 {
@@ -239,28 +386,6 @@ fn distribute_hamilton(weights: &[u64], target: u64) -> Vec<u64> {
         }
     }
     floors
-}
-
-impl ContextBreakdown {
-    /// 生成列表页使用的精简上下文摘要（仅保留分区汇总，省略细粒度 `items`）。
-    pub fn summary_only(&self) -> Self {
-        Self {
-            window: self.window,
-            tokens: self.tokens,
-            counted: self.counted,
-            held: self.held,
-            turns: self.turns,
-            parts: self
-                .parts
-                .iter()
-                .map(|p| ContextPart {
-                    kind: p.kind.clone(),
-                    tokens: p.tokens,
-                    items: Vec::new(),
-                })
-                .collect(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -331,8 +456,7 @@ mod tests {
 
     #[test]
     fn calibrate_attributes_large_excess_to_upstream_part() {
-        let mut bd = sample_breakdown(400, 600, 500); // est = 1500
-        // 11_300 >= 2.0 * 1500 && delta 9800 >= 1024 -> upstream part added
+        let mut bd = sample_breakdown(400, 600, 500);
         bd.calibrate(Some(11_300), Some(200_000));
         assert!(bd.counted);
         assert_eq!(bd.tokens, 11_300);

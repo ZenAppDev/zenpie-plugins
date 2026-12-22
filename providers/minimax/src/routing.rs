@@ -177,6 +177,7 @@ pub fn key_outcome(
     match status {
         401 => ("unauthorized", None),
         402 => ("quota-exhausted", retry_after_ms),
+        400 if is_quota_exhausted_error(base_code, err_type) => ("quota-exhausted", retry_after_ms),
         429 if is_quota_exhausted_error(base_code, err_type) => ("quota-exhausted", retry_after_ms),
         429 => (
             "rate-limited",

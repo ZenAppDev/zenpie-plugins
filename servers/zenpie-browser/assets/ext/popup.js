@@ -28,7 +28,9 @@ async function render() {
   const connected = Boolean(status && status.connected);
   document.getElementById("dot").classList.toggle("on", connected);
   document.getElementById("state").textContent = connected ? copy.on : copy.off;
-  document.getElementById("hint").textContent = connected ? copy.onHint : copy.offHint;
+  document.getElementById("hint").textContent = connected
+    ? copy.onHint
+    : (status && status.error) || copy.offHint;
 }
 
 const gwInput = document.getElementById("gw");
@@ -40,18 +42,17 @@ document.getElementById("save").textContent = copy.save;
 
 chrome.storage.local.get(["gateway", "key"]).then(({ gateway, key }) => {
   gwInput.value = gateway || GATEWAY;
-  keyInput.value = key !== undefined ? key : KEY;
+  keyInput.value = typeof key === "string" ? key : KEY;
 });
 
 document.getElementById("save").addEventListener("click", async () => {
   const gwVal = gwInput.value.trim();
-  if (!gwVal || gwVal === GATEWAY) await chrome.storage.local.remove("gateway");
-  else await chrome.storage.local.set({ gateway: gwVal.replace(/^http/i, "ws") });
-
+  const normalizedGw = gwVal ? gwVal.replace(/^http/i, "ws") : "";
   const keyVal = keyInput.value.trim();
-  if (keyVal === KEY) await chrome.storage.local.remove("key");
-  else await chrome.storage.local.set({ key: keyVal });
-
+  await chrome.storage.local.set({
+    gateway: !normalizedGw || normalizedGw === GATEWAY ? null : normalizedGw,
+    key: keyVal === KEY ? null : keyVal,
+  });
   chrome.runtime.sendMessage({ type: "reconnect" }).catch(() => {});
 });
 

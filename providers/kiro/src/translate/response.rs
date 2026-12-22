@@ -6,6 +6,44 @@ use zenpie_plugin::PluginError;
 use super::thinking::{Piece, ThinkParser};
 use crate::eventstream::{EventFrame, EventStreamDecoder};
 
+pub fn format_anthropic_sse_error(err_type: &str, message: &str) -> Vec<u8> {
+    let payload = json!({
+        "type": "error",
+        "error": {
+            "type": err_type,
+            "message": message,
+        },
+    });
+    format!("event: error\ndata: {payload}\n\n").into_bytes()
+}
+
+pub fn key_outcome_for_stream_error(message: &str) -> Option<(&'static str, Option<u64>)> {
+    let lower = message.to_ascii_lowercase();
+    if zenpie_plugins_kit::is_confirmed_quota_exhaustion_text(&lower)
+        || lower.contains("servicequotaexceeded")
+        || lower.contains("monthly_request_count")
+        || lower.contains("temporarily_suspended")
+    {
+        return Some(("quota-exhausted", None));
+    }
+    if lower.contains("throttling") || lower.contains("rate") {
+        return Some(("rate-limited", Some(crate::RATE_LIMIT_RETRY_MS)));
+    }
+    if lower.contains("expiredtoken")
+        || lower.contains("invalidtoken")
+        || lower.contains("unauthorized")
+    {
+        return Some(("unauthorized", None));
+    }
+    if lower.contains("internalserver")
+        || lower.contains("serviceunavailable")
+        || lower.contains("modelstreamerror")
+    {
+        return Some(("transient-error", None));
+    }
+    None
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveBlock {
     None,
@@ -268,7 +306,6 @@ impl AnthropicStreamConverter {
         idx
     }
 
-    /// 消费单个 [`EventFrame`] 并返回增量生成的 Anthropic SSE 字节。
     pub fn push_frame(&mut self, frame: &EventFrame) -> Result<Vec<u8>, PluginError> {
         let mut out = Vec::new();
         if frame.message_type() == Some("exception") || frame.header(":exception-type").is_some() {
@@ -363,6 +400,8 @@ impl AnthropicStreamConverter {
                 let tool_id = payload
                     .get("toolUseId")
                     .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .or_else(|| match &self.active {
                         ActiveBlock::ToolUse { id, .. } => Some(id.clone()),
@@ -372,6 +411,8 @@ impl AnthropicStreamConverter {
                 let tool_name = payload
                     .get("name")
                     .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .or_else(|| match &self.active {
                         ActiveBlock::ToolUse { name, .. } => Some(name.clone()),

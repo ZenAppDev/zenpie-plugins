@@ -35,6 +35,9 @@ pub fn models(args: Value) -> Option<Value> {
         let raw_settings = settings("default");
         let spec = resolve_provider(str_of(&args, "provider-id"))?;
         let allowlist = parse_allowlist(&raw_settings, spec)?;
+        if allowlist.as_deref().is_some_and(<[String]>::is_empty) {
+            return Ok(Value::Array(Vec::new()));
+        }
         let pool = pool_of(&args, spec);
         let (key_id, key) = acquire_valid_key(&pool)?;
         let (status, headers, body) = match http(

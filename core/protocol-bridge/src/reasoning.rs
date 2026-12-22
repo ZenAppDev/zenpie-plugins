@@ -1,15 +1,16 @@
 //! 四协议推理强度（Reasoning Effort）入站解析、跨协议安全注入、Token 上限钳制与 400 拒收自适应解析。
 
+mod inject;
+
 use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::catalog::{bare_model_id, effort_rank, parse_two_part_version};
 
-use crate::codecs::anthropic::is_minimax_m3_base_model;
-use crate::codecs::openai_chat::models::{
-    is_gemini_4_xhigh_model, is_glm_always_thinking_model, is_glm_effort_model,
-    is_kimi_effort_model,
-};
 use crate::ir::ProtocolKind;
 
+pub(crate) use inject::inject_reasoning_effort_detailed;
+pub use inject::{
+    drop_unlisted_kimi_k2_effort, inject_reasoning_effort, inject_reasoning_effort_with_caps,
+};
 pub use zenpie_plugins_kit::catalog::{EFFORT_ORDER, normalize_effort_list};
 
 fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {
@@ -63,15 +64,6 @@ fn is_claude_always_thinking_model(model_id: &str) -> bool {
         || bare.starts_with("mythos-5")
 }
 
-fn is_gemini_3_or_newer(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    let Some(rest) = bare.strip_prefix("gemini-") else {
-        return false;
-    };
-    let num_token: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    num_token.parse::<u32>().is_ok_and(|major| major >= 3)
-}
-
 fn is_minimax_fixed_thinking_model(model_id: &str) -> bool {
     let bare = bare_model_id(model_id);
     bare.starts_with("minimax-m2")
@@ -93,32 +85,11 @@ fn is_anthropic_adaptive_model(model_id: &str) -> bool {
         .is_some_and(|(maj, min)| maj >= 4 || (maj == 3 && min >= 1))
 }
 
-fn is_openai_adaptive_none_model(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    let Some(rest) = bare.strip_prefix("gpt-") else {
-        return false;
-    };
-    if bare
-        .split(['-', '_'])
-        .any(|seg| matches!(seg, "pro" | "chat" | "astra"))
-        || bare.starts_with("gpt-6.1-sol")
-        || bare.starts_with("gpt-6.2-sol")
-    {
-        return false;
-    }
-    let is_codex = bare.split(['-', '_']).any(|seg| seg == "codex");
-    let ver_token = rest.split(['-', '_']).next().unwrap_or_default();
-    if let Some((maj_s, min_s)) = ver_token.split_once('.') {
-        let min_head = min_s.split('.').next().unwrap_or(min_s);
-        if let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_head.parse::<u32>()) {
-            if is_codex {
-                return maj == 5 && (3..=5).contains(&min);
-            }
-            return maj >= 6 || (maj == 5 && min >= 1);
-        }
-        false
+fn anthropic_max_budget_for_tokens(max_tokens: u64) -> u64 {
+    if max_tokens >= 2048 {
+        max_tokens - 1024
     } else {
-        !is_codex && ver_token.parse::<u32>().is_ok_and(|maj| maj >= 6)
+        1024
     }
 }
 
@@ -149,14 +120,10 @@ fn legacy_budget_for_effort(eff: &str) -> u64 {
     }
 }
 
-/// 当宿主传入已富化的 `model_capabilities.reasoning_efforts` 时，将目标强度对齐到模型声明支持的最近档位。
-fn snap_effort_to_model_caps(eff: &str, model_caps: Option<&Value>) -> String {
-    let Some(raw_arr) = model_caps
+fn snap_effort_to_model_caps(eff: &str, model_caps: Option<&Value>) -> Option<String> {
+    let raw_arr = model_caps
         .and_then(|c| c.get("reasoning_efforts"))
-        .and_then(Value::as_array)
-    else {
-        return eff.to_string();
-    };
+        .and_then(Value::as_array)?;
     let raw_list: Vec<String> = raw_arr
         .iter()
         .filter_map(Value::as_str)
@@ -168,21 +135,20 @@ fn snap_effort_to_model_caps(eff: &str, model_caps: Option<&Value>) -> String {
         .map(String::as_str)
         .filter(|s| !matches!(*s, "off" | "none"))
         .collect();
-    if enabled_levels.is_empty() || enabled_levels.contains(&eff) {
-        return eff.to_string();
+    if enabled_levels.is_empty() {
+        return None;
     }
-    let Some(target_rank) = effort_rank(eff) else {
-        return eff.to_string();
-    };
-    // 取档位距离最近的支持档，距离相同时取更高档（对齐 magpie NearestEffort），开启请求绝不落到 off / none
+    if enabled_levels.contains(&eff) {
+        return Some(eff.to_string());
+    }
+    let target_rank = effort_rank(eff)?;
     enabled_levels
         .iter()
         .filter_map(|&lvl| effort_rank(lvl).map(|r| (r, lvl)))
         .min_by_key(|&(r, _)| (r.abs_diff(target_rank), std::cmp::Reverse(r)))
-        .map_or_else(|| eff.to_string(), |(_, lvl)| lvl.to_string())
+        .map(|(_, lvl)| lvl.to_string())
 }
 
-/// 宿主富化的 `model_capabilities.reasoning_efforts` 是否显式声明支持 `none`（可用 `none` 关闭思考）。
 fn caps_declare_none(model_caps: Option<&Value>) -> bool {
     model_caps
         .and_then(|c| c.get("reasoning_efforts"))
@@ -192,16 +158,6 @@ fn caps_declare_none(model_caps: Option<&Value>) -> bool {
                 .filter_map(Value::as_str)
                 .any(|s| s.trim().eq_ignore_ascii_case("none"))
         })
-}
-
-fn is_responses_none_capable(model_id: &str) -> bool {
-    if is_openai_adaptive_none_model(model_id) {
-        return true;
-    }
-    let bare = bare_model_lower_for_inject(model_id);
-    bare.starts_with("gpt-5.3-codex")
-        || bare.starts_with("gpt-5.4-codex")
-        || bare.starts_with("gpt-5.5-codex")
 }
 
 fn ensure_include_encrypted_reasoning(obj: &mut Map<String, Value>) {
@@ -512,402 +468,6 @@ fn anthropic_tail_tool_loop_missing_thinking(obj: &Map<String, Value>) -> bool {
     false
 }
 
-fn build_gemini_thinking_config(
-    bare: &str,
-    model_id: &str,
-    eff: &str,
-    is_off: bool,
-    snake_case: bool,
-) -> Value {
-    let is_flash = bare.contains("flash");
-    let (k_thoughts, k_level, k_budget) = if snake_case {
-        ("include_thoughts", "thinking_level", "thinking_budget")
-    } else {
-        ("includeThoughts", "thinkingLevel", "thinkingBudget")
-    };
-    if is_off {
-        if is_gemini_3_or_newer(model_id) {
-            let lvl = if is_flash { "minimal" } else { "low" };
-            json!({ k_thoughts: false, k_level: lvl })
-        } else {
-            let budget = if bare.contains("gemini-2.5-pro") {
-                128
-            } else {
-                0
-            };
-            json!({ k_thoughts: false, k_budget: budget })
-        }
-    } else if is_gemini_3_or_newer(model_id) {
-        let lvl = match eff {
-            "minimal" => {
-                if is_flash {
-                    "minimal"
-                } else {
-                    "low"
-                }
-            }
-            "low" => "low",
-            "medium" => "medium",
-            "xhigh" | "max" if is_gemini_4_xhigh_model(model_id) => "xhigh",
-            _ => "high",
-        };
-        json!({ k_thoughts: true, k_level: lvl })
-    } else {
-        let budget: i64 = match eff {
-            "minimal" => 1024,
-            "low" => 4096,
-            "medium" => 8192,
-            "high" => 16384,
-            _ => 24576,
-        };
-        json!({ k_thoughts: true, k_budget: budget })
-    }
-}
-
-/// Kimi K2.7+（K3 以前）是否吃 `reasoning_effort` 取决于上游：opendesign 的 `kimi-k2.7-code` 列出档位，
-/// 直连 Moonshot 的 `kimi-k2.7` 是常开思考、不列档位。宿主给了模型能力却没有可用档位时去掉 `reasoning_effort`。
-pub fn drop_unlisted_kimi_k2_effort(
-    body: &mut Value,
-    target_protocol: ProtocolKind,
-    model_id: &str,
-    model_capabilities: Option<&Value>,
-) {
-    if target_protocol != ProtocolKind::OpenAiChat {
-        return;
-    }
-    let bare = bare_model_lower_for_inject(model_id);
-    if !bare.starts_with("kimi-k2") || !is_kimi_effort_model(&bare) {
-        return;
-    }
-    let Some(caps) = model_capabilities.filter(|c| c.is_object()) else {
-        return;
-    };
-    let listed = caps
-        .get("reasoning_efforts")
-        .and_then(Value::as_array)
-        .is_some_and(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .any(|s| !matches!(s, "off" | "none"))
-        });
-    if !listed && let Some(obj) = body.as_object_mut() {
-        obj.remove("reasoning_effort");
-    }
-}
-
-/// 将规范化的 `effort` 按目标协议与具体模型家族规则注入请求体（若被安全规则跳过或无实际改写则返回 `false`）。
-#[inline(never)]
-pub fn inject_reasoning_effort(
-    body: &mut Value,
-    target_protocol: ProtocolKind,
-    model_id: &str,
-    max_output: Option<u64>,
-    effort: &str,
-) -> bool {
-    inject_reasoning_effort_with_caps(body, target_protocol, model_id, max_output, effort, None)
-}
-
-/// 同 [`inject_reasoning_effort`]，支持优先消费宿主富化传入的 `model_capabilities`（如 `reasoning_efforts`）。
-#[inline(never)]
-pub fn inject_reasoning_effort_with_caps(
-    body: &mut Value,
-    target_protocol: ProtocolKind,
-    model_id: &str,
-    max_output: Option<u64>,
-    effort: &str,
-    model_capabilities: Option<&Value>,
-) -> bool {
-    let Some(obj) = body.as_object_mut() else {
-        return false;
-    };
-    let eff_raw = effort.trim().to_ascii_lowercase();
-    if eff_raw.is_empty() || eff_raw == "default" {
-        return false;
-    }
-    let is_off = eff_raw == "off" || eff_raw == "none";
-    let eff = if is_off {
-        eff_raw
-    } else {
-        snap_effort_to_model_caps(&eff_raw, model_capabilities)
-    };
-    let bare = bare_model_lower_for_inject(model_id);
-    let caps_none = caps_declare_none(model_capabilities);
-    match target_protocol {
-        ProtocolKind::OpenAiChat => {
-            inject_openai_chat(obj, &bare, model_id, &eff, is_off, caps_none);
-            drop_unlisted_kimi_k2_effort(body, target_protocol, model_id, model_capabilities);
-            true
-        }
-        ProtocolKind::OpenAiResponses => {
-            inject_openai_responses(obj, model_id, &eff, is_off, caps_none);
-            true
-        }
-        ProtocolKind::Anthropic => inject_anthropic(obj, model_id, max_output, &eff, is_off),
-        ProtocolKind::Gemini => {
-            let tc_val = build_gemini_thinking_config(&bare, model_id, &eff, is_off, false);
-            let gc_obj = ensure_nested_object(obj, "generationConfig");
-            let tc_obj = ensure_nested_object(gc_obj, "thinkingConfig");
-            if is_gemini_3_or_newer(model_id) {
-                tc_obj.remove("thinkingBudget");
-            } else {
-                tc_obj.remove("thinkingLevel");
-            }
-            if let Some(m) = tc_val.as_object() {
-                for (k, v) in m {
-                    tc_obj.insert(k.clone(), v.clone());
-                }
-            }
-            true
-        }
-    }
-}
-
-#[inline(never)]
-fn inject_openai_chat(
-    obj: &mut Map<String, Value>,
-    bare: &str,
-    model_id: &str,
-    eff: &str,
-    is_off: bool,
-    caps_none: bool,
-) {
-    if bare.starts_with("glm-") {
-        if is_off {
-            obj.remove("reasoning_effort");
-            if is_glm_always_thinking_model(model_id) {
-                obj.remove("thinking");
-            } else {
-                obj.insert("thinking".into(), json!({"type": "disabled"}));
-            }
-        } else if is_glm_effort_model(model_id) {
-            obj.insert(
-                "thinking".into(),
-                json!({"type": "enabled", "clear_thinking": false}),
-            );
-            obj.insert("reasoning_effort".into(), json!(eff));
-        } else {
-            obj.remove("reasoning_effort");
-            obj.insert("thinking".into(), json!({"type": "enabled"}));
-        }
-    } else if bare.starts_with("deepseek-") {
-        let is_always = bare.starts_with("deepseek-r1") || bare.starts_with("deepseek-reasoner");
-        let is_effort = bare.starts_with("deepseek-v4") || bare.starts_with("deepseek-flash");
-        if is_off {
-            obj.remove("reasoning_effort");
-            if is_always || bare.ends_with("-chat") {
-                obj.remove("thinking");
-            } else {
-                obj.insert("thinking".into(), json!({"type": "disabled"}));
-            }
-        } else {
-            obj.insert("thinking".into(), json!({"type": "enabled"}));
-            if is_effort {
-                obj.insert("reasoning_effort".into(), json!(eff));
-            } else {
-                obj.remove("reasoning_effort");
-            }
-        }
-    } else if bare.starts_with("qwen") || bare.starts_with("qwq") || bare.starts_with("qvq") {
-        obj.remove("reasoning_effort");
-        let stream = obj.get("stream").and_then(Value::as_bool).unwrap_or(false);
-        if !stream || is_off {
-            obj.insert("enable_thinking".into(), json!(false));
-            obj.remove("thinking_budget");
-        } else {
-            obj.insert("enable_thinking".into(), json!(true));
-            obj.insert(
-                "thinking_budget".into(),
-                json!(legacy_budget_for_effort(eff)),
-            );
-        }
-    } else if bare.starts_with("gemini-") {
-        obj.remove("reasoning_effort");
-        let tc = build_gemini_thinking_config(bare, model_id, eff, is_off, true);
-        let eb_obj = ensure_nested_object(obj, "extra_body");
-        let g_obj = ensure_nested_object(eb_obj, "google");
-        g_obj.insert("thinking_config".into(), tc);
-    } else if bare.starts_with("kimi-") {
-        let is_toggle = bare.starts_with("kimi-k2.5")
-            || bare.starts_with("kimi-k2-5")
-            || bare.starts_with("kimi-k2.6")
-            || bare.starts_with("kimi-k2-6")
-            || bare.starts_with("kimi-for-coding");
-        if is_toggle {
-            obj.remove("reasoning_effort");
-            obj.insert(
-                "thinking".into(),
-                json!({"type": if is_off { "disabled" } else { "enabled" }}),
-            );
-        } else if is_kimi_effort_model(bare) {
-            // Kimi K2.7+ 与 K3+ 直接接受 `reasoning_effort` 档位
-            if is_off {
-                obj.remove("reasoning_effort");
-                // K2.7 在部分端点上是常开思考模型（`kimi-k2-thinking`），不能传 disabled
-                if !bare.starts_with("kimi-k2") {
-                    obj.insert("thinking".into(), json!({"type": "disabled"}));
-                }
-            } else {
-                obj.remove("thinking");
-                obj.insert("reasoning_effort".into(), json!(eff));
-            }
-        } else {
-            obj.remove("reasoning_effort");
-        }
-    } else if is_off {
-        if caps_none || is_openai_adaptive_none_model(model_id) {
-            obj.insert("reasoning_effort".into(), json!("none"));
-        } else {
-            obj.remove("reasoning_effort");
-        }
-    } else {
-        obj.insert("reasoning_effort".into(), json!(eff));
-    }
-}
-
-#[inline(never)]
-fn inject_openai_responses(
-    obj: &mut Map<String, Value>,
-    model_id: &str,
-    eff: &str,
-    is_off: bool,
-    caps_none: bool,
-) {
-    if is_off {
-        if caps_none || is_responses_none_capable(model_id) {
-            let r_obj = ensure_nested_object(obj, "reasoning");
-            r_obj.insert("effort".into(), json!("none"));
-        } else {
-            obj.remove("reasoning");
-        }
-    } else {
-        let r_obj = ensure_nested_object(obj, "reasoning");
-        r_obj.insert("effort".into(), json!(eff));
-        if !r_obj.contains_key("summary") {
-            r_obj.insert("summary".into(), json!("auto"));
-        }
-        ensure_include_encrypted_reasoning(obj);
-    }
-}
-
-#[inline(never)]
-fn inject_anthropic(
-    obj: &mut Map<String, Value>,
-    model_id: &str,
-    max_output: Option<u64>,
-    eff: &str,
-    is_off: bool,
-) -> bool {
-    if is_off {
-        if is_claude_sonnet_5_5_model(model_id) {
-            obj.insert("thinking".into(), json!({"type": "between_tools"}));
-            if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
-                oc.remove("effort");
-            }
-        } else if is_claude_always_thinking_model(model_id) {
-            obj.remove("thinking");
-            let oc_obj = ensure_nested_object(obj, "output_config");
-            oc_obj.insert("effort".into(), json!("low"));
-        } else if is_glm_always_thinking_model(model_id)
-            || is_minimax_fixed_thinking_model(model_id)
-        {
-            obj.remove("thinking");
-            if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
-                oc.remove("effort");
-            }
-        } else {
-            obj.insert("thinking".into(), json!({"type": "disabled"}));
-            if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
-                oc.remove("effort");
-            }
-        }
-        return true;
-    }
-
-    let adaptive = is_anthropic_adaptive_model(model_id);
-    let glm_effort = is_glm_effort_model(model_id);
-    // MiniMax-M3 基础版（可开关、无档位）：开启时仅发送 `thinking: {type: "adaptive"}`，不带 effort 与 budget
-    let minimax_m3_base = is_minimax_m3_base_model(&bare_model_id(model_id));
-    let max_tokens_too_small = !adaptive
-        && !glm_effort
-        && !minimax_m3_base
-        && obj
-            .get("max_tokens")
-            .filter(|v| !v.is_null())
-            .is_some_and(|v| {
-                v.as_u64()
-                    .map_or_else(|| v.as_i64().is_some_and(|n| n <= 1024), |n| n <= 1024)
-            });
-    if anthropic_has_forced_tool_choice(obj)
-        || anthropic_tail_tool_loop_missing_thinking(obj)
-        || max_tokens_too_small
-    {
-        return false;
-    }
-    obj.remove("temperature");
-    obj.remove("top_p");
-    obj.remove("top_k");
-    if adaptive {
-        let display = obj
-            .get("thinking")
-            .and_then(|t| t.get("display"))
-            .filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()))
-            .cloned()
-            .unwrap_or_else(|| json!("summarized"));
-        obj.insert(
-            "thinking".into(),
-            json!({"type": "adaptive", "display": display}),
-        );
-        // Claude 4.6 支持 max 但不支持 xhigh：上调到 max（对齐 magpie），而非降为 high
-        let effective_eff = if eff == "xhigh" && is_claude_4_6_model(model_id) {
-            "max"
-        } else {
-            eff
-        };
-        let oc_obj = ensure_nested_object(obj, "output_config");
-        oc_obj.insert("effort".into(), json!(effective_eff));
-    } else if minimax_m3_base {
-        obj.insert("thinking".into(), json!({"type": "adaptive"}));
-        if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
-            oc.remove("effort");
-        }
-    } else if glm_effort {
-        obj.insert("thinking".into(), json!({"type": "enabled"}));
-        let lower_id = model_id.to_ascii_lowercase();
-        let is_glm_5_2 = lower_id.contains("glm-5.2") || lower_id.contains("glm-5-2");
-        let glm_eff = match eff {
-            "minimal" | "low" => {
-                if is_glm_5_2 {
-                    "high"
-                } else {
-                    "low"
-                }
-            }
-            "max" | "ultra" => "max",
-            _ => "high",
-        };
-        let oc_obj = ensure_nested_object(obj, "output_config");
-        oc_obj.insert("effort".into(), json!(glm_eff));
-    } else {
-        let body_max = obj.get("max_tokens").and_then(Value::as_u64);
-        let ceiling = max_output
-            .or(body_max)
-            .map(|m| m.saturating_sub(1))
-            .unwrap_or(31_999)
-            .clamp(1024, 31_999);
-        let mut budget = legacy_budget_for_effort(eff).clamp(1024, ceiling);
-        if let Some(mt) = body_max
-            && mt > 1024
-        {
-            budget = budget.min(mt - 1).max(1024);
-        }
-        obj.insert(
-            "thinking".into(),
-            json!({"type": "enabled", "budget_tokens": budget}),
-        );
-    }
-    true
-}
-
 /// 按模型输出上限及思考预算约束，就地钳制各协议请求体的 token 上限字段（返回是否修改过）。
 #[inline(never)]
 pub fn clamp_request_token_limits(
@@ -970,10 +530,12 @@ pub fn clamp_request_token_limits(
                 if mt <= 1024 {
                     obj.remove("thinking");
                     changed = true;
-                } else if budget >= mt {
-                    let clamped_budget = (mt - 1).max(1024);
-                    if let Some(t_obj) = obj.get_mut("thinking").and_then(Value::as_object_mut) {
-                        t_obj.insert("budget_tokens".into(), json!(clamped_budget));
+                } else {
+                    let max_budget = anthropic_max_budget_for_tokens(mt);
+                    if budget > max_budget
+                        && let Some(t_obj) = obj.get_mut("thinking").and_then(Value::as_object_mut)
+                    {
+                        t_obj.insert("budget_tokens".into(), json!(max_budget));
                         changed = true;
                     }
                 }

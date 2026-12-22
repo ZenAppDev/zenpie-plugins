@@ -1,46 +1,23 @@
-//! 脱敏往返本地试跑（`test_redact` 动作）及通用 `zenpie_decl::DeclNode` 结果树构造。
-
-use std::collections::BTreeMap;
-
 use serde_json::{Value, json};
 use zenpie_decl::DeclNode;
 
-use crate::{FieldCache, Key, Protocol, Restore, Settings, kind_label, redact_body, restore_json};
+use crate::{
+    FieldCache, Key, Protocol, ReplacedItem, Restore, Settings, kind_label, redact_body,
+    restore_json,
+};
 
 const DRY_RUN_PREVIEW_CHARS: usize = 120;
 const DRY_RUN_NOTE: &str = "（本地模拟测试，不计入真实流量处理次数）";
 pub(crate) const DEFAULT_DRY_RUN_SAMPLE: &str = "Authorization: Bearer sk-demo1234567890abcdef1234567890\n联系邮箱 alice@example.com，手机 13800138000，内网 IP 192.168.1.25";
 
-fn replacement_kind_label(placeholder: &str) -> &'static str {
-    let inner = placeholder
-        .strip_prefix("{{")
-        .and_then(|s| s.strip_suffix("}}"));
-    let Some(body) = inner else {
-        return "自定义词/用户名";
-    };
-    let Some((prefix, _)) = body.split_once('_') else {
-        return "自定义词/用户名";
-    };
-    match prefix {
-        "SECRET" => "密钥",
-        "EMAIL" => "邮箱",
-        "PHONE" => "电话",
-        "IDCARD" => "身份证号",
-        "HOSTNAME" => "主机名",
-        "IP" => "IP",
-        "MAC" => "MAC",
-        "CUSTOM" => "自定义正则",
-        _ => "自定义词/用户名",
-    }
-}
-
-fn build_replacements(map: &BTreeMap<String, String>) -> Vec<Value> {
-    map.iter()
-        .map(|(placeholder, original)| {
+fn build_replacements(items: &[ReplacedItem]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|item| {
             json!({
-                "placeholder": placeholder,
-                "kind": replacement_kind_label(placeholder),
-                "original": original,
+                "placeholder": item.display_replacement,
+                "kind": kind_label(item.kind),
+                "original": item.display_original,
             })
         })
         .collect()
@@ -109,7 +86,6 @@ fn build_dry_run_decl(
     }
 }
 
-/// 纯函数试运行：对用户输入的样本文本执行「脱敏 → 还原」往返，供 `test_redact` 动作返回。
 pub fn dry_run_text(sample_text: &str, key: &Key, cfg: &Settings, known_users: &[String]) -> Value {
     if let Some(e) = cfg.pattern_error() {
         return json!({
@@ -190,7 +166,7 @@ pub fn dry_run_text(sample_text: &str, key: &Key, cfg: &Settings, known_users: &
             "命中 {total_hits} 处（{breakdown}），{restore_status}。脱敏预览：{preview}{DRY_RUN_NOTE}"
         )
     };
-    let replacements = build_replacements(&redacted.map);
+    let replacements = build_replacements(&redacted.items);
     let decl = build_dry_run_decl(sample_text, &redacted_text, &restored_text, &replacements);
     json!({
         "ok": true,

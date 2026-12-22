@@ -14,12 +14,12 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
     "ttft_rules": [
       {
         "each_at": ["/choices"],
-        "any_non_empty_str": ["/delta/content", "/delta/reasoning_content", "/delta/reasoning"],
+        "any_non_empty_str": ["/delta/content", "/delta/reasoning_content", "/delta/reasoning", "/delta/reasoning_text"],
         "any_non_empty_array": ["/delta/tool_calls"],
         "any_non_null": ["/delta/function_call"]
       },
       {
-        "when": [["/type", ["response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta", "response.refusal.delta"]]],
+        "when": [["/type", ["response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta", "response.refusal.delta"]]],
         "any_non_empty_str": ["/delta"]
       },
       {
@@ -31,7 +31,7 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
       "thinking_rules": [
         {
           "each_at": ["/choices"],
-          "any_non_empty_str": ["/delta/reasoning_content", "/delta/reasoning"]
+          "any_non_empty_str": ["/delta/reasoning_content", "/delta/reasoning", "/delta/reasoning_text"]
         },
         {
           "when": [["/type", ["response.reasoning_text.delta", "response.reasoning_summary_text.delta"]]],
@@ -49,7 +49,7 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
           "any_non_null": ["/delta/function_call"]
         },
         {
-          "when": [["/type", ["response.function_call_arguments.delta"]]],
+          "when": [["/type", ["response.function_call_arguments.delta", "response.custom_tool_call_input.delta"]]],
           "any_non_empty_str": ["/delta"]
         },
         {
@@ -71,7 +71,7 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
     "reasoning_observed_rules": [
       {
         "each_at": ["/choices"],
-        "any_non_empty_str": ["/delta/reasoning_content", "/delta/reasoning", "/message/reasoning_content", "/message/reasoning"]
+        "any_non_empty_str": ["/delta/reasoning_content", "/delta/reasoning", "/delta/reasoning_text", "/message/reasoning_content", "/message/reasoning", "/message/reasoning_text"]
       },
       {
         "when": [["/type", ["response.reasoning_text.delta", "response.reasoning_summary_text.delta"]]],
@@ -110,7 +110,7 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
       "merge": "max",
       "input_tokens": ["/prompt_tokens", "/input_tokens"],
       "output_tokens": ["/completion_tokens", "/output_tokens"],
-      "reasoning_tokens": ["/completion_tokens_details/reasoning_tokens", "/output_tokens_details/reasoning_tokens"],
+      "reasoning_tokens": ["/completion_tokens_details/reasoning_tokens", "/output_tokens_details/reasoning_tokens", "/reasoning_tokens"],
       "cache_read_tokens": [
         "/prompt_tokens_details/cached_tokens",
         "/prompt_tokens_details/cache_read_tokens",
@@ -136,6 +136,12 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
         "/cache_write_tokens",
         "/cache_creation_tokens",
         { "sum": ["/cache_creation/ephemeral_5m_input_tokens", "/cache_creation/ephemeral_1h_input_tokens"] }
+      ],
+      "cache_write_1h_tokens": [
+        "/cache_creation/ephemeral_1h_input_tokens",
+        "/prompt_tokens_details/cache_write_1h_tokens",
+        "/input_tokens_details/cache_write_1h_tokens",
+        "/cache_write_1h_tokens"
       ],
       "total_tokens": ["/total_tokens"],
       "input_normalization": "add_cache_if_lt_cache_sum",
@@ -245,7 +251,7 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
     },
     "ttft_rules": [
       {
-        "when": [["/type", ["response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta", "response.refusal.delta"]]],
+        "when": [["/type", ["response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta", "response.refusal.delta"]]],
         "any_non_empty_str": ["/delta"]
       },
       {
@@ -266,7 +272,7 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
       ],
       "tool_calling_rules": [
         {
-          "when": [["/type", ["response.function_call_arguments.delta"]]],
+          "when": [["/type", ["response.function_call_arguments.delta", "response.custom_tool_call_input.delta"]]],
           "any_non_empty_str": ["/delta"]
         },
         {
@@ -318,7 +324,7 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
       "merge": "max",
       "input_tokens": ["/input_tokens", "/prompt_tokens"],
       "output_tokens": ["/output_tokens", "/completion_tokens"],
-      "reasoning_tokens": ["/output_tokens_details/reasoning_tokens", "/completion_tokens_details/reasoning_tokens"],
+      "reasoning_tokens": ["/output_tokens_details/reasoning_tokens", "/completion_tokens_details/reasoning_tokens", "/reasoning_tokens"],
       "cache_read_tokens": [
         "/input_tokens_details/cached_tokens",
         "/input_tokens_details/cache_read_tokens",
@@ -344,6 +350,12 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
         "/cache_write_tokens",
         "/cache_creation_tokens",
         { "sum": ["/cache_creation/ephemeral_5m_input_tokens", "/cache_creation/ephemeral_1h_input_tokens"] }
+      ],
+      "cache_write_1h_tokens": [
+        "/cache_creation/ephemeral_1h_input_tokens",
+        "/input_tokens_details/cache_write_1h_tokens",
+        "/prompt_tokens_details/cache_write_1h_tokens",
+        "/cache_write_1h_tokens"
       ],
       "total_tokens": ["/total_tokens"],
       "input_normalization": "add_cache_if_lt_cache_sum",
@@ -488,13 +500,17 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
       "merge": "max",
       "input_tokens": ["/input_tokens"],
       "output_tokens": ["/output_tokens"],
-      "reasoning_tokens": [],
+      "reasoning_tokens": ["/output_tokens_details/thinking_tokens", "/output_tokens_details/reasoning_tokens"],
       "cache_read_tokens": ["/cache_read_input_tokens", "/prompt_tokens_details/cached_tokens", "/cache_read_tokens"],
       "cache_write_tokens": [
         "/cache_creation_input_tokens",
         "/cache_write_input_tokens",
         "/cache_write_tokens",
         { "sum": ["/cache_creation/ephemeral_5m_input_tokens", "/cache_creation/ephemeral_1h_input_tokens"] }
+      ],
+      "cache_write_1h_tokens": [
+        "/cache_creation/ephemeral_1h_input_tokens",
+        "/cache_write_1h_tokens"
       ],
       "total_tokens": [],
       "input_normalization": "add_cache",
@@ -547,7 +563,7 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
   },
   "gemini": {
     "force_json": false,
-    "json_chunk_ttft_markers": ["\"text\"", "\"functionCall\"", "\"inlineData\""],
+    "json_chunk_ttft_markers": ["\"text\"", "\"functionCall\"", "\"function_call\"", "\"inlineData\"", "\"inline_data\""],
     "tools_offered": {
       "array_path": "/tools",
       "nested_array_paths": ["/functionDeclarations", "/function_declarations"],
@@ -557,7 +573,12 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
       {
         "each_at": ["/candidates", "/content/parts"],
         "any_non_empty_str": ["/text"],
-        "any_non_null": ["/functionCall", "/inlineData"]
+        "any_non_null": ["/functionCall", "/function_call", "/inlineData", "/inline_data"]
+      },
+      {
+        "each_at": ["/response/candidates", "/content/parts"],
+        "any_non_empty_str": ["/text"],
+        "any_non_null": ["/functionCall", "/function_call", "/inlineData", "/inline_data"]
       }
     ],
     "phase_rules": {
@@ -565,17 +586,30 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
         {
           "each_at": ["/candidates", "/content/parts"],
           "any_bool_true": ["/thought"]
+        },
+        {
+          "each_at": ["/response/candidates", "/content/parts"],
+          "any_bool_true": ["/thought"]
         }
       ],
       "tool_calling_rules": [
         {
           "each_at": ["/candidates", "/content/parts"],
           "any_non_null": ["/functionCall", "/function_call"]
+        },
+        {
+          "each_at": ["/response/candidates", "/content/parts"],
+          "any_non_null": ["/functionCall", "/function_call"]
         }
       ],
       "answering_rules": [
         {
           "each_at": ["/candidates", "/content/parts"],
+          "any_bool_not_true": ["/thought"],
+          "any_non_empty_str": ["/text"]
+        },
+        {
+          "each_at": ["/response/candidates", "/content/parts"],
           "any_bool_not_true": ["/thought"],
           "any_non_empty_str": ["/text"]
         }
@@ -585,24 +619,34 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
       {
         "each_at": ["/candidates", "/content/parts"],
         "any_bool_true": ["/thought"]
+      },
+      {
+        "each_at": ["/response/candidates", "/content/parts"],
+        "any_bool_true": ["/thought"]
       }
     ],
     "model_paths": ["/modelVersion", "/model_version", "/response/modelVersion", "/response/model_version"],
     "finish_reason_rules": [
-      { "each_at": ["/candidates"], "paths": ["/finishReason"] }
+      { "each_at": ["/candidates"], "paths": ["/finishReason", "/finish_reason"] },
+      { "each_at": ["/response/candidates"], "paths": ["/finishReason", "/finish_reason"] }
     ],
     "error_message_rules": [
-      { "require_pointer": "/error", "paths": ["/error/message", "/error"] }
+      { "require_pointer": "/error", "paths": ["/error/message", "/error"] },
+      { "require_pointer": "/response/error", "paths": ["/response/error/message", "/response/error"] }
     ],
     "usage": {
-      "roots": ["/usageMetadata"],
+      "roots": ["/usageMetadata", "/usage_metadata", "/response/usageMetadata", "/response/usage_metadata"],
       "merge": "max",
-      "input_tokens": ["/promptTokenCount"],
-      "output_tokens": [{ "sum": ["/candidatesTokenCount", "/thoughtsTokenCount"] }],
-      "reasoning_tokens": ["/thoughtsTokenCount"],
-      "cache_read_tokens": ["/cachedContentTokenCount"],
+      "input_tokens": ["/promptTokenCount", "/prompt_token_count"],
+      "output_tokens": [
+        { "sum": ["/candidatesTokenCount", "/thoughtsTokenCount"] },
+        { "sum": ["/candidates_token_count", "/thoughts_token_count"] }
+      ],
+      "reasoning_tokens": ["/thoughtsTokenCount", "/thoughts_token_count"],
+      "cache_read_tokens": ["/cachedContentTokenCount", "/cached_content_token_count"],
       "cache_write_tokens": [],
-      "total_tokens": ["/totalTokenCount"],
+      "cache_write_1h_tokens": [],
+      "total_tokens": ["/totalTokenCount", "/total_token_count"],
       "input_normalization": "direct",
       "total_tokens_fallback": false
     },
@@ -615,12 +659,28 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
         "dedup_group": "gemini",
         "dedup_paths": ["/id"],
         "dedup_fallback_pos": false
+      },
+      {
+        "each_at": ["/response/candidates", "/content/parts"],
+        "object_paths": ["/functionCall", "/function_call"],
+        "default_kind": "function",
+        "name_paths": ["/name"],
+        "dedup_group": "gemini",
+        "dedup_paths": ["/id"],
+        "dedup_fallback_pos": false
       }
     ],
     "web_search_rules": [
       {
         "kind": "grounding_once",
         "each_at": ["/candidates"],
+        "object_paths": ["/groundingMetadata", "/grounding_metadata"],
+        "query_array_paths": ["/webSearchQueries", "/web_search_queries"],
+        "chunk_array_paths": ["/groundingChunks", "/grounding_chunks"]
+      },
+      {
+        "kind": "grounding_once",
+        "each_at": ["/response/candidates"],
         "object_paths": ["/groundingMetadata", "/grounding_metadata"],
         "query_array_paths": ["/webSearchQueries", "/web_search_queries"],
         "chunk_array_paths": ["/groundingChunks", "/grounding_chunks"]
@@ -652,6 +712,7 @@ const TELEMETRY_SPECS_JSON: &str = r#"{
       "reasoning_tokens": [],
       "cache_read_tokens": [],
       "cache_write_tokens": [],
+      "cache_write_1h_tokens": [],
       "total_tokens": ["/total_tokens"],
       "input_normalization": "direct",
       "total_tokens_fallback": true

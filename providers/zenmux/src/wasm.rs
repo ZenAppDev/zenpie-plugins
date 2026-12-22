@@ -5,20 +5,16 @@ use zenpie_plugins_kit::{
     retry_after_ms, str_of,
     wasm::{
         acquire_key as acquire, acquire_valid_key, bearer_json_headers as bearer, drop_req_body,
-        http, json_response, pool_of as kit_pool_of, read_body_bounded, report_send_failure,
-        run_test_connection, settings,
+        http, inspect_small_error_body, json_response, pool_of as kit_pool_of, read_body_bounded,
+        report_send_failure, run_test_connection, settings,
     },
     without_headers,
 };
 
 use super::*;
 
-/// 元数据请求（模型列表、详情、额度）的超时。
 const METADATA_TIMEOUT_MS: u32 = 15_000;
-/// 推理请求超时，与网关给单次请求的预算一致。
 const CALL_TIMEOUT_MS: u64 = 600_000;
-/// 读错误体的块大小。
-const CHUNK: usize = 8 * 1024;
 
 /// 解析当前生效的接入主机名与是否开启自动故障切换。
 fn resolve_active_host(raw_settings: &Value) -> (&'static str, bool) {
@@ -46,18 +42,15 @@ fn record_active_host(host: &'static str) {
 }
 
 /// 发送可重放 HTTP 请求；在 `auto` 模式下遇连接/超时错误时自动切到另一域名立即重试一次。
-fn http_with_failover<F>(
+fn http_with_failover(
     is_auto: bool,
     active_host: &'static str,
     method: &str,
-    make_url: F,
+    make_url: &dyn Fn(&str) -> String,
     headers: Vec<Value>,
     body: Option<&[u8]>,
     timeout_ms: u32,
-) -> Result<(&'static str, u16, Value, Vec<u8>), PluginError>
-where
-    F: Fn(&str) -> String,
-{
+) -> Result<(&'static str, u16, Value, Vec<u8>), PluginError> {
     match http(
         method,
         &make_url(active_host),
@@ -78,18 +71,15 @@ where
 }
 
 /// 发送可重放 `host::http_send` 请求；在 `auto` 模式下遇连接/超时错误自动切换另一域名并缓存。
-fn http_send_buffered_with_failover<F>(
+fn http_send_buffered_with_failover(
     is_auto: bool,
     active_host: &'static str,
     method: &str,
-    make_url: F,
+    make_url: &dyn Fn(&str) -> String,
     headers: &[Value],
     body_bytes: Option<&[u8]>,
     timeout_ms: u64,
-) -> Result<Value, PluginError>
-where
-    F: Fn(&str) -> String,
-{
+) -> Result<Value, PluginError> {
     let send_once = |host: &str| {
         let body_val = body_bytes
             .map(|b| json!(host::body_from_bytes(b)))
@@ -187,7 +177,7 @@ fn load_models(
         is_auto,
         active_host,
         "GET",
-        models_url_for,
+        &models_url_for,
         bearer(&key),
         None,
         METADATA_TIMEOUT_MS,
@@ -252,34 +242,16 @@ pub fn models(args: Value) -> Option<Value> {
     })())
 }
 
-/// 读完 `403` 的响应体（最多 [`ERROR_BODY_CAP`] 字节）再装回响应，取出 `error.type`。
-/// ZenMux 的错误体是短 JSON，不必走流式改写路径。
-fn inspect_body(mut resp: Value) -> Result<(Value, Option<String>), PluginError> {
-    let Some(handle) = resp.get("body").and_then(Value::as_u64) else {
-        return Ok((resp, None));
-    };
-    let handle = handle as u32;
-    let mut bytes = Vec::new();
-    let mut buf = [0u8; CHUNK];
-    loop {
-        match host::body_read_chunk(handle, &mut buf) {
-            Ok(Some(n)) => {
-                let keep = n.min(ERROR_BODY_CAP.saturating_sub(bytes.len()));
-                bytes.extend_from_slice(&buf[..keep]);
-            }
-            Ok(None) => break,
-            Err(e) => {
-                host::body_drop(handle);
-                return Err(e);
-            }
-        }
-    }
-    host::body_drop(handle);
-    let rebuilt = host::body_from_bytes(&bytes);
-    if let Some(obj) = resp.as_object_mut() {
-        obj.insert("body".into(), json!(rebuilt));
-    }
-    Ok((resp, error_type(&bytes)))
+fn inspect_body(resp: Value) -> (Value, Option<String>) {
+    let (resp, body_json) = inspect_small_error_body(resp, ERROR_BODY_CAP);
+    let ty = body_json.as_ref().and_then(|v| {
+        let root = match v {
+            Value::Array(items) => items.first()?,
+            other => other,
+        };
+        root.get("error")?.get("type")?.as_str().map(str::to_string)
+    });
+    (resp, ty)
 }
 
 struct MediaCallCtx<'a> {
@@ -339,7 +311,7 @@ fn call_media_image(
             is_auto,
             active_host,
             "POST",
-            |h| format!("https://{h}{suffix}"),
+            &|h| format!("https://{h}{suffix}"),
             &hdrs,
             Some(&payload),
             timeout_ms,
@@ -386,7 +358,7 @@ fn call_media_image(
         is_auto,
         active_host,
         "POST",
-        |h| direct_media_upstream_url_for(h, route),
+        &|h| direct_media_upstream_url_for(h, route),
         &hdrs,
         Some(&raw_bytes),
         timeout_ms,
@@ -399,7 +371,7 @@ fn call_media_image(
     };
     let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
     let (resp, err_ty) = if status == BODY_INSPECTED_STATUS {
-        inspect_body(resp)?
+        inspect_body(resp)
     } else {
         (resp, None)
     };
@@ -480,7 +452,7 @@ pub fn call(args: Value) -> Option<Value> {
                 is_auto,
                 active_host,
                 "GET",
-                |h| upstream_url_for(h, gateway_path).unwrap_or_else(|| url.clone()),
+                &|h| upstream_url_for(h, gateway_path).unwrap_or_else(|| url.clone()),
                 &hdrs,
                 None,
                 timeout_ms,
@@ -513,7 +485,7 @@ pub fn call(args: Value) -> Option<Value> {
         };
         let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
         let (resp, error_type) = if status == BODY_INSPECTED_STATUS {
-            inspect_body(resp)?
+            inspect_body(resp)
         } else {
             (resp, None)
         };
@@ -580,7 +552,7 @@ pub fn quota(args: Value) -> Option<Value> {
             is_auto,
             active_host,
             "GET",
-            |h| usage_url_for(h, plan),
+            &|h| usage_url_for(h, plan),
             bearer(&key),
             None,
             METADATA_TIMEOUT_MS,

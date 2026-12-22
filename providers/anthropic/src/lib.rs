@@ -184,7 +184,7 @@ mod wasm {
     use zenpie_plugins_kit::{
         key_outcome, str_of,
         wasm::{
-            ForwardCall, KeyedJsonReq, acquire_valid_key, drop_req_body, fetch_json_with_keypool,
+            ForwardCall, acquire_valid_key, drop_req_body, fetch_anthropic_models_paginated,
             forward_inference_call, pool_of as kit_pool_of, run_test_connection, settings,
         },
     };
@@ -205,16 +205,15 @@ mod wasm {
             let allowlist = parse_allowlist(&settings("default"));
             let pool = pool_of(&args);
             let (key_id, key) = acquire_valid_key(&pool, check_key)?;
-            let parsed = fetch_json_with_keypool(KeyedJsonReq {
-                method: "GET",
-                url: MODELS_URL,
-                headers: models_headers(&key),
-                body: None,
-                timeout_ms: METADATA_TIMEOUT_MS,
-                pool: &pool,
-                key_id: &key_id,
-                error_prefix: "获取 Anthropic 模型列表失败",
-            })?;
+            let headers = models_headers(&key);
+            let parsed = fetch_anthropic_models_paginated(
+                MODELS_URL,
+                &headers,
+                METADATA_TIMEOUT_MS,
+                &pool,
+                Some(&key_id),
+                "获取 Anthropic 模型列表失败",
+            )?;
             Ok(Value::Array(parse_models(&parsed, allowlist.as_deref())?))
         })())
     }

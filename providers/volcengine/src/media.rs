@@ -87,15 +87,16 @@ pub fn build_ark_image_request(req: &Value, is_edit: bool) -> Result<Value, Plug
     Ok(Value::Object(out))
 }
 
-/// 规范化 Ark `/images/generations` 响应为 OpenAI 兼容生图 JSON。
-pub fn translate_ark_image_response(fallback_model: &str, upstream: &Value) -> Value {
+pub fn translate_ark_image_response(
+    fallback_model: &str,
+    upstream: &Value,
+) -> Result<Value, PluginError> {
     let model = upstream
         .get("model")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_model);
-    translate_openai_image_response(model, upstream, "")
-        .unwrap_or_else(|_| json!({ "model": model, "data": [] }))
+    translate_openai_image_response(model, upstream, "Volcengine Ark 生图响应未返回图像数据")
 }
 
 /// 构造 Volcengine Ark Seedance 视频任务创建请求体（`POST /contents/generations/tasks`）。

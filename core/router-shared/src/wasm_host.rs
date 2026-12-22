@@ -75,22 +75,15 @@ pub fn select_cas<E: DecisionEnv>(
     env: &E,
 ) -> Value {
     let (_, mut state) = affinity::read_cas_json::<E, State>(env, state_key);
-    let before = state.clone();
+    let before_cursor = state.cursor.clone();
     let out = select_with_env(cfg, &mut state, route_ctx, env);
-    if state != before {
+    if state.cursor != before_cursor {
         let next_cursor = state.cursor;
-        let next_failures = state.failures;
         affinity::cas_update_json::<E, State, _, _>(env, state_key, |cur| {
             let mut dirty = false;
             for (k, v) in &next_cursor {
                 if cur.cursor.get(k) != Some(v) {
                     cur.cursor.insert(k.clone(), v.clone());
-                    dirty = true;
-                }
-            }
-            for (k, v) in &next_failures {
-                if cur.failures.get(k) != Some(v) {
-                    cur.failures.insert(k.clone(), v.clone());
                     dirty = true;
                 }
             }

@@ -1,11 +1,12 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-14T00:00:00Z",
+  "updated_at": "2026-12-22T00:00:00Z",
   "servers": [
     {
       "name": "io.github.github/github-mcp-server",
       "title": "GitHub",
       "category": "dev",
+      "auth_mode": "headers",
       "description": "GitHub 官方远程 MCP：搜索仓库代码，查看或管理 Issue、Pull Request、Actions 与 Release",
       "url": "https://api.githubcopilot.com/mcp",
       "host": "api.githubcopilot.com",
@@ -24,15 +25,16 @@
       "name": "io.github.upstash/context7",
       "title": "Context7",
       "category": "docs",
+      "auth_mode": "keyless",
       "description": "Upstash Context7 官方文档 MCP：实时拉取最新版开源库文档与代码示例",
       "url": "https://mcp.context7.com/mcp",
       "host": "mcp.context7.com",
       "headers": [
         {
-          "name": "authorization",
+          "name": "context7_api_key",
           "description": "Context7 API Key（选填，填写后可提升调用限额）",
           "required": false,
-          "bearer": true,
+          "bearer": false,
           "console_url": "https://context7.com/dashboard"
         }
       ],
@@ -42,6 +44,7 @@
       "name": "app.linear/linear",
       "title": "Linear",
       "category": "dev",
+      "auth_mode": "headers",
       "description": "Linear 官方远程 MCP：查询和更新团队任务、Issue、项目里程碑与周期",
       "url": "https://mcp.linear.app/mcp",
       "host": "mcp.linear.app",
@@ -60,42 +63,29 @@
       "name": "com.notion/mcp",
       "title": "Notion",
       "category": "docs",
-      "description": "Notion 官方远程 MCP：搜索、读取与编辑工作区页面、笔记和数据库",
+      "auth_mode": "oauth",
+      "description": "Notion 官方远程 MCP（OAuth 2.1）：搜索、读取与编辑工作区页面、笔记和数据库",
       "url": "https://mcp.notion.com/mcp",
       "host": "mcp.notion.com",
-      "headers": [
-        {
-          "name": "authorization",
-          "description": "Notion Integration Token（必填，直接粘贴即可，无需手写 Bearer）",
-          "required": true,
-          "bearer": true,
-          "console_url": "https://www.notion.so/profile/integrations"
-        }
-      ],
-      "keywords": ["notion", "wiki", "notes", "docs"]
+      "headers": [],
+      "keywords": ["notion", "wiki", "notes", "docs", "oauth"]
     },
     {
       "name": "com.figma.mcp/mcp",
       "title": "Figma",
       "category": "design",
-      "description": "Figma 官方远程 MCP：读取设计稿图层、样式变量、布局与组件结构",
+      "auth_mode": "oauth",
+      "description": "Figma 官方远程 MCP（OAuth 2.1）：读取设计稿图层、样式变量、布局与组件结构",
       "url": "https://mcp.figma.com/mcp",
       "host": "mcp.figma.com",
-      "headers": [
-        {
-          "name": "authorization",
-          "description": "Figma Personal Access Token（必填，直接粘贴即可，无需手写 Bearer）",
-          "required": true,
-          "bearer": true,
-          "console_url": "https://www.figma.com/developers/api#access-tokens"
-        }
-      ],
-      "keywords": ["figma", "design", "ui", "prototype"]
+      "headers": [],
+      "keywords": ["figma", "design", "ui", "prototype", "oauth"]
     },
     {
       "name": "com.cloudflare.mcp/mcp",
       "title": "Cloudflare Docs",
       "category": "docs",
+      "auth_mode": "keyless",
       "description": "Cloudflare 官方文档远程 MCP（免密钥）：直接查询 Workers、Pages、R2 与 D1 文档",
       "url": "https://docs.mcp.cloudflare.com/mcp",
       "host": "docs.mcp.cloudflare.com",
@@ -106,6 +96,7 @@
       "name": "com.supabase/mcp",
       "title": "Supabase",
       "category": "data",
+      "auth_mode": "headers",
       "description": "Supabase 官方远程 MCP：查看数据库结构、运行 SQL 查询、管理 Edge Functions 与项目",
       "url": "https://mcp.supabase.com/mcp",
       "host": "mcp.supabase.com",
@@ -124,6 +115,7 @@
       "name": "com.stripe/mcp",
       "title": "Stripe",
       "category": "data",
+      "auth_mode": "headers",
       "description": "Stripe 官方远程 MCP：查询账单、支付订单、订阅状态与开发文档",
       "url": "https://mcp.stripe.com",
       "host": "mcp.stripe.com",
@@ -142,24 +134,18 @@
       "name": "com.vercel/vercel-mcp",
       "title": "Vercel",
       "category": "ops",
-      "description": "Vercel 官方远程 MCP：查看部署记录、构建日志、域名与项目配置",
+      "auth_mode": "oauth",
+      "description": "Vercel 官方远程 MCP（OAuth 2.1）：查看部署记录、构建日志、域名与项目配置",
       "url": "https://mcp.vercel.com",
       "host": "mcp.vercel.com",
-      "headers": [
-        {
-          "name": "authorization",
-          "description": "Vercel Access Token（必填，直接粘贴即可，无需手写 Bearer）",
-          "required": true,
-          "bearer": true,
-          "console_url": "https://vercel.com/account/tokens"
-        }
-      ],
-      "keywords": ["vercel", "deploy", "hosting", "nextjs"]
+      "headers": [],
+      "keywords": ["vercel", "deploy", "hosting", "nextjs", "oauth"]
     },
     {
       "name": "ai.exa/exa",
       "title": "Exa",
       "category": "search",
+      "auth_mode": "keyless",
       "description": "Exa 官方远程 MCP：面向 AI 的语义网页搜索与代码上下文检索",
       "url": "https://mcp.exa.ai/mcp",
       "host": "mcp.exa.ai",
@@ -178,24 +164,26 @@
       "name": "io.sentry/sentry",
       "title": "Sentry",
       "category": "ops",
-      "description": "Sentry 官方远程 MCP：排查线上异常、报错堆栈与性能告警",
+      "auth_mode": "oauth",
+      "description": "Sentry 官方远程 MCP（支持 OAuth 2.1）：排查线上异常、报错堆栈与性能告警",
       "url": "https://mcp.sentry.dev/mcp",
       "host": "mcp.sentry.dev",
       "headers": [
         {
           "name": "authorization",
-          "description": "Sentry User Auth Token（必填，直接粘贴即可，无需手写 Bearer）",
-          "required": true,
+          "description": "Sentry User Auth Token（选填，默认推荐使用 OAuth 浏览器登录）",
+          "required": false,
           "bearer": true,
           "console_url": "https://sentry.io/settings/account/api/auth-tokens/"
         }
       ],
-      "keywords": ["sentry", "error", "monitoring", "trace"]
+      "keywords": ["sentry", "error", "monitoring", "trace", "oauth"]
     },
     {
       "name": "dev.devin/deepwiki",
       "title": "DeepWiki",
       "category": "docs",
+      "auth_mode": "keyless",
       "description": "DeepWiki 官方远程 MCP（免密钥）：阅读任意公开 GitHub 仓库的结构化架构文档与问答",
       "url": "https://mcp.deepwiki.com/mcp",
       "host": "mcp.deepwiki.com",
@@ -206,24 +194,18 @@
       "name": "com.atlassian/atlassian-mcp",
       "title": "Atlassian (Jira & Confluence)",
       "category": "dev",
-      "description": "Atlassian 官方远程 MCP：查询与协作 Jira 工单、迭代计划和 Confluence 团队知识库",
+      "auth_mode": "oauth",
+      "description": "Atlassian 官方远程 MCP（OAuth 2.1）：查询与协作 Jira 工单、迭代计划和 Confluence 团队知识库",
       "url": "https://mcp.atlassian.com/v1/mcp",
       "host": "mcp.atlassian.com",
-      "headers": [
-        {
-          "name": "authorization",
-          "description": "Atlassian API Token（必填，直接粘贴即可，无需手写 Bearer）",
-          "required": true,
-          "bearer": true,
-          "console_url": "https://id.atlassian.com/manage-profile/security/api-tokens"
-        }
-      ],
-      "keywords": ["atlassian", "jira", "confluence", "issue", "wiki", "dev"]
+      "headers": [],
+      "keywords": ["atlassian", "jira", "confluence", "issue", "wiki", "dev", "oauth"]
     },
     {
       "name": "tech.neon/neon",
       "title": "Neon Postgres",
       "category": "data",
+      "auth_mode": "headers",
       "description": "Neon 官方远程 MCP：管理无服务器 Postgres 分支、数据库 Schema 与 SQL 查询",
       "url": "https://mcp.neon.tech/mcp",
       "host": "mcp.neon.tech",
@@ -242,6 +224,7 @@
       "name": "com.tavily/tavily",
       "title": "Tavily Search",
       "category": "search",
+      "auth_mode": "headers",
       "description": "Tavily 官方远程 MCP：实时联网搜索、网页正文提取与站点抓取",
       "url": "https://mcp.tavily.com/mcp",
       "host": "mcp.tavily.com",
@@ -260,6 +243,7 @@
       "name": "dev.firecrawl/firecrawl",
       "title": "Firecrawl",
       "category": "search",
+      "auth_mode": "headers",
       "description": "Firecrawl 官方远程 MCP：将网页与文档站转为干净 Markdown，支持批量抓取与结构化提取",
       "url": "https://mcp.firecrawl.dev/mcp",
       "host": "mcp.firecrawl.dev",
@@ -278,6 +262,7 @@
       "name": "com.posthog/posthog",
       "title": "PostHog",
       "category": "data",
+      "auth_mode": "headers",
       "description": "PostHog 官方远程 MCP：查询产品埋点趋势、漏斗分析、功能开关与错误追踪",
       "url": "https://mcp.posthog.com/mcp",
       "host": "mcp.posthog.com",
@@ -296,6 +281,7 @@
       "name": "com.netlify/netlify",
       "title": "Netlify",
       "category": "ops",
+      "auth_mode": "headers",
       "description": "Netlify 官方远程 MCP：管理站点部署、构建状态、环境变量与访问日志",
       "url": "https://netlify-mcp.netlify.app/mcp",
       "host": "netlify-mcp.netlify.app",
@@ -314,24 +300,18 @@
       "name": "com.canva/canva",
       "title": "Canva",
       "category": "design",
-      "description": "Canva 官方远程 MCP：搜索、生成与导出演示文稿、海报和品牌设计素材",
+      "auth_mode": "oauth",
+      "description": "Canva 官方远程 MCP（OAuth 2.1）：搜索、生成与导出演示文稿、海报和品牌设计素材",
       "url": "https://mcp.canva.com/mcp",
       "host": "mcp.canva.com",
-      "headers": [
-        {
-          "name": "authorization",
-          "description": "Canva Access Token（必填，直接粘贴即可，无需手写 Bearer）",
-          "required": true,
-          "bearer": true,
-          "console_url": "https://www.canva.com/developers/"
-        }
-      ],
-      "keywords": ["canva", "design", "slides", "poster", "creative"]
+      "headers": [],
+      "keywords": ["canva", "design", "slides", "poster", "creative", "oauth"]
     },
     {
       "name": "com.huggingface/huggingface",
       "title": "Hugging Face",
       "category": "search",
+      "auth_mode": "keyless",
       "description": "Hugging Face 官方远程 MCP：检索开源模型、数据集、论文与 Spaces 应用",
       "url": "https://huggingface.co/mcp",
       "host": "huggingface.co",

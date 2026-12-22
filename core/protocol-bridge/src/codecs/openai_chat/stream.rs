@@ -19,6 +19,11 @@ struct ActiveChatTool {
     out_index: usize,
     id: String,
     id_synthesized: bool,
+    name: String,
+    thought_signature: Option<String>,
+    late_thought_signature: Option<String>,
+    pending_args: String,
+    started: bool,
     whole: JsonWholeTracker,
     is_complete: bool,
 }
@@ -145,12 +150,36 @@ impl StreamDecoder {
         self.past_lead = true;
     }
 
-    fn flush_all_tools(&mut self, events: &mut Vec<CanonicalStreamEvent>) {
+    fn close_active_tool(&mut self, events: &mut Vec<CanonicalStreamEvent>) {
         if let Some(active) = self.active_tool.take() {
+            if !active.started {
+                events.push(CanonicalStreamEvent::ToolCallStart {
+                    index: active.out_index,
+                    id: active.id,
+                    name: active.name,
+                    thought_signature: active.thought_signature,
+                });
+                if !active.pending_args.is_empty() {
+                    events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                        index: active.out_index,
+                        arguments_delta: active.pending_args,
+                    });
+                }
+            }
             events.push(CanonicalStreamEvent::ToolCallEnd {
                 index: active.out_index,
             });
+            if let Some(late_sig) = active.late_thought_signature {
+                events.push(CanonicalStreamEvent::ThinkingSignatureDelta {
+                    protocol: ProtocolKind::Gemini,
+                    signature: late_sig,
+                });
+            }
         }
+    }
+
+    fn flush_all_tools(&mut self, events: &mut Vec<CanonicalStreamEvent>) {
+        self.close_active_tool(events);
         if self.held_tools.is_empty() {
             return;
         }
@@ -200,7 +229,6 @@ impl StreamDecoder {
         }
         self.had_tool = true;
 
-        // 1. 优先匹配当前活跃流式工具调用（防止无 index / 固定 index:0 时被 held_tools 劫持续片）
         if let Some(active) = self.active_tool.as_mut() {
             let is_new_id = !tc_id.is_empty() && !active.id_synthesized && tc_id != active.id;
             if active.wire_index == wire_index && !is_new_id {
@@ -208,12 +236,46 @@ impl StreamDecoder {
                     active.id = tc_id.to_string();
                     active.id_synthesized = false;
                 }
-                if !args.is_empty() {
-                    active.is_complete = active.whole.feed(args);
-                    events.push(CanonicalStreamEvent::ToolCallArgsDelta {
-                        index: active.out_index,
-                        arguments_delta: args.to_string(),
-                    });
+                if !active.started {
+                    if !name.is_empty() {
+                        if active.name.is_empty() {
+                            active.name = name.to_string();
+                        } else if name != active.name {
+                            active.name.push_str(name);
+                        }
+                    }
+                    if active.thought_signature.is_none() && thought_sig.is_some() {
+                        active.thought_signature = thought_sig;
+                    }
+                    if !args.is_empty() {
+                        active.is_complete = active.whole.feed(args);
+                        active.pending_args.push_str(args);
+                    }
+                    if !active.name.is_empty() && !active.pending_args.is_empty() {
+                        let buffered_args = std::mem::take(&mut active.pending_args);
+                        active.started = true;
+                        events.push(CanonicalStreamEvent::ToolCallStart {
+                            index: active.out_index,
+                            id: active.id.clone(),
+                            name: active.name.clone(),
+                            thought_signature: active.thought_signature.take(),
+                        });
+                        events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                            index: active.out_index,
+                            arguments_delta: buffered_args,
+                        });
+                    }
+                } else {
+                    if active.late_thought_signature.is_none() && thought_sig.is_some() {
+                        active.late_thought_signature = thought_sig;
+                    }
+                    if !args.is_empty() {
+                        active.is_complete = active.whole.feed(args);
+                        events.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                            index: active.out_index,
+                            arguments_delta: args.to_string(),
+                        });
+                    }
                 }
                 return;
             }
@@ -246,7 +308,6 @@ impl StreamDecoder {
             }
         }
 
-        // 3. 若当前活跃工具 JSON 尚未完整或已有缓冲，新工具入缓冲等待
         if let Some(active) = self.active_tool.as_ref() {
             if !active.is_complete || !self.held_tools.is_empty() {
                 self.held_tools.push(HeldChatTool {
@@ -258,9 +319,7 @@ impl StreamDecoder {
                 });
                 return;
             }
-            let prev_out = active.out_index;
-            self.active_tool = None;
-            events.push(CanonicalStreamEvent::ToolCallEnd { index: prev_out });
+            self.close_active_tool(events);
         }
 
         let out_index = self.next_out_tool_index;
@@ -277,23 +336,32 @@ impl StreamDecoder {
         } else {
             false
         };
-        events.push(CanonicalStreamEvent::ToolCallStart {
-            index: out_index,
-            id: id.clone(),
-            name: name.to_string(),
-            thought_signature: thought_sig,
-        });
-        if !args.is_empty() {
+        let emit_now = !name.is_empty() && !args.is_empty();
+        let (stored_sig, pending_args) = if emit_now {
+            events.push(CanonicalStreamEvent::ToolCallStart {
+                index: out_index,
+                id: id.clone(),
+                name: name.to_string(),
+                thought_signature: thought_sig,
+            });
             events.push(CanonicalStreamEvent::ToolCallArgsDelta {
                 index: out_index,
                 arguments_delta: args.to_string(),
             });
-        }
+            (None, String::new())
+        } else {
+            (thought_sig, args.to_string())
+        };
         self.active_tool = Some(ActiveChatTool {
             wire_index,
             out_index,
             id,
             id_synthesized,
+            name: name.to_string(),
+            thought_signature: stored_sig,
+            late_thought_signature: None,
+            pending_args,
+            started: emit_now,
             whole,
             is_complete,
         });
@@ -610,6 +678,7 @@ impl StreamEncoder {
             }
             CanonicalStreamEvent::ThinkingDelta(t) => {
                 if !t.is_empty() {
+                    self.flush_citer(&mut out);
                     self.ensure_role(&mut out);
                     out.push(self.chunk_json(json!({"reasoning_content": t}), None));
                 }
@@ -625,12 +694,14 @@ impl StreamEncoder {
                     self.pending_anth_sig.push_str(&signature);
                 }
             }
+            CanonicalStreamEvent::RedactedThinking { .. } => {}
             CanonicalStreamEvent::ToolCallStart {
                 index,
                 id,
                 name,
                 thought_signature,
             } => {
+                self.flush_citer(&mut out);
                 self.had_tool = true;
                 self.tool_sent_args.insert(index, false);
                 self.ensure_role(&mut out);

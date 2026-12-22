@@ -160,10 +160,8 @@ pub fn parse_pkce_callback_input(
     Ok(trimmed.to_string())
 }
 
-/// 易失 CAS 刷新锁的默认租约秒数（覆盖单次 `/oauth/token` 控制面请求超时并留余量）。
-pub const OAUTH_LOCK_TTL_SECS: u64 = 30;
-/// 等待并发刷新锁的最大毫秒数（略大于单次控制面超时）。
-pub const OAUTH_LOCK_MAX_WAIT_MS: u64 = 22_000;
+pub const OAUTH_LOCK_TTL_SECS: u64 = 22;
+pub const OAUTH_LOCK_MAX_WAIT_MS: u64 = 25_000;
 /// 用于跨并发 Wasm 实例分配唯一锁持有者标识的易失 CAS 计数器键。
 pub const OAUTH_LOCK_NONCE_KEY: &str = "mem.oauth-lock-nonce";
 

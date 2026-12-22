@@ -27,7 +27,6 @@ struct QueuedTool {
     ended: bool,
 }
 
-/// Anthropic Messages 增量 SSE 编码器。
 pub struct StreamEncoder {
     id: String,
     model: String,
@@ -36,10 +35,10 @@ pub struct StreamEncoder {
     had_tool: bool,
     next_block_idx: usize,
     active_block: Option<ActiveBlock>,
-    /// 交错并行工具调用等待队列（防止向已关闭的 block 发送 delta）
     queued_tools: BTreeMap<usize, QueuedTool>,
     citer: LineCiter,
     pending_citations: Vec<CanonicalCitation>,
+    last_gemini_sig: Option<String>,
     search_count: u64,
     usage: CanonicalUsage,
 }
@@ -57,6 +56,7 @@ impl StreamEncoder {
             queued_tools: BTreeMap::new(),
             citer: LineCiter::default(),
             pending_citations: Vec::new(),
+            last_gemini_sig: None,
             search_count: 0,
             usage: CanonicalUsage::default(),
         }
@@ -72,39 +72,43 @@ impl StreamEncoder {
             return;
         }
         self.ensure_started(out);
-        let mut all_cits = std::mem::take(&mut self.pending_citations);
-        all_cits.extend(cits);
-        if !all_cits.is_empty() && !chunk.trim().is_empty() {
-            self.close_active_block(out);
-            self.flush_queued_tools(out);
-            let i = self.next_block_idx;
-            self.next_block_idx += 1;
-            let start = json!({
-                "type": "content_block_start",
-                "index": i,
-                "content_block": {"type": "text", "text": ""},
-            });
-            out.push(format_sse(Some("content_block_start"), &start.to_string()));
-            for cit in &all_cits {
-                let cdelta = json!({
+        if !chunk.trim().is_empty() {
+            let mut all_cits = std::mem::take(&mut self.pending_citations);
+            all_cits.extend(cits);
+            if !all_cits.is_empty() {
+                self.close_active_block(out);
+                self.flush_queued_tools(out);
+                let i = self.next_block_idx;
+                self.next_block_idx += 1;
+                let start = json!({
+                    "type": "content_block_start",
+                    "index": i,
+                    "content_block": {"type": "text", "text": ""},
+                });
+                out.push(format_sse(Some("content_block_start"), &start.to_string()));
+                for cit in &all_cits {
+                    let cdelta = json!({
+                        "type": "content_block_delta",
+                        "index": i,
+                        "delta": {
+                            "type": "citations_delta",
+                            "citation": encode_anthropic_citation(cit),
+                        },
+                    });
+                    out.push(format_sse(Some("content_block_delta"), &cdelta.to_string()));
+                }
+                let tdelta = json!({
                     "type": "content_block_delta",
                     "index": i,
-                    "delta": {
-                        "type": "citations_delta",
-                        "citation": encode_anthropic_citation(cit),
-                    },
+                    "delta": {"type": "text_delta", "text": chunk},
                 });
-                out.push(format_sse(Some("content_block_delta"), &cdelta.to_string()));
+                out.push(format_sse(Some("content_block_delta"), &tdelta.to_string()));
+                let stop = json!({"type": "content_block_stop", "index": i});
+                out.push(format_sse(Some("content_block_stop"), &stop.to_string()));
+                return;
             }
-            let tdelta = json!({
-                "type": "content_block_delta",
-                "index": i,
-                "delta": {"type": "text_delta", "text": chunk},
-            });
-            out.push(format_sse(Some("content_block_delta"), &tdelta.to_string()));
-            let stop = json!({"type": "content_block_stop", "index": i});
-            out.push(format_sse(Some("content_block_stop"), &stop.to_string()));
-            return;
+        } else if !cits.is_empty() {
+            self.pending_citations.extend(cits);
         }
         let idx = match self.active_block {
             Some(ActiveBlock::Text(i)) => i,
@@ -289,6 +293,8 @@ impl StreamEncoder {
                 if t.is_empty() {
                     return out;
                 }
+                self.flush_citer(&mut out);
+                self.last_gemini_sig = None;
                 self.ensure_started(&mut out);
                 let idx = self.ensure_thinking_block(&mut out);
                 let delta = json!({
@@ -305,14 +311,19 @@ impl StreamEncoder {
                 if signature.is_empty() {
                     return out;
                 }
-                let (wire_sig, open_if_absent) = if protocol == ProtocolKind::Anthropic {
-                    (signature, false)
+                let is_foreign = protocol != ProtocolKind::Anthropic;
+                let wire_sig = if is_foreign {
+                    if protocol == ProtocolKind::Gemini {
+                        self.last_gemini_sig = Some(signature.clone());
+                    }
+                    wrap_foreign_signature(protocol, &signature)
                 } else {
-                    (wrap_foreign_signature(protocol, &signature), true)
+                    signature
                 };
                 let idx = if let Some(ActiveBlock::Thinking(i)) = self.active_block {
                     i
-                } else if open_if_absent {
+                } else if is_foreign {
+                    self.flush_citer(&mut out);
                     self.ensure_started(&mut out);
                     self.ensure_thinking_block(&mut out)
                 } else {
@@ -324,6 +335,27 @@ impl StreamEncoder {
                     "delta": {"type": "signature_delta", "signature": wire_sig},
                 });
                 out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
+                if is_foreign {
+                    self.close_active_block(&mut out);
+                }
+            }
+            CanonicalStreamEvent::RedactedThinking { protocol, raw } => {
+                if protocol == ProtocolKind::Anthropic {
+                    self.flush_citer(&mut out);
+                    self.ensure_started(&mut out);
+                    self.close_active_block(&mut out);
+                    self.flush_queued_tools(&mut out);
+                    let idx = self.next_block_idx;
+                    self.next_block_idx += 1;
+                    let start = json!({
+                        "type": "content_block_start",
+                        "index": idx,
+                        "content_block": raw,
+                    });
+                    out.push(format_sse(Some("content_block_start"), &start.to_string()));
+                    let stop = json!({"type": "content_block_stop", "index": idx});
+                    out.push(format_sse(Some("content_block_stop"), &stop.to_string()));
+                }
             }
             CanonicalStreamEvent::TextDelta(t) => {
                 if t.is_empty() {
@@ -410,9 +442,11 @@ impl StreamEncoder {
                 name,
                 thought_signature,
             } => {
+                self.flush_citer(&mut out);
                 self.ensure_started(&mut out);
                 if let Some(gem_sig) = thought_signature.as_deref().filter(|s| !s.is_empty())
                     && !matches!(self.active_block, Some(ActiveBlock::Tool { .. }))
+                    && self.last_gemini_sig.as_deref() != Some(gem_sig)
                 {
                     let tidx = self.ensure_thinking_block(&mut out);
                     let delta = json!({
@@ -424,6 +458,8 @@ impl StreamEncoder {
                         },
                     });
                     out.push(format_sse(Some("content_block_delta"), &delta.to_string()));
+                    self.last_gemini_sig = Some(gem_sig.to_string());
+                    self.close_active_block(&mut out);
                 }
                 self.had_tool = true;
                 let same_active_idx = matches!(
@@ -630,6 +666,7 @@ impl StreamEncoder {
                 .map(LineCiter::from_json)
                 .unwrap_or_default(),
             pending_citations: Vec::new(),
+            last_gemini_sig: None,
             search_count: obj.get("search_count").and_then(Value::as_u64).unwrap_or(0),
             usage: obj
                 .get("usage")

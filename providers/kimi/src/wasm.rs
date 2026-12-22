@@ -9,9 +9,9 @@ use zenpie_plugins_kit::{
         load_json,
         oauth::{
             clear_cached_oauth_if_seed_matches, load_cached_oauth_json,
-            load_newer_cached_oauth_if_rotated, next_entropy as kit_next_entropy,
-            oauth_flow_storage_key as flow_storage_key, post_form_json, save_cached_oauth_json,
-            with_oauth_refresh_lock,
+            load_newer_cached_oauth_if_rotated, mix_server_entropy as kit_mix_server_entropy,
+            next_entropy_at as kit_next_entropy_at, oauth_flow_storage_key as flow_storage_key,
+            post_form_json, save_cached_oauth_json, with_oauth_refresh_lock,
         },
         pool_of as kit_pool_of, read_body_bounded, report_send_failure, run_test_connection,
         save_json, settings,
@@ -38,12 +38,11 @@ fn now_unix_secs(args: &Value) -> u64 {
         .map_or(0, |n| n as u64)
 }
 
-fn next_entropy(label: &str, extra: &str) -> [u8; 32] {
-    kit_next_entropy(INITIAL_ENTROPY_SEED, label, extra)
+fn next_entropy_at(now: u64, label: &str, extra: &str) -> [u8; 32] {
+    kit_next_entropy_at(INITIAL_ENTROPY_SEED, now, label, extra)
 }
 
-/// 读取或生成持久化的 `X-Msh-Device-Id`（UUIDv4）。
-fn ensure_device_id(hint: &str) -> String {
+fn ensure_device_id(now: u64, hint: &str) -> String {
     let saved = load_json(DEVICE_ID_STORAGE_KEY);
     if let Some(id) = saved
         .get("device_id")
@@ -53,7 +52,7 @@ fn ensure_device_id(hint: &str) -> String {
     {
         return id.to_string();
     }
-    let id = uuid_v4_from_seed(&next_entropy("device-id", hint));
+    let id = uuid_v4_from_seed(&next_entropy_at(now, "device-id", hint));
     let _ = save_json(DEVICE_ID_STORAGE_KEY, &json!({ "device_id": id }));
     id
 }
@@ -110,6 +109,7 @@ fn refresh_oauth_token(
     raw_settings: &Value,
     spec: &ProviderSpec,
     current: &OAuthCredential,
+    now: u64,
 ) -> Result<OAuthCredential, PluginError> {
     let refresh_token = current.refresh_token.as_deref().ok_or_else(|| {
         PluginError::new(
@@ -127,9 +127,11 @@ fn refresh_oauth_token(
         .device_id
         .clone()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| ensure_device_id(spec.id));
+        .unwrap_or_else(|| ensure_device_id(now, spec.id));
     let body = build_refresh_token_body(&client_id, refresh_token);
-    let (status, _, resp) = post_oauth_form(&oauth_token_url(&oauth_host), &device_id, &body)?;
+    let (status, resp_headers, resp) =
+        post_oauth_form(&oauth_token_url(&oauth_host), &device_id, &body)?;
+    kit_mix_server_entropy(INITIAL_ENTROPY_SEED, &resp_headers, spec.id);
     interpret_refresh_response(status, &resp, current)
 }
 
@@ -160,7 +162,7 @@ fn try_refresh_for_pool(
             ));
         }
         let failed_rt = latest.refresh_token.clone();
-        match refresh_oauth_token(raw_settings, spec, &latest) {
+        match refresh_oauth_token(raw_settings, spec, &latest, target.now) {
             Ok(refreshed) => {
                 save_refreshed_oauth(target.pool, target.key_id, &seed_hash, &refreshed);
                 Ok(refreshed)
@@ -208,14 +210,16 @@ pub fn authorize(args: Value) -> Option<Value> {
         let spec = resolve_provider(str_of(&args, "provider-id"))?;
         validate_oauth_authorize(spec, str_of(&args, "method"))?;
         let raw_settings = settings("default");
+        let now = now_unix_secs(&args);
         let oauth_host = resolve_oauth_host(&raw_settings, spec);
         let client_id = resolve_oauth_client_id(&raw_settings, spec);
-        let device_id = ensure_device_id(spec.id);
-        let (status, _, resp) = post_oauth_form(
+        let device_id = ensure_device_id(now, spec.id);
+        let (status, resp_headers, resp) = post_oauth_form(
             &device_authorization_url(&oauth_host),
             &device_id,
             &build_device_auth_body(&client_id),
         )?;
+        kit_mix_server_entropy(INITIAL_ENTROPY_SEED, &resp_headers, spec.id);
         let started = interpret_device_auth_start(status, &resp)?;
         save_json(
             &flow_storage_key(&started.device_code),
@@ -264,15 +268,18 @@ pub fn finish(args: Value) -> Option<Value> {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| resolve_oauth_client_id(&raw_settings, spec));
+        let now = now_unix_secs(&args);
         let device_id = saved
             .get("device_id")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| ensure_device_id(spec.id));
+            .unwrap_or_else(|| ensure_device_id(now, spec.id));
 
         let body = build_device_token_body(&client_id, &auth_id);
-        let (status, _, resp) = post_oauth_form(&oauth_token_url(&oauth_host), &device_id, &body)?;
+        let (status, resp_headers, resp) =
+            post_oauth_form(&oauth_token_url(&oauth_host), &device_id, &body)?;
+        kit_mix_server_entropy(INITIAL_ENTROPY_SEED, &resp_headers, &auth_id);
         match interpret_device_token_poll(status, &resp, &device_id, &oauth_host) {
             DeviceTokenPoll::Approved(cred) => {
                 let _ = host::storage_delete(&key);
@@ -353,7 +360,7 @@ pub fn refresh(args: Value) -> Option<Value> {
                 try_refresh_for_pool(&raw_settings, spec, &target, &base_oa, &effective)?;
             return Ok(refreshed.to_json());
         }
-        let refreshed = refresh_oauth_token(&raw_settings, spec, &base_oa)?;
+        let refreshed = refresh_oauth_token(&raw_settings, spec, &base_oa, now)?;
         Ok(refreshed.to_json())
     })())
 }
@@ -369,7 +376,7 @@ pub fn models(args: Value) -> Option<Value> {
         let pool = pool_of(&args, spec);
         let (key_id, base_cred) = acquire_credential(&pool)?;
         let now = now_unix_secs(&args);
-        let fallback_did = ensure_device_id(spec.id);
+        let fallback_did = ensure_device_id(now, spec.id);
         let (base_oa, mut active_cred) = match base_cred {
             StoredCredential::ApiKey(k) => (None, StoredCredential::ApiKey(k)),
             StoredCredential::OAuth(oa) => {
@@ -492,7 +499,7 @@ pub fn call(args: Value) -> Option<Value> {
                 let raw_settings = settings("default");
                 let now = now_unix_secs(&args);
                 let mut active = load_effective_oauth(&pool, &key_id, &base_oa);
-                let fallback_did = ensure_device_id(spec.id);
+                let fallback_did = ensure_device_id(now, spec.id);
                 let buffered_body = match req.get("body").and_then(Value::as_u64) {
                     Some(h) => Some(read_body_bounded(
                         h as u32,
@@ -575,8 +582,8 @@ pub fn quota(args: Value) -> Option<Value> {
             }
             Err(e) => return Err(e),
         };
-        let fallback_did = ensure_device_id(spec.id);
         let now = now_unix_secs(&args);
+        let fallback_did = ensure_device_id(now, spec.id);
         let (base_oa, mut active_cred) = match base_cred {
             StoredCredential::ApiKey(k) => (None, StoredCredential::ApiKey(k)),
             StoredCredential::OAuth(oa) => {

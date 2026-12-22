@@ -52,7 +52,7 @@ async fn stage4_accepts_manifest_lists_provider_and_serves_ui_decl() {
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["id"], "opendesign");
     assert_eq!(arr[0]["name"], "Open Design");
-    assert_eq!(arr[0]["kind"], "opendesign");
+    assert_eq!(arr[0]["kind"], "aggregator");
     assert_eq!(
         arr[0]["protocols"],
         json!(["openai", "openai_responses", "anthropic"])

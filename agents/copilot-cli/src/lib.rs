@@ -153,6 +153,12 @@ mod tests {
             Ok(Some(r#"{"model":"claude-sonnet-4"}"#.into()))
         })
         .unwrap();
-        assert!(own["operations"].as_array().unwrap().is_empty());
+        assert!(
+            own["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|op| op["kind"] != "edit_structured")
+        );
     }
 }

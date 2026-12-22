@@ -407,7 +407,7 @@ async fn stage4_models_test_connection_and_keypool_reporting() {
     let sent = fx.http.sent();
     assert_eq!(
         sent[0].url,
-        "https://generativelanguage.googleapis.com/v1beta/models"
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
     );
     assert_eq!(sent[0].header("x-goog-api-key"), Some("AIza-models-1"));
 

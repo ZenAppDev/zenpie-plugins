@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
+    catalog::parse_openai_compatible_models,
     check_non_blank_key, format_money, parse_json_f64,
     provider::{
         AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, auth_headers_for_path,
@@ -16,17 +17,11 @@ pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "deepseek";
-/// DeepSeek OpenAI 兼容根地址。
+pub const API_HOST: &str = "api.deepseek.com";
 pub const API_BASE: &str = "https://api.deepseek.com";
-/// OpenAI Chat Completions 上游地址。
 pub const CHAT_URL: &str = "https://api.deepseek.com/v1/chat/completions";
-/// OpenAI Responses 上游地址。
 pub const RESPONSES_URL: &str = "https://api.deepseek.com/v1/responses";
-/// Anthropic Messages 上游地址。
 pub const MESSAGES_URL: &str = "https://api.deepseek.com/anthropic/v1/messages";
-/// Anthropic Messages Token 计数上游地址。
-pub const COUNT_TOKENS_URL: &str = "https://api.deepseek.com/anthropic/v1/messages/count_tokens";
-/// 模型列表地址。
 pub const MODELS_URL: &str = "https://api.deepseek.com/models";
 /// 账户余额地址。
 pub const BALANCE_URL: &str = "https://api.deepseek.com/user/balance";
@@ -45,7 +40,6 @@ pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
             ("/v1/chat/completions", CHAT_URL),
             ("/v1/responses", RESPONSES_URL),
             ("/v1/messages", MESSAGES_URL),
-            ("/v1/messages/count_tokens", COUNT_TOKENS_URL),
         ],
     )
 }
@@ -61,42 +55,8 @@ pub fn check_key(secret: &str) -> Result<String, PluginError> {
 }
 
 /// 解析 DeepSeek `/models` 响应并附加推理能力与原生联网搜索元数据。
-pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
-    let Some(data) = body.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in data {
-        let Some(id) = item.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if let Some(allow) = allowlist
-            && !allow.iter().any(|a| a == id)
-        {
-            continue;
-        }
-        let is_reasoner = id.contains("reasoner") || id.contains("r1");
-        out.push(json!({
-            "id": id,
-            "name": id,
-            "protocols": PROTOCOLS,
-            "supported_apis": ["chat.completions", "responses", "messages"],
-            "capabilities": {
-                "reasoning": is_reasoner,
-                "tool_call": true,
-            },
-            "limit": {
-                "context": 128_000,
-                "output": if is_reasoner { 64_000 } else { 8_192 },
-            },
-            "web_search": {
-                "protocols": ["anthropic", "openai_responses"],
-                "with_function_tools": true,
-                "quirks": ["deepseek_native_web_tools"],
-            },
-        }));
-    }
-    out
+pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Value>, PluginError> {
+    parse_openai_compatible_models(body, &PROTOCOLS, API_HOST, false, allowlist)
 }
 
 /// 解析 DeepSeek `/user/balance` 响应为 `ProviderQuotaSnapshot` 契约格式（正余额币种优先）。
@@ -153,8 +113,7 @@ pub fn describe() -> Value {
                 {"type": "table", "columns": ["网关路径", "格式", "DeepSeek 地址"], "rows": [
                     ["/v1/chat/completions", "openai", CHAT_URL],
                     ["/v1/responses", "openai_responses", RESPONSES_URL],
-                    ["/v1/messages", "anthropic", MESSAGES_URL],
-                    ["/v1/messages/count_tokens", "anthropic", COUNT_TOKENS_URL]
+                    ["/v1/messages", "anthropic", MESSAGES_URL]
                 ]}
             ]}
         ],
@@ -274,7 +233,7 @@ mod wasm {
                 key_id: &key_id,
                 error_prefix: "获取 DeepSeek 模型列表失败",
             })?;
-            Ok(Value::Array(parse_models(&v, allowlist.as_deref())))
+            Ok(Value::Array(parse_models(&v, allowlist.as_deref())?))
         })())
     }
 
@@ -368,16 +327,14 @@ mod tests {
         assert_eq!(upstream_url("/v1/chat/completions"), Some(CHAT_URL));
         assert_eq!(upstream_url("/v1/responses"), Some(RESPONSES_URL));
         assert_eq!(upstream_url("/v1/messages"), Some(MESSAGES_URL));
-        assert_eq!(
-            upstream_url("/v1/messages/count_tokens"),
-            Some(COUNT_TOKENS_URL)
-        );
+        assert_eq!(upstream_url("/v1/messages/count_tokens"), None);
         assert_eq!(upstream_url("/v1/unknown"), None);
 
         let models = parse_models(
             &json!({"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}]}),
             None,
-        );
+        )
+        .expect("models");
         assert_eq!(models.len(), 2);
         assert_eq!(
             models[0]["protocols"],

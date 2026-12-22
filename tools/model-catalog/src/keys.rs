@@ -2,7 +2,6 @@
 
 use std::cmp::Ordering;
 
-/// 多厂商聚合器目录（在跨目录全局兜底时排在直连厂商目录之后）。
 pub const AGGREGATOR_CATALOGS: &[&str] = &[
     "openrouter",
     "vercel",
@@ -15,15 +14,23 @@ pub const AGGREGATOR_CATALOGS: &[&str] = &[
     "github-models",
     "requesty",
     "togetherai",
+    "together",
     "fireworks-ai",
+    "fireworks",
     "siliconflow",
     "siliconflow-cn",
     "poe",
     "abacus",
     "302ai",
+    "aihubmix",
+    "groq",
+    "nebius",
+    "nvidia",
+    "modelscope",
+    "baidu-qianfan",
+    "tencent",
 ];
 
-/// 主流聚合器目录（兜底检索 `<any_vendor>/<cand>` 条目）。
 pub const MAJOR_AGGREGATOR_CATALOGS: &[&str] = &[
     "openrouter",
     "vercel",
@@ -35,23 +42,21 @@ pub const MAJOR_AGGREGATOR_CATALOGS: &[&str] = &[
 
 pub use zenpie_plugins_kit::catalog::{bare_model_id, is_openai_o_series};
 
-/// 判断 `(plugin_id, provider_id)` 是否属于多厂商聚合器或通用中转适配器（仅当请求未显式传 `is_aggregator` 时作兜底）。
 pub fn is_catalog_aggregator(plugin_id: &str, provider_id: &str) -> bool {
     let plugin_lower = plugin_id.trim().to_ascii_lowercase();
     let provider_lower = provider_id.trim().to_ascii_lowercase();
-    matches!(
-        plugin_lower.as_str(),
-        "provider-zenmux"
-            | "provider-openrouter"
-            | "provider-custom"
-            | "provider-copilot"
-            | "provider-vercel"
-            | "provider-siliconflow"
-    ) || AGGREGATOR_CATALOGS
-        .iter()
-        .any(|&agg| provider_lower == agg || provider_lower.starts_with(&format!("{agg}-")))
-        || provider_lower == "copilot"
-        || provider_lower.starts_with("copilot-")
+    let plugin_bare = plugin_lower
+        .strip_prefix("provider-")
+        .unwrap_or(&plugin_lower);
+    let matches_agg = |id: &str| {
+        id == "custom"
+            || id == "copilot"
+            || id.starts_with("copilot-")
+            || AGGREGATOR_CATALOGS
+                .iter()
+                .any(|&agg| id == agg || id.starts_with(&format!("{agg}-")))
+    };
+    matches_agg(plugin_bare) || matches_agg(&provider_lower)
 }
 
 /// 将任意厂商/别名归一化为标准 maker 目录标识。
@@ -271,6 +276,12 @@ pub fn normalize_provider_catalog_key(provider_id: &str) -> Vec<String> {
     };
     if lower == "copilot" || lower == "github-copilot" || lower.starts_with("copilot-") {
         push_uniq(&mut keys, "github-copilot");
+    }
+    if lower == "together" || lower.starts_with("together-") {
+        push_uniq(&mut keys, "togetherai");
+    }
+    if lower == "fireworks" || lower.starts_with("fireworks-") {
+        push_uniq(&mut keys, "fireworks-ai");
     }
     if let Some(maker) = normalize_maker_catalog(&lower) {
         for &k in maker_catalog_keys(maker) {

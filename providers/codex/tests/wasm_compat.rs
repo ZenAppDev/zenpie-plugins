@@ -41,7 +41,8 @@ async fn stage4_token_exchange_sends_codex_client_headers() {
         )
         .await
         .expect("authorize pkce");
-    let state = pkce_auth["auth_id"].as_str().expect("state").to_string();
+    assert!(pkce_auth["host_pkce"]["authorization_url"].is_string());
+    let state = "st_hdr_test";
 
     let jwt = fake_jwt("acct-hdr-1", "hdr@example.com", "plus");
     fx.http.push(Reply::json(
@@ -52,10 +53,15 @@ async fn stage4_token_exchange_sends_codex_client_headers() {
         }),
     ));
     let cb = format!("http://localhost:1455/auth/callback?code=code_hdr&state={state}");
+    let input = json!({
+        "callback_url": cb,
+        "code_verifier": "host_verifier_hdr",
+    })
+    .to_string();
     let _cred = fx
         .provider(
             "finish",
-            json!({"provider-id": "codex", "auth-id": state, "input": cb}),
+            json!({"provider-id": "codex", "auth-id": state, "input": input}),
         )
         .await
         .expect("finish pkce");

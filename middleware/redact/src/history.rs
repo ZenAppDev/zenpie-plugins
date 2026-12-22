@@ -1,5 +1,3 @@
-//! 最近脱敏替换记录持久化（本机主密钥 AES-256-GCM-SIV 密封）、跨轮次还原兜底表构造与声明式明细表格。
-
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -7,40 +5,32 @@ use zenpie_plugins_kit::{
     days_from_civil, format_unix_secs_rfc3339, header_value, parse_unix_timestamp_secs,
 };
 
-use crate::crypto::{self, Key};
+use crate::crypto::{self, HISTORY_SEAL_DOMAIN, Key};
 use crate::kind_label;
 use crate::redact::{Redacted, ReplacedItem};
 
-/// 插件存储中最多保留的最近唯一替换条目数（同时兼作跨轮次/跨实例还原词典）。
 pub const MAX_HISTORY_ITEMS: usize = 64;
+pub const MAX_RECORD_ORIGINAL_BYTES: usize = 4096;
 
-const HISTORY_SEAL_DOMAIN: &str = "history-v1";
+const HISTORY_AAD: &str = "history-v1";
 const DISPLAY_CELL_MAX_CHARS: usize = 72;
+const STORED_DISPLAY_MAX_CHARS: usize = 96;
 const LOG_PLACEHOLDER_LIMIT: usize = 8;
 
-/// 一条聚合后的脱敏替换记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplacementRecord {
-    /// 识别类型键（如 `"username"`、`"secret"`）。
     pub kind: String,
-    /// 原始敏感片段（用于还原映射，不截断）。
     pub original: String,
-    /// 脱敏后的占位符或假词（用于还原映射，不截断）。
     pub replacement: String,
-    /// 带即时路径上下文的展示原文（如 `"user/admin"`）。
     pub display_original: String,
-    /// 带即时路径上下文的展示替换值（如 `"user/xadfas"`）。
     pub display_replacement: String,
-    /// 累计替换次数。
     pub count: u64,
-    /// 最近一次命中时间标签。
     pub last_seen: String,
-    /// 最近一次命中的 `request_id`（用于在 `on-response` 拿到上游 `Date` 头时回填时间）。
     pub last_request_id: String,
+    pub scope: String,
 }
 
 impl ReplacementRecord {
-    /// 格式化表格中的 `原始内容 → 脱敏替换值` 展示列。
     pub fn format_pair(&self) -> String {
         format!(
             "{} → {}",
@@ -59,13 +49,17 @@ impl ReplacementRecord {
             "c": self.count,
             "t": self.last_seen,
             "id": self.last_request_id,
+            "s": self.scope,
         })
     }
 
     fn from_json(v: &Value) -> Option<Self> {
         let original = v.get("o")?.as_str()?.to_string();
         let replacement = v.get("r")?.as_str()?.to_string();
-        if original.is_empty() || replacement.is_empty() {
+        if original.is_empty()
+            || replacement.is_empty()
+            || original.len() > MAX_RECORD_ORIGINAL_BYTES
+        {
             return None;
         }
         let kind = v
@@ -77,12 +71,18 @@ impl ReplacementRecord {
             .get("do")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .map_or_else(|| original.clone(), str::to_string);
+            .map_or_else(
+                || truncate_chars(&original, STORED_DISPLAY_MAX_CHARS),
+                |s| truncate_chars(s, STORED_DISPLAY_MAX_CHARS),
+            );
         let display_replacement = v
             .get("dr")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .map_or_else(|| replacement.clone(), str::to_string);
+            .map_or_else(
+                || truncate_chars(&replacement, STORED_DISPLAY_MAX_CHARS),
+                |s| truncate_chars(s, STORED_DISPLAY_MAX_CHARS),
+            );
         let count = v.get("c").and_then(Value::as_u64).unwrap_or(1).max(1);
         let last_seen = v
             .get("t")
@@ -95,6 +95,11 @@ impl ReplacementRecord {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        let scope = v
+            .get("s")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         Some(Self {
             kind,
             original,
@@ -104,6 +109,7 @@ impl ReplacementRecord {
             count,
             last_seen,
             last_request_id,
+            scope,
         })
     }
 }
@@ -120,16 +126,14 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// 密封替换历史列表（写入插件存储前以本机主密钥做 AES-256-GCM-SIV 加密，避免明文落盘）。
 pub fn encode_history(key: &Key, items: &[ReplacementRecord]) -> Vec<u8> {
     let arr: Vec<Value> = items.iter().map(ReplacementRecord::to_json).collect();
     let plain = serde_json::to_vec(&arr).unwrap_or_default();
-    crypto::seal(key, HISTORY_SEAL_DOMAIN, &plain)
+    crypto::seal_domain(key, HISTORY_SEAL_DOMAIN, HISTORY_AAD, &plain)
 }
 
-/// 解封替换历史列表；密钥不匹配或内容损坏时安全返回空列表。
 pub fn decode_history(key: &Key, sealed: &[u8]) -> Vec<ReplacementRecord> {
-    let Some(plain) = crypto::open(key, HISTORY_SEAL_DOMAIN, sealed) else {
+    let Some(plain) = crypto::open_domain(key, HISTORY_SEAL_DOMAIN, HISTORY_AAD, sealed) else {
         return Vec::new();
     };
     let Ok(Value::Array(arr)) = serde_json::from_slice::<Value>(&plain) else {
@@ -140,11 +144,11 @@ pub fn decode_history(key: &Key, sealed: &[u8]) -> Vec<ReplacementRecord> {
         .collect()
 }
 
-/// 将单次请求命中的替换条目合并进历史列表（最新命中的排在最前，上限 [`MAX_HISTORY_ITEMS`]）。
 pub fn merge_history(
     existing: &mut Vec<ReplacementRecord>,
     incoming: &[ReplacedItem],
     request_id: &str,
+    scope: &str,
     time_label: Option<&str>,
 ) {
     if incoming.is_empty() {
@@ -155,23 +159,22 @@ pub fn merge_history(
         .unwrap_or("刚刚");
     let mut promoted = Vec::with_capacity(incoming.len());
     for item in incoming {
+        if item.original.len() > MAX_RECORD_ORIGINAL_BYTES {
+            continue;
+        }
+        let item_disp_orig = truncate_chars(&item.display_original, STORED_DISPLAY_MAX_CHARS);
+        let item_disp_rep = truncate_chars(&item.display_replacement, STORED_DISPLAY_MAX_CHARS);
         if let Some(pos) = existing
             .iter()
-            .position(|r| r.replacement == item.replacement)
+            .position(|r| r.replacement == item.replacement && r.scope == scope)
         {
             let prev = existing.remove(pos);
             let (disp_orig, disp_rep) = if item.display_original != item.original {
-                (
-                    item.display_original.clone(),
-                    item.display_replacement.clone(),
-                )
+                (item_disp_orig, item_disp_rep)
             } else if prev.display_original != prev.original && prev.original == item.original {
                 (prev.display_original, prev.display_replacement)
             } else {
-                (
-                    item.display_original.clone(),
-                    item.display_replacement.clone(),
-                )
+                (item_disp_orig, item_disp_rep)
             };
             promoted.push(ReplacementRecord {
                 kind: item.kind.to_string(),
@@ -182,17 +185,19 @@ pub fn merge_history(
                 count: prev.count.saturating_add(item.count),
                 last_seen: stamp.to_string(),
                 last_request_id: request_id.to_string(),
+                scope: scope.to_string(),
             });
         } else {
             promoted.push(ReplacementRecord {
                 kind: item.kind.to_string(),
                 original: item.original.clone(),
                 replacement: item.replacement.clone(),
-                display_original: item.display_original.clone(),
-                display_replacement: item.display_replacement.clone(),
+                display_original: item_disp_orig,
+                display_replacement: item_disp_rep,
                 count: item.count,
                 last_seen: stamp.to_string(),
                 last_request_id: request_id.to_string(),
+                scope: scope.to_string(),
             });
         }
     }
@@ -201,7 +206,6 @@ pub fn merge_history(
     *existing = promoted;
 }
 
-/// 在 `on-response` 拿到上游 `Date` 头时，为当次请求刚写入且尚无时间戳（`"刚刚"`）的记录补齐精确时间。
 pub fn backfill_request_time(
     records: &mut [ReplacementRecord],
     request_id: &str,
@@ -220,23 +224,23 @@ pub fn backfill_request_time(
     updated
 }
 
-/// 合并「历史替换记录 + 实例内存大映射队列 + 当次请求 `meta`」生成完整还原对照表。
-///
-/// 优先级：当次请求 `current` > 实例近期请求队列 `recent` > 持久化历史 `history`。
-/// 即使当次请求 `meta` 缺失（如多轮对话第二轮未再携带原文，或 Responses `previous_response_id` 续聊），
-/// 也能把模型回显的历史占位符与假词（如 `user/xadfas` → `user/admin`）可靠还原。
 pub fn build_combined_restore_map(
     history: &[ReplacementRecord],
-    recent: &[(String, BTreeMap<String, String>)],
+    recent: &[(&str, &BTreeMap<String, String>)],
+    scope: &str,
     current: Option<BTreeMap<String, String>>,
 ) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for rec in history.iter().rev() {
-        out.insert(rec.replacement.clone(), rec.original.clone());
+        if rec.scope == scope {
+            out.insert(rec.replacement.clone(), rec.original.clone());
+        }
     }
-    for (_, map) in recent {
-        for (k, v) in map {
-            out.insert(k.clone(), v.clone());
+    for (entry_scope, map) in recent {
+        if *entry_scope == scope {
+            for (k, v) in *map {
+                out.insert(k.clone(), v.clone());
+            }
         }
     }
     if let Some(cur) = current {
@@ -247,7 +251,6 @@ pub fn build_combined_restore_map(
     out
 }
 
-/// 从 `ctx`（`timestamp_ms` / `started_at_ms`）或 HTTP `Date` 头提取 Wasm 安全的可读时间（不调用 `SystemTime::now`）。
 pub fn extract_time_label(ctx: &Value, headers: &Value) -> Option<String> {
     if let Some(secs) = parse_unix_timestamp_secs(
         ctx.get("timestamp_ms")
@@ -261,7 +264,6 @@ pub fn extract_time_label(ctx: &Value, headers: &Value) -> Option<String> {
 
 fn format_utc_secs(secs: i64) -> String {
     let rfc = format_unix_secs_rfc3339(secs);
-    // `YYYY-MM-DDTHH:MM:SSZ` -> `YYYY-MM-DD HH:MM:SS UTC`
     if rfc.len() == 20 {
         format!("{} {} UTC", &rfc[..10], &rfc[11..19])
     } else {
@@ -269,7 +271,6 @@ fn format_utc_secs(secs: i64) -> String {
     }
 }
 
-/// 解析 RFC 7231 HTTP `Date` 头（如 `Mon, 14 Dec 2026 07:24:37 GMT`）。
 pub fn parse_http_date_utc(raw: &str) -> Option<String> {
     let body = raw
         .trim()
@@ -309,7 +310,6 @@ pub fn parse_http_date_utc(raw: &str) -> Option<String> {
     Some(format_utc_secs(secs))
 }
 
-/// 构造 `ui-decl#describe` 中的「最近脱敏替换明细」分组节点。
 pub fn history_section_node(history: &[ReplacementRecord]) -> Value {
     let rows: Vec<Vec<String>> = history
         .iter()
@@ -342,7 +342,6 @@ pub fn history_section_node(history: &[ReplacementRecord]) -> Value {
     })
 }
 
-/// 构造不含任何原始敏感值的请求脱敏摘要日志与事件载荷。
 pub fn build_redact_summary(request_id: &str, r: &Redacted) -> (String, Value) {
     let total: u64 = r.counts.values().copied().sum();
     let breakdown = r
@@ -355,7 +354,7 @@ pub fn build_redact_summary(request_id: &str, r: &Redacted) -> (String, Value) {
         .items
         .iter()
         .take(LOG_PLACEHOLDER_LIMIT)
-        .map(|it| it.display_replacement.clone())
+        .map(|it| it.replacement.clone())
         .collect();
     let suffix = if r.items.len() > LOG_PLACEHOLDER_LIMIT {
         format!(" 等 {} 项", r.items.len())
@@ -377,7 +376,6 @@ pub fn build_redact_summary(request_id: &str, r: &Redacted) -> (String, Value) {
     (log_msg, event)
 }
 
-/// 构造不含任何原始敏感值的响应还原摘要事件载荷。
 pub fn build_restore_event(request_id: &str, restored: u64, miss: u64) -> Value {
     json!({
         "type": "redact.restored",

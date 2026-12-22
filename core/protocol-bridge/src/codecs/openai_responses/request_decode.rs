@@ -338,6 +338,7 @@ pub fn decode_request(
                     let mode = m.get("mode").and_then(Value::as_str).unwrap_or("auto");
                     tool_choice = match mode {
                         "required" => Some(CanonicalToolChoice::Required),
+                        "none" => Some(CanonicalToolChoice::None),
                         _ => Some(CanonicalToolChoice::Auto),
                     };
                     if let Some(allowed_arr) = m.get("tools").and_then(Value::as_array) {
@@ -359,7 +360,7 @@ pub fn decode_request(
                             tools.retain(|t| allowed.contains(&t.name));
                         }
                     }
-                } else if (ty.is_empty() || ty == "function")
+                } else if (ty.is_empty() || ty == "function" || ty == "custom")
                     && let Some(n) = m.get("name").and_then(Value::as_str)
                     && !n.is_empty()
                 {

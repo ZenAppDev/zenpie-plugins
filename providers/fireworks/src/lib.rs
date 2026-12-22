@@ -147,6 +147,7 @@ pub fn providers_payload() -> Value {
         )
         .brand_label("Fireworks AI")
         .short_label("Fireworks")
+        .aggregator(true)
         .aliases(&["fireworks-ai"])
         .plan("payg", "按量付费")
         .default_base_url(API_BASE)
@@ -164,6 +165,7 @@ pub fn providers_payload() -> Value {
         )
         .brand_label("Fireworks Nexus")
         .short_label("Nexus")
+        .aggregator(true)
         .plan("nexus", "Nexus 套餐")
         .default_base_url(API_BASE)
         .console_url("https://nexus.fireworks.ai/settings/api-keys")
@@ -253,7 +255,6 @@ zenpie_plugins_kit::export_provider_plugin!(
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
-    use zenpie_plugin::guest::host;
     use zenpie_plugins_kit::{
         key_outcome,
         provider::parse_simple_allowlist,
@@ -288,7 +289,6 @@ mod wasm {
             let allowlist = parse_simple_allowlist(&settings("default"));
             let (key_id, key) = acquire_valid_key(&pool, check_key)?;
             if channel == FireworksChannel::Nexus {
-                host::keypool_report(&pool, &key_id, "ok", None);
                 return Ok(Value::Array(nexus_models(allowlist.as_deref())));
             }
             let v = fetch_json_with_keypool(KeyedJsonReq {
@@ -353,12 +353,43 @@ mod wasm {
         })())
     }
 
+    fn probe_connection(pid: &str) -> Option<Value> {
+        let args = json!({ "provider-id": pid, "cred": {} });
+        let Ok(channel) = channel_of(&args) else {
+            return models(args);
+        };
+        if channel == FireworksChannel::Payg {
+            return models(args);
+        }
+        result((|| {
+            let pool = kit_pool_of(&args, channel.id());
+            let allowlist = parse_simple_allowlist(&settings("default"));
+            let (key_id, key) = acquire_valid_key(&pool, check_key)?;
+            let probe_body = json!({
+                "model": "auto",
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 1
+            });
+            let _ = fetch_json_with_keypool(KeyedJsonReq {
+                method: "POST",
+                url: CHAT_URL,
+                headers: bearer_json_headers(&key),
+                body: Some(&probe_body),
+                timeout_ms: METADATA_TIMEOUT_MS,
+                pool: &pool,
+                key_id: &key_id,
+                error_prefix: "探测 Fireworks Nexus 连接失败",
+            })?;
+            Ok(Value::Array(nexus_models(allowlist.as_deref())))
+        })())
+    }
+
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
         run_test_connection(
             &args,
             &["fireworks", "fireworks-nexus"],
             "provider-fireworks 不支持该操作",
-            |pid| models(json!({ "provider-id": pid, "cred": {} })),
+            probe_connection,
         )
     }
 }

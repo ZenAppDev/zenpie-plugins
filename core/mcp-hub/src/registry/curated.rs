@@ -15,12 +15,42 @@ use super::{
     valid_curated_category, valid_official_record,
 };
 
-/// A validated curated MCP server entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CuratedAuthMode {
+    Keyless,
+    Headers,
+    OAuth,
+}
+
+impl CuratedAuthMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Keyless => "keyless",
+            Self::Headers => "headers",
+            Self::OAuth => "oauth",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "keyless" | "none" => Some(Self::Keyless),
+            "headers" | "header" | "api_key" => Some(Self::Headers),
+            "oauth" | "oauth2" => Some(Self::OAuth),
+            _ => None,
+        }
+    }
+
+    pub fn is_oauth(self) -> bool {
+        matches!(self, Self::OAuth)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CuratedEntry {
     pub name: String,
     pub title: String,
     pub category: Option<String>,
+    pub auth_mode: CuratedAuthMode,
     pub description: String,
     pub url: String,
     pub host: String,
@@ -64,7 +94,6 @@ impl CuratedEntry {
         query.split_whitespace().all(|tok| hay.contains(tok))
     }
 
-    /// Convert to verified preview.
     pub fn preview(&self) -> Preview {
         let listing = self.listing();
         let endpoints = vec![Endpoint {
@@ -72,7 +101,7 @@ impl CuratedEntry {
             host: self.host.clone(),
             headers: self.headers.clone(),
         }];
-        Preview::build(listing, endpoints, Vec::new(), None)
+        Preview::build(listing, endpoints, Vec::new(), None).with_auth_mode(self.auth_mode)
     }
 }
 
@@ -154,10 +183,18 @@ pub fn parse_curated_catalog(body: &Value) -> Result<Vec<CuratedEntry>, String> 
                     .collect()
             })
             .unwrap_or_default();
+        let auth_mode = CuratedAuthMode::parse(str_of(raw, "auth_mode")).unwrap_or_else(|| {
+            if headers.iter().any(|h| h.required) {
+                CuratedAuthMode::Headers
+            } else {
+                CuratedAuthMode::Keyless
+            }
+        });
         out.push(CuratedEntry {
             name,
             title,
             category,
+            auth_mode,
             description,
             url: url_raw.to_string(),
             host: parsed.host,
@@ -342,35 +379,63 @@ fn source_badge_for(source: Option<&str>) -> Option<&'static str> {
     }
 }
 
+pub fn infer_listing_category(curated: &[CuratedEntry], item: &Listing) -> &'static str {
+    let known = lookup_curated_by_name_or_host(curated, &item.name, &item.title);
+    infer_category(
+        known,
+        item.category.as_deref(),
+        &item.name,
+        &item.title,
+        &item.description,
+    )
+}
+
 #[inline(never)]
 fn infer_auth_badge(
     known: Option<&CuratedEntry>,
     explicit_headers: Option<&Value>,
     description: &str,
-) -> (&'static str, &'static str, bool) {
+) -> (&'static str, &'static str, bool, bool, &'static str) {
+    if let Some(known) = known
+        && known.auth_mode.is_oauth()
+    {
+        return (
+            "oauth",
+            "OAuth 登录",
+            !known.headers.is_empty(),
+            true,
+            "oauth",
+        );
+    }
     if let Some(arr) = explicit_headers.and_then(Value::as_array) {
         let req = arr
             .iter()
             .any(|h| h.get("required").and_then(Value::as_bool).unwrap_or(false));
         if req {
-            return ("required_key", "需密钥", false);
+            return ("required_key", "需密钥", false, false, "headers");
         }
-        return ("keyless", "免密钥", !arr.is_empty());
+        return ("keyless", "免密钥", !arr.is_empty(), false, "keyless");
     }
     if let Some(known) = known {
         let req = known.headers.iter().any(|h| h.required);
         if req {
-            return ("required_key", "需密钥", false);
+            return ("required_key", "需密钥", false, false, "headers");
         }
-        return ("keyless", "免密钥", !known.headers.is_empty());
+        return (
+            "keyless",
+            "免密钥",
+            !known.headers.is_empty(),
+            false,
+            known.auth_mode.as_str(),
+        );
     }
     let desc = description.to_ascii_lowercase();
     if KEYLESS_DESC_HINTS.iter().any(|k| desc.contains(k)) {
-        ("keyless", "免密钥", false)
+        ("keyless", "免密钥", false, false, "keyless")
     } else if REQUIRED_DESC_HINTS.iter().any(|k| desc.contains(k)) {
-        ("required_key", "需密钥", false)
+        ("required_key", "需密钥", false, false, "headers")
     } else {
-        ("keyless", "免密钥", false)
+        ("keyless", "免密钥", false, false, "keyless")
     }
 }
 
@@ -389,29 +454,29 @@ fn header_to_json(h: &HeaderField) -> Value {
 
 #[inline(never)]
 fn curated_entry_meta_json(e: &CuratedEntry) -> Value {
+    let oauth_supported = e.auth_mode.is_oauth();
     let required_key = e.headers.iter().any(|h| h.required);
     let optional_key_available = !required_key && !e.headers.is_empty();
-    let auth_badge = if required_key {
-        "required_key"
+    let (auth_badge, auth_pill_label) = if oauth_supported {
+        ("oauth", "OAuth 登录")
+    } else if required_key {
+        ("required_key", "需密钥")
     } else {
-        "keyless"
-    };
-    let auth_pill_label = if required_key {
-        "需密钥"
-    } else {
-        "免密钥"
+        ("keyless", "免密钥")
     };
     let console_url = e.headers.iter().find_map(|h| h.console_url.as_deref());
     jobj!(
         "name": e.name.as_str(),
         "title": e.title.as_str(),
         "category": opt_str_val(e.category.as_deref()),
+        "auth_mode": e.auth_mode.as_str(),
         "description": e.description.as_str(),
         "url": e.url.as_str(),
         "host": e.host.as_str(),
         "keywords": strs_to_json(&e.keywords),
         "required_key": required_key,
         "optional_key_available": optional_key_available,
+        "oauth_supported": oauth_supported,
         "auth_badge": auth_badge,
         "auth_pill_label": auth_pill_label,
         "console_url": opt_str_val(console_url),
@@ -427,13 +492,16 @@ fn enrich_listing_meta_json(curated: &[CuratedEntry], item: &Value) -> Value {
     let explicit_cat = item.get("category").and_then(Value::as_str);
     let known = lookup_curated_by_name_or_host(curated, name, title);
     let cat = infer_category(known, explicit_cat, name, title, description);
-    let (badge, pill, optional_key) = infer_auth_badge(known, item.get("headers"), description);
+    let (badge, pill, optional_key, oauth_supported, auth_mode) =
+        infer_auth_badge(known, item.get("headers"), description);
     let console_url = known.and_then(|e| e.headers.iter().find_map(|h| h.console_url.as_deref()));
     let src = item.get("source").and_then(Value::as_str);
     jobj!(
         "name": name,
         "category": cat,
         "category_label": category_label_for(cat),
+        "auth_mode": auth_mode,
+        "oauth_supported": oauth_supported,
         "auth_badge": badge,
         "auth_pill_label": pill,
         "optional_key_available": optional_key,

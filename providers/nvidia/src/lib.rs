@@ -68,6 +68,7 @@ pub fn providers_payload() -> Value {
         )
         .brand_label("NVIDIA NIM")
         .short_label("NVIDIA")
+        .aggregator(true)
         .aliases(&["nvidia-nim", "nim"])
         .default_base_url(API_BASE)
         .key_prefixes(&["nvapi-"])

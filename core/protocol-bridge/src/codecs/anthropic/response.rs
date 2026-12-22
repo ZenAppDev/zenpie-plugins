@@ -15,6 +15,13 @@ pub fn decode_response(
     meta: &RequestMeta,
     _warnings: &mut WarningSink,
 ) -> Result<CanonicalResponse, PluginError> {
+    if zenpie_plugins_kit::is_json_error_envelope(body) {
+        let err = body.get("error").unwrap_or(body);
+        let msg = crate::ir::get_non_empty_str_val(err, &["message"])
+            .or_else(|| err.as_str())
+            .unwrap_or("anthropic returned error payload");
+        return Err(PluginError::internal(format!("upstream error: {msg}")));
+    }
     let id = body
         .get("id")
         .and_then(Value::as_str)

@@ -234,10 +234,11 @@ pub(super) fn memory_tag(path: &str, desc: &str) -> &'static str {
     if !desc.is_empty() {
         return "project";
     }
-    if path.contains("/.claude/")
-        || path.contains("/.codex/")
-        || path.contains("/.config/")
-        || path.contains("/.pi/")
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    if normalized.contains("/.claude/")
+        || normalized.contains("/.codex/")
+        || normalized.contains("/.config/")
+        || normalized.contains("/.pi/")
     {
         return "user";
     }

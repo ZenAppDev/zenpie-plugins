@@ -240,7 +240,34 @@ pub fn curated_topics_json() -> Value {
     )
 }
 
-/// 按仓库名、技能 ID 与名称推断所属主题。
+fn matches_keyword_boundary(hay: &str, tokens: &[&str], kw: &str) -> bool {
+    if kw.is_empty() {
+        return false;
+    }
+    if kw.contains('-') || kw.contains(' ') {
+        let mut rest = hay;
+        while let Some(pos) = rest.find(kw) {
+            let before_ok = rest[..pos]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            let after_ok = rest[pos + kw.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            if before_ok && after_ok {
+                return true;
+            }
+            rest = &rest[pos + kw.len()..];
+        }
+        return false;
+    }
+    if matches!(kw, "doc" | "writ" | "plan" | "test" | "next") {
+        return tokens.iter().any(|t| t.starts_with(kw));
+    }
+    tokens.contains(&kw)
+}
+
 pub fn infer_skill_topic(repo: &str, skill_id: &str, name: &str) -> &'static str {
     let hay = format!(
         "{} {} {}",
@@ -248,8 +275,15 @@ pub fn infer_skill_topic(repo: &str, skill_id: &str, name: &str) -> &'static str
         skill_id.to_ascii_lowercase(),
         name.to_ascii_lowercase()
     );
+    let tokens: Vec<&str> = hay
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
     for (topic, kws) in TOPIC_KEYWORD_RULES {
-        if kws.iter().any(|k| hay.contains(k)) {
+        if kws
+            .iter()
+            .any(|k| matches_keyword_boundary(&hay, &tokens, k))
+        {
             return topic;
         }
     }

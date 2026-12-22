@@ -73,6 +73,18 @@ pub fn config_schema() -> ConfigSchema {
                 ..FieldSpec::default()
             },
             FieldSpec {
+                key: "include_subscription_list_cost".into(),
+                label: "计入订阅参考费用".into(),
+                description: Some(
+                    "默认仅统计按量付费账单费用；开启后将订阅套餐的参考目录费用也纳入预算统计。"
+                        .into(),
+                ),
+                group: Some("预算提醒".into()),
+                kind: FieldKind::Bool,
+                default: Some(json!(false)),
+                ..FieldSpec::default()
+            },
+            FieldSpec {
                 key: "default_input_per_1m".into(),
                 label: "默认输入单价（美元 / 百万 Token）".into(),
                 group: Some("费率估算".into()),
@@ -80,7 +92,7 @@ pub fn config_schema() -> ConfigSchema {
                     min: Some(0.0),
                     max: None,
                 },
-                default: Some(json!(1.0)),
+                default: Some(json!(0.0)),
                 advanced: true,
                 ..FieldSpec::default()
             },
@@ -92,7 +104,7 @@ pub fn config_schema() -> ConfigSchema {
                     min: Some(0.0),
                     max: None,
                 },
-                default: Some(json!(3.0)),
+                default: Some(json!(0.0)),
                 advanced: true,
                 ..FieldSpec::default()
             },

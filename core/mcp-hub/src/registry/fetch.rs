@@ -402,11 +402,12 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
     let official_rejects_short =
         !query.is_empty() && query.chars().filter(|c| !c.is_whitespace()).count() < 3;
 
-    let curated = if filter == SourceFilter::All && is_first_page {
+    let (curated_entries_loaded, curated) = if filter == SourceFilter::All && is_first_page {
         let entries = load_curated_entries(io, cache_only || official_rejects_short, force, now);
-        curated_matches_in(&entries, &query)
+        let matched = curated_matches_in(&entries, &query);
+        (Some(entries), matched)
     } else {
-        Vec::new()
+        (None, Vec::new())
     };
 
     let mut fetched_at: Option<u64> = None;
@@ -599,6 +600,15 @@ pub fn execute_search(io: &dyn RegistryIo, args: &Value) -> Result<SearchPage, S
         is_first_page,
     );
     if let Some(cat) = category_filter.as_deref() {
+        let curated_ref: &[super::CuratedEntry] = match curated_entries_loaded.as_deref() {
+            Some(list) => list,
+            None => super::curated::bundled_curated_slice(),
+        };
+        for item in &mut items {
+            if item.category.is_none() {
+                item.category = Some(super::infer_listing_category(curated_ref, item).to_string());
+            }
+        }
         items.retain(|item| item.category.as_deref() == Some(cat));
     }
 
@@ -706,26 +716,34 @@ pub fn execute_preview(io: &dyn RegistryIo, args: &Value) -> Result<Preview, Str
         .ok_or_else(|| cat3("未找到 ", label, " 服务详情缓存"))
     };
 
-    match effective_source {
+    let mut preview = match effective_source {
         SOURCE_CURATED => {
             let entries = load_curated_entries(io, cache_only, force, now);
             curated_preview_in(&entries, name)
-                .ok_or_else(|| cat3("精选黄页中未找到服务 `", name, "`"))
+                .ok_or_else(|| cat3("精选黄页中未找到服务 `", name, "`"))?
         }
         SOURCE_GLAMA => {
             let url = glama_detail_url(name)?;
             let snap = fetch_detail("glama-detail:", &url, "Glama", Some(GLAMA_KEYPOOL))?;
-            parse_glama_preview(name, version, &snap.body)
+            parse_glama_preview(name, version, &snap.body)?
         }
         SOURCE_SMITHERY => {
             let url = smithery_detail_url(name)?;
             let snap = fetch_detail("smithery-detail:", &url, "Smithery", Some(SMITHERY_KEYPOOL))?;
-            parse_smithery_preview(name, version, &snap.body)
+            parse_smithery_preview(name, version, &snap.body)?
         }
         _ => {
             let url = official_detail_url(name, version)?;
             let snap = fetch_detail("official-detail:", &url, "Official Registry", None)?;
-            parse_official_preview(name, version, &snap.body)
+            parse_official_preview(name, version, &snap.body)?
         }
+    };
+    if preview.auth_mode.is_none()
+        && let Some(known) = super::curated::bundled_curated_slice()
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case(&preview.listing.name))
+    {
+        preview = preview.with_auth_mode(known.auth_mode);
     }
+    Ok(preview)
 }

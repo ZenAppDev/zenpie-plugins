@@ -37,20 +37,14 @@ impl FileEdit {
     }
 }
 
-/// 需要读取目标文件现有内容的结构化编辑声明。
 #[derive(Debug, Clone, Copy)]
 pub struct FileEdits {
-    /// 所属作用域（全局或项目级）。
     pub scope: BackupScope,
-    /// 目标结构化配置文件虚拟路径（须位于 `agent_paths` 白名单内）。
     pub path: &'static str,
-    /// 配置文件格式（`"jsonc"` / `"toml"` / `"yaml"`）。
     pub format: &'static str,
-    /// 给定文件现有原文与网关参数（解绑或关闭「同步模型配置」时为 [`None`]），返回本次追加的编辑。
-    pub edits: fn(&str, Option<&Gateway>) -> Vec<FileEdit>,
+    pub edits: fn(Option<&str>, Option<&Gateway>) -> Vec<FileEdit>,
 }
 
-/// 读取各钩子声明的目标文件，把返回的编辑并入本次计划。
 pub(super) fn append_ops<F>(
     hooks: &[FileEdits],
     scope: BackupScope,
@@ -65,10 +59,8 @@ where
         if item.scope != scope {
             continue;
         }
-        let Some(raw) = read_file(item.path)? else {
-            continue;
-        };
-        let edits: Vec<Value> = (item.edits)(&raw, gw)
+        let raw = read_file(item.path)?;
+        let edits: Vec<Value> = (item.edits)(raw.as_deref(), gw)
             .iter()
             .map(|e| json!({ "keys": e.keys, "value": e.value }))
             .collect();

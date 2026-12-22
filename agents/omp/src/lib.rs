@@ -106,16 +106,21 @@ fn config(gw: &Gateway) -> Vec<Entry> {
             v.push(entry(&["modelRoles", "default"], Value::Null));
         }
     }
-    let efforts: &[String] = match resolved.first() {
-        Some(m) => &m.reasoning_efforts,
-        None => &[],
-    };
-    if let Some(effort) = gw
-        .reasoning_effort
-        .as_deref()
-        .and_then(|raw| clamp_agent_thinking_level(raw, efforts, true))
-    {
-        v.push(entry(&["defaultThinkingLevel"], json!(effort)));
+    if gw.reasoning_effort_changed {
+        let efforts: &[String] = match resolved.first() {
+            Some(m) => &m.reasoning_efforts,
+            None => &[],
+        };
+        match &gw.reasoning_effort {
+            Some(raw) => {
+                if let Some(effort) = clamp_agent_thinking_level(raw, efforts, true) {
+                    v.push(entry(&["defaultThinkingLevel"], json!(effort)));
+                }
+            }
+            None => {
+                v.push(entry(&["defaultThinkingLevel"], Value::Null));
+            }
+        }
     }
     v
 }
@@ -221,6 +226,7 @@ pub static PROFILE: Profile = Profile {
     }),
     model_cleanups: OMP_MODEL_CLEANUPS,
     progressive_skills: true,
+    supports_reasoning_effort: true,
     ..Profile::DEFAULTS
 };
 
@@ -501,7 +507,12 @@ mod tests {
             _ => Ok(None),
         })
         .expect("cleaned");
-        let ops = cleaned["operations"].as_array().unwrap();
+        let ops: Vec<&Value> = cleaned["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["kind"] == "edit_structured")
+            .collect();
         assert_eq!(ops.len(), 2);
         assert_eq!(ops[0]["edits"], json!([{"keys": ["providers", "zenpie"]}]));
         assert_eq!(
@@ -516,6 +527,12 @@ mod tests {
             _ => Ok(None),
         })
         .expect("untouched");
-        assert!(untouched["operations"].as_array().unwrap().is_empty());
+        assert!(
+            untouched["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|op| op["kind"] != "edit_structured")
+        );
     }
 }

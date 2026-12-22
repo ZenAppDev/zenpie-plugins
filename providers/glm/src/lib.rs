@@ -500,6 +500,7 @@ pub fn providers_payload(cfg: PluginSettings) -> Value {
                 .default_base_url(p.openai_base())
                 .console_url(console_url)
                 .auth_methods(auth_methods)
+                .quota_exhausted_markers(&["1113", "余额不足", "资源包不足"])
                 .extra("site", json!(p.site.as_str()));
                 if !aliases.is_empty() {
                     desc = desc.aliases(aliases);

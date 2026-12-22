@@ -110,9 +110,8 @@ pub fn is_source_cooling(store: &dyn Store, source_id: &str, now_unix_secs: u64)
         .is_some_and(|until| until > now_unix_secs)
 }
 
-/// 为无 KeyPool 源记录冷却截止时间（自动清理已过期条目）。
 pub fn record_source_cooldown(
-    store: &dyn Store,
+    io: &dyn SearchIo,
     source_id: &str,
     cooldown_ms: u64,
     now_unix_secs: u64,
@@ -120,18 +119,18 @@ pub fn record_source_cooldown(
     if now_unix_secs == 0 || cooldown_ms == 0 {
         return;
     }
-    let mut map = load_cooldowns(store);
-    map.retain(|_, v| v.as_u64().is_some_and(|u| u > now_unix_secs));
-    let secs = cooldown_ms.div_ceil(1000);
-    map.insert(
-        source_id.to_string(),
-        json!(now_unix_secs.saturating_add(secs)),
-    );
-    let bytes = serde_json::to_vec(&Value::Object(map)).unwrap_or_default();
-    store.write(COOLDOWN_STORAGE_KEY, &bytes);
+    let until = now_unix_secs.saturating_add(cooldown_ms.div_ceil(1000));
+    io.update_cas_bytes(COOLDOWN_STORAGE_KEY, &mut |body| {
+        let mut map = serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        map.retain(|_, v| v.as_u64().is_some_and(|u| u > now_unix_secs));
+        map.insert(source_id.to_string(), json!(until));
+        serde_json::to_vec(&Value::Object(map)).ok()
+    });
 }
 
-/// 可测试的搜索 I/O 抽象。
 pub trait SearchIo {
     fn store(&self) -> &dyn Store;
     fn acquire_key(&self, pool: &str) -> Result<(String, String), (String, String)>;
@@ -144,6 +143,39 @@ pub trait SearchIo {
         body: Option<&Value>,
         timeout_ms: u32,
     ) -> Result<(u16, Value, Value), String>;
+    fn update_cas_bytes(&self, key: &str, update: &mut dyn FnMut(&[u8]) -> Option<Vec<u8>>) {
+        let body = self
+            .store()
+            .read(key)
+            .map(|raw| cas_unpack(&raw).1.to_vec())
+            .unwrap_or_default();
+        if let Some(next) = update(&body) {
+            self.store().write(key, &next);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchFailure {
+    pub code: &'static str,
+    pub message: String,
+    pub source: Option<String>,
+    pub upstream_status: Option<u16>,
+}
+
+fn should_cool_anonymous(outcome: &str) -> bool {
+    matches!(outcome, "quota-exhausted" | "rate-limited" | "unauthorized")
+}
+
+fn should_rotate_key(outcome: &str) -> bool {
+    matches!(outcome, "quota-exhausted" | "unauthorized")
+}
+
+struct SourceCallErr {
+    code: &'static str,
+    message: String,
+    upstream_status: Option<u16>,
+    can_retry: bool,
 }
 
 fn run_single_source(
@@ -153,70 +185,125 @@ fn run_single_source(
     max: u64,
     scope: &SearchScope,
     now_unix_secs: u64,
-) -> Result<Vec<Value>, (&'static str, String, bool)> {
+    timeout_ms: u32,
+) -> Result<Vec<Value>, SourceCallErr> {
     if src.pool.is_none() && is_source_cooling(io.store(), &src.id, now_unix_secs) {
-        return Err(("quota-exhausted", format!("{}: 处于冷却期", src.id), true));
+        return Err(SourceCallErr {
+            code: "quota-exhausted",
+            message: format!("{}: 处于冷却期", src.id),
+            upstream_status: Some(429),
+            can_retry: true,
+        });
     }
-    let lease = match &src.pool {
-        Some(p) => match io.acquire_key(p) {
-            Ok(l) => Some((p.clone(), l)),
-            Err((code, _)) if should_fallback_anonymous(src, &code) => {
-                if is_source_cooling(io.store(), &src.id, now_unix_secs) {
-                    return Err(("quota-exhausted", format!("{}: 处于冷却期", src.id), true));
-                }
-                None
-            }
-            Err((_, msg)) => {
-                return Err(("quota-exhausted", format!("{}: {msg}", src.id), true));
-            }
-        },
-        None => None,
-    };
-    let (method, url, headers, body) = build_search_scoped(
-        src,
-        query,
-        max,
-        lease.as_ref().map(|(_, (_, s))| s.as_str()),
-        scope,
-    );
-    let report = |status: u16, h: &Value| {
-        let (o, r) = search_key_outcome_for(&src.kind, status, retry_after_ms(h));
-        if let Some((pool, (key_id, _))) = &lease {
-            io.report_key(pool, key_id, o, r);
-        } else if o == "rate-limited"
-            && let Some(ms) = r
-        {
-            record_source_cooldown(io.store(), &src.id, ms, now_unix_secs);
-        }
-    };
-    match io.http_json(&method, &url, headers, body.as_ref(), 15_000) {
-        Ok((status, h, v)) => {
-            let (status, embedded) = effective_search_status(&src.kind, status, &v);
-            report(status, &h);
-            if status < 400 {
-                match parse_search(&src.kind, &v, max as usize) {
-                    Ok(mut hits) => {
-                        if !scope.is_empty() {
-                            hits.retain(|hit| matches_domain_scope(str_of(hit, "url"), scope));
-                        }
-                        Ok(hits)
+    let mut prev_key_id: Option<String> = None;
+    for attempt in 0..2 {
+        let lease = match &src.pool {
+            Some(p) => match io.acquire_key(p) {
+                Ok(l) => {
+                    if prev_key_id.as_deref() == Some(l.0.as_str()) {
+                        return Err(SourceCallErr {
+                            code: "quota-exhausted",
+                            message: format!("{}: 密钥池无更多可用密钥", src.id),
+                            upstream_status: Some(429),
+                            can_retry: true,
+                        });
                     }
-                    Err(msg) => Err(("internal", format!("{}: {msg}", src.id), true)),
+                    Some((p.clone(), l))
                 }
-            } else {
+                Err((code, _)) if attempt == 0 && should_fallback_anonymous(src, &code) => {
+                    if is_source_cooling(io.store(), &src.id, now_unix_secs) {
+                        return Err(SourceCallErr {
+                            code: "quota-exhausted",
+                            message: format!("{}: 处于冷却期", src.id),
+                            upstream_status: Some(429),
+                            can_retry: true,
+                        });
+                    }
+                    None
+                }
+                Err((_, msg)) => {
+                    return Err(SourceCallErr {
+                        code: "quota-exhausted",
+                        message: format!("{}: {msg}", src.id),
+                        upstream_status: Some(429),
+                        can_retry: true,
+                    });
+                }
+            },
+            None => None,
+        };
+        let (method, url, headers, body) = build_search_scoped(
+            src,
+            query,
+            max,
+            lease.as_ref().map(|(_, (_, s))| s.as_str()),
+            scope,
+        );
+        let report = |status: u16, h: &Value| -> &'static str {
+            let (o, r) = search_key_outcome_for(&src.kind, status, retry_after_ms(h));
+            if let Some((pool, (key_id, _))) = &lease {
+                io.report_key(pool, key_id, o, r);
+            } else if should_cool_anonymous(o)
+                && let Some(ms) = r
+            {
+                record_source_cooldown(io, &src.id, ms, now_unix_secs);
+            }
+            o
+        };
+        match io.http_json(&method, &url, headers, body.as_ref(), timeout_ms) {
+            Ok((raw_status, h, v)) => {
+                let (status, embedded) = effective_search_status(&src.kind, raw_status, &v);
+                let outcome = report(status, &h);
+                if (200..300).contains(&status) {
+                    match parse_search(&src.kind, &v, max as usize) {
+                        Ok(mut hits) => {
+                            if !scope.is_empty() {
+                                hits.retain(|hit| matches_domain_scope(str_of(hit, "url"), scope));
+                            }
+                            return Ok(hits);
+                        }
+                        Err(msg) => {
+                            return Err(SourceCallErr {
+                                code: "internal",
+                                message: format!("{}: {msg}", src.id),
+                                upstream_status: Some(502),
+                                can_retry: true,
+                            });
+                        }
+                    }
+                }
+                if attempt == 0
+                    && let Some((_, (kid, _))) = &lease
+                    && should_rotate_key(outcome)
+                {
+                    prev_key_id = Some(kid.clone());
+                    continue;
+                }
                 let msg = embedded.unwrap_or_else(|| format!("{} 返回 {status}", src.id));
-                Err((
-                    error_code_for(&src.kind, status),
-                    msg,
-                    retryable_for(&src.kind, status),
-                ))
+                return Err(SourceCallErr {
+                    code: error_code_for(&src.kind, status),
+                    message: msg,
+                    upstream_status: Some(status),
+                    can_retry: retryable_for(&src.kind, status),
+                });
+            }
+            Err(msg) => {
+                report(503, &Value::Null);
+                return Err(SourceCallErr {
+                    code: "internal",
+                    message: format!("{}: {msg}", src.id),
+                    upstream_status: Some(502),
+                    can_retry: true,
+                });
             }
         }
-        Err(msg) => {
-            report(503, &Value::Null);
-            Err(("internal", format!("{}: {msg}", src.id), true))
-        }
     }
+    Err(SourceCallErr {
+        code: "internal",
+        message: format!("{}: 请求失败", src.id),
+        upstream_status: Some(502),
+        can_retry: true,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -232,6 +319,7 @@ struct FallbackQuery<'a> {
     scope: &'a SearchScope,
     cache_key: &'a str,
     now_unix_secs: u64,
+    timeout_ms: u32,
 }
 
 impl FallbackQuery<'_> {
@@ -240,7 +328,10 @@ impl FallbackQuery<'_> {
         sources: impl Iterator<Item = &'s Source>,
         failures: &mut Vec<String>,
         last_code: &mut &'static str,
-    ) -> Result<SearchOutcome, (&'static str, String)> {
+        last_source: &mut Option<String>,
+        last_status: &mut Option<u16>,
+    ) -> Result<SearchOutcome, SearchFailure> {
+        let mut first_empty: Option<Value> = None;
         for src in sources {
             match run_single_source(
                 self.io,
@@ -249,41 +340,73 @@ impl FallbackQuery<'_> {
                 self.max,
                 self.scope,
                 self.now_unix_secs,
+                self.timeout_ms,
             ) {
                 Ok(hits) => {
                     let out = json!({"source": src.id, "query": self.query, "results": hits});
+                    if out["results"].as_array().is_none_or(Vec::is_empty) {
+                        if first_empty.is_none() {
+                            first_empty = Some(out);
+                        }
+                        continue;
+                    }
                     write_search_cache(self.io.store(), self.cache_key, &out, self.now_unix_secs);
                     return Ok(SearchOutcome {
                         payload: out,
                         cached: false,
                     });
                 }
-                Err((code, msg, can_retry)) => {
-                    if !can_retry {
-                        return Err((code, msg));
+                Err(err) => {
+                    *last_code = err.code;
+                    *last_source = Some(src.id.clone());
+                    *last_status = err.upstream_status;
+                    if !err.can_retry {
+                        return Err(SearchFailure {
+                            code: err.code,
+                            message: err.message,
+                            source: last_source.clone(),
+                            upstream_status: err.upstream_status,
+                        });
                     }
-                    failures.push(msg);
-                    *last_code = code;
+                    failures.push(err.message);
                 }
             }
         }
-        Err((
-            *last_code,
-            format!("全部搜索源均失败：{}", failures.join("；")),
-        ))
+        if let Some(empty_out) = first_empty {
+            write_search_cache(
+                self.io.store(),
+                self.cache_key,
+                &empty_out,
+                self.now_unix_secs,
+            );
+            return Ok(SearchOutcome {
+                payload: empty_out,
+                cached: false,
+            });
+        }
+        Err(SearchFailure {
+            code: last_code,
+            message: format!("全部搜索源均失败：{}", failures.join("；")),
+            source: last_source.clone(),
+            upstream_status: *last_status,
+        })
     }
 }
 
-/// 完整执行 `web_search`（含缓存、域名过滤、Mix 融合去重与按状态码冷却）。
 pub fn execute_search(
     io: &dyn SearchIo,
     settings: &Value,
     args: &Value,
     now_unix_secs: u64,
-) -> Result<SearchOutcome, (&'static str, String)> {
+) -> Result<SearchOutcome, SearchFailure> {
     let query = str_of(args, "query").trim().to_string();
     if query.is_empty() {
-        return Err(("invalid-input", "query 不能为空".into()));
+        return Err(SearchFailure {
+            code: "invalid-input",
+            message: "query 不能为空".into(),
+            source: None,
+            upstream_status: Some(400),
+        });
     }
     let max = args
         .get("max_results")
@@ -294,10 +417,13 @@ pub fn execute_search(
     let scope = SearchScope::from_args(args);
     let list = sources(settings);
     if list.is_empty() {
-        return Err((
-            "unsupported",
-            "尚未启用任何搜索源，请在「联网搜索与正文抓取」插件设置中启用至少一个搜索源".into(),
-        ));
+        return Err(SearchFailure {
+            code: "unsupported",
+            message: "尚未启用任何搜索源，请在「联网搜索与正文抓取」插件设置中启用至少一个搜索源"
+                .into(),
+            source: None,
+            upstream_status: Some(501),
+        });
     }
 
     let mix_sources: Vec<Source> = list.iter().filter(|s| s.mix).cloned().collect();
@@ -312,6 +438,9 @@ pub fn execute_search(
 
     let mut failures: Vec<String> = Vec::new();
     let mut last_code = "internal";
+    let mut last_source: Option<String> = None;
+    let mut last_status: Option<u16> = None;
+    let fallback_timeout = (45_000 / list.len().max(1) as u32).clamp(8_000, 15_000);
     let fallback = FallbackQuery {
         io,
         query: &query,
@@ -319,20 +448,24 @@ pub fn execute_search(
         scope: &scope,
         cache_key: &cache_key,
         now_unix_secs,
+        timeout_ms: fallback_timeout,
     };
 
     if mix_active {
+        let mix_timeout = (45_000 / mix_sources.len().max(1) as u32).clamp(5_000, 15_000);
         let mut lists: Vec<Vec<Value>> = Vec::new();
         let mut ok_sources: Vec<String> = Vec::new();
         for src in &mix_sources {
-            match run_single_source(io, src, &query, max, &scope, now_unix_secs) {
+            match run_single_source(io, src, &query, max, &scope, now_unix_secs, mix_timeout) {
                 Ok(hits) => {
                     ok_sources.push(src.id.clone());
                     lists.push(hits);
                 }
-                Err((code, msg, _)) => {
-                    failures.push(msg);
-                    last_code = code;
+                Err(err) => {
+                    failures.push(err.message);
+                    last_code = err.code;
+                    last_source = Some(src.id.clone());
+                    last_status = err.upstream_status;
                 }
             }
         }
@@ -359,8 +492,16 @@ pub fn execute_search(
             list.iter().filter(|s| !s.mix),
             &mut failures,
             &mut last_code,
+            &mut last_source,
+            &mut last_status,
         );
     }
 
-    fallback.run(list.iter(), &mut failures, &mut last_code)
+    fallback.run(
+        list.iter(),
+        &mut failures,
+        &mut last_code,
+        &mut last_source,
+        &mut last_status,
+    )
 }

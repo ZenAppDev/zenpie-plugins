@@ -9,7 +9,7 @@ use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::settings;
 use zenpie_plugins_kit::{
-    action_call, header, header_value, parse_utc_datetime_to_rfc3339, str_of,
+    action_call, header, header_value, parse_http_date_secs, parse_utc_datetime_to_rfc3339, str_of,
 };
 
 use crate::catalog::{
@@ -122,6 +122,11 @@ impl Read for BodyChunkReader {
 
 fn parse_http_date_unix(headers: &Value) -> Option<u64> {
     let raw = header_value(headers, "date")?;
+    if let Some(secs) = parse_http_date_secs(&raw)
+        && secs > 0
+    {
+        return u64::try_from(secs).ok();
+    }
     let rfc = parse_utc_datetime_to_rfc3339(&raw)?;
     let bytes = rfc.as_bytes();
     if bytes.len() < 19 {

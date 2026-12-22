@@ -92,6 +92,7 @@ pub static PROFILE: Profile = Profile {
     }),
     model_cleanups: AIDER_CLEANUPS,
     progressive_skills: true,
+    supports_mcp: false,
     ..Profile::DEFAULTS
 };
 

@@ -4,7 +4,10 @@ use serde_json::{Map, Value, json};
 use zenpie_plugins_kit::net::safe_result_url;
 use zenpie_plugins_kit::{b64_decode, header, str_of};
 
-use crate::jobs::{format_job_id, poll_generation_job, save_job_record};
+use crate::jobs::{
+    PollJob, completed_video_result, mint_job_id, poll_generation_job, save_job_record,
+    valid_upstream_job_id,
+};
 use crate::multimodal::{
     build_chat_multimodal_image_request, build_gemini_generate_content_image_request,
     is_gemini_multimodal_image_model, is_multimodal_image_candidate,
@@ -12,23 +15,23 @@ use crate::multimodal::{
 };
 use crate::telemetry::{build_telemetry, mcp_err_with_telemetry, refine_image_protocol};
 use crate::{
-    AvailableMediaModel, GENERATE_IMAGE, GENERATE_VIDEO, MAX_DRAWINGS, MAX_INLINE_IMAGE_BYTES,
+    AvailableMediaModel, GENERATE_IMAGE, GENERATE_VIDEO, IMAGE_FALLBACK_STEP_TIMEOUT_MS,
+    IMAGE_SINGLE_TIMEOUT_MS, INITIAL_VIDEO_WAIT_BUDGET_MS, MAX_DRAWINGS, MAX_INLINE_IMAGE_BYTES,
     MAX_VIDEO_SECONDS, META_FILES, META_MEDIA_BLOBS, META_TELEMETRY, MIN_VIDEO_SECONDS,
-    parse_available_media_models, validate_media_ref,
+    VIDEO_CREATE_TIMEOUT_MS, parse_available_media_models, validate_media_ref,
 };
 
 pub use crate::jobs::{ParsedJobId, execute_generation_result, parse_video_job_id};
 
-/// `tools-media-gen` 运行期 I/O 抽象（Wasm 侧绑定 `bus-invoke` / `sleep-ms` / `storage-*`）。
 pub trait MediaIo {
-    /// 调用 `bus-invoke("provider:<provider_plugin_id>", "call", payload)`。
     fn invoke_provider(&self, provider_plugin_id: &str, payload: &Value) -> Result<Value, String>;
-    /// 受控挂起 `ms` 毫秒。
     fn sleep_ms(&self, ms: u64);
-    /// 读易失存储（`mem.*`）。
     fn storage_read(&self, key: &str) -> Option<Vec<u8>>;
-    /// 写易失存储（`mem.*`）。
     fn storage_write(&self, key: &str, data: &[u8]);
+    fn storage_delete(&self, key: &str);
+    fn now_ms(&self) -> Option<u64> {
+        None
+    }
 }
 
 pub(crate) fn mcp_result(text: String, is_error: bool, meta: Option<Value>) -> Value {
@@ -177,31 +180,36 @@ pub(crate) fn provider_error_message(body: &Value, status: u16) -> String {
     format!("HTTP {status}")
 }
 
+pub(crate) struct ProviderHttpReq<'a> {
+    pub(crate) provider_plugin_id: &'a str,
+    pub(crate) provider_id: &'a str,
+    pub(crate) pool: &'a str,
+    pub(crate) method: &'a str,
+    pub(crate) path: &'a str,
+    pub(crate) body: Option<Value>,
+    pub(crate) timeout_ms: u32,
+}
+
 pub(crate) fn call_provider_http(
     io: &dyn MediaIo,
-    provider_plugin_id: &str,
-    provider_id: &str,
-    pool: &str,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
+    req: ProviderHttpReq<'_>,
 ) -> Result<(u16, Value, Value), String> {
     let mut headers = vec![header("accept", "application/json")];
-    if body.is_some() {
+    if req.body.is_some() {
         headers.push(header("content-type", "application/json"));
     }
     let payload = json!({
-        "provider-id": provider_id,
-        "cred": {"pool": pool},
+        "provider-id": req.provider_id,
+        "cred": {"pool": req.pool},
         "req": {
-            "method": method,
-            "url": path,
+            "method": req.method,
+            "url": req.path,
             "headers": headers,
-            "body": body.unwrap_or(Value::Null),
-            "timeout-ms": 55_000,
+            "body": req.body.unwrap_or(Value::Null),
+            "timeout-ms": req.timeout_ms,
         }
     });
-    let raw = io.invoke_provider(provider_plugin_id, &payload)?;
+    let raw = io.invoke_provider(req.provider_plugin_id, &payload)?;
     unpack_provider_reply(raw)
 }
 
@@ -487,28 +495,34 @@ pub fn execute_generate_image(
         .and_then(Value::as_str)
         .map(str::to_string);
 
+    let multimodal_candidate = is_multimodal_image_candidate(&model);
+    let first_timeout = if multimodal_candidate {
+        IMAGE_FALLBACK_STEP_TIMEOUT_MS
+    } else {
+        IMAGE_SINGLE_TIMEOUT_MS
+    };
     let first_call = call_provider_http(
         io,
-        &model.provider_plugin_id,
-        &model.provider_id,
-        &model.pool,
-        "POST",
-        path,
-        Some(req),
+        ProviderHttpReq {
+            provider_plugin_id: &model.provider_plugin_id,
+            provider_id: &model.provider_id,
+            pool: &model.pool,
+            method: "POST",
+            path,
+            body: Some(req),
+            timeout_ms: first_timeout,
+        },
     );
 
     let (status, body, used_protocol) = match first_call {
         Ok((st, _, b))
             if st < 400
-                || !is_multimodal_image_candidate(&model)
+                || !multimodal_candidate
                 || !should_fallback_from_images_endpoint(Ok(st)) =>
         {
             (st, b, base_protocol)
         }
-        Err(e)
-            if !is_multimodal_image_candidate(&model)
-                || !should_fallback_from_images_endpoint(Err(&e)) =>
-        {
+        Err(e) if !multimodal_candidate || !should_fallback_from_images_endpoint(Err(&e)) => {
             return mcp_err_with_telemetry(
                 format!("image generation failed: {e}"),
                 build_telemetry(&model, base_protocol, None, None, "error"),
@@ -519,6 +533,7 @@ pub fn execute_generate_image(
                 io,
                 &model,
                 &prompt,
+                n,
                 size_ref.as_deref(),
                 res_ref.as_deref(),
                 &validated_refs,
@@ -545,7 +560,6 @@ pub fn execute_generate_image(
         );
     }
 
-    // 兼容异步生图厂商（如 DashScope Wanx 返回 task id）：多模态归一化仅执行一次并复用至结果格式化
     let has_data_array = body.get("data").and_then(Value::as_array).is_some();
     let pre_normalized = if has_data_array {
         None
@@ -563,13 +577,30 @@ pub fn execute_generate_image(
             .map(str::trim)
             .filter(|s| !s.is_empty())
     {
+        if !valid_upstream_job_id(task_id) {
+            return mcp_err_with_telemetry(
+                format!("no image: provider returned invalid task id `{task_id}`"),
+                build_telemetry(&model, protocol, Some(status), Some(&body), "error"),
+            );
+        }
         let started = ctx
             .get("now_unix_secs")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let job_id = format_job_id(false, &model.provider_id, task_id, started);
+        let job_id = mint_job_id(io, false, &model.provider_id, task_id, started, ctx);
         save_job_record(io, &job_id, &model, protocol, task_id, started, ctx);
-        return poll_generation_job(io, &job_id, false, &model, protocol, task_id, ctx);
+        return poll_generation_job(
+            io,
+            PollJob {
+                job_id: &job_id,
+                is_video: false,
+                model: &model,
+                protocol,
+                upstream_id: task_id,
+                ctx,
+                wait_budget_ms: INITIAL_VIDEO_WAIT_BUDGET_MS,
+            },
+        );
     }
 
     format_image_data_result_with_normalized(
@@ -582,12 +613,11 @@ pub fn execute_generate_image(
     )
 }
 
-/// 当供应商不支持 `/v1/images/*` 时，对 Gemini Nano Banana / 多模态模型依次回退到
-/// `:generateContent`（`responseModalities: ["TEXT", "IMAGE"]`）与 `/v1/chat/completions`（`modalities: ["text", "image"]`）。
 fn try_multimodal_image_fallback(
     io: &dyn MediaIo,
     model: &AvailableMediaModel,
     prompt: &str,
+    n: u64,
     size: Option<&str>,
     resolution: Option<&str>,
     ref_images: &[String],
@@ -607,18 +637,22 @@ fn try_multimodal_image_fallback(
         let (gc_path, gc_body) = build_gemini_generate_content_image_request(
             &model.upstream_model,
             prompt,
+            n,
             size,
             resolution,
             ref_images,
         );
         match call_provider_http(
             io,
-            &model.provider_plugin_id,
-            &model.provider_id,
-            &model.pool,
-            "POST",
-            &gc_path,
-            Some(gc_body),
+            ProviderHttpReq {
+                provider_plugin_id: &model.provider_plugin_id,
+                provider_id: &model.provider_id,
+                pool: &model.pool,
+                method: "POST",
+                path: &gc_path,
+                body: Some(gc_body),
+                timeout_ms: IMAGE_FALLBACK_STEP_TIMEOUT_MS,
+            },
         ) {
             Ok((st, _, b)) if st < 400 => return Ok((st, b, "gemini")),
             Ok((st, _, b)) if !should_fallback_from_images_endpoint(Ok(st)) => {
@@ -629,15 +663,25 @@ fn try_multimodal_image_fallback(
         }
     }
 
-    let chat_body = build_chat_multimodal_image_request(&model.upstream_model, prompt, ref_images);
+    let chat_body = build_chat_multimodal_image_request(
+        &model.upstream_model,
+        prompt,
+        n,
+        size,
+        resolution,
+        ref_images,
+    );
     match call_provider_http(
         io,
-        &model.provider_plugin_id,
-        &model.provider_id,
-        &model.pool,
-        "POST",
-        "/v1/chat/completions",
-        Some(chat_body),
+        ProviderHttpReq {
+            provider_plugin_id: &model.provider_plugin_id,
+            provider_id: &model.provider_id,
+            pool: &model.pool,
+            method: "POST",
+            path: "/v1/chat/completions",
+            body: Some(chat_body),
+            timeout_ms: IMAGE_FALLBACK_STEP_TIMEOUT_MS,
+        },
     ) {
         Ok((st, _, b)) => Ok((st, b, "openai_chat")),
         Err(e) => {
@@ -729,12 +773,15 @@ pub fn execute_generate_video(
 
     let (status, _, body) = match call_provider_http(
         io,
-        &model.provider_plugin_id,
-        &model.provider_id,
-        &model.pool,
-        "POST",
-        "/v1/videos",
-        Some(req),
+        ProviderHttpReq {
+            provider_plugin_id: &model.provider_plugin_id,
+            provider_id: &model.provider_id,
+            pool: &model.pool,
+            method: "POST",
+            path: "/v1/videos",
+            body: Some(req),
+            timeout_ms: VIDEO_CREATE_TIMEOUT_MS,
+        },
     ) {
         Ok(r) => r,
         Err(e) => {
@@ -752,10 +799,10 @@ pub fn execute_generate_video(
         );
     }
     let upstream_id = str_of(&body, "id").trim().to_string();
-    if upstream_id.is_empty() {
+    if upstream_id.is_empty() || !valid_upstream_job_id(&upstream_id) {
         return mcp_err_with_telemetry(
             format!(
-                "no video: provider response missing task id ({})",
+                "no video: provider response missing or invalid task id ({})",
                 provider_error_message(&body, status)
             ),
             build_telemetry(&model, "videos", Some(status), Some(&body), "error"),
@@ -766,8 +813,44 @@ pub fn execute_generate_video(
         .get("now_unix_secs")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    let vid_id = format_job_id(true, &model.provider_id, &upstream_id, started);
+    let vid_id = mint_job_id(io, true, &model.provider_id, &upstream_id, started, ctx);
+
+    let initial_status = str_of(&body, "status").trim().to_ascii_lowercase();
+    if matches!(
+        initial_status.as_str(),
+        "completed" | "succeeded" | "success"
+    ) {
+        return completed_video_result(&vid_id, &model, "videos", status, &upstream_id, &body, ctx);
+    }
+    if matches!(
+        initial_status.as_str(),
+        "failed" | "error" | "canceled" | "cancelled"
+    ) {
+        let msg = body
+            .pointer("/error/message")
+            .or_else(|| body.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("the provider reported failure without a reason");
+        return mcp_err_with_telemetry(
+            format!("the video failed: {msg}"),
+            build_telemetry(&model, "videos", Some(status), Some(&body), "error"),
+        );
+    }
+
     save_job_record(io, &vid_id, &model, "videos", &upstream_id, started, ctx);
 
-    poll_generation_job(io, &vid_id, true, &model, "videos", &upstream_id, ctx)
+    poll_generation_job(
+        io,
+        PollJob {
+            job_id: &vid_id,
+            is_video: true,
+            model: &model,
+            protocol: "videos",
+            upstream_id: &upstream_id,
+            ctx,
+            wait_budget_ms: INITIAL_VIDEO_WAIT_BUDGET_MS,
+        },
+    )
 }

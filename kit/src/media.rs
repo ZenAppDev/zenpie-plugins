@@ -394,6 +394,11 @@ pub fn build_gemini_image_request(
     let model = without_models
         .strip_prefix("google/")
         .unwrap_or(without_models);
+    if !valid_media_segment_id(model) {
+        return Err(PluginError::invalid_input(format!(
+            "非法的 Gemini 媒体模型 ID：`{model}`"
+        )));
+    }
     let prompt = req
         .get("prompt")
         .and_then(Value::as_str)
@@ -526,7 +531,15 @@ pub fn build_gemini_veo_create_request(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("veo-2.0-generate-001");
-    let model = raw_model.strip_prefix("models/").unwrap_or(raw_model);
+    let without_models = raw_model.strip_prefix("models/").unwrap_or(raw_model);
+    let model = without_models
+        .strip_prefix("google/")
+        .unwrap_or(without_models);
+    if !valid_media_segment_id(model) {
+        return Err(PluginError::invalid_input(format!(
+            "非法的 Gemini 视频模型 ID：`{model}`"
+        )));
+    }
     let prompt = req
         .get("prompt")
         .and_then(Value::as_str)
@@ -665,14 +678,10 @@ pub fn translate_gemini_veo_status_response(op_id: &str, upstream: &Value) -> Va
     Value::Object(out)
 }
 
-/// 为 Gemini Veo 视频 URI 补齐 `alt=media` 并做基础协议校验。
 pub fn gemini_video_download_url(raw_uri: &str) -> Result<String, PluginError> {
     let trimmed = raw_uri.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err(PluginError::internal(format!(
-            "非法的视频下载地址：`{trimmed}`"
-        )));
-    }
+    crate::net::parse_http_url(trimmed)
+        .map_err(|_| PluginError::internal(format!("非法的视频下载地址：`{trimmed}`")))?;
     if trimmed.contains("/files/") && !trimmed.contains("alt=media") {
         let sep = if trimmed.contains('?') { '&' } else { '?' };
         Ok(format!("{trimmed}{sep}alt=media"))

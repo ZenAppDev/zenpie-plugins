@@ -83,9 +83,10 @@ fn rejects_bad_input() {
     ] {
         assert!(plan(&P, &input, false).is_err(), "{input}");
     }
-    // 规则缺省：不碰规则文件
     let plan = plan(&P, &json!({"gateway": {"base_url": "http://a"}}), false).expect("ok");
-    assert_eq!(plan["operations"].as_array().map(Vec::len), Some(1));
+    assert_eq!(plan["operations"].as_array().map(Vec::len), Some(2));
+    assert_eq!(plan["operations"][1]["kind"], "edit_managed_markdown");
+    assert!(plan["operations"][1]["body"].is_null());
 }
 
 #[test]
@@ -128,6 +129,9 @@ fn list_agents_exports_skills_dir_short_label_and_aliases() {
             "skills_dir": "~/.x/skills",
             "progressive_skills": true,
             "rules_paths": ["~/.x/AGENTS.md"],
+            "model_support": "sync",
+            "supports_mcp": true,
+            "supports_reasoning_effort": false,
         }])
     );
 }

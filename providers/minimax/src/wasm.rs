@@ -13,12 +13,8 @@ use zenpie_plugins_kit::{
 
 use super::*;
 
-/// 元数据请求（模型列表、额度）的超时。
 const METADATA_TIMEOUT_MS: u32 = 15_000;
-/// 推理请求超时，与网关给单次请求的预算一致。
 const CALL_TIMEOUT_MS: u64 = 600_000;
-/// 读错误体的块大小。
-const CHUNK: usize = 8 * 1024;
 
 /// 请求要用哪个 KeyPool：网关在 `cred.pool` 里指定了就用它，否则用解析后站点（`site.id`）同名的池。
 ///
@@ -60,6 +56,12 @@ pub fn list_providers(_: Value) -> Option<Value> {
                     .key_prefixes(&["sk-cp-", "sk-api-"])
                     .console_url(console)
                     .auth_methods(&[AuthMethodSpec::api_key()])
+                    .quota_exhausted_markers(&[
+                        "1008",
+                        "2056",
+                        "insufficient_balance_error",
+                        "余额不足",
+                    ])
                     .into_value()
                 })
                 .collect(),
@@ -127,39 +129,6 @@ pub fn models(args: Value) -> Option<Value> {
         }
         Ok(Value::Array(catalog_models(&v, allowlist.as_deref())))
     })())
-}
-
-/// 读完 `403` 的响应体（最多 [`ERROR_BODY_CAP`] 字节）再原样装回句柄，取出错误码与 `error.type`。
-fn inspect_body(mut resp: Value) -> Result<(Value, Option<i64>, Option<String>), PluginError> {
-    let Some(handle) = resp.get("body").and_then(Value::as_u64) else {
-        return Ok((resp, None, None));
-    };
-    let handle = handle as u32;
-    let mut bytes = Vec::new();
-    let mut buf = [0u8; CHUNK];
-    loop {
-        match host::body_read_chunk(handle, &mut buf) {
-            Ok(Some(n)) => {
-                let keep = n.min(ERROR_BODY_CAP.saturating_sub(bytes.len()));
-                bytes.extend_from_slice(&buf[..keep]);
-            }
-            Ok(None) => {
-                host::body_drop(handle);
-                break;
-            }
-            Err(e) => {
-                host::body_drop(handle);
-                return Err(e);
-            }
-        }
-    }
-    let rebuilt = host::body_from_bytes(&bytes);
-    if let Some(obj) = resp.as_object_mut() {
-        obj.insert("body".into(), json!(rebuilt));
-    }
-    let base_code = base_resp_error(&bytes).map(|(c, _)| c);
-    let err_ty = error_type(&bytes);
-    Ok((resp, base_code, err_ty))
 }
 
 fn send_minimax_json(
@@ -312,9 +281,9 @@ fn call_media(
                 return Err(PluginError::internal("MiniMax 返回了非 HTTPS 视频地址"));
             }
             let bearer_val = format!("Bearer {key}");
-            let auth = download_url
-                .starts_with(&format!("https://{}/", site.host))
-                .then_some(("authorization", bearer_val.as_str()));
+            let same_origin = zenpie_plugins_kit::net::parse_http_url(&download_url)
+                .is_ok_and(|p| p.scheme == "https" && p.host_lower() == site.host);
+            let auth = same_origin.then_some(("authorization", bearer_val.as_str()));
             forward_video_content_download(
                 req,
                 &download_url,
@@ -398,19 +367,29 @@ pub fn call(args: Value) -> Option<Value> {
             }
         };
         let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
-        let (resp, base_code, err_ty) = if status == BODY_INSPECTED_STATUS {
-            inspect_body(resp)?
+        let (resp, base_code, err_ty, body_quota) =
+            if status == BODY_INSPECTED_STATUS || matches!(status, 400 | 429) {
+                let (rebuilt, parsed) =
+                    zenpie_plugins_kit::wasm::inspect_small_error_body(resp, ERROR_BODY_CAP);
+                let bc = parsed
+                    .as_ref()
+                    .and_then(base_resp_error_val)
+                    .map(|(c, _)| c);
+                let et = parsed.as_ref().and_then(error_type_val);
+                let exhausted = parsed
+                    .as_ref()
+                    .is_some_and(zenpie_plugins_kit::is_confirmed_quota_exhaustion);
+                (rebuilt, bc, et, exhausted)
+            } else {
+                (resp, None, None, false)
+            };
+        let retry_ms = retry_after_ms(&resp["headers"]);
+        let (outcome, retry) = if body_quota && matches!(status, 400 | 429) {
+            ("quota-exhausted", retry_ms)
         } else {
-            (resp, None, None)
+            key_outcome(status, base_code, err_ty.as_deref(), retry_ms)
         };
-        let (outcome, retry) = key_outcome(
-            status,
-            base_code,
-            err_ty.as_deref(),
-            retry_after_ms(&resp["headers"]),
-        );
         host::keypool_report(&pool, &key_id, outcome, retry);
-        // 响应句柄原样交回网关（流式 SSE 直通）；状态码由网关决定是否跨源回退
         Ok(resp)
     })())
 }

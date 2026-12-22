@@ -139,25 +139,28 @@ fn smart_upstream_url_deduplicates_v1_and_handles_gemini_paths() {
     )
     .expect("relay_v1");
     assert_eq!(
-        relay_v1.upstream_url("/v1/chat/completions"),
-        "https://relay.example.com/v1/chat/completions"
+        relay_v1.upstream_url("/v1/chat/completions").as_deref(),
+        Some("https://relay.example.com/v1/chat/completions")
     );
     assert_eq!(
-        relay_v1.upstream_url("/v1/responses"),
-        "https://relay.example.com/v1/responses"
+        relay_v1.upstream_url("/v1/responses").as_deref(),
+        Some("https://relay.example.com/v1/responses")
     );
     assert_eq!(
-        relay_v1.upstream_url("/v1/messages"),
-        "https://relay.example.com/v1/messages"
+        relay_v1.upstream_url("/v1/messages").as_deref(),
+        Some("https://relay.example.com/v1/messages")
     );
     assert_eq!(
-        relay_v1.upstream_url("/v1/models"),
-        "https://relay.example.com/v1/models"
+        relay_v1.upstream_url("/v1/models").as_deref(),
+        Some("https://relay.example.com/v1/models")
     );
     assert_eq!(
-        relay_v1.upstream_url("/v1beta/models/gemini-2.5-pro:generateContent"),
-        "https://relay.example.com/v1beta/models/gemini-2.5-pro:generateContent"
+        relay_v1
+            .upstream_url("/v1beta/models/gemini-2.5-pro:generateContent")
+            .as_deref(),
+        Some("https://relay.example.com/v1beta/models/gemini-2.5-pro:generateContent")
     );
+    assert_eq!(relay_v1.upstream_url("/v1/../../admin"), None);
 
     let relay_root = instance(
         &json!({"api_base": "https://relay.example.com", "protocol": "openai"}),
@@ -165,8 +168,8 @@ fn smart_upstream_url_deduplicates_v1_and_handles_gemini_paths() {
     )
     .expect("relay_root");
     assert_eq!(
-        relay_root.upstream_url("/v1/chat/completions"),
-        "https://relay.example.com/v1/chat/completions"
+        relay_root.upstream_url("/v1/chat/completions").as_deref(),
+        Some("https://relay.example.com/v1/chat/completions")
     );
 
     let relay_v10 = instance(
@@ -175,8 +178,8 @@ fn smart_upstream_url_deduplicates_v1_and_handles_gemini_paths() {
     )
     .expect("relay_v10");
     assert_eq!(
-        relay_v10.upstream_url("/v1/chat/completions"),
-        "https://relay.example.com/v10/v1/chat/completions"
+        relay_v10.upstream_url("/v1/chat/completions").as_deref(),
+        Some("https://relay.example.com/v10/v1/chat/completions")
     );
 
     let gm_compat = instance(
@@ -186,16 +189,20 @@ fn smart_upstream_url_deduplicates_v1_and_handles_gemini_paths() {
     .expect("gm_compat");
     assert_eq!(gm_compat.models_request_path(), "/v1/models");
     assert_eq!(
-        gm_compat.upstream_url("/v1/chat/completions"),
-        "https://proxy.example.com/gm/v1beta/openai/chat/completions"
+        gm_compat.upstream_url("/v1/chat/completions").as_deref(),
+        Some("https://proxy.example.com/gm/v1beta/openai/chat/completions")
     );
     assert_eq!(
-        gm_compat.upstream_url("/v1/models"),
-        "https://proxy.example.com/gm/v1beta/openai/models"
+        gm_compat.upstream_url("/v1/models").as_deref(),
+        Some("https://proxy.example.com/gm/v1beta/openai/models")
     );
     assert_eq!(
-        gm_compat.upstream_url("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"),
-        "https://proxy.example.com/gm/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        gm_compat
+            .upstream_url("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse")
+            .as_deref(),
+        Some(
+            "https://proxy.example.com/gm/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        )
     );
 
     let gm_native = instance(
@@ -205,8 +212,8 @@ fn smart_upstream_url_deduplicates_v1_and_handles_gemini_paths() {
     .expect("gm_native");
     assert_eq!(gm_native.models_request_path(), "/v1beta/models");
     assert_eq!(
-        gm_native.upstream_url("/v1beta/models"),
-        "https://proxy.example.com/gm/v1beta/models"
+        gm_native.upstream_url("/v1beta/models").as_deref(),
+        Some("https://proxy.example.com/gm/v1beta/models")
     );
 }
 

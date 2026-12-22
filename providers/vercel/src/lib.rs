@@ -8,12 +8,10 @@ use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
     EMBEDDINGS_PATH, SYSTEMONE_PATH,
-    catalog::attach_reasoning_metadata,
-    extract_model_protocols_and_apis, format_unix_secs_rfc3339, is_passthrough_protocol,
-    parse_json_f64,
+    catalog::{attach_provider_pricing, parse_openai_compatible_models},
+    format_unix_secs_rfc3339, is_passthrough_protocol, parse_json_f64,
     provider::{
-        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor,
-        apply_pure_passthrough_metadata, auth_headers_for_path,
+        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, auth_headers_for_path,
     },
 };
 
@@ -21,6 +19,7 @@ pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "vercel";
+pub const API_HOST: &str = "ai-gateway.vercel.sh";
 /// Vercel AI Gateway API 根地址。
 pub const API_BASE: &str = "https://ai-gateway.vercel.sh/v1";
 /// OpenAI Chat 上游地址。
@@ -96,92 +95,78 @@ fn has_tag(obj: &serde_json::Map<String, Value>, target: &str) -> bool {
 }
 
 /// 解析 Vercel AI Gateway `/v1/models` 目录为 ZenPie 模型清单。
-pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Vec<Value> {
-    let Some(data) = body.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in data {
-        let Some(obj) = item.as_object() else {
+pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Value>, PluginError> {
+    let mut out = parse_openai_compatible_models(body, &PROTOCOLS, API_HOST, false, allowlist)?;
+    for item in &mut out {
+        let Some(entry) = item.as_object_mut() else {
             continue;
         };
-        let Some(id) = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if let Some(allow) = allowlist
-            && !allow.iter().any(|a| a == id)
-        {
-            continue;
-        }
-        let (mut protocols, supported_apis) = extract_model_protocols_and_apis(id, obj);
-        let pure_passthrough =
-            !protocols.is_empty() && protocols.iter().all(|p| is_passthrough_protocol(p));
-        if pure_passthrough {
-            let mut map = serde_json::Map::new();
-            map.insert("id".into(), json!(id));
-            map.insert(
-                "name".into(),
-                json!(obj.get("name").and_then(Value::as_str).unwrap_or(id)),
-            );
-            apply_pure_passthrough_metadata(&mut map, &protocols, &supported_apis);
-            out.push(Value::Object(map));
-            continue;
-        }
-        if protocols.is_empty() {
-            protocols = PROTOCOLS.iter().map(|p| (*p).to_string()).collect();
-        }
-        let supports_images = has_tag(obj, "vision");
-        let reasoning = has_tag(obj, "reasoning");
-        let mut entry = json!({
-            "id": id,
-            "name": obj.get("name").and_then(Value::as_str).unwrap_or(id),
-            "protocols": protocols,
-            "capabilities": {
-                "supports_images": supports_images,
-                "reasoning": reasoning,
-                "tool_call": true,
-            },
-        });
-        if !supported_apis.is_empty() {
-            entry["supported_apis"] = json!(supported_apis);
-        }
-        if let Some(map) = entry.as_object_mut() {
-            attach_reasoning_metadata(id, obj, map);
-        }
-        let ctx = obj
-            .get("context_window")
-            .or_else(|| obj.get("context_length"))
-            .and_then(Value::as_u64);
-        if let Some(c) = ctx {
-            let max_out = obj
-                .get("max_tokens")
-                .or_else(|| obj.get("max_output_tokens"))
-                .and_then(Value::as_u64);
-            entry["limit"] = json!({
-                "context": c,
-                "output": max_out.unwrap_or(16_384),
+        let is_special = entry
+            .get("protocols")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                !arr.is_empty()
+                    && arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .all(|p| matches!(p, "images" | "videos") || is_passthrough_protocol(p))
             });
+        let pricing_val = entry.remove("pricing");
+        if !is_special {
+            if has_tag(entry, "vision") {
+                let caps = entry
+                    .entry("capabilities".to_string())
+                    .or_insert_with(|| json!({}));
+                if let Some(c) = caps.as_object_mut() {
+                    c.insert("supports_images".into(), json!(true));
+                }
+            }
+            if has_tag(entry, "reasoning") {
+                let caps = entry
+                    .entry("capabilities".to_string())
+                    .or_insert_with(|| json!({}));
+                if let Some(c) = caps.as_object_mut() {
+                    c.entry("reasoning").or_insert_with(|| json!(true));
+                }
+            }
+            let mut limit = serde_json::Map::new();
+            if let Some(c) = entry
+                .get("context_window")
+                .or_else(|| entry.get("context_length"))
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+            {
+                limit.insert("context".into(), json!(c));
+            }
+            if let Some(max_out) = entry
+                .get("max_tokens")
+                .or_else(|| entry.get("max_output_tokens"))
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+            {
+                limit.insert("output".into(), json!(max_out));
+            }
+            if !limit.is_empty() {
+                entry.insert("limit".into(), Value::Object(limit));
+            }
         }
-        if let Some(pricing) = obj.get("pricing")
+        if let Some(pricing) = pricing_val
             && let (Some(inp), Some(outp)) = (
                 parse_per_1m(pricing.get("input").or_else(|| pricing.get("prompt"))),
                 parse_per_1m(pricing.get("output").or_else(|| pricing.get("completion"))),
             )
         {
-            entry["cost"] = json!({
-                "input": inp,
-                "output": outp,
-                "currency": "USD",
-            });
+            attach_provider_pricing(
+                entry,
+                json!({
+                    "input": inp,
+                    "output": outp,
+                    "currency": "USD",
+                }),
+            );
         }
-        out.push(entry);
     }
-    out
+    Ok(out)
 }
 
 fn parse_timestamp(v: Option<&Value>) -> Option<String> {
@@ -364,6 +349,7 @@ fn list_providers(_: Value) -> Option<Value> {
         )
         .brand_label("Vercel AI Gateway")
         .short_label("Vercel")
+        .aggregator(true)
         .aliases(&["vercel-ai-gateway", "vercel-ai"])
         .default_base_url(API_BASE)
         .key_prefixes(&["vck_"])
@@ -409,7 +395,7 @@ mod wasm {
                 key_id: &key_id,
                 error_prefix: "获取 Vercel AI Gateway 模型列表失败",
             })?;
-            Ok(Value::Array(parse_models(&v, allowlist.as_deref())))
+            Ok(Value::Array(parse_models(&v, allowlist.as_deref())?))
         })())
     }
 
@@ -528,10 +514,12 @@ mod tests {
                 ]
             }),
             None,
-        );
+        )
+        .expect("models");
         assert_eq!(catalog.len(), 2);
         assert_eq!(catalog[0]["capabilities"]["supports_images"], true);
-        assert_eq!(catalog[0]["cost"]["input"], 3.0);
+        assert_eq!(catalog[0]["capabilities"]["pricing"]["input"], 3.0);
+        assert_eq!(catalog[0]["capabilities"]["pricing"]["source"], "provider");
         assert_eq!(catalog[1]["protocols"], json!(["embeddings"]));
 
         let q = parse_credits_quota(&json!({

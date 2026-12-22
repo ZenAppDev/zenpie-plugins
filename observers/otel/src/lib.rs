@@ -11,8 +11,7 @@ use zenpie_plugins_kit::{join_url, sha256_hex, str_of};
 mod ui;
 pub use ui::{actions, build_status_view, build_ui_describe, config_schema};
 
-/// 插件版本号（与 `plugin.toml` 同步，用于 OTLP SDK / Scope 元数据）。
-pub const PLUGIN_VERSION: &str = "0.0.4";
+pub const PLUGIN_VERSION: &str = "0.0.6";
 /// 队列在宿主易失内存存储中的键名（避免每条事件频繁落盘）。
 pub const QUEUE_STORAGE_KEY: &str = "mem.otel.queue";
 /// 统计信息在宿主易失内存存储中的键名。
@@ -340,6 +339,38 @@ pub fn build_otlp_traces(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
     })
 }
 
+fn read_usage_i64(usage: &Value, keys: &[&str]) -> Option<i64> {
+    keys.iter()
+        .find_map(|k| usage.get(*k).and_then(Value::as_i64))
+}
+
+fn read_nonneg_f64(v: Option<&Value>) -> Option<f64> {
+    v.and_then(Value::as_f64)
+        .filter(|c| c.is_finite() && *c >= 0.0)
+}
+
+fn event_cost_usd(payload: &Value) -> (Option<f64>, Option<f64>) {
+    let cost_obj = payload.get("cost").and_then(Value::as_object);
+    let billed = cost_obj
+        .and_then(|c| read_nonneg_f64(c.get("billed_usd").or_else(|| c.get("billed_cost_usd"))))
+        .or_else(|| read_nonneg_f64(payload.get("billed_cost_usd")))
+        .or_else(|| read_nonneg_f64(payload.get("cost_usd")));
+    let list = cost_obj
+        .and_then(|c| read_nonneg_f64(c.get("list_usd").or_else(|| c.get("list_cost_usd"))))
+        .or_else(|| read_nonneg_f64(payload.get("list_cost_usd")));
+    (billed, list)
+}
+
+fn event_attr_str<'a>(payload: &'a Value, field: &str) -> &'a str {
+    let top = str_of(payload, field);
+    if !top.is_empty() {
+        return top;
+    }
+    payload
+        .get("attribution")
+        .map_or("", |attr| str_of(attr, field))
+}
+
 fn event_to_span(ev: &QueuedEvent, idx: usize) -> Value {
     let p = &ev.payload;
     let (trace_id, span_id) = derive_trace_and_span_ids(&ev.event_type, p, idx);
@@ -355,6 +386,23 @@ fn event_to_span(ev: &QueuedEvent, idx: usize) -> Value {
         ("surface", "zenpie.surface"),
         ("agent_id", "zenpie.agent_id"),
         ("model", "gen_ai.request.model"),
+        ("actual_model", "gen_ai.response.model"),
+        ("provider", "zenpie.provider"),
+        ("purpose", "zenpie.purpose"),
+        ("purpose_tag", "zenpie.purpose_tag"),
+        ("billing_mode", "zenpie.billing_mode"),
+        ("route", "zenpie.route"),
+        ("route_name", "zenpie.route"),
+        ("route_kind", "zenpie.route_kind"),
+        ("session_id", "zenpie.session_id"),
+        ("subagent", "zenpie.subagent"),
+        ("parent_agent", "zenpie.parent_agent"),
+        ("key_id", "zenpie.key_id"),
+        ("key_label", "zenpie.key_label"),
+        ("asked_effort", "zenpie.asked_effort"),
+        ("reasoning_effort", "zenpie.reasoning_effort"),
+        ("sent_effort", "zenpie.sent_effort"),
+        ("service_tier", "zenpie.service_tier"),
         ("target_type", "zenpie.target_type"),
         ("target_id", "zenpie.target_id"),
         ("zone", "zenpie.zone"),
@@ -364,8 +412,8 @@ fn event_to_span(ev: &QueuedEvent, idx: usize) -> Value {
         ("plugin_id", "zenpie.plugin_id"),
         ("error_code", "error.type"),
     ] {
-        let val = str_of(p, field);
-        if !val.is_empty() {
+        let val = event_attr_str(p, field);
+        if !val.is_empty() && !attrs.iter().any(|a| a["key"] == attr_key) {
             attrs.push(otlp_attr_str(attr_key, val));
         }
     }
@@ -375,46 +423,63 @@ fn event_to_span(ev: &QueuedEvent, idx: usize) -> Value {
     if let Some(ttft) = p.get("ttft_ms").and_then(Value::as_i64) {
         attrs.push(otlp_attr_int("zenpie.ttft_ms", ttft));
     }
+    if let Some(first_text) = p.get("first_text_ms").and_then(Value::as_i64) {
+        attrs.push(otlp_attr_int("zenpie.first_text_ms", first_text));
+    }
+    if let Some(gen_ms) = p.get("generation_ms").and_then(Value::as_i64) {
+        attrs.push(otlp_attr_int("zenpie.generation_ms", gen_ms));
+    }
     if let Some(cross) = p.get("cross_zone_fallback").and_then(Value::as_bool) {
         attrs.push(otlp_attr_bool("zenpie.cross_zone_fallback", cross));
     }
     if let Some(usage) = p.get("usage") {
-        if let Some(inp) = usage.get("input_tokens").and_then(Value::as_i64) {
+        if let Some(inp) = read_usage_i64(usage, &["input_tokens", "prompt_tokens"]) {
             attrs.push(otlp_attr_int("gen_ai.usage.input_tokens", inp));
         }
-        if let Some(outp) = usage.get("output_tokens").and_then(Value::as_i64) {
+        if let Some(outp) = read_usage_i64(usage, &["output_tokens", "completion_tokens"]) {
             attrs.push(otlp_attr_int("gen_ai.usage.output_tokens", outp));
         }
-        if let Some(cached) = usage
-            .get("cached_tokens")
-            .or_else(|| usage.get("cache_read_input_tokens"))
-            .and_then(Value::as_i64)
-            .filter(|n| *n > 0)
+        if let Some(cached) = read_usage_i64(
+            usage,
+            &[
+                "cache_read_tokens",
+                "cached_tokens",
+                "cache_read_input_tokens",
+            ],
+        )
+        .filter(|n| *n > 0)
         {
             attrs.push(otlp_attr_int("gen_ai.usage.cache_read_tokens", cached));
         }
-        if let Some(cache_w) = usage
-            .get("cache_write_tokens")
-            .or_else(|| usage.get("cache_creation_input_tokens"))
-            .and_then(Value::as_i64)
-            .filter(|n| *n > 0)
+        if let Some(cache_w) = read_usage_i64(
+            usage,
+            &["cache_write_tokens", "cache_creation_input_tokens"],
+        )
+        .filter(|n| *n > 0)
         {
             attrs.push(otlp_attr_int("gen_ai.usage.cache_creation_tokens", cache_w));
         }
-        if let Some(reason) = usage
-            .get("reasoning_tokens")
-            .and_then(Value::as_i64)
-            .filter(|n| *n > 0)
+        if let Some(cache_w_1h) =
+            read_usage_i64(usage, &["cache_write_1h_tokens"]).filter(|n| *n > 0)
         {
+            attrs.push(otlp_attr_int(
+                "gen_ai.usage.cache_creation_1h_tokens",
+                cache_w_1h,
+            ));
+        }
+        if let Some(reason) = read_usage_i64(usage, &["reasoning_tokens"]).filter(|n| *n > 0) {
             attrs.push(otlp_attr_int("gen_ai.usage.reasoning_tokens", reason));
         }
     }
-    if let Some(cost) = p
-        .get("cost_usd")
-        .and_then(Value::as_f64)
-        .filter(|c| c.is_finite() && *c >= 0.0)
-    {
+    let (billed_cost, list_cost) = event_cost_usd(p);
+    if let Some(cost) = billed_cost.or(list_cost) {
         attrs.push(otlp_attr_double("gen_ai.usage.cost_usd", cost));
+    }
+    if let Some(billed) = billed_cost {
+        attrs.push(otlp_attr_double("zenpie.cost.billed_usd", billed));
+    }
+    if let Some(list) = list_cost {
+        attrs.push(otlp_attr_double("zenpie.cost.list_usd", list));
     }
 
     let is_error = ev.event_type == "request.failed"
@@ -471,8 +536,10 @@ pub fn build_otlp_metrics(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
     let mut output_tokens = 0i64;
     let mut cached_tokens = 0i64;
     let mut cache_write_tokens = 0i64;
+    let mut cache_write_1h_tokens = 0i64;
     let mut reasoning_tokens = 0i64;
     let mut cost_usd = 0.0f64;
+    let mut list_cost_usd = 0.0f64;
     let mut latency_sum = 0i64;
     let mut latest_ts_ms = 0u64;
 
@@ -483,36 +550,35 @@ pub fn build_otlp_metrics(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
             "request.completed" => {
                 completed += 1;
                 latency_sum += p.get("latency_ms").and_then(Value::as_i64).unwrap_or(0);
-                if let Some(c) = p
-                    .get("cost_usd")
-                    .and_then(Value::as_f64)
-                    .filter(|c| c.is_finite() && *c >= 0.0)
-                {
+                let (billed, list) = event_cost_usd(p);
+                if let Some(c) = billed {
                     cost_usd += c;
                 }
+                if let Some(l) = list {
+                    list_cost_usd += l;
+                }
                 if let Some(usage) = p.get("usage") {
-                    input_tokens += usage
-                        .get("input_tokens")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0);
-                    output_tokens += usage
-                        .get("output_tokens")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0);
-                    cached_tokens += usage
-                        .get("cached_tokens")
-                        .or_else(|| usage.get("cache_read_input_tokens"))
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0);
-                    cache_write_tokens += usage
-                        .get("cache_write_tokens")
-                        .or_else(|| usage.get("cache_creation_input_tokens"))
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0);
-                    reasoning_tokens += usage
-                        .get("reasoning_tokens")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0);
+                    input_tokens +=
+                        read_usage_i64(usage, &["input_tokens", "prompt_tokens"]).unwrap_or(0);
+                    output_tokens +=
+                        read_usage_i64(usage, &["output_tokens", "completion_tokens"]).unwrap_or(0);
+                    cached_tokens += read_usage_i64(
+                        usage,
+                        &[
+                            "cache_read_tokens",
+                            "cached_tokens",
+                            "cache_read_input_tokens",
+                        ],
+                    )
+                    .unwrap_or(0);
+                    cache_write_tokens += read_usage_i64(
+                        usage,
+                        &["cache_write_tokens", "cache_creation_input_tokens"],
+                    )
+                    .unwrap_or(0);
+                    cache_write_1h_tokens +=
+                        read_usage_i64(usage, &["cache_write_1h_tokens"]).unwrap_or(0);
+                    reasoning_tokens += read_usage_i64(usage, &["reasoning_tokens"]).unwrap_or(0);
                 }
             }
             "request.failed" => {
@@ -555,6 +621,13 @@ pub fn build_otlp_metrics(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
             cache_write_tokens,
         ));
     }
+    if cache_write_1h_tokens > 0 {
+        metrics.push(sum_metric(
+            "zenpie.tokens.cache_write_1h",
+            "{token}",
+            cache_write_1h_tokens,
+        ));
+    }
     if reasoning_tokens > 0 {
         metrics.push(sum_metric(
             "zenpie.tokens.reasoning",
@@ -572,6 +645,20 @@ pub fn build_otlp_metrics(cfg: &OtelSettings, batch: &[QueuedEvent]) -> Value {
                 "dataPoints": [{
                     "timeUnixNano": time_ns,
                     "asDouble": cost_usd,
+                }]
+            }
+        }));
+    }
+    if list_cost_usd > 0.0 {
+        metrics.push(json!({
+            "name": "zenpie.cost.list_usd",
+            "unit": "USD",
+            "sum": {
+                "aggregationTemporality": 1,
+                "isMonotonic": true,
+                "dataPoints": [{
+                    "timeUnixNano": time_ns,
+                    "asDouble": list_cost_usd,
                 }]
             }
         }));

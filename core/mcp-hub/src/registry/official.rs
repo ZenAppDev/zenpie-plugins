@@ -48,6 +48,10 @@ fn official_record_active(record: &Value) -> bool {
         .is_none_or(|status| status == "active")
 }
 
+fn is_streamable_http_kind(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("streamable-http") || kind.eq_ignore_ascii_case("http")
+}
+
 fn official_listing(record: &Value) -> Option<Listing> {
     if !official_record_active(record) {
         return None;
@@ -66,7 +70,10 @@ fn official_listing(record: &Value) -> Option<Listing> {
     let streamable_http = server
         .get("remotes")
         .and_then(Value::as_array)
-        .is_some_and(|arr| arr.iter().any(|r| str_of(r, "type") == "streamable-http"));
+        .is_some_and(|arr| {
+            arr.iter()
+                .any(|r| is_streamable_http_kind(str_of(r, "type")))
+        });
     Some(Listing {
         name: name.to_string(),
         version: version.to_string(),
@@ -169,7 +176,7 @@ pub fn parse_official_preview(
     if let Some(remotes) = server.get("remotes").and_then(Value::as_array) {
         for remote in remotes {
             let kind = str_of(remote, "type");
-            if kind == "streamable-http" {
+            if is_streamable_http_kind(kind) {
                 if let Some(ep) = parse_remote_endpoint(remote) {
                     if urls.insert(ep.url.clone()) {
                         endpoints.push(ep);

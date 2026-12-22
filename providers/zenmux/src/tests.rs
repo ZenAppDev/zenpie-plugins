@@ -92,7 +92,7 @@ fn providers_payload_exposes_quota_pool_and_generic_extra_pools() {
     for (item, plan) in list.iter().zip(PLANS.iter()) {
         assert_eq!(item["id"], plan.id);
         assert_eq!(item["name"], plan.label);
-        assert_eq!(item["kind"], "zenmux");
+        assert_eq!(item["kind"], "aggregator");
         assert_eq!(
             item["protocols"],
             json!(["openai", "openai_responses", "anthropic", "gemini"])

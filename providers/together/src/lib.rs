@@ -9,7 +9,9 @@ use zenpie_plugins_kit::{
     EMBEDDINGS_PATH, RERANK_PATH,
     catalog::parse_openai_compatible_models,
     check_non_blank_key,
-    provider::{AuthMethodSpec, ProviderDescriptor, bearer_auth_headers},
+    provider::{
+        AuthMethodSpec, ProviderDescriptor, apply_pure_passthrough_metadata, bearer_auth_headers,
+    },
 };
 
 /// Provider ID 与缺省 KeyPool 名。
@@ -68,16 +70,14 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Va
             .as_deref()
         {
             Some("embedding" | "embeddings") => {
-                obj.insert("protocols".into(), json!(["embeddings"]));
-                obj.insert("supported_apis".into(), json!(["embeddings"]));
-                obj.remove("reasoning_efforts");
-                obj.remove("default_reasoning_effort");
+                let protos = vec!["embeddings".to_string()];
+                obj.remove("supported_apis");
+                apply_pure_passthrough_metadata(obj, &protos, &protos);
             }
             Some("rerank" | "reranker") => {
-                obj.insert("protocols".into(), json!(["rerank"]));
-                obj.insert("supported_apis".into(), json!(["rerank"]));
-                obj.remove("reasoning_efforts");
-                obj.remove("default_reasoning_effort");
+                let protos = vec!["rerank".to_string()];
+                obj.remove("supported_apis");
+                apply_pure_passthrough_metadata(obj, &protos, &protos);
             }
             _ => {}
         }
@@ -98,6 +98,7 @@ pub fn providers_payload() -> Value {
         )
         .brand_label("Together AI")
         .short_label("Together")
+        .aggregator(true)
         .aliases(&["togetherai", "together-ai"])
         .default_base_url(API_BASE)
         .console_url(CONSOLE_URL)

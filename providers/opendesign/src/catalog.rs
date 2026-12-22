@@ -591,7 +591,6 @@ fn normalize_model(id: &str, item: Option<&Value>) -> Value {
         "input_modalities": input_list,
         "output_modalities": ["text"],
         "capabilities": {
-            "reasoning": reasoning,
             "tool_call": true,
             "attachment": attachment,
             "input": Value::Object(input_map),
@@ -602,8 +601,31 @@ fn normalize_model(id: &str, item: Option<&Value>) -> Value {
             "with_function_tools": false,
             "quirks": [],
         },
-        "reasoning_efforts": efforts,
     });
+    if let Some(out_obj) = out.as_object_mut() {
+        if seed.is_some() {
+            if let Some(caps) = out_obj
+                .get_mut("capabilities")
+                .and_then(Value::as_object_mut)
+            {
+                caps.insert("reasoning".into(), json!(reasoning));
+            }
+            out_obj.insert("reasoning_efforts".into(), json!(efforts));
+        } else {
+            let src = item.and_then(Value::as_object).cloned().unwrap_or_default();
+            zenpie_plugins_kit::catalog::attach_reasoning_metadata(id, &src, out_obj);
+            if !out_obj.contains_key("reasoning_efforts") {
+                out_obj.insert("reasoning_efforts".into(), json!([]));
+            }
+            if let Some(caps) = out_obj
+                .get_mut("capabilities")
+                .and_then(Value::as_object_mut)
+            {
+                caps.entry("reasoning".to_string())
+                    .or_insert_with(|| json!(reasoning));
+            }
+        }
+    }
     if let Some(mult) = rate_multiplier(id, cost_word) {
         out["rate"] = json!(format_rate(mult));
         out["rate_multiplier"] = json!(mult);

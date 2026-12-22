@@ -1,5 +1,3 @@
-//! `mcp-hub` Wasm 端运行时实现（`wasm32-unknown-unknown`）：HTTP / stdio 上游 RPC 与 WIT 导出。
-
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
@@ -12,15 +10,28 @@ use zenpie_plugins_kit::{
 };
 
 use crate::{
-    EnvVar, PEER_PREFIX, Server, ServerTransport, TOOL_PREFIX, build_stdio_request, cat2, cat3,
-    cat4, describe, entry, err_code, err_input, err_internal, initialize_request,
-    initialized_notification, invoke_pure_action, oauth, oauth_wasm, parse_peers,
-    parse_plugin_tools, parse_rpc_body, parse_stdio_rpc_responses, peer_entries,
-    plugin_tool_entries, registry, rpc_error_message, servers, should_report_keypool_error,
-    split_id, test_server_result, to_json_bytes, tool_input_schema, visible_servers,
+    EnvVar, MCP_PROTOCOL_VERSION, PEER_PREFIX, Server, ServerTransport, TOOL_PREFIX,
+    build_stdio_request, cat2, cat3, cat4, describe, entry_with_schema, err_code, err_input,
+    err_internal, initialize_request, initialized_notification, invoke_pure_action, oauth,
+    oauth_wasm, opt_str_val, parse_peers, parse_plugin_tools, parse_rpc_body_for_id,
+    parse_stdio_rpc_responses, peer_entries_with_schemas, plugin_tool_entries_with_schemas,
+    registry, rpc_error_message, servers, should_report_keypool_error, split_id,
+    test_server_result, to_json_bytes, tool_input_schema, visible_servers,
 };
 
-/// 一次 JSON-RPC 往返（HTTP 与 stdio 均由本插件完成 initialize 握手与响应解析）。
+const MAX_TOOLS_LIST_PAGES: usize = 16;
+
+fn strip_bearer_prefix(raw: &str) -> &str {
+    let mut s = raw.trim();
+    loop {
+        if s.len() >= 7 && s[..7].eq_ignore_ascii_case("bearer ") {
+            s = s[7..].trim_start();
+        } else {
+            return s;
+        }
+    }
+}
+
 fn rpc(server: &Server, method: &str, params: Value) -> Result<Value, PluginError> {
     match &server.transport {
         ServerTransport::Http { url, .. } => rpc_http(server, url, method, params),
@@ -39,6 +50,32 @@ fn rpc(server: &Server, method: &str, params: Value) -> Result<Value, PluginErro
             *timeout_ms,
         ),
     }
+}
+
+fn rpc_list_all_tools(server: &Server) -> Result<Vec<Value>, PluginError> {
+    let mut all_tools = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen_cursors = BTreeSet::new();
+    for _ in 0..MAX_TOOLS_LIST_PAGES {
+        let mut params = Map::new();
+        if let Some(ref c) = cursor {
+            params.insert("cursor".to_string(), Value::String(c.clone()));
+        }
+        let page = rpc(server, "tools/list", Value::Object(params))?;
+        if let Some(arr) = page.get("tools").and_then(Value::as_array) {
+            all_tools.extend(arr.iter().cloned());
+        }
+        let next = page
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match next {
+            Some(c) if seen_cursors.insert(c.to_string()) => cursor = Some(c.to_string()),
+            _ => break,
+        }
+    }
+    Ok(all_tools)
 }
 
 fn rpc_stdio(
@@ -92,8 +129,15 @@ fn http_status_error(server_id: &str, stage: &str, status: u16) -> PluginError {
 }
 
 fn session_cache_key(server_id: &str, url: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let h = fnv1a_64(cat3(server_id, "\n", url).as_bytes());
-    format!("mem.mcp.sess.{h:016x}")
+    let mut out = String::with_capacity(29);
+    out.push_str("mem.mcp.sess.");
+    for shift in (0..16).rev() {
+        let nibble = ((h >> (shift * 4)) & 0xf) as usize;
+        out.push(HEX[nibble] as char);
+    }
+    out
 }
 
 fn load_cached_session(key: &str) -> Option<String> {
@@ -218,6 +262,7 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
     let mut base = vec![
         header("content-type", "application/json"),
         header("accept", "application/json, text/event-stream"),
+        header("mcp-protocol-version", MCP_PROTOCOL_VERSION),
     ];
     let oauth_lease = attach_oauth_lease(server, &mut base)?;
     let mut leases: Vec<(String, String)> = Vec::new();
@@ -227,7 +272,7 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
         }
         let (key_id, secret) = host::keypool_acquire(&auth.pool)?;
         let value = if auth.bearer {
-            cat2("Bearer ", &secret)
+            cat2("Bearer ", strip_bearer_prefix(&secret))
         } else {
             secret
         };
@@ -239,9 +284,9 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
         let bytes = to_json_bytes(&body);
         http("POST", url, headers, Some(&bytes), 30_000)
     };
+    let rpc_id = Value::from(1);
     let rpc_body = jobj!("jsonrpc": "2.0", "id": 1, "method": method, "params": params);
 
-    // 优先复用易失内存中已握手的 mcp-session-id（单次 RTT）；会话失效（400/404/410）时自动清缓存并重握手
     if let Some(cached_sid) = load_cached_session(&sess_key) {
         let mut headers = base.clone();
         headers.push(header("mcp-session-id", &cached_sid));
@@ -253,7 +298,7 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
                     save_cached_session(&sess_key, &new_sid);
                 }
                 report_http_leases(oauth_lease.as_ref(), &leases, status, &resp_h);
-                let mut v = parse_rpc_body(&raw)
+                let mut v = parse_rpc_body_for_id(&raw, Some(&rpc_id))
                     .ok_or_else(|| PluginError::internal("上游响应不是 JSON-RPC"))?;
                 if let Some(msg) = rpc_error_message(&v) {
                     return Err(PluginError::internal(cat3(&server.id, ": ", &msg)));
@@ -307,7 +352,8 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
             &leases,
         ));
     }
-    if let Some(init_body) = parse_rpc_body(&init_raw)
+    let init_id = Value::from(0);
+    if let Some(init_body) = parse_rpc_body_for_id(&init_raw, Some(&init_id))
         && let Some(msg) = rpc_error_message(&init_body)
     {
         report_http_leases(oauth_lease.as_ref(), &leases, 502, &h);
@@ -344,7 +390,8 @@ fn rpc_http(server: &Server, url: &str, method: &str, params: Value) -> Result<V
         ));
     }
     report_http_leases(oauth_lease.as_ref(), &leases, status, &resp_h);
-    let mut v = parse_rpc_body(&raw).ok_or_else(|| err_internal("上游响应不是 JSON-RPC"))?;
+    let mut v = parse_rpc_body_for_id(&raw, Some(&rpc_id))
+        .ok_or_else(|| err_internal("上游响应不是 JSON-RPC"))?;
     if let Some(msg) = rpc_error_message(&v) {
         return Err(err_internal(&cat3(&server.id, ": ", &msg)));
     }
@@ -361,6 +408,36 @@ fn agent_of(ctx: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+fn parse_server_filter(ctx: &Value) -> Option<BTreeSet<String>> {
+    let arr = ctx.get("server_ids")?.as_array()?;
+    let set: BTreeSet<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    Some(set)
+}
+
+fn parse_auth_expired_signal(err: &PluginError) -> Option<(String, Option<String>)> {
+    if err.code != "auth-expired" {
+        return None;
+    }
+    let rest = err.message.trim().strip_prefix("mcp_oauth_401:")?;
+    let (sid, hash) = match rest.split_once(':') {
+        Some((s, h)) => {
+            let trimmed_h = h.trim();
+            (
+                s.trim(),
+                (!trimmed_h.is_empty()).then(|| trimmed_h.to_string()),
+            )
+        }
+        None => (rest.trim(), None),
+    };
+    (!sid.is_empty()).then(|| (sid.to_string(), hash))
+}
+
 pub fn discover_catalog(args: Value) -> Option<Value> {
     let s = settings("default");
     let ctx = &args["ctx"];
@@ -368,9 +445,24 @@ pub fn discover_catalog(args: Value) -> Option<Value> {
         .get("include_dynamic")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let structured = ctx
+        .get("structured_response")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let skip_local_extras = ctx
+        .get("skip_reflected_and_peers")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let server_filter = parse_server_filter(ctx);
     let agent = agent_of(ctx);
     let mut out = Vec::new();
+    let mut auth_expired = Vec::new();
     for (server, mode) in visible_servers(&s, agent.as_deref()) {
+        if let Some(ref filter) = server_filter
+            && !filter.contains(&server.id)
+        {
+            continue;
+        }
         if mode == LoadMode::Dynamic && !include_dynamic {
             out.push(jobj!(
                 "id": cat2(&server.id, "::*"),
@@ -381,39 +473,55 @@ pub fn discover_catalog(args: Value) -> Option<Value> {
             ));
             continue;
         }
-        match rpc(&server, "tools/list", Value::Object(Map::new())) {
-            Ok(r) => {
-                for t in r
-                    .get("tools")
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[])
-                {
+        match rpc_list_all_tools(&server) {
+            Ok(tools) => {
+                let include_schema = mode == LoadMode::Static || include_dynamic;
+                for t in &tools {
                     if str_of(t, "name").trim().is_empty() {
                         continue;
                     }
-                    out.push(entry(&server, mode, t));
+                    out.push(entry_with_schema(&server, mode, t, include_schema));
                 }
             }
-            // 单个上游故障不影响其它服务
-            Err(e) => host::log(3, &cat3(&server.id, " 不可用：", &e.message)),
+            Err(e) => {
+                if let Some((sid, stale_hash)) = parse_auth_expired_signal(&e) {
+                    auth_expired.push(jobj!(
+                        "server_id": sid,
+                        "stale_hash": opt_str_val(stale_hash.as_deref()),
+                    ));
+                }
+                host::log(3, &cat3(&server.id, " 不可用：", &e.message));
+            }
         }
     }
-    // Slot::Tools 插件反射工具：按三维矩阵过滤与命名，Schema 展开和执行由宿主直达对应插件
-    let reflected = plugin_tool_entries(&s, agent.as_deref(), &parse_plugin_tools(ctx));
-    let reserved_names: BTreeSet<String> = reflected
-        .iter()
-        .filter_map(|e| e.get("name").and_then(Value::as_str).map(str::to_string))
-        .collect();
-    out.extend(reflected);
-    // 对等节点自有工具：按矩阵过滤与命名，调用由宿主单跳转发
-    out.extend(peer_entries(
-        &s,
-        agent.as_deref(),
-        &parse_peers(ctx),
-        &reserved_names,
-    ));
-    result(Ok(Value::Array(out)))
+    if !skip_local_extras {
+        let reflected = plugin_tool_entries_with_schemas(
+            &s,
+            agent.as_deref(),
+            &parse_plugin_tools(ctx),
+            include_dynamic,
+        );
+        let reserved_names: BTreeSet<String> = reflected
+            .iter()
+            .filter_map(|e| e.get("name").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        out.extend(reflected);
+        out.extend(peer_entries_with_schemas(
+            &s,
+            agent.as_deref(),
+            &parse_peers(ctx),
+            &reserved_names,
+            include_dynamic,
+        ));
+    }
+    if structured {
+        result(Ok(jobj!(
+            "items": out,
+            "auth_expired": auth_expired,
+        )))
+    } else {
+        result(Ok(Value::Array(out)))
+    }
 }
 
 fn find(args: &Value) -> Result<(Server, String), PluginError> {
@@ -446,10 +554,10 @@ pub fn load_tool_schema(args: Value) -> Option<Value> {
     }
     result((|| {
         let (server, tool) = find(&args)?;
-        let r = rpc(&server, "tools/list", Value::Object(Map::new()))?;
-        r.get("tools")
-            .and_then(Value::as_array)
-            .and_then(|a| a.iter().find(|t| str_of(t, "name") == tool))
+        let tools = rpc_list_all_tools(&server)?;
+        tools
+            .iter()
+            .find(|t| str_of(t, "name") == tool)
             .map(tool_input_schema)
             .ok_or_else(|| PluginError::invalid_input(cat3("工具 ", &tool, " 不存在")))
     })())
@@ -512,8 +620,7 @@ pub fn invoke_action(args: Value) -> Option<Value> {
                 return result(Err(err_input(&cat3("未知 MCP 服务 `", server_id, "`"))));
             };
             result(
-                rpc(&server, "tools/list", Value::Object(Map::new()))
-                    .map(|r| test_server_result(&r)),
+                rpc_list_all_tools(&server).map(|tools| test_server_result(&jobj!("tools": tools))),
             )
         }
         _ => result(Err(PluginError::unsupported(cat3(
