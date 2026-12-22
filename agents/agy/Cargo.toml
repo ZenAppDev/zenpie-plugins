@@ -1,6 +1,6 @@
 [package]
 name = "agent-agy"
-description = "ZenPie agent 插件：Antigravity CLI（agy，Plan-Only 配置同步）"
+description = "ZenPie agent 插件：Antigravity CLI（agy，MCP / GEMINI.md / 技能同步，不支持模型接入）"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

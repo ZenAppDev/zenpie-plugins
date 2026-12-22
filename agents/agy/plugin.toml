@@ -1,7 +1,7 @@
 schema_version = 1
 id = "agent-agy"
 name = "Antigravity CLI"
-version = "0.0.4"
+version = "0.0.5"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.1.5"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "为 Antigravity CLI (agy) 同步独立 zenpie-settings.json 模型清单与思考强度档位、全局 MCP 聚合网关、技能库与 AGENTS.md 规则（不改动原 settings.json，写入前预览并自动备份）。"
+description = "为 Antigravity CLI (agy) 同步全局 MCP 聚合网关、GEMINI.md 规则与原生技能目录（不支持模型接入，写入前预览并自动备份）。"
 
 [[modules]]
 slot = "agent"
@@ -24,13 +24,10 @@ icon = "icon.svg"
 
 [capabilities]
 agent_paths = [
-  "~/.gemini/antigravity-cli/settings.json",
-  "~/.gemini/antigravity-cli/zenpie-settings.json",
   "~/.gemini/config/mcp_config.json",
-  "~/.gemini/config/AGENTS.md",
+  "~/.gemini/config/GEMINI.md",
   "~/.gemini/config/skills/**",
-  "$WORKSPACE/AGENTS.md",
-  "$WORKSPACE/.agents/skills/**",
+  "~/.gemini/config/AGENTS.md",
+  "~/.gemini/antigravity-cli/zenpie-settings.json",
 ]
 probe_binaries = ["agy"]
-shell_wrapper = true
