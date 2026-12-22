@@ -297,14 +297,18 @@ fn check(args: &[String]) -> Result<(), String> {
                             bytes.len()
                         ));
                     }
+                    let started = std::time::Instant::now();
                     match rt.compile(&bytes, &p.manifest) {
-                        Ok(m) => println!(
-                            "ok    {:<22} Stage 4 通过（{} / {} 字节，编译 {:?}）",
-                            p.manifest.id,
-                            m.size(),
-                            budget,
-                            m.compile_time()
-                        ),
+                        Ok(m) => {
+                            let elapsed = started.elapsed();
+                            println!(
+                                "ok    {:<22} Stage 4 通过（{} / {} 字节，编译 {:?}）",
+                                p.manifest.id,
+                                m.size(),
+                                budget,
+                                elapsed
+                            );
+                        }
                         Err(e) => errors.push(format!("{}: Stage 4 [{}] {e}", p.rel, e.code())),
                     }
                 }
