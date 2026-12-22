@@ -7,7 +7,11 @@ name: Validate Plugins
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'registry.json'
   pull_request:
+    paths-ignore:
+      - 'registry.json'
   workflow_dispatch:
     inputs:
       zenpie_ref:
@@ -30,12 +34,12 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Checkout ZenPie SDK
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ZenAppDev/zenpie
           ref: ${{ env.ZENPIE_REF }}
