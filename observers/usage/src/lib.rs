@@ -2,11 +2,14 @@ pub mod calibrate;
 pub mod ledger;
 pub mod mcp;
 pub mod preview;
+pub mod pricing;
 pub mod queries;
 pub mod scrub;
 pub mod settings;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_pricing;
 pub mod trace;
 pub mod ui;
 #[cfg(target_arch = "wasm32")]

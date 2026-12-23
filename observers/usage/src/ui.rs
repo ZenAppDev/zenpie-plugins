@@ -70,6 +70,19 @@ pub fn config_schema() -> ConfigSchema {
                 ..FieldSpec::default()
             },
             FieldSpec {
+                key: "model_prices".into(),
+                label: "自定义模型单价规则".into(),
+                description: Some(
+                    "JSON 对象：键为 供应商/模型、*/模型、供应商/* 或裸模型名（支持末尾 * 通配），值为 {\"input\":单价,\"output\":单价,\"cache_read\":缓存读,\"cache_write\":缓存写,\"cache_write_1h\":1小时缓存写}（美元/百万 Token）或 [输入, 输出] 简写。优先于默认兜底单价。"
+                        .into(),
+                ),
+                group: Some("费用估算".into()),
+                kind: FieldKind::JsonObject,
+                default: Some(json!("{}")),
+                advanced: true,
+                ..FieldSpec::default()
+            },
+            FieldSpec {
                 key: "default_input_per_1m".into(),
                 label: "缺省输入单价（美元 / 百万 Token）".into(),
                 description: Some("当模型目录未提供费率时的默认估算单价，填 0 表示不估算。".into()),

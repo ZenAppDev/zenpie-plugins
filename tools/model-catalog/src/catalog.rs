@@ -4,6 +4,7 @@ mod names;
 mod pricing;
 
 pub(crate) use pricing::lookup_alias_sibling_pricing;
+pub use pricing::{lookup_model_pricing, query_model_prices};
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};

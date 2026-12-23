@@ -190,6 +190,7 @@ struct TimeBucketAcc {
     reasoning_tokens: u64,
     billed_cost_usd: f64,
     list_cost_usd: f64,
+    unpriced_requests: u64,
 }
 
 impl TimeBucketAcc {
@@ -203,6 +204,7 @@ impl TimeBucketAcc {
         self.reasoning_tokens = self.reasoning_tokens.saturating_add(b.reasoning_tokens);
         self.billed_cost_usd = round_usd(self.billed_cost_usd + b.billed_cost_usd);
         self.list_cost_usd = round_usd(self.list_cost_usd + b.list_cost_usd);
+        self.unpriced_requests = self.unpriced_requests.saturating_add(b.unpriced_requests);
     }
 }
 
@@ -308,6 +310,7 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
     let mut billed_cost_usd = 0.0_f64;
     let mut list_cost_usd = 0.0_f64;
     let mut cache_saved_usd = 0.0_f64;
+    let mut unpriced_requests = 0u64;
     let mut latencies: Vec<u64> = Vec::new();
     let mut ttfts: Vec<u64> = Vec::new();
 
@@ -373,6 +376,7 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
             billed_cost_usd += b.billed_cost_usd;
             list_cost_usd += b.list_cost_usd;
             cache_saved_usd += b.cache_saved_usd;
+            unpriced_requests = unpriced_requests.saturating_add(b.unpriced_requests);
 
             let series_key = if hourly_series {
                 hour_start_ms
@@ -474,6 +478,7 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
                 "reasoning_tokens": acc.reasoning_tokens,
                 "billed_cost_usd": round_usd(acc.billed_cost_usd),
                 "list_cost_usd": round_usd(acc.list_cost_usd),
+            "unpriced_requests": acc.unpriced_requests,
             })
         })
         .collect();
@@ -516,6 +521,7 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
     out.insert("list_cost_usd".into(), json!(list_rounded));
     out.insert("cache_saved_usd".into(), json!(saved_rounded));
     out.insert("estimated_cost_usd".into(), json!(billed_rounded));
+    out.insert("unpriced_requests".into(), json!(unpriced_requests));
     out.insert(
         "lifetime_requests".into(),
         json!(ledger.effective_total_requests()),

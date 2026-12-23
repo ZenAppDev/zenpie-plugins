@@ -9,7 +9,6 @@ use crate::mcp::{
 use crate::queries::effective_gen_ms;
 use crate::settings::{
     MAX_TRACES_CAP, UsageSettings, event_attr_bool, event_attr_opt, non_empty, nonneg_f64,
-    round_usd,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,6 +99,7 @@ pub struct UsageTraceRecord {
     pub list_cost_usd: f64,
     pub cache_saved_usd: f64,
     pub estimated_cost_usd: f64,
+    pub has_pricing: bool,
     pub context_breakdown: Option<ContextBreakdown>,
 }
 
@@ -259,6 +259,10 @@ impl UsageTraceRecord {
             list_cost_usd: nonneg_f64(v.get("list_cost_usd")).unwrap_or(0.0),
             cache_saved_usd: nonneg_f64(v.get("cache_saved_usd")).unwrap_or(0.0),
             estimated_cost_usd: nonneg_f64(v.get("estimated_cost_usd")).unwrap_or(0.0),
+            has_pricing: v
+                .get("has_pricing")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             context_breakdown: v
                 .get("context_breakdown")
                 .and_then(ContextBreakdown::from_value),
@@ -339,6 +343,7 @@ impl UsageTraceRecord {
         put_f64_nonzero(&mut obj, "list_cost_usd", self.list_cost_usd);
         put_f64_nonzero(&mut obj, "cache_saved_usd", self.cache_saved_usd);
         obj.insert("estimated_cost_usd".into(), json!(self.estimated_cost_usd));
+        obj.insert("has_pricing".into(), json!(self.has_pricing));
         if let Some(bd) = &self.context_breakdown {
             let val = if summary_breakdown {
                 bd.summary_only().to_json()
@@ -604,7 +609,7 @@ impl UsageTraceRecord {
             }
         });
 
-        let cost_tokens = CostTokenInput {
+        let cost_tokens = crate::pricing::CostTokenInput {
             input_tokens: input_tokens.unwrap_or(0),
             output_tokens: output_tokens.unwrap_or(0),
             reasoning_tokens: reasoning_tokens.unwrap_or(0),
@@ -612,8 +617,32 @@ impl UsageTraceRecord {
             cache_write_tokens: cache_write_tokens.unwrap_or(0),
             cache_write_1h_tokens: cache_write_1h_tokens.unwrap_or(0),
         };
+        let mut model_candidates: Vec<String> = Vec::new();
+        for m in [&model, &actual_model, &served_model].into_iter().flatten() {
+            let t = m.trim();
+            if !t.is_empty() && !model_candidates.iter().any(|x| x == t) {
+                model_candidates.push(t.to_string());
+            }
+        }
+        let fallback = crate::pricing::FallbackPricing {
+            rules: &cfg.model_prices,
+            default_input_per_1m: cfg.default_input_per_1m,
+            default_output_per_1m: cfg.default_output_per_1m,
+        };
+        let cost_res = crate::pricing::resolve_event_costs(
+            payload,
+            &billing_mode,
+            provider.as_deref().unwrap_or(""),
+            &model_candidates,
+            &cost_tokens,
+            &fallback,
+        );
         let (billed_cost_usd, list_cost_usd, cache_saved_usd) =
-            resolve_event_costs(payload, &billing_mode, cost_tokens, cfg);
+            (cost_res.billed, cost_res.list, cost_res.cache_saved);
+        let has_pricing = cost_res.known_price
+            || is_mcp
+            || !billing_mode.eq_ignore_ascii_case("payg")
+            || (input_tokens.unwrap_or(0) == 0 && output_tokens.unwrap_or(0) == 0);
 
         let context_window = payload
             .get("context_window")
@@ -693,6 +722,7 @@ impl UsageTraceRecord {
             list_cost_usd,
             cache_saved_usd,
             estimated_cost_usd: billed_cost_usd,
+            has_pricing,
             context_breakdown: None,
         };
 
@@ -703,109 +733,6 @@ impl UsageTraceRecord {
         rec.context_breakdown = context_breakdown;
         Some(rec)
     }
-}
-
-struct CostTokenInput {
-    input_tokens: u64,
-    output_tokens: u64,
-    reasoning_tokens: u64,
-    cache_read_tokens: u64,
-    cache_write_tokens: u64,
-    cache_write_1h_tokens: u64,
-}
-
-fn resolve_event_costs(
-    payload: &Value,
-    billing_mode: &str,
-    tokens: CostTokenInput,
-    cfg: &UsageSettings,
-) -> (f64, f64, f64) {
-    let CostTokenInput {
-        input_tokens,
-        output_tokens,
-        reasoning_tokens,
-        cache_read_tokens,
-        cache_write_tokens,
-        cache_write_1h_tokens,
-    } = tokens;
-    if let Some(cost_obj) = payload.get("cost").and_then(Value::as_object) {
-        let billed = nonneg_f64(cost_obj.get("billed_usd")).unwrap_or(0.0);
-        let list = nonneg_f64(cost_obj.get("list_usd")).unwrap_or(billed);
-        let saved = nonneg_f64(cost_obj.get("cache_saved_usd")).unwrap_or(0.0);
-        return (round_usd(billed), round_usd(list), round_usd(saved));
-    }
-    if let Some(direct) = nonneg_f64(payload.get("cost_usd")) {
-        let list = nonneg_f64(payload.get("list_cost_usd")).unwrap_or(direct);
-        let saved = nonneg_f64(payload.get("cache_saved_usd")).unwrap_or(0.0);
-        return (round_usd(direct), round_usd(list), round_usd(saved));
-    }
-    if let Some(pricing) = payload.get("pricing").and_then(Value::as_object) {
-        let tier = if input_tokens > 272_000 {
-            pricing
-                .get("over_272k")
-                .or_else(|| pricing.get("context_over_272k"))
-                .or_else(|| pricing.get("over_200k"))
-                .or_else(|| pricing.get("context_over_200k"))
-                .and_then(Value::as_object)
-        } else if input_tokens > 200_000 {
-            pricing
-                .get("over_200k")
-                .or_else(|| pricing.get("context_over_200k"))
-                .and_then(Value::as_object)
-        } else {
-            None
-        };
-        let rate = |keys: &[&str]| -> Option<f64> {
-            tier.and_then(|t| keys.iter().find_map(|k| nonneg_f64(t.get(*k))))
-                .or_else(|| keys.iter().find_map(|k| nonneg_f64(pricing.get(*k))))
-        };
-        let in_rate = rate(&["input", "input_per_1m", "prompt"]).unwrap_or(0.0);
-        let out_rate = rate(&["output", "output_per_1m", "completion"]).unwrap_or(0.0);
-        let cr_rate = rate(&["cache_read", "cache_read_per_1m"]).unwrap_or(in_rate * 0.1);
-        let cw_rate = rate(&["cache_write", "cache_write_per_1m"]).unwrap_or(in_rate * 1.25);
-        let cw_1h_rate = rate(&[
-            "cache_write_1h",
-            "cache_write_1h_per_1m",
-            "input_cache_write_1h",
-        ])
-        .unwrap_or(in_rate * 2.0);
-        let rs_rate = rate(&["reasoning", "reasoning_per_1m"]).unwrap_or(out_rate);
-        if in_rate > 0.0 || out_rate > 0.0 || cr_rate > 0.0 || cw_rate > 0.0 || cw_1h_rate > 0.0 {
-            let cw_1h = cache_write_1h_tokens.min(cache_write_tokens);
-            let cw_5m = cache_write_tokens.saturating_sub(cw_1h);
-            let uncached_in = input_tokens
-                .saturating_sub(cache_read_tokens)
-                .saturating_sub(cache_write_tokens);
-            let reason = reasoning_tokens.min(output_tokens);
-            let non_reason_out = output_tokens.saturating_sub(reason);
-            let list = (uncached_in as f64 * in_rate
-                + cache_read_tokens as f64 * cr_rate
-                + cw_5m as f64 * cw_rate
-                + cw_1h as f64 * cw_1h_rate
-                + non_reason_out as f64 * out_rate
-                + reason as f64 * rs_rate)
-                / 1_000_000.0;
-            let saved = (cache_read_tokens as f64 * (in_rate - cr_rate).max(0.0)) / 1_000_000.0;
-            let billed = if billing_mode.eq_ignore_ascii_case("payg") {
-                list
-            } else {
-                0.0
-            };
-            return (round_usd(billed), round_usd(list), round_usd(saved));
-        }
-    }
-    if cfg.default_input_per_1m > 0.0 || cfg.default_output_per_1m > 0.0 {
-        let list = (input_tokens as f64 * cfg.default_input_per_1m
-            + output_tokens as f64 * cfg.default_output_per_1m)
-            / 1_000_000.0;
-        let billed = if billing_mode.eq_ignore_ascii_case("payg") {
-            list
-        } else {
-            0.0
-        };
-        return (round_usd(billed), round_usd(list), 0.0);
-    }
-    (0.0, 0.0, 0.0)
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

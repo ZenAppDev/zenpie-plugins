@@ -180,6 +180,27 @@ async fn stage4_model_catalog_streaming_refresh_304_status_and_batch_enrich() {
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].header("if-none-match"), Some("\"cat-v1\""));
 
+    let pricing = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "module": "default",
+                "call": {
+                    "action": "model-catalog-pricing",
+                    "provider_id": "my-custom-relay",
+                    "model_ids": ["gpt-5.4", "openai/gpt-5.4", "missing-model"]
+                }
+            }),
+        )
+        .await
+        .expect("pricing");
+    assert_eq!(pricing["catalog_populated"], json!(true));
+    assert_eq!(pricing["prices"]["gpt-5.4"]["input"], json!(5.0));
+    assert_eq!(pricing["prices"]["gpt-5.4"]["output"], json!(15.0));
+    assert_eq!(pricing["prices"]["openai/gpt-5.4"]["output"], json!(15.0));
+    assert!(pricing["prices"].get("missing-model").is_none());
+
     // 8. 批量富化从持久化索引读取并补全上限/模态/价格/发布日/能力标签
     let enriched = fx
         .call(

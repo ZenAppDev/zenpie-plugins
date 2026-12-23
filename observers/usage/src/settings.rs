@@ -26,6 +26,7 @@ pub struct UsageSettings {
     pub max_preview_entries: usize,
     pub default_input_per_1m: f64,
     pub default_output_per_1m: f64,
+    pub model_prices: Vec<crate::pricing::ModelPriceRule>,
 }
 
 impl Default for UsageSettings {
@@ -37,6 +38,7 @@ impl Default for UsageSettings {
             max_preview_entries: DEFAULT_MAX_PREVIEWS,
             default_input_per_1m: 0.0,
             default_output_per_1m: 0.0,
+            model_prices: Vec::new(),
         }
     }
 }
@@ -68,6 +70,7 @@ impl UsageSettings {
         {
             out.default_output_per_1m = f;
         }
+        out.model_prices = crate::pricing::parse_model_price_rules(v.get("model_prices"));
         out
     }
 }

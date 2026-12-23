@@ -3,6 +3,7 @@
 
 mod family_heuristics;
 mod names;
+mod pricing;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
