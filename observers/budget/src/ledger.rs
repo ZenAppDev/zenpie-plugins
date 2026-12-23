@@ -775,6 +775,17 @@ fn nonneg_f64(v: Option<&Value>) -> Option<f64> {
         .filter(|c| c.is_finite() && *c >= 0.0)
 }
 
+fn normalize_budget_billing_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "subscription" | "coding" | "coding_plan" | "design_plan" | "token_plan" | "agent_plan"
+        | "step_plan" | "builder" | "personal" | "nexus" | "plan" | "pro" | "plus" | "team"
+        | "enterprise" | "oauth" => "subscription",
+        "free" | "free_tier" => "free",
+        "local" | "ollama" | "self_hosted" => "local",
+        _ => "payg",
+    }
+}
+
 fn resolve_event_cost(
     payload: &Value,
     model: &str,
@@ -782,21 +793,35 @@ fn resolve_event_cost(
     cfg: &BudgetSettings,
 ) -> f64 {
     if let Some(cost_obj) = payload.get("cost").and_then(Value::as_object) {
-        let billing_mode = cost_obj
+        let raw_mode = cost_obj
             .get("billing_mode")
             .and_then(Value::as_str)
             .unwrap_or_else(|| event_attr_str(payload, "billing_mode"));
-        if cfg.include_subscription_list_cost
-            && billing_mode.eq_ignore_ascii_case("subscription")
-            && let Some(list_usd) = nonneg_f64(cost_obj.get("list_usd"))
-        {
-            return list_usd;
+        let billing_mode = normalize_budget_billing_mode(raw_mode);
+        let has_pricing = payload
+            .get("has_pricing")
+            .or_else(|| cost_obj.get("has_pricing"))
+            .and_then(Value::as_bool);
+        if billing_mode == "local" || billing_mode == "free" {
+            return 0.0;
         }
-        if let Some(billed_usd) = nonneg_f64(cost_obj.get("billed_usd")) {
-            return billed_usd;
+        if billing_mode == "subscription" {
+            if cfg.include_subscription_list_cost
+                && let Some(list_usd) = nonneg_f64(cost_obj.get("list_usd"))
+                && (has_pricing == Some(true) || list_usd > 0.0)
+            {
+                return list_usd;
+            }
+            return 0.0;
+        }
+        let billed_usd = nonneg_f64(cost_obj.get("billed_usd"));
+        let usable = has_pricing == Some(true)
+            || (has_pricing.is_none() && billed_usd.is_some_and(|v| v > 0.0));
+        if usable && let Some(billed) = billed_usd {
+            return billed;
         }
     }
-    if let Some(explicit) = nonneg_f64(payload.get("cost_usd")) {
+    if let Some(explicit) = nonneg_f64(payload.get("cost_usd")).filter(|v| *v > 0.0) {
         return explicit;
     }
     if let Some(pricing) = payload.get("pricing").and_then(Value::as_object) {

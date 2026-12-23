@@ -112,10 +112,14 @@ impl SummaryFilter {
         {
             return false;
         }
-        if let Some(r) = self.route.as_deref()
-            && !key.route.eq_ignore_ascii_case(r)
-        {
-            return false;
+        if let Some(r) = self.route.as_deref() {
+            if r.eq_ignore_ascii_case("direct") {
+                if !key.route.is_empty() && !key.route.eq_ignore_ascii_case("direct") {
+                    return false;
+                }
+            } else if !key.route.eq_ignore_ascii_case(r) {
+                return false;
+            }
         }
         if let Some(k) = self.key_id.as_deref()
             && !key.key_id.eq_ignore_ascii_case(k)
@@ -230,7 +234,7 @@ fn local_day_start_ms(ts_ms: u64, tz_offset_mins: i32) -> u64 {
     shifted.saturating_sub(rem).saturating_sub(offset_ms).max(0) as u64
 }
 
-pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Value {
+fn resolve_range_window(call: &Value) -> (&str, u64, u64, i32, u64) {
     let range_raw = str_of(call, "range").trim();
     let range = if range_raw.is_empty() {
         "all"
@@ -251,7 +255,6 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
             0
         }
     });
-
     let cutoff_ms = match range {
         "today" => day_start_ms,
         "24h" => now_ms.saturating_sub(86_400_000),
@@ -260,6 +263,11 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
         "90d" => now_ms.saturating_sub(90 * 86_400_000),
         _ => 0,
     };
+    (range, now_ms, day_start_ms, tz_offset_mins, cutoff_ms)
+}
+
+pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Value {
+    let (range, _now_ms, day_start_ms, tz_offset_mins, cutoff_ms) = resolve_range_window(call);
     let hourly_series = matches!(range, "today" | "24h");
     let bucket_secs: u64 = if hourly_series { 3_600 } else { 86_400 };
     let filter = SummaryFilter::from_call(call);
@@ -305,6 +313,8 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
     let mut inf_latency_sum = 0u64;
     let mut ttft_sum = 0u64;
     let mut ttft_count = 0u64;
+    let mut thinking_ms_sum = 0u64;
+    let mut thinking_count = 0u64;
     let mut tps_tokens = 0u64;
     let mut tps_gen_ms = 0u64;
     let mut billed_cost_usd = 0.0_f64;
@@ -360,6 +370,8 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
                 inf_latency_sum = inf_latency_sum.saturating_add(b.latency_ms_sum);
                 ttft_sum = ttft_sum.saturating_add(b.ttft_ms_sum);
                 ttft_count = ttft_count.saturating_add(b.ttft_samples);
+                thinking_ms_sum = thinking_ms_sum.saturating_add(b.thinking_ms_sum);
+                thinking_count = thinking_count.saturating_add(b.thinking_samples);
             }
 
             input_tokens = input_tokens.saturating_add(b.input_tokens);
@@ -454,6 +466,7 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
     };
     let cache_hit_rate_pct = cache_hit_ratio.map(|r| (r * 100.0).clamp(0.0, 100.0));
     let avg_ttft_ms = ttft_sum.checked_div(ttft_count);
+    let avg_thinking_ms = thinking_ms_sum.checked_div(thinking_count);
     let p50_ttft_ms = percentile(&mut ttfts, 50);
     let avg_latency_ms = inf_latency_sum.checked_div(inf_reqs);
     let p95_latency_ms = percentile(&mut latencies, 95);
@@ -512,6 +525,7 @@ pub fn query_summary(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Va
     out.insert("cache_hit_rate_pct".into(), json!(cache_hit_rate_pct));
     out.insert("cache_hit_ratio".into(), json!(cache_hit_ratio));
     out.insert("avg_ttft_ms".into(), json!(avg_ttft_ms));
+    out.insert("avg_thinking_ms".into(), json!(avg_thinking_ms));
     out.insert("p50_ttft_ms".into(), json!(p50_ttft_ms));
     out.insert("avg_latency_ms".into(), json!(avg_latency_ms));
     out.insert("p95_latency_ms".into(), json!(p95_latency_ms));
@@ -581,6 +595,7 @@ pub fn query_list_traces(ring: &TraceRing, previews: &PreviewIndex, call: &Value
     let f_status = filter_field(call, "status_class");
     let f_req_id = filter_field(call, "request_id");
     let f_search = filter_field(call, "search").map(|s| s.to_ascii_lowercase());
+    let (_, _, _, _, cutoff_ms) = resolve_range_window(call);
     let summary_filter = SummaryFilter::from_call(call);
 
     let matched: Vec<&UsageTraceRecord> = ring
@@ -589,6 +604,9 @@ pub fn query_list_traces(ring: &TraceRing, previews: &PreviewIndex, call: &Value
         .rev()
         .filter(|tr| {
             if is_legacy_mcp_noise_trace(tr) {
+                return false;
+            }
+            if cutoff_ms > 0 && tr.started_at_ms > 0 && tr.started_at_ms < cutoff_ms {
                 return false;
             }
             if let Some(id) = f_req_id.as_deref()

@@ -1,9 +1,3 @@
-//! `provider-302ai`：302.AI 模型聚合供应商（`provider` 多例槽位）。
-//!
-//! 对齐官方 `302ai` API 预设（`https://api.302.ai/v1` + `https://api.302.ai`），
-//! 支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages / `count_tokens`、
-//! Google Gemini 原生协议（`/v1beta/models/...`）、Embeddings 与 Rerank。
-
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
@@ -11,39 +5,74 @@ use zenpie_plugins_kit::{
     catalog::parse_openai_compatible_models,
     check_non_blank_key, is_passthrough_protocol,
     provider::{
-        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, gemini_or_path_auth_headers,
+        DEFAULT_ANTHROPIC_VERSION, SimpleProviderSpec, gemini_or_path_auth_headers,
         is_gemini_native_path,
     },
 };
 
-/// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "302ai";
-/// 上游主机名。
 pub const API_HOST: &str = "api.302.ai";
-/// OpenAI 兼容根地址。
 pub const API_BASE: &str = "https://api.302.ai/v1";
-/// Google Gemini 原生协议根地址。
 pub const GEMINI_API_BASE: &str = "https://api.302.ai";
-/// Chat Completions 上游地址。
 pub const CHAT_URL: &str = "https://api.302.ai/v1/chat/completions";
-/// OpenAI Responses 上游地址。
 pub const RESPONSES_URL: &str = "https://api.302.ai/v1/responses";
-/// Anthropic Messages 上游地址。
 pub const MESSAGES_URL: &str = "https://api.302.ai/v1/messages";
-/// Anthropic Token 计数上游地址。
 pub const COUNT_TOKENS_URL: &str = "https://api.302.ai/v1/messages/count_tokens";
-/// Embeddings 上游地址。
 pub const EMBEDDINGS_URL: &str = "https://api.302.ai/v1/embeddings";
-/// Rerank 上游地址。
 pub const RERANK_URL: &str = "https://api.302.ai/v1/rerank";
-/// 模型列表地址。
 pub const MODELS_URL: &str = "https://api.302.ai/v1/models";
-/// 控制台地址。
 pub const CONSOLE_URL: &str = "https://302.ai/api-keys/list";
-/// 支持协议列表。
 pub const PROTOCOLS: [&str; 4] = ["openai", "openai_responses", "anthropic", "gemini"];
 
-/// 组装转发给 302.AI 的请求头：Gemini 原生路径用 `x-goog-api-key`，Anthropic 路径用 `x-api-key` + `anthropic-version`，其余用 `Bearer`。
+pub const SPEC: SimpleProviderSpec = SimpleProviderSpec {
+    id: PROVIDER_ID,
+    plugin_id: "provider-302ai",
+    display_name: "302.AI",
+    brand_label: "302.AI",
+    short_label: "302.AI",
+    api_host: API_HOST,
+    api_base: API_BASE,
+    models_url: MODELS_URL,
+    console_url: CONSOLE_URL,
+    key_label: "302.AI API 密钥",
+    key_description: "可在 302.ai/api-keys/list 创建 API 密钥。",
+    key_placeholder: "sk-...",
+    allowlist_group: "可选设置",
+    allowlist_description: "可选：仅展示列表中的模型。",
+    test_description: "使用已保存的 API 密钥请求 302.AI 模型列表。",
+    models_error_prefix: "获取 302.AI 模型列表失败",
+    status_summary: "302.AI 已就绪 · 支持 OpenAI Chat / Responses、Anthropic Messages 与 Google Gemini",
+    status_formats: Some("OpenAI Chat · Responses · Anthropic · Gemini · Embeddings · Rerank"),
+    aggregator: true,
+    region: None,
+    quota_supported: false,
+    aliases: &["ai302", "302-ai"],
+    key_prefixes: &["sk-"],
+    protocols: &PROTOCOLS,
+    table_title: "302.AI 接口与上游地址",
+    table_columns: ["网关路径", "格式", "302.AI 地址"],
+    table_rows: &[
+        ["/v1/chat/completions", "openai", CHAT_URL],
+        ["/v1/responses", "openai_responses", RESPONSES_URL],
+        ["/v1/messages", "anthropic", MESSAGES_URL],
+        ["/v1/messages/count_tokens", "anthropic", COUNT_TOKENS_URL],
+        [
+            "/v1beta/models/{model}:generateContent",
+            "gemini",
+            "https://api.302.ai/v1beta/models/{model}:generateContent",
+        ],
+        [
+            "/v1beta/models/{model}:streamGenerateContent?alt=sse",
+            "gemini",
+            "https://api.302.ai/v1beta/models/{model}:streamGenerateContent?alt=sse",
+        ],
+        ["/v1/embeddings", "embeddings", EMBEDDINGS_URL],
+        ["/v1/rerank", "rerank", RERANK_URL],
+    ],
+    console_link_label: None,
+    show_allowlist_in_summary: false,
+};
+
 pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -> Vec<Value> {
     gemini_or_path_auth_headers(
         client_headers,
@@ -53,7 +82,6 @@ pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -
     )
 }
 
-/// 判断给定 HTTP 方法是否允许访问指定网关路径（Gemini 原生路径允许 `POST` / `GET`，其余仅允许 `POST`）。
 pub fn is_allowed_method(method: &str, gateway_path: &str) -> bool {
     if is_gemini_native_path(gateway_path) {
         method.eq_ignore_ascii_case("POST") || method.eq_ignore_ascii_case("GET")
@@ -62,7 +90,6 @@ pub fn is_allowed_method(method: &str, gateway_path: &str) -> bool {
     }
 }
 
-/// 网关路径 → 302.AI 上游地址。
 pub fn upstream_url(gateway_path: &str) -> Option<String> {
     zenpie_plugins_kit::provider::resolve_aggregator_url(
         gateway_path,
@@ -78,12 +105,10 @@ pub fn upstream_url(gateway_path: &str) -> Option<String> {
     )
 }
 
-/// 校验 API Key。
 pub fn check_key(secret: &str) -> Result<String, PluginError> {
     check_non_blank_key(secret, "302.AI")
 }
 
-/// 解析 302.AI `/v1/models` 响应。
 const NON_GEMINI_PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 
 fn is_gemini_model_id(id: &str) -> bool {
@@ -123,89 +148,12 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Va
     Ok(out)
 }
 
-/// `list-providers` 载荷。
 pub fn providers_payload() -> Value {
-    Value::Array(vec![
-        ProviderDescriptor::new(
-            PROVIDER_ID,
-            "302.AI",
-            PROVIDER_ID,
-            &PROTOCOLS,
-            &["api_key"],
-            false,
-        )
-        .brand_label("302.AI")
-        .short_label("302.AI")
-        .aggregator(true)
-        .aliases(&["ai302", "302-ai"])
-        .default_base_url(API_BASE)
-        .key_prefixes(&["sk-"])
-        .console_url(CONSOLE_URL)
-        .auth_methods(&[AuthMethodSpec::api_key()])
-        .into_value(),
-    ])
+    SPEC.providers_payload()
 }
 
-/// 声明式设置页（`zenpie-decl 1.1`）。
 pub fn describe() -> Value {
-    json!({
-        "layout": "form_settings",
-        "nodes": [
-            {"type": "section", "title": "302.AI 接口与上游地址", "children": [
-                {"type": "table", "columns": ["网关路径", "格式", "302.AI 地址"], "rows": [
-                    ["/v1/chat/completions", "openai", CHAT_URL],
-                    ["/v1/responses", "openai_responses", RESPONSES_URL],
-                    ["/v1/messages", "anthropic", MESSAGES_URL],
-                    ["/v1/messages/count_tokens", "anthropic", COUNT_TOKENS_URL],
-                    ["/v1beta/models/{model}:generateContent", "gemini", "https://api.302.ai/v1beta/models/{model}:generateContent"],
-                    ["/v1beta/models/{model}:streamGenerateContent?alt=sse", "gemini", "https://api.302.ai/v1beta/models/{model}:streamGenerateContent?alt=sse"],
-                    ["/v1/embeddings", "embeddings", EMBEDDINGS_URL],
-                    ["/v1/rerank", "rerank", RERANK_URL]
-                ]}
-            ]}
-        ],
-        "config_schema": {
-            "title": "302.AI 密钥与选项",
-            "description": "配置你的 302.AI API 密钥（加密保存在本机密钥库中）。",
-            "module": "default",
-            "fields": [
-                {
-                    "key": "api_key",
-                    "label": "302.AI API 密钥",
-                    "description": "可在 302.ai/api-keys/list 创建 API 密钥。",
-                    "group": "密钥配置",
-                    "kind": { "type": "secret", "pool": PROVIDER_ID },
-                    "placeholder": "sk-..."
-                },
-                {
-                    "key": "models",
-                    "label": "模型白名单",
-                    "description": "可选：仅展示列表中的模型。",
-                    "group": "可选设置",
-                    "kind": { "type": "string_list" },
-                    "advanced": true
-                }
-            ]
-        },
-        "actions": [
-            {
-                "id": "test_connection",
-                "label": "测试连接",
-                "description": "使用已保存的 API 密钥请求 302.AI 模型列表。",
-                "style": "default"
-            }
-        ],
-        "status": {
-            "summary": "302.AI 已就绪 · 支持 OpenAI Chat / Responses、Anthropic Messages 与 Google Gemini",
-            "tone": "ok",
-            "items": [
-                { "label": "上游域名", "value": API_HOST, "tone": "ok", "mono": true },
-                { "label": "支持格式", "value": "OpenAI Chat · Responses · Anthropic · Gemini · Embeddings · Rerank", "tone": "neutral", "mono": false },
-                { "label": "密钥标识", "value": "provider-302ai/302ai", "tone": "neutral", "mono": true }
-            ],
-            "notices": []
-        }
-    })
+    SPEC.describe(None)
 }
 
 fn list_providers(_: Value) -> Option<Value> {
@@ -225,91 +173,26 @@ zenpie_plugins_kit::export_provider_plugin!(
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
-    use zenpie_plugins_kit::{
-        key_outcome,
-        provider::parse_simple_allowlist,
-        str_of,
-        wasm::{
-            ForwardCall, KeyedJsonReq, acquire_valid_key, bearer_json_headers, drop_req_body,
-            fetch_json_with_keypool, forward_inference_call, pool_of as kit_pool_of,
-            run_test_connection, settings,
-        },
+    use zenpie_plugins_kit::wasm::simple_provider::{
+        simple_call, simple_models, simple_test_connection,
     };
-
-    const METADATA_TIMEOUT_MS: u32 = 15_000;
-    const CALL_TIMEOUT_MS: u64 = 600_000;
 
     pub fn ui_describe(_: Value) -> Option<Value> {
         result(Ok(describe()))
     }
 
     pub fn models(args: Value) -> Option<Value> {
-        result((|| {
-            let pool = kit_pool_of(&args, PROVIDER_ID);
-            let allowlist = parse_simple_allowlist(&settings("default"));
-            let (key_id, key) = acquire_valid_key(&pool, check_key)?;
-            let v = fetch_json_with_keypool(KeyedJsonReq {
-                method: "GET",
-                url: MODELS_URL,
-                headers: bearer_json_headers(&key),
-                body: None,
-                timeout_ms: METADATA_TIMEOUT_MS,
-                pool: &pool,
-                key_id: &key_id,
-                error_prefix: "获取 302.AI 模型列表失败",
-            })?;
-            Ok(Value::Array(parse_models(&v, allowlist.as_deref())?))
-        })())
+        simple_models(&SPEC, &args, parse_models)
     }
 
     pub fn call(args: Value) -> Option<Value> {
-        result((|| {
-            let req = &args["req"];
-            let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
-            let gateway_path = str_of(req, "url");
-            if !is_allowed_method(method, gateway_path) {
-                drop_req_body(req);
-                return Err(PluginError::invalid_input(format!(
-                    "provider-302ai 不支持方法 `{method}` 访问 `{gateway_path}`"
-                )));
-            }
-            let Some(url) = upstream_url(gateway_path) else {
-                drop_req_body(req);
-                return Err(PluginError::invalid_input(format!(
-                    "provider-302ai 不支持推理路径 `{gateway_path}`"
-                )));
-            };
-            let pool = kit_pool_of(&args, PROVIDER_ID);
-            let (key_id, key) = match acquire_valid_key(&pool, check_key) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    drop_req_body(req);
-                    return Err(e);
-                }
-            };
-            let upper_method = method.to_ascii_uppercase();
-            forward_inference_call(
-                ForwardCall {
-                    req,
-                    method: &upper_method,
-                    url: &url,
-                    headers: auth_headers(&req["headers"], &key, gateway_path),
-                    pool: &pool,
-                    key_id: Some(&key_id),
-                    default_timeout_ms: CALL_TIMEOUT_MS,
-                },
-                key_outcome,
-            )
-        })())
+        simple_call(&SPEC, &args, is_allowed_method, upstream_url, auth_headers)
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        run_test_connection(
-            &args,
-            &[PROVIDER_ID],
-            "provider-302ai 不支持该操作",
-            |pid| models(json!({ "provider-id": pid, "cred": {} })),
-        )
+        simple_test_connection(&SPEC, &args, |pid| {
+            models(json!({ "provider-id": pid, "cred": {} }))
+        })
     }
 }
 

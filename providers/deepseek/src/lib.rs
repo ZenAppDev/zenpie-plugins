@@ -1,21 +1,13 @@
-//! `provider-deepseek`：DeepSeek 模型供应商（`provider` 多例槽位）。
-//!
-//! 支持 OpenAI Chat Completions / Responses 与 Anthropic Messages / `count_tokens` 零拷贝句柄直通、
-//! 模型目录拉取以及 `/user/balance` 余额查询。
-
-use serde_json::{Value, json};
+use serde_json::Value;
 use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::{
     catalog::parse_openai_compatible_models,
     check_non_blank_key, format_money, parse_json_f64,
-    provider::{
-        AuthMethodSpec, DEFAULT_ANTHROPIC_VERSION, ProviderDescriptor, auth_headers_for_path,
-    },
+    provider::{DEFAULT_ANTHROPIC_VERSION, SimpleProviderSpec, auth_headers_for_path},
 };
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
-/// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "deepseek";
 pub const API_HOST: &str = "api.deepseek.com";
 pub const API_BASE: &str = "https://api.deepseek.com";
@@ -23,16 +15,47 @@ pub const CHAT_URL: &str = "https://api.deepseek.com/v1/chat/completions";
 pub const RESPONSES_URL: &str = "https://api.deepseek.com/v1/responses";
 pub const MESSAGES_URL: &str = "https://api.deepseek.com/anthropic/v1/messages";
 pub const MODELS_URL: &str = "https://api.deepseek.com/models";
-/// 账户余额地址。
 pub const BALANCE_URL: &str = "https://api.deepseek.com/user/balance";
-/// DeepSeek 控制台地址。
 pub const CONSOLE_URL: &str = "https://platform.deepseek.com/api_keys";
-/// Anthropic 默认版本头。
 pub const ANTHROPIC_VERSION: &str = DEFAULT_ANTHROPIC_VERSION;
-/// 支持协议列表。
 pub const PROTOCOLS: [&str; 3] = ["openai", "openai_responses", "anthropic"];
 
-/// 网关路径 → DeepSeek 上游地址。
+pub const SPEC: SimpleProviderSpec = SimpleProviderSpec {
+    id: PROVIDER_ID,
+    plugin_id: "provider-deepseek",
+    display_name: "DeepSeek",
+    brand_label: "DeepSeek",
+    short_label: "DeepSeek",
+    api_host: API_HOST,
+    api_base: API_BASE,
+    models_url: MODELS_URL,
+    console_url: CONSOLE_URL,
+    key_label: "DeepSeek API 密钥",
+    key_description: "可在 platform.deepseek.com 创建 API 密钥。",
+    key_placeholder: "sk-...",
+    allowlist_group: "可选设置",
+    allowlist_description: "可选：仅展示列表中的模型（留空则展示全部可用模型）。",
+    test_description: "使用已保存的 API 密钥请求 DeepSeek 模型列表。",
+    models_error_prefix: "获取 DeepSeek 模型列表失败",
+    status_summary: "DeepSeek 已就绪 · 支持 OpenAI、Responses 与 Anthropic 格式",
+    status_formats: Some("OpenAI · Responses · Anthropic"),
+    aggregator: false,
+    region: None,
+    quota_supported: true,
+    aliases: &["deep-seek"],
+    key_prefixes: &["sk-"],
+    protocols: &PROTOCOLS,
+    table_title: "DeepSeek 接口与上游地址",
+    table_columns: ["网关路径", "格式", "DeepSeek 地址"],
+    table_rows: &[
+        ["/v1/chat/completions", "openai", CHAT_URL],
+        ["/v1/responses", "openai_responses", RESPONSES_URL],
+        ["/v1/messages", "anthropic", MESSAGES_URL],
+    ],
+    console_link_label: None,
+    show_allowlist_in_summary: false,
+};
+
 pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
     zenpie_plugins_kit::provider::match_upstream_url(
         gateway_path,
@@ -44,22 +67,18 @@ pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
     )
 }
 
-/// 组装转发给 DeepSeek 的请求头（保留原生 `User-Agent`，剥离客户端凭据与逐跳头）。
 pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -> Vec<Value> {
     auth_headers_for_path(client_headers, api_key, gateway_path, ANTHROPIC_VERSION)
 }
 
-/// 校验 API Key 非空且不含空白/控制字符。
 pub fn check_key(secret: &str) -> Result<String, PluginError> {
     check_non_blank_key(secret, "DeepSeek")
 }
 
-/// 解析 DeepSeek `/models` 响应并附加推理能力与原生联网搜索元数据。
 pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Value>, PluginError> {
     parse_openai_compatible_models(body, &PROTOCOLS, API_HOST, false, allowlist)
 }
 
-/// 解析 DeepSeek `/user/balance` 响应为 `ProviderQuotaSnapshot` 契约格式（正余额币种优先）。
 pub fn parse_balance_quota(body: &Value) -> Result<Value, PluginError> {
     use zenpie_plugins_kit::quota::QuotaReply;
 
@@ -104,61 +123,8 @@ pub fn parse_balance_quota(body: &Value) -> Result<Value, PluginError> {
         .into_value())
 }
 
-/// 声明式设置页（`zenpie-decl 1.1` `config_schema` / `actions` / `status`）。
 pub fn describe() -> Value {
-    json!({
-        "layout": "form_settings",
-        "nodes": [
-            {"type": "section", "title": "DeepSeek 接口与上游地址", "children": [
-                {"type": "table", "columns": ["网关路径", "格式", "DeepSeek 地址"], "rows": [
-                    ["/v1/chat/completions", "openai", CHAT_URL],
-                    ["/v1/responses", "openai_responses", RESPONSES_URL],
-                    ["/v1/messages", "anthropic", MESSAGES_URL]
-                ]}
-            ]}
-        ],
-        "config_schema": {
-            "title": "DeepSeek 密钥与选项",
-            "description": "配置你的 DeepSeek API 密钥（将加密保存在本机密钥库中）。",
-            "module": "default",
-            "fields": [
-                {
-                    "key": "api_key",
-                    "label": "DeepSeek API 密钥",
-                    "description": "可在 platform.deepseek.com 创建 API 密钥。",
-                    "group": "密钥配置",
-                    "kind": { "type": "secret", "pool": PROVIDER_ID },
-                    "placeholder": "sk-..."
-                },
-                {
-                    "key": "models",
-                    "label": "模型白名单",
-                    "description": "可选：仅展示列表中的模型（留空则展示全部可用模型）。",
-                    "group": "可选设置",
-                    "kind": { "type": "string_list" },
-                    "advanced": true
-                }
-            ]
-        },
-        "actions": [
-            {
-                "id": "test_connection",
-                "label": "测试连接",
-                "description": "使用已保存的 API 密钥请求 DeepSeek 模型列表。",
-                "style": "default"
-            }
-        ],
-        "status": {
-            "summary": "DeepSeek 已就绪 · 支持 OpenAI、Responses 与 Anthropic 格式",
-            "tone": "ok",
-            "items": [
-                { "label": "上游域名", "value": "api.deepseek.com", "tone": "ok", "mono": true },
-                { "label": "支持格式", "value": "OpenAI · Responses · Anthropic", "tone": "neutral", "mono": false },
-                { "label": "密钥标识", "value": "provider-deepseek/deepseek", "tone": "neutral", "mono": true }
-            ],
-            "notices": []
-        }
-    })
+    SPEC.describe(None)
 }
 
 zenpie_plugins_kit::export_provider_plugin!(
@@ -172,114 +138,39 @@ zenpie_plugins_kit::export_provider_plugin!(
 );
 
 fn list_providers(_: Value) -> Option<Value> {
-    result(Ok(Value::Array(vec![
-        ProviderDescriptor::new(
-            PROVIDER_ID,
-            "DeepSeek",
-            PROVIDER_ID,
-            &PROTOCOLS,
-            &["api_key"],
-            true,
-        )
-        .brand_label("DeepSeek")
-        .short_label("DeepSeek")
-        .aliases(&["deep-seek"])
-        .default_base_url(API_BASE)
-        .key_prefixes(&["sk-"])
-        .console_url(CONSOLE_URL)
-        .auth_methods(&[AuthMethodSpec::api_key()])
-        .into_value(),
-    ])))
+    result(Ok(SPEC.providers_payload()))
 }
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
+    use serde_json::json;
     use zenpie_plugins_kit::{
-        key_outcome,
-        provider::parse_simple_allowlist,
         quota::QuotaReply,
-        str_of,
         wasm::{
-            ForwardCall, KeyedJsonReq, acquire_valid_key, bearer_json_headers, drop_req_body,
-            fetch_json_with_keypool, forward_inference_call, is_unconfigured_error,
-            pool_of as kit_pool_of, run_test_connection, settings,
+            KeyedJsonReq, acquire_valid_key, bearer_json_headers, fetch_json_with_keypool,
+            is_unconfigured_error, pool_of as kit_pool_of,
+            simple_provider::{
+                SIMPLE_METADATA_TIMEOUT_MS, simple_models, simple_post_call, simple_test_connection,
+            },
         },
     };
-
-    const METADATA_TIMEOUT_MS: u32 = 15_000;
-    const CALL_TIMEOUT_MS: u64 = 600_000;
-
-    fn pool_of(args: &Value) -> String {
-        kit_pool_of(args, PROVIDER_ID)
-    }
 
     pub fn ui_describe(_: Value) -> Option<Value> {
         result(Ok(describe()))
     }
 
     pub fn models(args: Value) -> Option<Value> {
-        result((|| {
-            let pool = pool_of(&args);
-            let allowlist = parse_simple_allowlist(&settings("default"));
-            let (key_id, key) = acquire_valid_key(&pool, check_key)?;
-            let v = fetch_json_with_keypool(KeyedJsonReq {
-                method: "GET",
-                url: MODELS_URL,
-                headers: bearer_json_headers(&key),
-                body: None,
-                timeout_ms: METADATA_TIMEOUT_MS,
-                pool: &pool,
-                key_id: &key_id,
-                error_prefix: "获取 DeepSeek 模型列表失败",
-            })?;
-            Ok(Value::Array(parse_models(&v, allowlist.as_deref())?))
-        })())
+        simple_models(&SPEC, &args, parse_models)
     }
 
     pub fn call(args: Value) -> Option<Value> {
-        result((|| {
-            let req = &args["req"];
-            let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
-            if !method.eq_ignore_ascii_case("POST") {
-                drop_req_body(req);
-                return Err(PluginError::invalid_input(format!(
-                    "provider-deepseek 推理接口只支持 POST，收到 `{method}`"
-                )));
-            }
-            let gateway_path = str_of(req, "url");
-            let Some(url) = upstream_url(gateway_path) else {
-                drop_req_body(req);
-                return Err(PluginError::invalid_input(format!(
-                    "provider-deepseek 不支持推理路径 `{gateway_path}`"
-                )));
-            };
-            let pool = pool_of(&args);
-            let (key_id, key) = match acquire_valid_key(&pool, check_key) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    drop_req_body(req);
-                    return Err(e);
-                }
-            };
-            forward_inference_call(
-                ForwardCall {
-                    req,
-                    method: "POST",
-                    url,
-                    headers: auth_headers(&req["headers"], &key, gateway_path),
-                    pool: &pool,
-                    key_id: Some(&key_id),
-                    default_timeout_ms: CALL_TIMEOUT_MS,
-                },
-                key_outcome,
-            )
-        })())
+        simple_post_call(&SPEC, &args, upstream_url, auth_headers)
     }
 
     pub fn quota(args: Value) -> Option<Value> {
         result((|| {
-            let pool = pool_of(&args);
+            let pool = kit_pool_of(&args, PROVIDER_ID);
             let (key_id, key) = match acquire_valid_key(&pool, check_key) {
                 Ok(pair) => pair,
                 Err(e) if is_unconfigured_error(&e) => {
@@ -296,7 +187,7 @@ mod wasm {
                 url: BALANCE_URL,
                 headers: bearer_json_headers(&key),
                 body: None,
-                timeout_ms: METADATA_TIMEOUT_MS,
+                timeout_ms: SIMPLE_METADATA_TIMEOUT_MS,
                 pool: &pool,
                 key_id: &key_id,
                 error_prefix: "查询 DeepSeek 余额失败",
@@ -306,18 +197,16 @@ mod wasm {
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        run_test_connection(
-            &args,
-            &[PROVIDER_ID],
-            "provider-deepseek 不支持该操作",
-            |pid| models(json!({ "provider-id": pid, "cred": {} })),
-        )
+        simple_test_connection(&SPEC, &args, |pid| {
+            models(json!({ "provider-id": pid, "cred": {} }))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use zenpie_decl::{
         PluginUiDescribe, validate_actions, validate_config_schema, validate_status_view,
     };

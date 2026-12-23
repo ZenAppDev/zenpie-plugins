@@ -190,7 +190,8 @@ fn ui_decl_schema_actions_and_status_pass_validators() {
     let cfg = UsageSettings::default();
     let ledger = UsageLedger::default();
     let ring = TraceRing::default();
-    let desc = build_ui_describe(&ledger, &ring, &cfg);
+    let desc: zenpie_decl::PluginUiDescribe =
+        serde_json::from_value(build_ui_describe(&ledger, &ring, &cfg)).expect("decl");
     validate_layout(desc.layout.as_ref().expect("layout")).expect("layout");
     for node in &desc.nodes {
         validate_tree(node).expect("node");
@@ -514,7 +515,8 @@ fn persisted_legacy_mcp_noise_rows_are_filtered_out_across_all_queries() {
     assert_eq!(info["total_requests"], 2);
     assert_eq!(info["stored_traces"], 2);
 
-    let desc = build_ui_describe(&ledger, &ring, &cfg);
+    let desc: zenpie_decl::PluginUiDescribe =
+        serde_json::from_value(build_ui_describe(&ledger, &ring, &cfg)).expect("decl");
     let dump = serde_json::to_string(&desc).unwrap();
     assert!(!dump.contains("tools/list"));
     assert!(dump.contains("累计 2 次请求"));
