@@ -1643,29 +1643,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.2.0",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-usage-v0.2.1",
       "decl_version": "1.0",
       "description": "在本地记录请求历史、Token 与费用汇总、缓存命中率及上下文构成拆解（系统提示词、工具定义、文件与对话占比），并与实时流转图和托盘小窗口联动。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.2.0/observer-usage-0.2.0.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-usage-v0.2.1/observer-usage-0.2.1.zenpie-plugin",
       "id": "observer-usage",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "用量记录与上下文分析",
       "path": "observers/usage",
-      "published_at": "2026-12-22T15:34:05Z",
-      "sha256": "f1d250b880fa05503ad7b3c23534efcfc73da17f3caf38b5e55f89c2fa0ba4ce",
+      "published_at": "2026-12-23T07:15:29Z",
+      "sha256": "f23d03b30073877586af32da2025d1c6775ad041551a681e9b116f03ccc3306e",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "observer"
         }
       ],
-      "tag": "observer-usage-v0.2.0",
+      "tag": "observer-usage-v0.2.1",
       "targets": [
         "*"
       ],
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     {
       "abi_version": "1.0",
@@ -1721,29 +1721,29 @@
     },
     {
       "abi_version": "1.0",
-      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-model-catalog-v0.0.7",
+      "changelog_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/tag/tools-model-catalog-v0.0.8",
       "decl_version": "1.0",
       "description": "流式同步 models.dev 模型目录，为各供应商模型补齐厂商映射、上下文/输出上限、模态、定价、发布日期、同家族启发式推理档位矩阵与最新代推荐标记。",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-model-catalog-v0.0.7/tools-model-catalog-0.0.7.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/tools-model-catalog-v0.0.8/tools-model-catalog-0.0.8.zenpie-plugin",
       "id": "tools-model-catalog",
       "kind": "wasm",
       "license": "MIT",
       "min_host_version": "0.0.6",
       "name": "模型目录与能力元数据",
       "path": "tools/model-catalog",
-      "published_at": "2026-12-22T15:34:05Z",
-      "sha256": "93c1e346ffaa776bba24cf91b50d3a758e9f0ec60845d6e89372a6b8b75aac8d",
+      "published_at": "2026-12-23T07:15:29Z",
+      "sha256": "f321e62dfd5ea756fb0f1081258e62f2a50954f36d471ebda90917b9d90829bf",
       "slots": [
         {
           "cardinality": "multi",
           "slot": "tools"
         }
       ],
-      "tag": "tools-model-catalog-v0.0.7",
+      "tag": "tools-model-catalog-v0.0.8",
       "targets": [
         "*"
       ],
-      "version": "0.0.7"
+      "version": "0.0.8"
     },
     {
       "abi_version": "1.0",
@@ -1773,7 +1773,7 @@
     }
   ],
   "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-  "revision": 46,
+  "revision": 47,
   "schema_version": 1,
-  "updated_at": "2026-12-22T15:34:05Z"
+  "updated_at": "2026-12-23T07:15:29Z"
 }
