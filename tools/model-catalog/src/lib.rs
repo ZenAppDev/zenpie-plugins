@@ -6,6 +6,7 @@
 //!   - `model-catalog-info`：声明自身提供 `model-catalog` 能力；
 //!   - `model-catalog-refresh`：通过 `http-send` + 分块 `body-read-chunk` 零 DOM 流式拉取 `https://models.dev/api.json` 并落盘紧凑索引；
 //!   - `model-catalog-enrich`：按批次解析厂商/聚合器映射、上下文与输出上限、模态、价格、发布日期、同家族兄弟启发式补齐、离线推理档位矩阵、能力分类与未命中信号（`has_catalog_misses`）；
+//!   - `model-catalog-pricing`：按 `(provider_id, model_ids)` 轻量批量查询目录刊例单价（美元 / 百万 Token，含缓存与分档费率），供网关实时计价兜底；
 //!   - `model-catalog-status`：返回缓存模型数、厂商数、上次拉取时间、ETag 与源状态。
 
 pub mod catalog;
@@ -23,8 +24,8 @@ use serde_json::{Value, json};
 
 pub use catalog::{
     CatalogIo, CatalogMeta, DEFAULT_TTL_SECS, FORCE_MIN_INTERVAL_SECS, HttpStreamOutcome,
-    IndexedCatalog, MODELS_DEV_URL, catalog_status, load_catalog, load_meta, refresh_catalog,
-    save_catalog_snapshot,
+    IndexedCatalog, MODELS_DEV_URL, catalog_status, load_catalog, load_meta, query_model_prices,
+    refresh_catalog, save_catalog_snapshot,
 };
 pub use enrich::enrich_catalog;
 pub use parser::{
@@ -33,7 +34,7 @@ pub use parser::{
 };
 pub use ui::describe_ui;
 
-pub const PLUGIN_VERSION: &str = "0.0.7";
+pub const PLUGIN_VERSION: &str = "0.0.8";
 
 /// 声明模型目录能力元信息（供宿主动态发现，无需硬编码插件 ID）。
 pub fn backend_info_json() -> Value {

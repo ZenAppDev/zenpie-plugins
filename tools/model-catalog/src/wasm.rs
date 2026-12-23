@@ -14,7 +14,7 @@ use zenpie_plugins_kit::{
 
 use crate::catalog::{
     CatalogIo, HttpStreamOutcome, IndexedCatalog, MODELS_DEV_URL, catalog_status, load_catalog,
-    load_meta, refresh_catalog,
+    load_meta, query_model_prices, refresh_catalog,
 };
 use crate::enrich::enrich_catalog_with_index;
 use crate::parser::parse_models_dev_reader;
@@ -282,6 +282,10 @@ pub fn invoke_action(args: Value) -> Option<Value> {
             result(enrich_catalog_with_index(indexed.as_deref(), call))
         }
         "model-catalog-status" => result(Ok(catalog_status(&io, call, &mod_settings))),
+        "model-catalog-pricing" => {
+            let indexed = load_cached_indexed_catalog(&io);
+            result(Ok(query_model_prices(indexed.as_deref(), &call)))
+        }
         other => result(Err(PluginError::unsupported(format!(
             "tools-model-catalog 不支持动作 `{other}`"
         )))),

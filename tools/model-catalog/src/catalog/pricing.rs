@@ -1,8 +1,10 @@
 use std::cmp::Ordering;
 
+use serde_json::{Map, Value};
+
 use crate::keys::{
-    ResolvedLookupKeys, bare_lookup_candidates, cmp_version_tuple, vendor_matches_target,
-    versionless_kin_and_version,
+    ResolvedLookupKeys, bare_lookup_candidates, bare_model_id, cmp_version_tuple,
+    resolve_lookup_keys, vendor_matches_target, versionless_kin_and_version,
 };
 use crate::matrix::is_non_chat_utility_id;
 use crate::parser::ModelPricing;
@@ -105,4 +107,63 @@ pub(crate) fn lookup_alias_sibling_pricing(
     }
 
     best.map(|(_, pricing)| pricing)
+}
+
+pub fn lookup_model_pricing(
+    indexed: &IndexedCatalog,
+    provider_id: &str,
+    model_id: &str,
+) -> Option<ModelPricing> {
+    let bare = bare_model_id(model_id);
+    if indexed.catalog.providers.is_empty() || bare.is_empty() || is_non_chat_utility_id(&bare) {
+        return None;
+    }
+    let keys = resolve_lookup_keys(provider_id, model_id)?;
+    lookup_catalog_metadata(indexed, provider_id, &keys)
+        .and_then(|entry| entry.pricing)
+        .or_else(|| lookup_alias_sibling_pricing(indexed, provider_id, &keys))
+        .map(|mut pricing| {
+            if pricing.source.is_none() {
+                pricing.source = Some("catalog".to_string());
+            }
+            pricing
+        })
+}
+
+pub fn query_model_prices(indexed: Option<&IndexedCatalog>, call: &Value) -> Value {
+    let provider_id = call
+        .get("provider_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let mut requested: Vec<String> = Vec::new();
+    let push_id = |raw: &str, list: &mut Vec<String>| {
+        let id = raw.trim();
+        if !id.is_empty() && !list.iter().any(|x| x == id) && list.len() < 64 {
+            list.push(id.to_string());
+        }
+    };
+    if let Some(arr) = call.get("model_ids").and_then(Value::as_array) {
+        for v in arr.iter().filter_map(Value::as_str) {
+            push_id(v, &mut requested);
+        }
+    } else if let Some(single) = call.get("model_id").and_then(Value::as_str) {
+        push_id(single, &mut requested);
+    }
+
+    let catalog_populated = indexed.is_some_and(|c| !c.is_empty());
+    let mut prices = Map::new();
+    if let Some(cat) = indexed.filter(|c| !c.is_empty()) {
+        for id in &requested {
+            if let Some(pricing) = lookup_model_pricing(cat, provider_id, id) {
+                prices.insert(id.clone(), pricing.to_json());
+            }
+        }
+    }
+
+    serde_json::json!({
+        "source": "models.dev",
+        "catalog_populated": catalog_populated,
+        "prices": Value::Object(prices),
+    })
 }

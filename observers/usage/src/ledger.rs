@@ -42,6 +42,7 @@ pub struct UsageBucket {
     pub list_cost_usd: f64,
     pub cache_saved_usd: f64,
     pub estimated_cost_usd: f64,
+    pub unpriced_requests: u64,
 }
 
 impl UsageBucket {
@@ -72,6 +73,7 @@ impl UsageBucket {
             list_cost_usd: if list > 0.0 { list } else { billed_eff },
             cache_saved_usd: f("cache_saved_usd"),
             estimated_cost_usd: billed_eff,
+            unpriced_requests: u("unpriced_requests"),
         }
     }
 
@@ -95,6 +97,7 @@ impl UsageBucket {
             ("ttft_ms_sum", self.ttft_ms_sum),
             ("ttft_samples", self.ttft_samples),
             ("generation_ms_sum", self.generation_ms_sum),
+            ("unpriced_requests", self.unpriced_requests),
         ] {
             obj.insert(k.into(), json!(val));
         }
@@ -156,6 +159,9 @@ impl UsageBucket {
         self.list_cost_usd = round_usd(self.list_cost_usd + tr.effective_list_cost());
         self.cache_saved_usd = round_usd(self.cache_saved_usd + tr.cache_saved_usd);
         self.estimated_cost_usd = self.billed_cost_usd;
+        if !tr.has_pricing {
+            self.unpriced_requests = self.unpriced_requests.saturating_add(1);
+        }
     }
 
     pub fn merge_bucket(&mut self, other: &Self) {
@@ -190,6 +196,9 @@ impl UsageBucket {
         self.list_cost_usd = round_usd(self.list_cost_usd + other.list_cost_usd);
         self.cache_saved_usd = round_usd(self.cache_saved_usd + other.cache_saved_usd);
         self.estimated_cost_usd = self.billed_cost_usd;
+        self.unpriced_requests = self
+            .unpriced_requests
+            .saturating_add(other.unpriced_requests);
     }
 
     pub fn apply_delta(&mut self, d: &MergeDelta) {
