@@ -121,7 +121,7 @@ pub fn round_usd(v: f64) -> f64 {
     if !v.is_finite() || v <= 0.0 {
         0.0
     } else {
-        (v * 10_000.0).round() / 10_000.0
+        (v * 1_000_000.0).round() / 1_000_000.0
     }
 }
 

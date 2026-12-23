@@ -19,7 +19,7 @@ pub use crate::trace::{TraceRing, TraceToolCall, UsageTraceRecord};
 
 use crate::settings::{non_empty, nonneg_f64, normalize_bucket_key};
 
-const LEDGER_SCHEMA_VERSION: u32 = 2;
+const LEDGER_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UsageBucket {
@@ -37,6 +37,8 @@ pub struct UsageBucket {
     pub latency_ms_sum: u64,
     pub ttft_ms_sum: u64,
     pub ttft_samples: u64,
+    pub thinking_ms_sum: u64,
+    pub thinking_samples: u64,
     pub generation_ms_sum: u64,
     pub billed_cost_usd: f64,
     pub list_cost_usd: f64,
@@ -68,6 +70,8 @@ impl UsageBucket {
             latency_ms_sum: u("latency_ms_sum"),
             ttft_ms_sum: u("ttft_ms_sum"),
             ttft_samples: u("ttft_samples"),
+            thinking_ms_sum: u("thinking_ms_sum"),
+            thinking_samples: u("thinking_samples"),
             generation_ms_sum: u("generation_ms_sum"),
             billed_cost_usd: billed_eff,
             list_cost_usd: if list > 0.0 { list } else { billed_eff },
@@ -96,6 +100,8 @@ impl UsageBucket {
             ("latency_ms_sum", self.latency_ms_sum),
             ("ttft_ms_sum", self.ttft_ms_sum),
             ("ttft_samples", self.ttft_samples),
+            ("thinking_ms_sum", self.thinking_ms_sum),
+            ("thinking_samples", self.thinking_samples),
             ("generation_ms_sum", self.generation_ms_sum),
             ("unpriced_requests", self.unpriced_requests),
         ] {
@@ -149,6 +155,13 @@ impl UsageBucket {
         if let Some(ttft) = tr.ttft_ms {
             self.ttft_ms_sum = self.ttft_ms_sum.saturating_add(ttft);
             self.ttft_samples = self.ttft_samples.saturating_add(1);
+            if (tr.reasoning_observed || tr.reasoning_tokens.unwrap_or(0) > 0)
+                && let Some(first_text) = tr.first_text_ms
+                && first_text > ttft
+            {
+                self.thinking_ms_sum = self.thinking_ms_sum.saturating_add(first_text - ttft);
+                self.thinking_samples = self.thinking_samples.saturating_add(1);
+            }
         }
         if tr.kind != "mcp" && tr.output_tokens.unwrap_or(0) > 0 {
             self.generation_ms_sum = self
@@ -189,6 +202,8 @@ impl UsageBucket {
         self.latency_ms_sum = self.latency_ms_sum.saturating_add(other.latency_ms_sum);
         self.ttft_ms_sum = self.ttft_ms_sum.saturating_add(other.ttft_ms_sum);
         self.ttft_samples = self.ttft_samples.saturating_add(other.ttft_samples);
+        self.thinking_ms_sum = self.thinking_ms_sum.saturating_add(other.thinking_ms_sum);
+        self.thinking_samples = self.thinking_samples.saturating_add(other.thinking_samples);
         self.generation_ms_sum = self
             .generation_ms_sum
             .saturating_add(other.generation_ms_sum);
@@ -642,11 +657,11 @@ impl Default for UsageLedger {
 
 impl UsageLedger {
     pub fn from_json(v: &Value) -> Self {
-        if v.get("schema_version").and_then(Value::as_u64) != Some(u64::from(LEDGER_SCHEMA_VERSION))
-        {
+        let ver = v.get("schema_version").and_then(Value::as_u64).unwrap_or(0);
+        if ver != 2 && ver != u64::from(LEDGER_SCHEMA_VERSION) {
             return Self::default();
         }
-        let hours = v
+        let hours: BTreeMap<u64, HourRollup> = v
             .get("hours")
             .and_then(Value::as_object)
             .map(|m| {
@@ -666,7 +681,7 @@ impl UsageLedger {
                     .collect()
             })
             .unwrap_or_default();
-        Self {
+        let mut ledger = Self {
             schema_version: LEDGER_SCHEMA_VERSION,
             total: v
                 .get("total")
@@ -674,7 +689,54 @@ impl UsageLedger {
                 .unwrap_or_default(),
             hours,
             key_labels,
+        };
+        if ver == 2 {
+            let mut new_total = UsageBucket::default();
+            for hr in ledger.hours.values_mut() {
+                let mut merged_cells: Vec<RollupCell> = Vec::with_capacity(hr.cells.len());
+                for mut cell in std::mem::take(&mut hr.cells) {
+                    let next_mode = crate::pricing::reconcile_billing_mode(
+                        &cell.key.provider,
+                        &cell.key.kind,
+                        &cell.key.billing_mode,
+                    );
+                    if next_mode != cell.key.billing_mode {
+                        cell.key.billing_mode = next_mode;
+                        if cell.key.billing_mode != "payg" {
+                            cell.bucket.list_cost_usd = cell
+                                .bucket
+                                .list_cost_usd
+                                .max(cell.bucket.billed_cost_usd)
+                                .max(cell.bucket.estimated_cost_usd);
+                            cell.bucket.billed_cost_usd = 0.0;
+                            cell.bucket.estimated_cost_usd = 0.0;
+                            cell.bucket.unpriced_requests = 0;
+                        }
+                    }
+                    if cell.key.purpose == "tool_use" && cell.bucket.tool_call_requests == 0 {
+                        cell.key.purpose = "chat".to_string();
+                    }
+                    if let Some(existing) = merged_cells.iter_mut().find(|c| c.key == cell.key) {
+                        existing.bucket.merge_bucket(&cell.bucket);
+                        existing.tps_tokens = existing.tps_tokens.saturating_add(cell.tps_tokens);
+                        existing.tps_gen_ms = existing.tps_gen_ms.saturating_add(cell.tps_gen_ms);
+                        existing.effective_input_sum = existing
+                            .effective_input_sum
+                            .saturating_add(cell.effective_input_sum);
+                        existing.has_token_data |= cell.has_token_data;
+                        existing.has_cache_data |= cell.has_cache_data;
+                    } else {
+                        merged_cells.push(cell);
+                    }
+                }
+                for cell in &merged_cells {
+                    new_total.merge_bucket(&cell.bucket);
+                }
+                hr.cells = merged_cells;
+            }
+            ledger.total = new_total;
         }
+        ledger
     }
 
     pub fn to_json(&self) -> Value {

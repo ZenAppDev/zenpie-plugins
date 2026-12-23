@@ -36,8 +36,7 @@ pub(crate) fn extract_text_content(val: Option<&Value>) -> String {
 const BARE_JSON_LIMIT: usize = 4 << 20;
 
 #[derive(Debug, Default)]
-pub struct SseParser {
-    line_buf: Vec<u8>,
+struct SseLineState {
     event: Option<String>,
     data_lines: Vec<String>,
     saw_sse: bool,
@@ -46,6 +45,12 @@ pub struct SseParser {
     bare_in_str: bool,
     bare_esc: bool,
     bare_json: Vec<Value>,
+}
+
+#[derive(Debug, Default)]
+pub struct SseParser {
+    line_buf: Vec<u8>,
+    state: SseLineState,
 }
 
 impl SseParser {
@@ -60,9 +65,14 @@ impl SseParser {
             } else {
                 end
             };
-            let line = String::from_utf8_lossy(&self.line_buf[cursor..trimmed_end]).into_owned();
+            let slice = &self.line_buf[cursor..trimmed_end];
+            if let Ok(line) = std::str::from_utf8(slice) {
+                self.state.process_line(line, &mut out);
+            } else {
+                let line = String::from_utf8_lossy(slice);
+                self.state.process_line(&line, &mut out);
+            }
             cursor = end + 1;
-            self.process_line(&line, &mut out);
         }
         if cursor > 0 {
             self.line_buf.drain(..cursor);
@@ -77,18 +87,24 @@ impl SseParser {
             if raw.last() == Some(&b'\r') {
                 raw.pop();
             }
-            let line = String::from_utf8_lossy(&raw);
-            self.process_line(&line, &mut out);
+            if let Ok(line) = std::str::from_utf8(&raw) {
+                self.state.process_line(line, &mut out);
+            } else {
+                let line = String::from_utf8_lossy(&raw);
+                self.state.process_line(&line, &mut out);
+            }
         }
-        self.flush_bare(&mut out);
-        self.flush_frame(&mut out);
+        self.state.flush_bare(&mut out);
+        self.state.flush_frame(&mut out);
         out
     }
 
     pub fn take_bare_json(&mut self) -> Vec<Value> {
-        std::mem::take(&mut self.bare_json)
+        std::mem::take(&mut self.state.bare_json)
     }
+}
 
+impl SseLineState {
     fn process_line(&mut self, line: &str, out: &mut Vec<SseFrame>) {
         if line.is_empty() {
             if self.bare_depth <= 0 {
@@ -198,7 +214,11 @@ impl SseParser {
             return;
         }
         let event = self.event.take();
-        let data = std::mem::take(&mut self.data_lines).join("\n");
+        let data = if self.data_lines.len() == 1 {
+            self.data_lines.pop().unwrap_or_default()
+        } else {
+            std::mem::take(&mut self.data_lines).join("\n")
+        };
         out.push(SseFrame { event, data });
     }
 }

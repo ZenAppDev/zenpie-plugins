@@ -151,7 +151,9 @@ impl RateSet {
         );
         for (above, tier) in &self.tiers {
             if prompt > *above {
-                out.merge_missing(tier);
+                let mut next = *tier;
+                next.merge_missing(&out);
+                out = next;
             }
         }
         out
@@ -301,6 +303,80 @@ pub struct FallbackPricing<'a> {
     pub default_output_per_1m: f64,
 }
 
+fn matches_any_ci(s: &str, list: &[&str]) -> bool {
+    list.iter().any(|item| s.eq_ignore_ascii_case(item))
+}
+
+const SUB_MODES: &[&str] = &[
+    "subscription",
+    "coding",
+    "coding_plan",
+    "coding-plan",
+    "design_plan",
+    "design-plan",
+    "token_plan",
+    "token-plan",
+    "agent_plan",
+    "agent-plan",
+    "step_plan",
+    "step-plan",
+    "builder",
+    "personal",
+    "nexus",
+    "plan",
+    "pro",
+    "plus",
+    "team",
+    "enterprise",
+    "oauth",
+];
+
+const FREE_MODES: &[&str] = &["free", "free_tier", "free-tier"];
+const LOCAL_MODES: &[&str] = &["local", "ollama", "self_hosted", "self-hosted"];
+const SUB_PROVIDERS: &[&str] = &[
+    "kimi-code-cn",
+    "kimi-code-global",
+    "glm-bigmodel-coding",
+    "glm-zai-coding",
+    "zenmux-builder",
+    "baidu-qianfan-personal",
+    "stepfun-plan-cn",
+    "stepfun-plan-global",
+    "volcengine-agent",
+    "fireworks-nexus",
+];
+
+pub fn normalize_billing_mode(raw: &str) -> &'static str {
+    let s = raw.trim();
+    if matches_any_ci(s, SUB_MODES) {
+        "subscription"
+    } else if matches_any_ci(s, FREE_MODES) {
+        "free"
+    } else if matches_any_ci(s, LOCAL_MODES) {
+        "local"
+    } else {
+        "payg"
+    }
+}
+
+pub fn reconcile_billing_mode(provider: &str, kind: &str, current: &str) -> String {
+    let norm = normalize_billing_mode(current);
+    if norm != "payg" {
+        return norm.to_string();
+    }
+    let prov = provider.trim();
+    if matches_any_ci(prov, SUB_PROVIDERS) {
+        return "subscription".to_string();
+    }
+    if prov.eq_ignore_ascii_case("ollama") {
+        return "local".to_string();
+    }
+    if kind == "mcp" && (prov.is_empty() || prov.eq_ignore_ascii_case("mcp")) {
+        return "free".to_string();
+    }
+    "payg".to_string()
+}
+
 pub fn resolve_event_costs(
     payload: &Value,
     billing_mode: &str,
@@ -309,44 +385,40 @@ pub fn resolve_event_costs(
     token_in: &CostTokenInput,
     fallback: &FallbackPricing<'_>,
 ) -> CostResolution {
+    for name in model_candidates {
+        if let Some(rule) = find_rule(fallback.rules, provider, name) {
+            return rate_resolution(rule.rates, billing_mode, name, token_in);
+        }
+    }
+    let is_payg = billing_mode.eq_ignore_ascii_case("payg");
     let cost_obj = payload.get("cost").filter(|c| c.is_object());
     let has_pricing_flag = payload
         .get("has_pricing")
         .or_else(|| cost_obj.and_then(|c| c.get("has_pricing")))
         .and_then(Value::as_bool);
     if let Some(cost_obj) = cost_obj {
-        let billed = nonneg_f64(cost_obj.get("billed_usd"));
-        let list = nonneg_f64(cost_obj.get("list_usd"));
-        let saved = nonneg_f64(cost_obj.get("cache_saved_usd"));
+        let billed_raw = nonneg_f64(cost_obj.get("billed_usd")).unwrap_or(0.0);
+        let list = nonneg_f64(cost_obj.get("list_usd")).unwrap_or(0.0);
+        let saved = nonneg_f64(cost_obj.get("cache_saved_usd")).unwrap_or(0.0);
         let usable = has_pricing_flag == Some(true)
             || billing_mode.eq_ignore_ascii_case("local")
-            || (has_pricing_flag.is_none()
-                && [billed, list, saved].iter().flatten().any(|v| *v > 0.0));
+            || (has_pricing_flag.is_none() && (billed_raw > 0.0 || list > 0.0 || saved > 0.0));
         if usable {
             return CostResolution {
-                billed: billed.unwrap_or(0.0),
-                list: list.unwrap_or(0.0),
-                cache_saved: saved.unwrap_or(0.0),
+                billed: if is_payg { billed_raw } else { 0.0 },
+                list: if list > 0.0 { list } else { billed_raw },
+                cache_saved: saved,
                 known_price: true,
             };
         }
     }
     if let Some(direct) = nonneg_f64(payload.get("cost_usd")).filter(|v| *v > 0.0) {
         return CostResolution {
-            billed: if billing_mode.eq_ignore_ascii_case("payg") {
-                direct
-            } else {
-                0.0
-            },
+            billed: if is_payg { direct } else { 0.0 },
             list: direct,
             cache_saved: 0.0,
             known_price: true,
         };
-    }
-    for name in model_candidates {
-        if let Some(rule) = find_rule(fallback.rules, provider, name) {
-            return rate_resolution(rule.rates, billing_mode, name, token_in);
-        }
     }
     if let Some(pr) = payload.get("pricing") {
         let rs = RateSet::from_pricing(pr);

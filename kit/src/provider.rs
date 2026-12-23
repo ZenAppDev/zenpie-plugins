@@ -2,6 +2,9 @@
 //! 模型白名单解析、目录字段归一化与 API Key 鉴权描述符构造。
 
 pub mod oauth;
+pub mod simple;
+
+pub use simple::SimpleProviderSpec;
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;

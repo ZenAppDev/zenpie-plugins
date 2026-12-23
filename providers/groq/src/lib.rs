@@ -1,30 +1,55 @@
-//! `provider-groq`：Groq 模型供应商插件（`provider` 多例槽位）。
-//!
-//! 支持 OpenAI Chat Completions 与 Responses 零拷贝句柄直通及实时模型目录拉取。
-
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::{catalog::parse_openai_compatible_models, is_passthrough_protocol};
+use zenpie_plugins_kit::{
+    catalog::parse_openai_compatible_models, is_passthrough_protocol, provider::SimpleProviderSpec,
+};
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
-/// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "groq";
 pub const API_HOST: &str = "api.groq.com";
-/// Groq OpenAI 兼容 API 根地址。
 pub const API_BASE: &str = "https://api.groq.com/openai/v1";
-/// OpenAI Chat 上游地址。
 pub const CHAT_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
-/// OpenAI Responses 上游地址。
 pub const RESPONSES_URL: &str = "https://api.groq.com/openai/v1/responses";
-/// 模型目录地址。
 pub const MODELS_URL: &str = "https://api.groq.com/openai/v1/models";
-/// Groq 控制台地址。
 pub const CONSOLE_URL: &str = "https://console.groq.com";
-/// 支持的对话协议列表。
 pub const PROTOCOLS: [&str; 2] = ["openai", "openai_responses"];
 
-/// 网关路径 → Groq 上游地址。
+pub const SPEC: SimpleProviderSpec = SimpleProviderSpec {
+    id: PROVIDER_ID,
+    plugin_id: "provider-groq",
+    display_name: "Groq",
+    brand_label: "Groq",
+    short_label: "Groq",
+    api_host: API_HOST,
+    api_base: API_BASE,
+    models_url: MODELS_URL,
+    console_url: CONSOLE_URL,
+    key_label: "Groq API 密钥",
+    key_description: "在 console.groq.com 创建的 gsk_... API 密钥。",
+    key_placeholder: "gsk_...",
+    allowlist_group: "模型筛选",
+    allowlist_description: "可选：仅展示列表中的模型（留空则展示全部可用模型）。",
+    test_description: "使用已保存的 API 密钥请求 Groq 模型列表。",
+    models_error_prefix: "获取 Groq 模型列表失败",
+    status_summary: "Groq 已就绪 · 全部模型",
+    status_formats: Some("OpenAI · Responses"),
+    aggregator: true,
+    region: None,
+    quota_supported: false,
+    aliases: &["groq-cloud"],
+    key_prefixes: &["gsk_"],
+    protocols: &PROTOCOLS,
+    table_title: "Groq 接口与上游地址",
+    table_columns: ["网关路径", "协议", "Groq 上游地址"],
+    table_rows: &[
+        ["/v1/chat/completions", "openai", CHAT_URL],
+        ["/v1/responses", "openai_responses", RESPONSES_URL],
+    ],
+    console_link_label: Some("Groq 控制台（console.groq.com）"),
+    show_allowlist_in_summary: true,
+};
+
 pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
     zenpie_plugins_kit::provider::match_upstream_url(
         gateway_path,
@@ -35,17 +60,14 @@ pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
     )
 }
 
-/// 组装转发给 Groq 的请求头（剥离客户端凭据与逐跳头，保留原生 `User-Agent`）。
 pub fn auth_headers(client_headers: &Value, api_key: &str) -> Vec<Value> {
     zenpie_plugins_kit::provider::bearer_auth_headers(client_headers, api_key)
 }
 
-/// 校验 API Key 非空且不含空白或控制字符。
 pub fn check_key(secret: &str) -> Result<String, PluginError> {
     zenpie_plugins_kit::check_non_blank_key(secret, "Groq")
 }
 
-/// 解析模型白名单设置。
 pub fn parse_allowlist(settings_val: &Value) -> Option<Vec<String>> {
     zenpie_plugins_kit::provider::parse_simple_allowlist(settings_val)
 }
@@ -60,7 +82,6 @@ fn is_audio_or_tts_model(id: &str) -> bool {
         || bare.starts_with("orpheus-")
 }
 
-/// 解析 Groq `/openai/v1/models` 目录为 ZenPie 模型清单。
 pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Value>, PluginError> {
     let mut out = parse_openai_compatible_models(body, &PROTOCOLS, API_HOST, false, allowlist)?;
     out.retain(|item| {
@@ -128,69 +149,8 @@ pub fn parse_models(body: &Value, allowlist: Option<&[String]>) -> Result<Vec<Va
     Ok(out)
 }
 
-/// 声明式设置页（`zenpie-decl 1.1`）。
 pub fn describe(settings_val: &Value) -> Value {
-    let allowlist_count = parse_allowlist(settings_val).map_or(0, |l| l.len());
-    let filter_summary = if allowlist_count == 0 {
-        "全部模型".to_string()
-    } else {
-        format!("白名单 {allowlist_count} 个")
-    };
-    json!({
-        "layout": "form_settings",
-        "nodes": [
-            {"type": "section", "title": "Groq 接口与上游地址", "children": [
-                {"type": "table", "columns": ["网关路径", "协议", "Groq 上游地址"], "rows": [
-                    ["/v1/chat/completions", "openai", CHAT_URL],
-                    ["/v1/responses", "openai_responses", RESPONSES_URL]
-                ]},
-                {"type": "form", "children": [
-                    {"type": "link", "label": "Groq 控制台（console.groq.com）", "url": CONSOLE_URL}
-                ]}
-            ]}
-        ],
-        "config_schema": {
-            "title": "Groq 密钥与选项",
-            "description": "配置你的 Groq API 密钥（将加密保存在本机密钥库中）。",
-            "module": "default",
-            "fields": [
-                {
-                    "key": "api_key",
-                    "label": "Groq API 密钥",
-                    "description": "在 console.groq.com 创建的 gsk_... API 密钥。",
-                    "group": "密钥配置",
-                    "kind": { "type": "secret", "pool": PROVIDER_ID },
-                    "placeholder": "gsk_..."
-                },
-                {
-                    "key": "models",
-                    "label": "模型白名单",
-                    "description": "可选：仅展示列表中的模型（留空则展示全部可用模型）。",
-                    "group": "模型筛选",
-                    "kind": { "type": "string_list" },
-                    "advanced": true
-                }
-            ]
-        },
-        "actions": [
-            {
-                "id": "test_connection",
-                "label": "测试连接",
-                "description": "使用已保存的 API 密钥请求 Groq 模型列表。",
-                "style": "default"
-            }
-        ],
-        "status": {
-            "summary": format!("Groq 已就绪 · {filter_summary}"),
-            "tone": "ok",
-            "items": [
-                { "label": "上游域名", "value": "api.groq.com", "tone": "ok", "mono": true },
-                { "label": "支持格式", "value": "OpenAI · Responses", "tone": "neutral", "mono": false },
-                { "label": "密钥标识", "value": "provider-groq/groq", "tone": "neutral", "mono": true }
-            ],
-            "notices": []
-        }
-    })
+    SPEC.describe(Some(settings_val))
 }
 
 zenpie_plugins_kit::export_provider_plugin!(
@@ -204,104 +164,25 @@ zenpie_plugins_kit::export_provider_plugin!(
 );
 
 fn list_providers(_: Value) -> Option<Value> {
-    use zenpie_plugins_kit::provider::{AuthMethodSpec, ProviderDescriptor};
-    result(Ok(Value::Array(vec![
-        ProviderDescriptor::new(
-            PROVIDER_ID,
-            "Groq",
-            PROVIDER_ID,
-            &PROTOCOLS,
-            &["api_key"],
-            false,
-        )
-        .brand_label("Groq")
-        .short_label("Groq")
-        .aggregator(true)
-        .aliases(&["groq-cloud"])
-        .default_base_url(API_BASE)
-        .key_prefixes(&["gsk_"])
-        .console_url(CONSOLE_URL)
-        .auth_methods(&[AuthMethodSpec::api_key()])
-        .into_value(),
-    ])))
+    result(Ok(SPEC.providers_payload()))
 }
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
-    use zenpie_plugins_kit::{
-        key_outcome, str_of,
-        wasm::{
-            ForwardCall, KeyedJsonReq, acquire_valid_key, bearer_json_headers, drop_req_body,
-            fetch_json_with_keypool, forward_inference_call, pool_of as kit_pool_of,
-            run_test_connection, settings,
-        },
+    use zenpie_plugins_kit::wasm::settings;
+    use zenpie_plugins_kit::wasm::simple_provider::{
+        simple_models, simple_post_call, simple_test_connection,
     };
 
-    const METADATA_TIMEOUT_MS: u32 = 15_000;
-    const CALL_TIMEOUT_MS: u64 = 600_000;
-
-    fn pool_of(args: &Value) -> String {
-        kit_pool_of(args, PROVIDER_ID)
-    }
-
     pub fn models(args: Value) -> Option<Value> {
-        result((|| {
-            let allowlist = parse_allowlist(&settings("default"));
-            let pool = pool_of(&args);
-            let (key_id, key) = acquire_valid_key(&pool, check_key)?;
-            let v = fetch_json_with_keypool(KeyedJsonReq {
-                method: "GET",
-                url: MODELS_URL,
-                headers: bearer_json_headers(&key),
-                body: None,
-                timeout_ms: METADATA_TIMEOUT_MS,
-                pool: &pool,
-                key_id: &key_id,
-                error_prefix: "获取 Groq 模型列表失败",
-            })?;
-            Ok(Value::Array(parse_models(&v, allowlist.as_deref())?))
-        })())
+        simple_models(&SPEC, &args, parse_models)
     }
 
     pub fn call(args: Value) -> Option<Value> {
-        result((|| {
-            let req = &args["req"];
-            let method = req.get("method").and_then(Value::as_str).unwrap_or("POST");
-            if !method.eq_ignore_ascii_case("POST") {
-                drop_req_body(req);
-                return Err(PluginError::invalid_input(format!(
-                    "provider-groq 推理接口只支持 POST，收到 `{method}`"
-                )));
-            }
-            let gateway_path = str_of(req, "url");
-            let Some(url) = upstream_url(gateway_path) else {
-                drop_req_body(req);
-                return Err(PluginError::invalid_input(format!(
-                    "provider-groq 不支持推理路径 `{gateway_path}`"
-                )));
-            };
-            let pool = pool_of(&args);
-            let (key_id, key) = match acquire_valid_key(&pool, check_key) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    drop_req_body(req);
-                    return Err(e);
-                }
-            };
-            forward_inference_call(
-                ForwardCall {
-                    req,
-                    method: "POST",
-                    url,
-                    headers: auth_headers(&req["headers"], &key),
-                    pool: &pool,
-                    key_id: Some(&key_id),
-                    default_timeout_ms: CALL_TIMEOUT_MS,
-                },
-                key_outcome,
-            )
-        })())
+        simple_post_call(&SPEC, &args, upstream_url, |hdrs, key, _| {
+            auth_headers(hdrs, key)
+        })
     }
 
     pub fn ui_describe(_: Value) -> Option<Value> {
@@ -309,12 +190,9 @@ mod wasm {
     }
 
     pub fn ui_invoke_action(args: Value) -> Option<Value> {
-        run_test_connection(
-            &args,
-            &[PROVIDER_ID],
-            "provider-groq 不支持该操作",
-            |pid| models(json!({ "provider-id": pid, "cred": {} })),
-        )
+        simple_test_connection(&SPEC, &args, |pid| {
+            models(json!({ "provider-id": pid, "cred": {} }))
+        })
     }
 }
 

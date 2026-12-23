@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;
 use zenpie_plugin::{PluginError, result};
-use zenpie_plugins_kit::net::{cas_pack, cas_unpack};
+use zenpie_plugins_kit::wasm::cas::{read_cas_json, update_cas_json};
 use zenpie_plugins_kit::wasm::{http_post_json_with_optional_pool, settings};
 use zenpie_plugins_kit::{action_call, str_of};
 
@@ -11,39 +11,22 @@ use crate::{
 };
 
 const WEBHOOK_TIMEOUT_MS: u32 = 5_000;
-const CAS_MAX_RETRIES: usize = 8;
 
 fn current_settings() -> BudgetSettings {
     BudgetSettings::from_json(&settings("default"))
 }
 
-fn read_ledger_cas() -> (u64, Ledger) {
-    let Ok(Some(raw)) = host::storage_read(LEDGER_STORAGE_KEY) else {
-        return (0, Ledger::default());
-    };
-    let (ver, body) = cas_unpack(&raw);
-    let ledger = serde_json::from_slice::<Value>(body)
-        .map(|v| Ledger::from_json(&v))
-        .unwrap_or_default();
-    (ver, ledger)
-}
-
 fn load_ledger() -> Ledger {
-    read_ledger_cas().1
+    let val = read_cas_json(LEDGER_STORAGE_KEY).1;
+    if val.is_null() {
+        Ledger::default()
+    } else {
+        Ledger::from_json(&val)
+    }
 }
 
-fn update_ledger_cas<R>(mut f: impl FnMut(&mut Ledger) -> R) -> Result<R, PluginError> {
-    for attempt in 0..CAS_MAX_RETRIES {
-        let (ver, mut ledger) = read_ledger_cas();
-        let out = f(&mut ledger);
-        let payload = serde_json::to_vec(&ledger.to_json()).unwrap_or_default();
-        match host::storage_write(LEDGER_STORAGE_KEY, &cas_pack(ver, &payload)) {
-            Ok(()) => return Ok(out),
-            Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(PluginError::internal("账本并发写入冲突次数过多"))
+fn update_ledger_cas<R>(f: impl FnMut(&mut Ledger) -> R) -> Result<R, PluginError> {
+    update_cas_json(LEDGER_STORAGE_KEY, Ledger::from_json, Ledger::to_json, f)
 }
 
 fn send_webhook(cfg: &BudgetSettings, payload: &Value) -> Result<u16, String> {

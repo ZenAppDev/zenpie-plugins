@@ -3,7 +3,9 @@
 //! 统一承载 HTTP 请求、有界 BodyHandle 读写（防句柄泄漏与 OOM）、KeyPool 凭证领取与校验、
 //! JSON 响应封装及存储读写，消除多插件之间的 Wasm 胶水代码重复。
 
+pub mod cas;
 pub mod oauth;
+pub mod simple_provider;
 
 use serde_json::{Value, json};
 use zenpie_plugin::guest::host;

@@ -173,22 +173,52 @@ fn put_str_vec(obj: &mut Map<String, Value>, k: &str, items: &[String]) {
 impl UsageTraceRecord {
     pub fn from_json(v: &Value) -> Option<Self> {
         let request_id = v.get("request_id").and_then(Value::as_str)?.to_string();
-        let tool_calls = v
+        let kind = str_of(v, "kind").to_string();
+        let provider = opt_str_raw(v, "provider");
+        let billing_mode = crate::pricing::reconcile_billing_mode(
+            provider.as_deref().unwrap_or(""),
+            &kind,
+            str_of(v, "billing_mode"),
+        );
+        let tool_calls: Vec<TraceToolCall> = v
             .get("tool_calls")
             .and_then(Value::as_array)
             .map(|arr| arr.iter().filter_map(TraceToolCall::from_json).collect())
             .unwrap_or_default();
-        let hops = v
-            .get("hops")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let stop_reason = opt_str_raw(v, "stop_reason");
+        let raw_purpose = str_of(v, "purpose").to_string();
+        let is_actual_tool = kind != "mcp"
+            && (!tool_calls.is_empty()
+                || matches!(stop_reason.as_deref(), Some("tool_use" | "tool_calls")));
+        let purpose = if raw_purpose == "tool_use" && !is_actual_tool {
+            "chat".to_string()
+        } else {
+            raw_purpose
+        };
+        let is_payg = billing_mode == "payg";
+        let raw_billed = nonneg_f64(v.get("billed_cost_usd")).unwrap_or(0.0);
+        let raw_list = nonneg_f64(v.get("list_cost_usd")).unwrap_or(0.0);
+        let raw_est = nonneg_f64(v.get("estimated_cost_usd")).unwrap_or(0.0);
+        let billed_cost_usd = if is_payg { raw_billed } else { 0.0 };
+        let list_cost_usd = if raw_list > 0.0 {
+            raw_list
+        } else {
+            raw_billed.max(raw_est)
+        };
+        let estimated_cost_usd = if is_payg { raw_est } else { 0.0 };
+        let has_pricing = if is_payg {
+            v.get("has_pricing")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+        } else {
+            true
+        };
         Some(Self {
             request_id,
             instance_id: str_of(v, "instance_id").to_string(),
             started_at_ms: v.get("started_at_ms").and_then(Value::as_u64).unwrap_or(0),
-            kind: str_of(v, "kind").to_string(),
-            purpose: str_of(v, "purpose").to_string(),
+            kind,
+            purpose,
             purpose_tag: opt_str_raw(v, "purpose_tag"),
             agent: opt_str_raw(v, "agent"),
             parent_agent: opt_str_raw(v, "parent_agent"),
@@ -201,10 +231,10 @@ impl UsageTraceRecord {
             model: opt_str_raw(v, "model"),
             actual_model: opt_str_raw(v, "actual_model"),
             served_model: opt_str_raw(v, "served_model"),
-            provider: opt_str_raw(v, "provider"),
+            provider,
             provider_plugin: opt_str_raw(v, "provider_plugin"),
             pool: opt_str_raw(v, "pool"),
-            billing_mode: str_of(v, "billing_mode").to_string(),
+            billing_mode,
             has_images: v
                 .get("has_images")
                 .and_then(Value::as_bool)
@@ -242,27 +272,28 @@ impl UsageTraceRecord {
             asked_effort: opt_str_raw(v, "asked_effort"),
             reasoning_effort: opt_str_raw(v, "reasoning_effort"),
             service_tier: opt_str_raw(v, "service_tier"),
-            stop_reason: opt_str_raw(v, "stop_reason"),
+            stop_reason,
             error_summary: opt_str_raw(v, "error_summary"),
             web_search_requests: opt_u32(v, "web_search_requests"),
             web_search_mode: opt_str_raw(v, "web_search_mode"),
             tools_offered: opt_u32(v, "tools_offered"),
             tool_calls,
-            hops,
+            hops: v
+                .get("hops")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
             via: str_vec(v, "via"),
             cross_zone_fallback: v
                 .get("cross_zone_fallback")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             decision: v.get("decision").filter(|x| !x.is_null()).cloned(),
-            billed_cost_usd: nonneg_f64(v.get("billed_cost_usd")).unwrap_or(0.0),
-            list_cost_usd: nonneg_f64(v.get("list_cost_usd")).unwrap_or(0.0),
+            billed_cost_usd,
+            list_cost_usd,
             cache_saved_usd: nonneg_f64(v.get("cache_saved_usd")).unwrap_or(0.0),
-            estimated_cost_usd: nonneg_f64(v.get("estimated_cost_usd")).unwrap_or(0.0),
-            has_pricing: v
-                .get("has_pricing")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
+            estimated_cost_usd,
+            has_pricing,
             context_breakdown: v
                 .get("context_breakdown")
                 .and_then(ContextBreakdown::from_value),
@@ -587,11 +618,16 @@ impl UsageTraceRecord {
         let is_compact = event_attr_bool(payload, "is_compact");
         let has_images = event_attr_bool(payload, "has_images");
 
-        let billing_mode = payload
+        let raw_billing_mode = payload
             .get("cost")
             .and_then(|c| non_empty(c.get("billing_mode")))
             .or_else(|| event_attr_opt(payload, "billing_mode"))
             .unwrap_or_else(|| "payg".to_string());
+        let billing_mode = crate::pricing::reconcile_billing_mode(
+            provider.as_deref().unwrap_or(""),
+            &kind,
+            &raw_billing_mode,
+        );
 
         let purpose = event_attr_opt(payload, "purpose").unwrap_or_else(|| {
             if is_mcp {
@@ -760,44 +796,62 @@ impl TraceRing {
         self.upsert_with_delta(rec, max_traces).0
     }
 
-    pub fn upsert_with_delta(
+    fn merge_into_existing(
+        &mut self,
+        incoming: UsageTraceRecord,
+    ) -> Option<(MergeDelta, Option<UsageTraceRecord>)> {
+        let existing = self.items.iter_mut().rev().find(|t| {
+            t.request_id == incoming.request_id
+                && (t.instance_id == incoming.instance_id
+                    || t.instance_id.is_empty()
+                    || incoming.instance_id.is_empty())
+        })?;
+        let before = existing.clone();
+        existing.merge_from(incoming);
+        let delta = MergeDelta::between(&before, existing);
+        let merged = (!delta.is_zero()).then(|| existing.clone());
+        Some((delta, merged))
+    }
+
+    pub fn upsert_with_delta_merged(
         &mut self,
         rec: UsageTraceRecord,
         max_traces: usize,
-    ) -> (bool, MergeDelta) {
+    ) -> (bool, MergeDelta, Option<UsageTraceRecord>) {
         let cap = max_traces.clamp(50, MAX_TRACES_CAP);
-        if let Some(existing) = self.items.iter_mut().rev().find(|t| {
-            t.request_id == rec.request_id
-                && (t.instance_id == rec.instance_id
-                    || t.instance_id.is_empty()
-                    || rec.instance_id.is_empty())
-        }) {
-            let before = existing.clone();
-            existing.merge_from(rec);
-            let delta = MergeDelta::between(&before, existing);
-            return (false, delta);
+        if let Some((delta, merged)) = self.merge_into_existing(rec.clone()) {
+            return (false, delta, merged);
         }
         self.items.push(rec);
         if self.items.len() > cap {
             let excess = self.items.len() - cap;
             self.items.drain(0..excess);
         }
-        (true, MergeDelta::default())
+        (true, MergeDelta::default(), None)
+    }
+
+    pub fn upsert_with_delta(
+        &mut self,
+        rec: UsageTraceRecord,
+        max_traces: usize,
+    ) -> (bool, MergeDelta) {
+        let (inserted, delta, _) = self.upsert_with_delta_merged(rec, max_traces);
+        (inserted, delta)
+    }
+
+    pub fn merge_existing_merged(
+        &mut self,
+        patch: UsageTraceRecord,
+    ) -> (bool, MergeDelta, Option<UsageTraceRecord>) {
+        match self.merge_into_existing(patch) {
+            Some((delta, merged)) => (true, delta, merged),
+            None => (false, MergeDelta::default(), None),
+        }
     }
 
     pub fn merge_existing(&mut self, patch: UsageTraceRecord) -> (bool, MergeDelta) {
-        if let Some(existing) = self.items.iter_mut().rev().find(|t| {
-            t.request_id == patch.request_id
-                && (t.instance_id == patch.instance_id
-                    || t.instance_id.is_empty()
-                    || patch.instance_id.is_empty())
-        }) {
-            let before = existing.clone();
-            existing.merge_from(patch);
-            let delta = MergeDelta::between(&before, existing);
-            return (true, delta);
-        }
-        (false, MergeDelta::default())
+        let (matched, delta, _) = self.merge_existing_merged(patch);
+        (matched, delta)
     }
 
     pub fn find(&self, request_id: &str) -> Option<&UsageTraceRecord> {
