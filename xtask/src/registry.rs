@@ -225,7 +225,7 @@ fn seed_from_v1(
         let rel_ver = PluginReleaseVersion {
             version: item["version"].as_str().unwrap_or_default().to_string(),
             tag: item["tag"].as_str().unwrap_or_default().to_string(),
-            abi_version: item["abi_version"].as_str().unwrap_or("1.0").to_string(),
+            abi_version: item["abi_version"].as_str().unwrap_or("1.1").to_string(),
             decl_version: item["decl_version"].as_str().map(str::to_string),
             min_host_version: item["min_host_version"].as_str().map(str::to_string),
             kind,

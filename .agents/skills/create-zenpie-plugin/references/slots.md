@@ -4,7 +4,7 @@
 
 ## `ui-decl` 三件套
 
-声明了 `[ui]` 或 `decl_version` 的插件要额外导出 `ui-decl` 的 `describe`、`render-view`、`invoke-action`（入参都含 `module`）。Stage 4 按这个条件判断是否缺导出，见主仓 `crates/zenpie-host/src/wasm/validate.rs` 的 `validate_module`。本仓库插件都写了 `decl_version`，所以都导。ABI `1.1` 插件改用 `export_1_1!`：
+声明了 `[ui]` 或 `decl_version` 的插件要额外导出 `ui-decl` 的 `describe`、`render-view`、`invoke-action`（入参都含 `module`）。Stage 4 按这个条件判断是否缺导出，见主仓 `crates/zenpie-host/src/wasm/validate.rs` 的 `validate_module`。本仓库插件都写了 `decl_version`，所以都导：
 
 ```rust
 zenpie_plugin::export!("ui-decl", "describe", ui_describe);
@@ -18,7 +18,7 @@ zenpie_plugin::export!("ui-decl", "invoke-action", invoke_action);
 
 ## 宿主能力函数清单
 
-宿主能力的函数清单在主仓 `crates/zenpie-plugin/src/guest.rs` 的 `host` 模块（ABI `1.1` 用 `v1_1::host`）。能力开关和 `[capabilities]` 键的对应关系在 [manifest.md](manifest.md) 中。
+宿主能力的函数清单在主仓 `crates/zenpie-plugin/src/guest.rs` 的 `host` 模块。能力开关和 `[capabilities]` 键的对应关系在 [manifest.md](manifest.md) 中。
 
 kit 里基于 ABI `1.0` 的 `guest::host` 做了封装，按模块分：
 
@@ -79,7 +79,7 @@ ABI `1.1` 插件直接调 `zenpie_plugin::guest::v1_1::host`，不要绕 kit 的
 
 ## protocol（world `protocol-plugin`，exclusive，ABI `1.1`）
 
-用 `abi_section_1_1!("protocol-plugin")`、`export_1_1!` 和 `zenpie_plugin::guest::v1_1::host`。清单里声明 `abi_version = "1.1"`。主仓不内置协议转换，也没有替代实现：插件缺失或未启用时，跨协议请求直接报错提示用户安装/启用（`crates/zenpie-gateway/src/gateway/protocol.rs`），不会悄悄退回旧实现。见主仓 ADR-0023。参考 `core/protocol-bridge`。
+用 `abi_section!("protocol-plugin")`、`export!` 和 `zenpie_plugin::guest::host`。清单里声明 `abi_version = "1.1"`。主仓不内置协议转换，也没有替代实现：插件缺失或未启用时，跨协议请求直接报错提示用户安装/启用（`crates/zenpie-gateway/src/gateway/protocol.rs`），不会悄悄退回旧实现。见主仓 ADR-0023。参考 `core/protocol-bridge`。
 
 | 导出 | args 键 | 返回 |
 | --- | --- | --- |

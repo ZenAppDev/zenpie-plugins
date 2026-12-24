@@ -2339,13 +2339,13 @@ dependencies = [
 
 [[package]]
 name = "zenpie-abi"
-version = "0.2.3"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#90a2fa4ecf9decd8a505a52fbe849edc58fe44bb"
+version = "0.2.4"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#34897ccea04fa10c3a45e67a0b929e8b51ae0934"
 
 [[package]]
 name = "zenpie-api"
-version = "0.2.3"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#90a2fa4ecf9decd8a505a52fbe849edc58fe44bb"
+version = "0.2.4"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#34897ccea04fa10c3a45e67a0b929e8b51ae0934"
 dependencies = [
  "serde",
  "serde_json",
@@ -2354,8 +2354,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-core"
-version = "0.2.3"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#90a2fa4ecf9decd8a505a52fbe849edc58fe44bb"
+version = "0.2.4"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#34897ccea04fa10c3a45e67a0b929e8b51ae0934"
 dependencies = [
  "reqwest",
  "serde",
@@ -2367,8 +2367,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-decl"
-version = "0.2.3"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#90a2fa4ecf9decd8a505a52fbe849edc58fe44bb"
+version = "0.2.4"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#34897ccea04fa10c3a45e67a0b929e8b51ae0934"
 dependencies = [
  "serde",
  "serde_json",
@@ -2376,8 +2376,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.2.3"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#90a2fa4ecf9decd8a505a52fbe849edc58fe44bb"
+version = "0.2.4"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#34897ccea04fa10c3a45e67a0b929e8b51ae0934"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2395,8 +2395,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "0.2.3"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#90a2fa4ecf9decd8a505a52fbe849edc58fe44bb"
+version = "0.2.4"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#34897ccea04fa10c3a45e67a0b929e8b51ae0934"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -2443,8 +2443,8 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.2.3"
-source = "git+https://github.com/ZenAppDev/zenpie?branch=main#90a2fa4ecf9decd8a505a52fbe849edc58fe44bb"
+version = "0.2.4"
+source = "git+https://github.com/ZenAppDev/zenpie?branch=main#34897ccea04fa10c3a45e67a0b929e8b51ae0934"
 dependencies = [
  "flate2",
  "graviola",

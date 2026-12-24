@@ -11,7 +11,7 @@
 
 ## 清单与权限（[`plugin.toml`](plugin.toml)）
 
-- 插件 ID：`middleware-redact`（版本 `0.0.11`，要求宿主 `>= 0.0.6`）
+- 插件 ID：`middleware-redact`（版本 `0.0.12`，要求宿主 `>= 0.0.6`）
 - 槽位：`middleware`（多例模块 `default`）
 - 最小权限：`storage = true`（仅保存本机主密钥、自动学到的本机用户名，以及用主密钥加密的最近替换明细；无外网访问权限、无外部命令权限）
 - 资源限制：`max_memory_mb = 256`

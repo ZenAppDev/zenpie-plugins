@@ -80,7 +80,7 @@ cargo xtask new provider provider-foo
 1. 先写纯函数层。所有业务逻辑写成接收 `&Value`（设置、入参）、返回 `Value` 或 `Result` 的普通函数，这样原生目标上就能单测，不需要宿主。
 2. 再写导出声明。
    - ABI `1.0` 插件用 `zenpie_plugin::abi_section!("<world>")`、`zenpie_plugin::export!(iface, func, handler)` 和 `zenpie_plugin::guest::host`。除 `protocol` 外的槽位都用这一代：`provider`、`router`、`mcp`、`skills`、`agent`、`middleware`、`observer`、`tools`。
-   - ABI `1.1` 插件（`protocol` 槽位必须用）用 `zenpie_plugin::abi_section_1_1!("<world>")`、`zenpie_plugin::export_1_1!(iface, func, handler)` 和 `zenpie_plugin::guest::v1_1::host`。不要用 Cargo feature 切换版本。
+   - 所有插件统一使用 ABI `1.1`，使用 `zenpie_plugin::abi_section!("<world>")`、`zenpie_plugin::export!(iface, func, handler)` 和 `zenpie_plugin::guest::host`。
    - `world` 名是槽位接口名加 `-plugin` 后缀：`provider-plugin`、`router-plugin`、`protocol-plugin`、`mcp-hub-plugin`、`skills-hub-plugin`、`agent-plugin`、`middleware-plugin`、`observer-plugin`、`tools-plugin`。每个 world 里有哪些函数见 [references/slots.md](references/slots.md)。
    - 这个 world 的每个函数都要写一行导出。暂时不支持的函数就返回 `result(Err(PluginError::unsupported("原因")))`，不要省略导出，否则 Stage 4 会报缺导出。
    - `provider` 和 `agent` 两个槽位不要手写这套，用 kit 的宏：`zenpie_plugins_kit::export_provider_plugin!`（按鉴权形态选 arm，见 [references/slots.md](references/slots.md)）与 `zenpie_plugins_kit::agent_plugin!`。两个宏都生成全部导出和 wasm32/原生两端桩；`agent_plugin!` 还会额外生成 `agent_paths` 覆盖自检单测。其余槽位照脚手架的形式手写。
