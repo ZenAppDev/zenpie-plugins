@@ -94,6 +94,14 @@ impl FieldCache {
         }
     }
 
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+
+    pub fn contains(&self, k: &[u8; 32]) -> bool {
+        self.items.contains_key(k)
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }

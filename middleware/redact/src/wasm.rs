@@ -59,6 +59,8 @@ thread_local! {
     static CACHED_SETTINGS: RefCell<Option<(Value, Rc<Settings>)>> = const { RefCell::new(None) };
     static CACHED_HISTORY: RefCell<Option<(Vec<u8>, Vec<ReplacementRecord>)>> =
         const { RefCell::new(None) };
+    static CACHED_USERS: RefCell<Option<(Vec<u8>, Vec<String>)>> =
+        const { RefCell::new(None) };
 }
 
 fn current_settings() -> Rc<Settings> {
@@ -205,11 +207,20 @@ fn recall(request_id: &str) -> Option<BTreeMap<String, String>> {
 
 fn read_users_cas() -> (u64, Vec<String>) {
     let Ok(Some(raw)) = host::storage_read(USERS_STORE) else {
+        CACHED_USERS.with_borrow_mut(|slot| *slot = None);
         return (0, Vec::new());
     };
-    let (ver, body) = cas_unpack(&raw);
-    let users = serde_json::from_slice::<Vec<String>>(body).unwrap_or_default();
-    (ver, users)
+    CACHED_USERS.with_borrow_mut(|slot| {
+        let (ver, body) = cas_unpack(&raw);
+        if let Some((prev_body, cached)) = slot.as_ref()
+            && prev_body.as_slice() == body
+        {
+            return (ver, cached.clone());
+        }
+        let users = serde_json::from_slice::<Vec<String>>(body).unwrap_or_default();
+        *slot = Some((body.to_vec(), users.clone()));
+        (ver, users)
+    })
 }
 
 fn known_users() -> Vec<String> {
@@ -231,8 +242,12 @@ fn merge_users_cas(learned: &[String]) -> Result<(), PluginError> {
         let drop = stored.len().saturating_sub(crate::redact::MAX_KNOWN_USERS);
         stored.drain(..drop);
         let payload = serde_json::to_vec(&stored).unwrap_or_default();
-        match host::storage_write(USERS_STORE, &cas_pack(ver, &payload)) {
-            Ok(()) => return Ok(()),
+        let packed = cas_pack(ver, &payload);
+        match host::storage_write(USERS_STORE, &packed) {
+            Ok(()) => {
+                CACHED_USERS.with_borrow_mut(|slot| *slot = Some((payload, stored)));
+                return Ok(());
+            }
             Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
             Err(e) => return Err(e),
         }
@@ -247,13 +262,13 @@ fn read_history_cas(key: &Key) -> (u64, Vec<ReplacementRecord>) {
     };
     CACHED_HISTORY.with_borrow_mut(|slot| {
         let (ver, body) = cas_unpack(&raw);
-        if let Some((prev_raw, cached)) = slot.as_ref()
-            && prev_raw.as_slice() == raw.as_slice()
+        if let Some((prev_body, cached)) = slot.as_ref()
+            && prev_body.as_slice() == body
         {
             return (ver, cached.clone());
         }
         let decoded = decode_history(key, body);
-        *slot = Some((raw, decoded.clone()));
+        *slot = Some((body.to_vec(), decoded.clone()));
         (ver, decoded)
     })
 }
@@ -282,7 +297,10 @@ fn merge_history_cas(
         let sealed = encode_history(key, &stored);
         let packed = cas_pack(ver, &sealed);
         match host::storage_write(HISTORY_STORE, &packed) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                CACHED_HISTORY.with_borrow_mut(|slot| *slot = Some((sealed, stored)));
+                return Ok(());
+            }
             Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
             Err(e) => return Err(e),
         }
@@ -290,19 +308,27 @@ fn merge_history_cas(
     Ok(())
 }
 
-fn backfill_history_time_cas(key: &Key, request_id: &str, time_label: &str) {
+fn backfill_history_time_cas(
+    key: &Key,
+    request_id: &str,
+    time_label: &str,
+) -> Vec<ReplacementRecord> {
     for attempt in 0..CAS_MAX_RETRIES {
         let (ver, mut stored) = read_history_cas(key);
         if !backfill_request_time(&mut stored, request_id, time_label) {
-            return;
+            return stored;
         }
         let sealed = encode_history(key, &stored);
         match host::storage_write(HISTORY_STORE, &cas_pack(ver, &sealed)) {
-            Ok(()) => return,
+            Ok(()) => {
+                CACHED_HISTORY.with_borrow_mut(|slot| *slot = Some((sealed, stored.clone())));
+                return stored;
+            }
             Err(e) if e.code == "state-mismatch" && attempt + 1 < CAS_MAX_RETRIES => continue,
-            Err(_) => return,
+            Err(_) => return stored,
         }
     }
+    read_history_cas(key).1
 }
 
 fn pass() -> Value {
@@ -348,6 +374,9 @@ pub fn on_request(args: Value) -> Option<Value> {
                 "meta": null,
             }));
         }
+        if !cfg.any_enabled() {
+            return Ok(pass());
+        }
         let raw = host::body_read_all(handle as u32)?;
         let existing_key = load_key()?;
         let mut key = match existing_key {
@@ -365,7 +394,11 @@ pub fn on_request(args: Value) -> Option<Value> {
                 ])
             }
         };
-        let mut users = known_users();
+        let mut users = if cfg.on(crate::Kind::Username) {
+            known_users()
+        } else {
+            Vec::new()
+        };
         let before = users.clone();
         let out = CACHE.with_borrow_mut(|c| redact_body(proto, &raw, &key, &cfg, &mut users, c));
         if users != before {
@@ -469,11 +502,15 @@ pub fn on_response(args: Value) -> Option<Value> {
     let now_ms = parse_ctx_ms(ctx);
     prune_recent(now_ms);
     let key = load_key().ok().flatten();
-    if !meta.is_null()
-        && let (Some(k), Some(ts)) = (key.as_ref(), extract_time_label(ctx, headers))
-    {
-        backfill_history_time_cas(k, request_id, &ts);
-    }
+    let history_records = match (
+        !meta.is_null(),
+        key.as_ref(),
+        extract_time_label(ctx, headers),
+    ) {
+        (true, Some(k), Some(ts)) => backfill_history_time_cas(k, request_id, &ts),
+        (_, Some(k), _) => read_history_cas(k).1,
+        _ => Vec::new(),
+    };
 
     let current_map = (!meta.is_null())
         .then(|| {
@@ -482,10 +519,6 @@ pub fn on_response(args: Value) -> Option<Value> {
                 .or_else(|| recall(request_id))
         })
         .flatten();
-    let history_records = key
-        .as_ref()
-        .map(|k| read_history_cas(k).1)
-        .unwrap_or_default();
     let combined = RECENT.with_borrow(|q| {
         let refs: Vec<(&str, &BTreeMap<String, String>)> =
             q.iter().map(|e| (e.scope.as_str(), &e.map)).collect();
@@ -720,6 +753,7 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
         }
         "clear_known_users" => {
             let _ = host::storage_delete(USERS_STORE);
+            CACHED_USERS.with_borrow_mut(|slot| *slot = None);
             Ok(json!({
                 "ok": true,
                 "message": "已清除本地记录的用户名。",
