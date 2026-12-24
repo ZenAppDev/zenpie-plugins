@@ -43,7 +43,7 @@ pub use official::{
 
 /// Remote curated catalog URL (updated independently from host releases).
 pub const CURATED_CATALOG_URL: &str =
-    "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/catalogs/mcp-curated.json";
+    "https://zenappdev.github.io/zenpie-plugins/catalogs/mcp-curated.json";
 /// Compile-time offline fallback for the curated catalog (lives in plugin Wasm, never in host).
 pub const BUNDLED_CURATED_JSON: &str =
     include_str!(concat!(env!("OUT_DIR"), "/mcp-curated.min.json"));

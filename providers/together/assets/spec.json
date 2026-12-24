@@ -1,0 +1,39 @@
+{
+  "runtime": "simple-provider",
+  "id": "together",
+  "plugin_id": "provider-together",
+  "display_name": "Together AI",
+  "brand_label": "Together AI",
+  "short_label": "Together",
+  "api_host": "api.together.xyz",
+  "api_base": "https://api.together.xyz/v1",
+  "models_url": "https://api.together.xyz/v1/models",
+  "console_url": "https://api.together.ai/settings/api-keys",
+  "key_label": "Together AI API 密钥",
+  "key_description": "可在 api.together.ai/settings/api-keys 创建 API 密钥。",
+  "key_placeholder": "tgp_v1_...",
+  "allowlist_group": "可选设置",
+  "allowlist_description": "可选：仅展示列表中的模型（留空展示全部可用模型）。",
+  "test_description": "使用已保存的 API 密钥请求 Together AI 模型列表。",
+  "models_error_prefix": "获取 Together AI 模型列表失败",
+  "status_summary": "Together AI 已就绪 · 支持 OpenAI Chat / Embeddings / Rerank",
+  "aggregator": true,
+  "aliases": ["togetherai", "together-ai"],
+  "protocols": ["openai"],
+  "table_title": "Together AI 接口与上游地址",
+  "table_columns": ["网关路径", "格式", "Together AI 地址"],
+  "table_rows": [
+    ["/v1/chat/completions", "openai", "https://api.together.xyz/v1/chat/completions"],
+    ["/v1/embeddings", "embeddings", "https://api.together.xyz/v1/embeddings"],
+    ["/v1/rerank", "rerank", "https://api.together.xyz/v1/rerank"]
+  ],
+  "api_key_only_msg": "Together AI 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+  "quota_unsupported_msg": "Together AI 暂不提供统一余额查询接口",
+  "auth_mode": "bearer",
+  "routes": [
+    ["/v1/chat/completions", "https://api.together.xyz/v1/chat/completions"],
+    ["/v1/embeddings", "https://api.together.xyz/v1/embeddings"],
+    ["/v1/rerank", "https://api.together.xyz/v1/rerank"]
+  ],
+  "type_passthrough": true
+}

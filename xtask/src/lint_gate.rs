@@ -295,10 +295,7 @@ fn scan_line_limits(
 
 /// 判断某相对路径是否属于行数红线的白名单排除项（锁文件、生成索引/目录或二进制/图像资产）。
 pub fn is_line_limit_excluded(rel: &str) -> bool {
-    if rel == "Cargo.lock"
-        || rel == "registry.json"
-        || (rel.starts_with("catalogs/") && rel.ends_with(".json"))
-    {
+    if rel == "Cargo.lock" || (rel.starts_with("catalogs/") && rel.ends_with(".json")) {
         return true;
     }
     let ext = Path::new(rel)
@@ -716,7 +713,6 @@ mod tests {
     #[test]
     fn file_line_limit_gate_rejects_oversized_and_skips_excluded() {
         assert!(is_line_limit_excluded("Cargo.lock"));
-        assert!(is_line_limit_excluded("registry.json"));
         assert!(is_line_limit_excluded("catalogs/mcp-curated.json"));
         assert!(is_line_limit_excluded("providers/std/icon.svg"));
         assert!(is_line_limit_excluded("providers/std/plugin.wasm"));

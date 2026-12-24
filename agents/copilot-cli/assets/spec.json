@@ -1,0 +1,52 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-copilot-cli",
+  "agent_id": "copilot-cli",
+  "label": "Copilot CLI",
+  "short_label": "Copilot",
+  "aliases": ["copilot", "github-copilot-cli", "copilot_cli"],
+  "binary": "copilot",
+  "global": {
+    "structured": [
+      {
+        "path": "~/.copilot/config.json",
+        "format": "jsonc",
+        "owned": [["custom_provider"], ["model"]],
+        "writes": [
+          {
+            "when": "sync_models",
+            "keys": ["custom_provider"],
+            "value": { "name": "zenpie", "type": "openai", "base_url": "$v1", "models": "$models", "api_key": "$key" }
+          },
+          { "when": "sync_models_and_first_model", "keys": ["model"], "value": "$first_model" }
+        ]
+      },
+      {
+        "path": "~/.copilot/mcp-config.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server"
+      }
+    ],
+    "rules": "~/.copilot/copilot-instructions.md",
+    "skills": "~/.copilot/skills"
+  },
+  "workspace": {
+    "structured": [],
+    "rules": "$WORKSPACE/.github/copilot-instructions.md"
+  },
+  "model_cleanups": [
+    {
+      "scope": "global",
+      "path": "~/.copilot/config.json",
+      "format": "jsonc",
+      "checks": [
+        {
+          "predicate": { "kind": "jsonc_str_eq", "keys": ["custom_provider", "name"], "value": "zenpie" },
+          "remove_keys": [["custom_provider"], ["model"]]
+        }
+      ]
+    }
+  ],
+  "progressive_skills": true
+}

@@ -1,0 +1,19 @@
+[package]
+name = "zenpie-runtime-profile-agent"
+description = "Shared Core Wasm runtime for declarative Plan-Only agent plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[lints]
+workspace = true

@@ -7,13 +7,16 @@ use std::path::Path;
 
 /// 生成新插件脚手架目录与基础文件。
 pub fn create_plugin(root: &Path, args: &[String]) -> Result<(), String> {
-    if args.len() != 2 {
-        return Err(
-            "用法：cargo xtask new <provider|agent|middleware|observer|tools> <plugin-id>".into(),
-        );
-    }
-    let slot = args[0].as_str();
-    let id = args[1].as_str();
+    let (slot, id, declarative) = match args {
+        [s, i] => (s.as_str(), i.as_str(), false),
+        [s, i, flag] if flag == "--declarative" => (s.as_str(), i.as_str(), true),
+        _ => {
+            return Err(
+                "用法：cargo xtask new <provider|agent|middleware|observer|tools> <plugin-id> [--declarative]"
+                    .into(),
+            );
+        }
+    };
     validate_plugin_id(id)?;
 
     let (category, slug) = match slot {
@@ -31,17 +34,49 @@ pub fn create_plugin(root: &Path, args: &[String]) -> Result<(), String> {
     if slug.is_empty() {
         return Err(format!("插件 ID `{id}` 缺少具体名称后缀"));
     }
+    if declarative && !matches!(slot, "provider" | "agent") {
+        return Err(format!(
+            "`--declarative` 仅支持 provider 和 agent 槽位，不支持 `{slot}`"
+        ));
+    }
 
     let rel_dir = format!("{category}/{slug}");
     let dir = root.join(&rel_dir);
     if dir.exists() {
         return Err(format!("目录已存在：{rel_dir}"));
     }
+
+    let display_name = title_case(slug);
+    if declarative {
+        let assets_dir = dir.join("assets");
+        std::fs::create_dir_all(&assets_dir)
+            .map_err(|e| format!("创建目录 {} 失败：{e}", assets_dir.display()))?;
+        std::fs::write(
+            dir.join("plugin.toml"),
+            render_declarative_manifest(slot, id, slug, &display_name),
+        )
+        .map_err(|e| format!("写入 plugin.toml 失败：{e}"))?;
+        std::fs::write(
+            assets_dir.join("spec.json"),
+            render_declarative_spec(slot, id, slug, &display_name),
+        )
+        .map_err(|e| format!("写入 assets/spec.json 失败：{e}"))?;
+        std::fs::write(dir.join("icon.svg"), render_icon_svg(&display_name))
+            .map_err(|e| format!("写入 icon.svg 失败：{e}"))?;
+        std::fs::write(
+            dir.join("README.md"),
+            render_readme(slot, id, &display_name),
+        )
+        .map_err(|e| format!("写入 README.md 失败：{e}"))?;
+        println!("created declarative {rel_dir} ({id}, slot={slot})");
+        println!("该插件复用共享运行时，无需修改根目录 Cargo.toml");
+        return Ok(());
+    }
+
     let src_dir = dir.join("src");
     std::fs::create_dir_all(&src_dir)
         .map_err(|e| format!("创建目录 {} 失败：{e}", src_dir.display()))?;
 
-    let display_name = title_case(slug);
     std::fs::write(
         dir.join("plugin.toml"),
         render_manifest(slot, id, &display_name),
@@ -449,6 +484,139 @@ pub fn render_icon_svg(display_name: &str) -> String {
   <text x="12" y="16" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#FAFAFA">{initial}</text>
 </svg>
 "##
+    )
+}
+
+pub fn render_declarative_manifest(slot: &str, id: &str, slug: &str, display_name: &str) -> String {
+    match slot {
+        "agent" => format!(
+            r#"schema_version = 1
+id = "{id}"
+name = "{display_name}"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.2.4"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "{display_name} official ZenPie agent plugin."
+
+[[modules]]
+slot = "agent"
+name = "{slug}"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "{display_name}"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.{slug}/mcp.json",
+  "~/.{slug}/rules/zenpie.md",
+  "~/.{slug}/skills/**",
+]
+probe_binaries = ["{slug}"]
+"#
+        ),
+        _ => format!(
+            r#"schema_version = 1
+id = "{id}"
+name = "{display_name}"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.2.4"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "{display_name} official ZenPie provider plugin."
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "{display_name}"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["api.example.com"]
+
+[limits]
+call_timeout_ms = 600000
+"#
+        ),
+    }
+}
+
+pub fn render_declarative_spec(slot: &str, id: &str, slug: &str, display_name: &str) -> String {
+    let val = match slot {
+        "agent" => serde_json::json!({
+            "runtime": "profile-agent",
+            "plugin_id": id,
+            "agent_id": slug,
+            "label": display_name,
+            "short_label": display_name,
+            "aliases": [],
+            "binary": slug,
+            "global": {
+                "structured": [{
+                    "path": format!("~/.{slug}/mcp.json"),
+                    "format": "jsonc",
+                    "owned": [["mcpServers", "zenpie"]],
+                    "preset": "http_mcp_server"
+                }],
+                "rules": format!("~/.{slug}/rules/zenpie.md"),
+                "skills": format!("~/.{slug}/skills")
+            },
+            "progressive_skills": true,
+            "model_support": "manual"
+        }),
+        _ => serde_json::json!({
+            "runtime": "simple-provider",
+            "id": slug,
+            "plugin_id": id,
+            "display_name": display_name,
+            "brand_label": display_name,
+            "short_label": display_name,
+            "api_host": "api.example.com",
+            "api_base": "https://api.example.com/v1",
+            "models_url": "https://api.example.com/v1/models",
+            "console_url": "https://example.com/keys",
+            "key_label": format!("{display_name} API 密钥"),
+            "key_description": format!("填写你的 {display_name} API 密钥。"),
+            "key_placeholder": "sk-...",
+            "allowlist_group": "可选设置",
+            "allowlist_description": "可选：仅展示列表中的模型。",
+            "test_description": format!("使用已保存的 API 密钥请求 {display_name} 模型列表。"),
+            "models_error_prefix": format!("获取 {display_name} 模型列表失败"),
+            "status_summary": format!("{display_name} 已就绪"),
+            "protocols": ["openai"],
+            "table_title": format!("{display_name} 接口与上游地址"),
+            "table_columns": ["网关路径", "格式", "上游地址"],
+            "table_rows": [
+                ["/v1/chat/completions", "openai", "https://api.example.com/v1/chat/completions"]
+            ],
+            "api_key_only_msg": format!("{display_name} 仅支持通过 API 密钥接入，请在设置页中配置密钥"),
+            "quota_unsupported_msg": format!("{display_name} 暂不提供统一余额查询接口"),
+            "auth_mode": "bearer",
+            "routes": [
+                ["/v1/chat/completions", "https://api.example.com/v1/chat/completions"]
+            ]
+        }),
+    };
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(&val).unwrap_or_default()
     )
 }
 

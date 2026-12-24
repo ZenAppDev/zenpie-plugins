@@ -549,6 +549,7 @@ impl WasmFixture {
             events: Some(logs.clone()),
             local_probe,
             allow_stdio_mcp: options.allow_stdio_mcp,
+            assets_dir: Some(crate_dir.join("assets")),
             ..HostServices::default()
         };
         let plugin = runtime.plugin(module, &manifest, services);

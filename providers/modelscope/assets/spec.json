@@ -1,0 +1,37 @@
+{
+  "runtime": "simple-provider",
+  "id": "modelscope",
+  "plugin_id": "provider-modelscope",
+  "display_name": "ModelScope",
+  "brand_label": "魔搭 ModelScope",
+  "short_label": "ModelScope",
+  "api_host": "api-inference.modelscope.cn",
+  "api_base": "https://api-inference.modelscope.cn/v1",
+  "models_url": "https://api-inference.modelscope.cn/v1/models",
+  "console_url": "https://modelscope.cn/my/myaccesstoken",
+  "key_label": "ModelScope Access Token",
+  "key_description": "可在 modelscope.cn/my/myaccesstoken 获取访问令牌。",
+  "key_placeholder": "ms-...",
+  "allowlist_group": "可选设置",
+  "allowlist_description": "可选：仅展示列表中的模型。",
+  "test_description": "使用已保存的令牌请求 ModelScope 模型列表。",
+  "models_error_prefix": "获取 ModelScope 模型列表失败",
+  "status_summary": "魔搭 ModelScope 已就绪 · 支持 OpenAI Chat 与 Embeddings",
+  "aggregator": true,
+  "region": "cn",
+  "aliases": ["model-scope"],
+  "protocols": ["openai"],
+  "table_title": "ModelScope 接口与上游地址",
+  "table_columns": ["网关路径", "格式", "ModelScope 地址"],
+  "table_rows": [
+    ["/v1/chat/completions", "openai", "https://api-inference.modelscope.cn/v1/chat/completions"],
+    ["/v1/embeddings", "embeddings", "https://api-inference.modelscope.cn/v1/embeddings"]
+  ],
+  "api_key_only_msg": "ModelScope 仅支持通过 Access Token 接入，请在设置页中配置密钥",
+  "quota_unsupported_msg": "ModelScope 暂不提供统一余额查询接口",
+  "auth_mode": "bearer",
+  "routes": [
+    ["/v1/chat/completions", "https://api-inference.modelscope.cn/v1/chat/completions"],
+    ["/v1/embeddings", "https://api-inference.modelscope.cn/v1/embeddings"]
+  ]
+}

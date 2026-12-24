@@ -1,0 +1,32 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-agy",
+  "agent_id": "agy",
+  "label": "Antigravity CLI",
+  "short_label": "agy",
+  "aliases": ["antigravity", "antigravity-cli"],
+  "binary": "agy",
+  "auth_delivery": {
+    "kind": "manual_override",
+    "agent_key_id": "agy",
+    "notice": "agy 不支持模型接入，请在 agy 内使用官方模型与登录配置；ZenPie 仅同步 MCP、GEMINI.md 规则与技能。"
+  },
+  "global": {
+    "structured": [
+      {
+        "path": "~/.gemini/config/mcp_config.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server",
+        "mcp_server_url_key": "serverUrl",
+        "mcp_server_include_type": false
+      }
+    ],
+    "rules": "~/.gemini/config/GEMINI.md",
+    "skills": "~/.gemini/config/skills"
+  },
+  "legacy_cleanup_files": ["~/.gemini/antigravity-cli/zenpie-settings.json"],
+  "legacy_cleanup_rules": ["~/.gemini/config/AGENTS.md"],
+  "progressive_skills": false,
+  "model_support": "none"
+}

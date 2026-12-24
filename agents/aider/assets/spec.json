@@ -1,0 +1,74 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-aider",
+  "agent_id": "aider",
+  "label": "Aider",
+  "short_label": "Aider",
+  "aliases": ["aider-chat", "aider-cli"],
+  "binary": "aider",
+  "global": {
+    "structured": [
+      {
+        "path": "~/.aider.conf.yml",
+        "format": "yaml",
+        "owned": [["openai-api-base"], ["openai-api-key"], ["model"], ["show-model-warnings"]],
+        "writes": [
+          { "when": "sync_models", "keys": ["openai-api-base"], "value": "$v1" },
+          { "when": "sync_models", "keys": ["show-model-warnings"], "value": false },
+          { "when": "sync_models_and_key", "keys": ["openai-api-key"], "value": "$key" },
+          { "when": "sync_models_and_first_model", "keys": ["model"], "value": "$first_model_prefixed:openai/" }
+        ]
+      }
+    ]
+  },
+  "workspace": {
+    "structured": [
+      {
+        "path": "$WORKSPACE/.aider.conf.yml",
+        "format": "yaml",
+        "owned": [["openai-api-base"], ["openai-api-key"], ["model"], ["show-model-warnings"]],
+        "writes": [
+          { "when": "sync_models", "keys": ["openai-api-base"], "value": "$v1" },
+          { "when": "sync_models", "keys": ["show-model-warnings"], "value": false },
+          { "when": "sync_models_and_key", "keys": ["openai-api-key"], "value": "$key" },
+          { "when": "sync_models_and_first_model", "keys": ["model"], "value": "$first_model_prefixed:openai/" }
+        ]
+      }
+    ],
+    "rules": "$WORKSPACE/CONVENTIONS.md"
+  },
+  "model_cleanups": [
+    {
+      "scope": "global",
+      "path": "~/.aider.conf.yml",
+      "format": "yaml",
+      "checks": [
+        {
+          "predicate": { "kind": "yaml_is_zenpie_url", "key": "openai-api-base" },
+          "remove_keys": [["openai-api-base"], ["openai-api-key"], ["model"], ["show-model-warnings"]]
+        },
+        {
+          "predicate": { "kind": "yaml_is_zenpie_key", "key": "openai-api-key" },
+          "remove_keys": [["openai-api-base"], ["openai-api-key"], ["model"], ["show-model-warnings"]]
+        }
+      ]
+    },
+    {
+      "scope": "workspace",
+      "path": "$WORKSPACE/.aider.conf.yml",
+      "format": "yaml",
+      "checks": [
+        {
+          "predicate": { "kind": "yaml_is_zenpie_url", "key": "openai-api-base" },
+          "remove_keys": [["openai-api-base"], ["openai-api-key"], ["model"], ["show-model-warnings"]]
+        },
+        {
+          "predicate": { "kind": "yaml_is_zenpie_key", "key": "openai-api-key" },
+          "remove_keys": [["openai-api-base"], ["openai-api-key"], ["model"], ["show-model-warnings"]]
+        }
+      ]
+    }
+  ],
+  "progressive_skills": true,
+  "supports_mcp": false
+}

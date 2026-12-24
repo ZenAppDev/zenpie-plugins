@@ -1,10 +1,10 @@
 schema_version = 1
 id = "provider-modelscope"
 name = "魔搭 ModelScope"
-version = "0.0.5"
+version = "0.0.6"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.0.6"
+min_host_version = "0.2.4"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"

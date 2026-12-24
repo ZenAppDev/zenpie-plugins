@@ -155,7 +155,7 @@ pub(super) fn append_mcp_cleanup_ops(
 }
 
 #[inline(never)]
-pub(super) fn append_legacy_cleanup_ops(
+pub fn append_legacy_cleanup_ops(
     owner: &str,
     files: &[&str],
     rules: &[&str],

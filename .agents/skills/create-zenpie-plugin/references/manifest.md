@@ -90,7 +90,7 @@ idle_reclaim_secs = 300
 
 ## 改名：`replaces`
 
-插件改名（`id` 变化）时在顶层写 `replaces = ["old-id"]`，每个值都必须是合法 id 且不等于自己。`cargo xtask registry` 会把它写进 `registry.json`，宿主据此提示用户迁移；`cargo xtask verify-registry` 也靠它判断哪些旧条目可以保留。
+插件改名（`id` 变化）时在顶层写 `replaces = ["old-id"]`，每个值都必须是合法 id 且不等于自己。`cargo xtask registry` 会把它写进 v2 分片索引，宿主据此提示用户迁移；`cargo xtask verify-registry` 也靠它判断哪些旧条目可以保留。
 
 ## icon.svg 守门
 

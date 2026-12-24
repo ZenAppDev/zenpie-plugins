@@ -58,6 +58,7 @@ use zenpie_plugin::PluginError;
 #[cfg(test)]
 use self::self_check::path_allowed;
 pub use backup::{BackupScope, MAX_TAKEOVER_BACKUP_BYTES, TakeoverBackup, TakeoverBackupKind};
+pub use cleanup::append_legacy_cleanup_ops;
 pub use detect::detect;
 pub use file_edits::{FileEdit, FileEdits};
 pub use helpers::{

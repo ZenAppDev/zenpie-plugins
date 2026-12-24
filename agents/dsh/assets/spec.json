@@ -1,0 +1,47 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-dsh",
+  "agent_id": "dsh",
+  "label": "Dsh",
+  "short_label": "Dsh",
+  "aliases": [],
+  "binary": "dsh",
+  "global": {
+    "structured": [
+      {
+        "path": "$CONFIG_DIR/dsh/config.toml",
+        "format": "toml",
+        "owned": [["providers", "zenpie"], ["mcp_servers", "zenpie"]],
+        "writes": [
+          { "when": "full_takeover_sync_models", "keys": ["providers"], "value": null },
+          { "when": "sync_models", "keys": ["providers", "zenpie", "base_url"], "value": "$v1" },
+          { "when": "sync_models", "keys": ["providers", "zenpie", "models"], "value": "$models" },
+          { "when": "sync_models_and_key", "keys": ["providers", "zenpie", "api_key"], "value": "$key" },
+          { "when": "full_takeover_sync_mcp", "keys": ["mcp_servers"], "value": null },
+          { "when": "sync_mcp", "keys": ["mcp_servers", "zenpie", "url"], "value": "$mcp" },
+          { "when": "sync_mcp_and_bearer", "keys": ["mcp_servers", "zenpie", "headers"], "value": { "Authorization": "$bearer" } }
+        ]
+      }
+    ],
+    "rules": "$CONFIG_DIR/dsh/AGENTS.md",
+    "skills": "$CONFIG_DIR/dsh/skills"
+  },
+  "workspace": {
+    "structured": [],
+    "rules": "$WORKSPACE/AGENTS.md"
+  },
+  "model_cleanups": [
+    {
+      "scope": "global",
+      "path": "$CONFIG_DIR/dsh/config.toml",
+      "format": "toml",
+      "checks": [
+        {
+          "predicate": { "kind": "toml_has_table", "table": "providers.zenpie" },
+          "remove_keys": [["providers", "zenpie"]]
+        }
+      ]
+    }
+  ],
+  "progressive_skills": true
+}

@@ -1,0 +1,59 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-cline",
+  "agent_id": "cline",
+  "label": "Cline",
+  "short_label": "Cline",
+  "aliases": ["cline-cli", "claude-dev"],
+  "binary": "cline",
+  "global": {
+    "structured": [
+      {
+        "path": "~/.cline/data/settings/providers.json",
+        "format": "jsonc",
+        "owned": [["providers", "zenpie"], ["defaultProvider"], ["defaultModel"]],
+        "writes": [
+          {
+            "when": "sync_models",
+            "keys": ["providers", "zenpie"],
+            "takeover_keys": ["providers"],
+            "value": { "type": "openai", "baseUrl": "$v1", "models": "$models", "apiKey": "$key" },
+            "takeover_value": { "zenpie": { "type": "openai", "baseUrl": "$v1", "models": "$models", "apiKey": "$key" } }
+          },
+          { "when": "sync_models", "keys": ["defaultProvider"], "value": "zenpie" },
+          { "when": "sync_models_and_first_model", "keys": ["defaultModel"], "value": "$first_model" }
+        ]
+      },
+      {
+        "path": "~/.cline/data/settings/cline_mcp_settings.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server"
+      }
+    ],
+    "rules": "~/.cline/rules/zenpie.md",
+    "skills": "~/.cline/skills"
+  },
+  "workspace": {
+    "structured": [],
+    "rules": "$WORKSPACE/.clinerules/zenpie.md"
+  },
+  "model_cleanups": [
+    {
+      "scope": "global",
+      "path": "~/.cline/data/settings/providers.json",
+      "format": "jsonc",
+      "checks": [
+        {
+          "predicate": { "kind": "jsonc_has_path", "keys": ["providers", "zenpie"] },
+          "remove_keys": [["providers", "zenpie"]]
+        },
+        {
+          "predicate": { "kind": "jsonc_str_eq", "keys": ["defaultProvider"], "value": "zenpie" },
+          "remove_keys": [["defaultProvider"], ["defaultModel"]]
+        }
+      ]
+    }
+  ],
+  "progressive_skills": true
+}

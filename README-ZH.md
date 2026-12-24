@@ -23,7 +23,7 @@
 
 ### 通过 ZenPie 桌面应用安装（Windows / macOS）
 
-打开 [ZenPie](https://github.com/ZenAppDev/zenpie)，进入「插件管理 → 插件市场」，浏览 [`registry.json`](registry.json) 中列出的官方插件。核对权限和 SHA-256 校验码后即可安装。在「插件管理 → 已安装」中启停、更新和修改设置。
+打开 [ZenPie](https://github.com/ZenAppDev/zenpie)，进入「插件管理 → 插件市场」，浏览由 `registry` 分支和 GitHub Pages 提供的 v2 分片索引 [`https://zenappdev.github.io/zenpie-plugins/index.json`](https://zenappdev.github.io/zenpie-plugins/index.json)。核对权限和 SHA-256 校验码后即可安装。在「插件管理 → 已安装」中启停、更新和修改设置。
 
 ### 通过 `zenpie` 命令行或 Docker 服务器安装（`ghcr.io/zenappdev/zenpie`）
 
@@ -40,7 +40,7 @@ zenpie plugins enable provider-openai
 
 ## 插件目录
 
-已发布的插件包在 [GitHub Releases](https://github.com/ZenAppDev/zenpie-plugins/releases)，并列在 [`registry.json`](registry.json) 中。
+已发布的插件包在 [GitHub Releases](https://github.com/ZenAppDev/zenpie-plugins/releases)（批次标签 `r<N>`），索引位于 [`https://zenappdev.github.io/zenpie-plugins/index.json`](https://zenappdev.github.io/zenpie-plugins/index.json)。纯配置型供应商与 AI 工具插件复用 [`runtimes/`](runtimes) 下的共享 Core Wasm 运行时，各插件目录保留 `assets/spec.json`。
 
 ### 核心组件（`core/`）
 
@@ -134,13 +134,9 @@ AI 工具插件不会直接改你的文件。它们读取你现在的设置，�
 | [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | 通过 HTTPS 把 ZenPie 设置备份到私有 GitHub 仓库，不需要本机装 git。 |
 | [`tools-model-catalog`](tools/model-catalog) | `tools` | `lazy` | `zenpie` | 刷新模型的上下文上限、价格和发布日期，让供应商模型信息保持最新。 |
 
-### 独立本机 MCP 服务（`servers/`）
+### 独立本机 MCP 服务
 
-这些是原生 Rust 程序，运行在 `wasmi` 沙箱外，通过本机回环 HTTP 或 stdio 连接 ZenPie 的 `mcp-hub`，不改变 zenpie 主程序。
-
-| Crate | 接入协议 | 说明 |
-| --- | --- | --- |
-| [`zenpie-browser`](servers/zenpie-browser) | 本机回环 HTTP（`/mcp`）与 `stdio`（`zenpie-browser mcp`） | 让 AI 工具在独立的 ZenPie 标签组中使用你已登录的 Chromium 标签页。 |
+`zenpie-browser` 已拆分为独立仓库：[ZenAppDev/zenpie-browser](https://github.com/ZenAppDev/zenpie-browser)。
 
 ## 插件分类机制
 
@@ -166,18 +162,18 @@ ZenPie 把插件分成两类：
 
 ### 本地构建与校验
 
-通过 `rustup` 安装 Rust。[`rust-toolchain.toml`](rust-toolchain.toml) 跟随 Rust `nightly` 渠道，包含 `rustfmt`、`clippy` 和 `wasm32-unknown-unknown`。构建经 [`.cargo/config.toml`](.cargo/config.toml) 向 `rustc` 传 `-Zunstable-options --jobs-frontend=8`。
+通过 `rustup` 安装 Rust `stable` 工具链，并包含 `rustfmt`、`clippy` 和 `wasm32-unknown-unknown` 目标。
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie-plugins.git
 cd zenpie-plugins
-cargo fmt --all -- --check
+cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo xtask build
 cargo xtask check
 cargo xtask pack --out dist
-cargo xtask verify-registry
+cargo xtask verify-registry --registry <registry-dir>
 ```
 
 `cargo xtask check` 直接用主仓 `zenpie-host` 的校验代码，并运行 `cargo xtask lint-gate`。它检查清单、`wasmi` 接口、Wasm 体积、[`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) 和 [`catalogs/skills-curated.json`](catalogs/skills-curated.json)、没有 `mod.rs` 等 Rust 规则（每个文件最多 1100 行）和 SVG 图标。CI 运行相同的检查。
@@ -185,6 +181,7 @@ cargo xtask verify-registry
 新建插件：
 
 ```bash
+cargo xtask new provider provider-example --declarative
 cargo xtask new provider provider-example
 # 支持分类：provider、agent、middleware、observer、tools
 ```
@@ -194,9 +191,9 @@ cargo xtask new provider provider-example
 ### 向 ZenAppDev/zenpie-plugins 提交 PR
 
 1. 运行 `cargo xtask new <slot> <plugin-id>`，或把插件放进 `core/`、`providers/`、`agents/`、`middleware/`、`observers/` 或 `tools/`，包含 `plugin.toml`、`icon.svg` 和 `README.md`。在根 [`Cargo.toml`](Cargo.toml) 注册这个 crate。
-2. 在 `plugin.toml` 里设置或调高 `version`。不要手工改 [`registry.json`](registry.json)。
-3. 提交 Pull Request。[`.github/workflows/validate.yml`](.github/workflows/validate.yml) 会运行格式检查、Clippy、Rust 检查、测试、Wasm 编译、清单与接口校验、Wasm 体积预算、打包和注册表校验。
-4. 维护者将 PR 合并到 `main`（或手动触发发布工作流）后，CI 会自动检测尚未发布的 `<id>-v<version>` 插件版本，增量打包上传这些 `.zenpie-plugin` 到 GitHub Releases，并自动将更新后的 [`registry.json`](registry.json) 同步回 `main`（受保护分支自动创建并 Squash 合并 `release/sync-registry-*` PR）。
+2. 在 `plugin.toml` 里设置或调高 `version`。不要手工修改 `registry` 分支。
+3. 提交 Pull Request。[`.github/workflows/validate.yml`](.github/workflows/validate.yml) 会运行格式检查、Clippy、Rust 检查、测试、Wasm 编译、清单与接口校验、Wasm 体积预算、打包和 v2 注册表校验。
+4. 维护者将 PR 合并到 `main`（或手动触发发布工作流）后，[`.github/workflows/release.yml`](.github/workflows/release.yml) 会仅编译未发布版本，打包上传至单个批次 Release `r<N>`，并更新 `registry` 分支（经 GitHub Pages 分发）。
 
 ### 通过独立 GitHub 仓库分发
 

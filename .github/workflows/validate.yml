@@ -1,21 +1,13 @@
 name: Validate Plugins
 
-# PR 与 main 推送：全量静态门禁（lint-gate / fmt / Stage 0 清单 / registry.json）
-# + 按 Git 变更增量执行 Clippy / 单测 / Core Wasm 编译 / Stage 4 wasmi 校验 / 确定性打包冒烟。
-# 当工作区根配置或共享库 kit 变更（或手动 workflow_dispatch）时自动回退全量构建。
-
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'registry.json'
   pull_request:
-    paths-ignore:
-      - 'registry.json'
   workflow_dispatch:
     inputs:
       zenpie_ref:
-        description: "ZenAppDev/zenpie 的分支或提交（SDK 与校验规则来源）"
+        description: "ZenAppDev/zenpie branch or commit"
         required: false
 
 permissions:
@@ -27,7 +19,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # 插件 SDK 与校验规则所在的主仓分支
   ZENPIE_REF: ${{ inputs.zenpie_ref || 'main' }}
 
 jobs:
@@ -45,9 +36,16 @@ jobs:
           ref: ${{ env.ZENPIE_REF }}
           path: .zenpie-src
 
+      - name: Fetch v2 registry branch
+        run: |
+          set -euo pipefail
+          git fetch origin registry
+          mkdir -p "$RUNNER_TEMP/prev-registry"
+          git archive origin/registry | tar -x -C "$RUNNER_TEMP/prev-registry"
+
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly
+          toolchain: stable
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
@@ -101,8 +99,9 @@ jobs:
           changed = [line.strip() for line in out.splitlines() if line.strip()]
 
           reg_versions = {}
-          if os.path.isfile("registry.json"):
-              with open("registry.json", encoding="utf-8") as f:
+          idx_path = os.path.join(os.environ["RUNNER_TEMP"], "prev-registry", "index.json")
+          if os.path.isfile(idx_path):
+              with open(idx_path, encoding="utf-8") as f:
                   for item in json.load(f).get("plugins", []):
                       if "id" in item and "version" in item:
                           reg_versions[item["id"]] = item["version"]
@@ -139,11 +138,8 @@ jobs:
 
           for ptoml, pid, ver in unbumped:
               print(
-                  f"::notice file={ptoml}::{pid} 代码或清单有变动但 version 仍为 {ver}。"
-                  "合并到 main 后 CI 仅增量发布版本号已递增的插件；若计划随本次 PR 发版，请先递增 plugin.toml 中的 version。"
+                  f"::notice file={ptoml}::{pid} modified with unchanged version {ver}."
               )
-          if not unbumped:
-              print("所有改动的已发布插件均已递增版本号（或本次无既有插件代码变动）。")
           PY
 
       - name: Rust lint gate & curated catalog validation
@@ -160,8 +156,6 @@ jobs:
           elif [ -n "$RUST_PKG_ARGS" ]; then
             # shellcheck disable=SC2086
             cargo clippy $RUST_PKG_ARGS --all-targets -- -D warnings
-          else
-            echo "本次仅文档或索引变更，跳过 cargo clippy"
           fi
 
       - name: Unit tests
@@ -172,8 +166,6 @@ jobs:
           elif [ -n "$RUST_PKG_ARGS" ]; then
             # shellcheck disable=SC2086
             cargo test $RUST_PKG_ARGS
-          else
-            echo "本次仅文档或索引变更，跳过 cargo test"
           fi
 
       - name: Build Core Wasm plugins
@@ -205,9 +197,7 @@ jobs:
             cargo xtask pack --out dist --only "$WASM_ONLY_IDS"
             cargo xtask pack --out dist2 --only "$WASM_ONLY_IDS"
             for f in dist/*.sha256; do diff "$f" "dist2/$(basename "$f")"; done
-          else
-            echo "本次无 Wasm 插件变更，跳过确定性打包冒烟"
           fi
 
-      - name: Verify registry.json
-        run: cargo xtask verify-registry
+      - name: Verify v2 registry
+        run: cargo xtask verify-registry --registry "$RUNNER_TEMP/prev-registry"

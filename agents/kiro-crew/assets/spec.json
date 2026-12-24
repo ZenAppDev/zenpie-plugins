@@ -1,0 +1,56 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-kiro-crew",
+  "agent_id": "kiro-crew",
+  "label": "Kiro Crew",
+  "short_label": "Kiro",
+  "aliases": ["kiro", "kiro-cli", "kiro_crew"],
+  "binary": "kiro-cli",
+  "global": {
+    "structured": [
+      {
+        "path": "~/.kiro-crew/config.json",
+        "format": "jsonc",
+        "owned": [["agent", "acp_backend"], ["agent", "member_acp_backend"], ["zenpie"]],
+        "writes": [
+          { "when": "sync_models", "keys": ["agent", "acp_backend"], "value": "kiro-cli" },
+          { "when": "sync_models", "keys": ["agent", "member_acp_backend"], "value": "kiro-cli" },
+          { "when": "sync_models", "keys": ["zenpie"], "value": { "base_url": "$v1", "models": "$models", "api_key": "$key" } }
+        ]
+      },
+      {
+        "path": "~/.kiro/settings/mcp.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server"
+      }
+    ],
+    "rules": "~/.kiro/steering/zenpie.md",
+    "skills": "~/.kiro/skills"
+  },
+  "workspace": {
+    "structured": [
+      {
+        "path": "$WORKSPACE/.kiro/settings/mcp.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server"
+      }
+    ],
+    "rules": "$WORKSPACE/.kiro/steering/zenpie.md"
+  },
+  "model_cleanups": [
+    {
+      "scope": "global",
+      "path": "~/.kiro-crew/config.json",
+      "format": "jsonc",
+      "checks": [
+        {
+          "predicate": { "kind": "jsonc_has_path", "keys": ["zenpie"] },
+          "remove_keys": [["agent", "acp_backend"], ["agent", "member_acp_backend"], ["zenpie"]]
+        }
+      ]
+    }
+  ],
+  "progressive_skills": true
+}

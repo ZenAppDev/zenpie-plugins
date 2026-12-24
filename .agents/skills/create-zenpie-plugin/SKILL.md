@@ -5,7 +5,12 @@ description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插�
 
 # 新建 ZenPie 插件
 
-每个插件是分类目录下的一个独立 crate，编译为 Core Wasm（`wasm32-unknown-unknown`，由 `wasmi` 加载）。宿主先用 `plugin.toml` 做 Stage 0 清单校验，再做 Stage 4 模块校验，然后才加载。`cargo xtask check` 复用的就是主仓 `zenpie-host` 的校验代码，所以本地检查通过，基本等于 CI 通过。规则的分类（哪些由检查保证、哪些只能靠人守）见 [AGENTS.md](../../../AGENTS.md) 的表格。
+本仓库插件有两种形态：
+
+1. **声明式共享运行时插件**（`provider` / `agent` 纯配置场景，复用 `runtimes/simple-provider` 或 `runtimes/profile-agent`）：目录含 4 个文件（`plugin.toml`、`assets/spec.json`、`icon.svg`、`README.md`），无 `Cargo.toml` 与 `src/`，无需修改根 `Cargo.toml`，`min_host_version` 须 `>= "0.2.4"`。参考：`providers/groq`、`providers/302ai`、`providers/voyage`、`agents/dsh`、`agents/codex`、`agents/crush`。
+2. **独立 Rust crate 插件**（OAuth、自定义协议、额度查询、钥匙串、`middleware`、`observer`、`tools`、核心槽位）：编译为 Core Wasm（`wasm32-unknown-unknown`，由 `wasmi` 加载），需加入根 `Cargo.toml` 的 `[workspace] members`。参考：`agents/claude`、`agents/zed`、`agents/goose`。
+
+宿主先用 `plugin.toml` 做 Stage 0 清单校验，再做 Stage 4 模块校验，然后才加载。`cargo xtask check` 复用的就是主仓 `zenpie-host` 的校验代码。规则分类见 [AGENTS.md](../../../AGENTS.md)。
 
 参考资料（按需读取）：
 
@@ -40,10 +45,14 @@ description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插�
 优先用脚手架生成骨架。第二个参数是完整插件 id，不是短名：
 
 ```bash
+cargo xtask new provider provider-foo --declarative
+cargo xtask new agent agent-foo --declarative
 cargo xtask new provider provider-foo
 ```
 
-支持的槽位是 `provider`、`agent`、`middleware`、`observer`、`tools`。`router`、`protocol`、`mcp`、`skills` 是独占槽位，脚手架不生成，照 `core/` 里的现役实现手写。脚手架在 `<category>/<slug>/` 下生成 5 个文件：
+`--declarative` 仅支持 `provider` 和 `agent` 槽位，生成 `plugin.toml`（`min_host_version = "0.2.4"`）、`assets/spec.json`、`icon.svg` 和 `README.md`，无需修改根 `Cargo.toml`。
+
+不带 `--declarative` 时支持 `provider`、`agent`、`middleware`、`observer`、`tools`。`router`、`protocol`、`mcp`、`skills` 是独占槽位，照 `core/` 里的现役实现编写。独立 Rust crate 脚手架在 `<category>/<slug>/` 下生成 5 个文件：
 
 - `plugin.toml`：清单，`version = "0.0.1"`、`min_host_version = "0.0.6"`、`decl_version = "1.0"`、`license = "MIT"`，`[capabilities]` 只预置 `storage = true`（observer / middleware / tools），provider 额外预置 `[limits] call_timeout_ms = 600000`。
 - `Cargo.toml`：声明 `crate-type = ["cdylib", "rlib"]`，依赖 `serde_json` / `zenpie-decl` / `zenpie-plugin` / `zenpie-plugins-kit` 全走 workspace，`[lints] workspace = true`。
@@ -101,7 +110,7 @@ handler 的写法有几条固定约定：
 
 ## 第 4 步：校验
 
-先确认工具链。在仓库根目录跑 `rustc --version`，输出应该来自 [rust-toolchain.toml](../../../rust-toolchain.toml) 指定的 `nightly` 渠道。版本不对，说明 PATH 里有别的 cargo 或 rustc 排在 rustup 前面，把 rustup 的目录挪到 PATH 最前面。
+先确认工具链。在仓库根目录跑 `rustc --version`，使用 `stable` 渠道与 `wasm32-unknown-unknown` 目标。版本不对，说明 PATH 里有别的 cargo 或 rustc 排在 rustup 前面，把 rustup 的目录挪到 PATH 最前面。
 
 下面按 [.github/workflows/validate.yml](../../../.github/workflows/validate.yml) 里步骤的实际顺序跑，步骤名就写在每条命令前面：
 
@@ -116,14 +125,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 # Build Core Wasm plugins
 cargo xtask build
-# Stage 0 manifests + Stage 4 wasmi validation + icons
+# Stage 0 manifests + Stage 4 wasmi validation + declarative specs + icons
 cargo xtask check
 # Deterministic pack (smoke)
 cargo xtask pack --out dist
 cargo xtask pack --out dist2
-# Verify registry.json
-cargo xtask verify-registry
+# Fetch v2 registry branch and verify
+git fetch origin registry && mkdir -p /tmp/prev-registry && git archive origin/registry | tar -x -C /tmp/prev-registry
+cargo xtask verify-registry --registry /tmp/prev-registry
 ```
+
+`check` 对声明式插件额外校验：`assets/spec.json` JSON 合法性与 schema、禁止同时存在 `Cargo.toml` 和 `assets/spec.json`、`runtime` 与槽位匹配、`min_host_version >= "0.2.4"`、声明式 agent 的 `agent_paths` 覆盖自检，以及真实 `wasmi` `asset-read` 冒烟调用。
 
 `check` 输出 `ok    <id>  Stage 4 通过` 才算完成。`dist/` 和各插件目录下的 `plugin.wasm` 都在 `.gitignore` 里，不要提交。两次 pack 之后可以比对 `dist/*.sha256` 和 `dist2/*.sha256`，应该完全一致；CI 里就是这么比的。
 
@@ -155,13 +167,13 @@ ZENPIE_SDK_CONFIG=/path/to/sdk-patch.toml cargo --config /path/to/sdk-patch.toml
 
 做完下面这些事，这个插件才算建好：
 
-- [ ] 目录和主槽位匹配，`id` 全局唯一，已经加进根 `Cargo.toml` 的 `[workspace] members`
+- [ ] 目录和主槽位匹配，`id` 全局唯一；独立 Rust crate 已加入根 `Cargo.toml` 的 `[workspace] members`，声明式插件不含 `Cargo.toml`/`src/` 且 `min_host_version >= "0.2.4"`
 - [ ] `plugin.toml` 按 [references/manifest.md](references/manifest.md) 写完（含 `license = "MIT"`），`[capabilities]` 只写用到的键，`decl_version` 写 `"1.0"`
-- [ ] 该 world 的每个函数都导出了；声明了 `[ui]` 或 `decl_version` 的插件额外导出 `ui-decl` 三件套；原生桩齐全；`agent` 插件用了 `agent_plugin!` 且自检单测通过；`tools` 插件把三个脚手架空实现换成了真实逻辑
-- [ ] 纯函数层有单测；需要验证宿主交互时有 `tests/wasm.rs`
+- [ ] 独立 Rust crate：该 world 的每个函数都导出了；声明了 `[ui]` 或 `decl_version` 的插件额外导出 `ui-decl` 三件套；原生桩齐全；`agent` 插件用了 `agent_plugin!` 且自检单测通过；`tools` 插件把三个脚手架空实现换成了真实逻辑；纯函数层有单测，宿主交互有 `tests/wasm.rs`
+- [ ] 声明式插件：`assets/spec.json` 填写完整并通过 `cargo xtask check` 的 schema、`agent_paths` 自检和 `wasmi` `asset-read` 冒烟校验
 - [ ] 第 4 步的命令按 `validate.yml` 顺序全跑完：lint-gate、fmt、clippy、test、build、check、pack 两次比对、verify-registry
 - [ ] 根目录 [README.md](../../../README.md) 和 [README-ZH.md](../../../README-ZH.md) 的插件目录表已经同步，中英结构一致
 - [ ] 插件自己的 `README.md` 和 `icon.svg` 已经按插件情况改过，不再是脚手架的占位内容
 - [ ] 如果联调过本地 SDK，`Cargo.lock` 已经还原，不带本地 patch 的改动
 
-发布相关的约定在 [AGENTS.md](../../../AGENTS.md)：`registry.json` 如何处理、提交信息怎么写、扩权如何披露。要点是不要手改 `registry.json`，不要自己 push 或加 `[release]`；合并到 `main` 后 CI 只会增量发布 `version` 已经递增的插件。
+发布相关的约定在 [AGENTS.md](../../../AGENTS.md)：`registry` 分支由 CI 维护，提交信息写清 scope，扩权需披露。合并到 `main` 后 CI 只会增量发布 `version` 已经递增的插件至批次 Release `r<N>`，并更新 `registry` 分支。

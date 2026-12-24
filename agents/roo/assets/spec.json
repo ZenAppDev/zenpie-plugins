@@ -1,0 +1,63 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-roo",
+  "agent_id": "roo",
+  "label": "Roo Code",
+  "short_label": "Roo",
+  "aliases": ["roo-code", "roocode", "roo_code"],
+  "binary": "roo",
+  "global": {
+    "structured": [
+      {
+        "path": "~/.roo/settings.json",
+        "format": "jsonc",
+        "owned": [["apiProvider"], ["openAiBaseUrl"], ["openAiApiKey"], ["openAiModelId"], ["openAiModels"]],
+        "writes": [
+          { "when": "sync_models", "keys": ["apiProvider"], "value": "openai" },
+          { "when": "sync_models", "keys": ["openAiBaseUrl"], "value": "$v1" },
+          { "when": "sync_models_and_key", "keys": ["openAiApiKey"], "value": "$key" },
+          { "when": "sync_models_and_first_model", "keys": ["openAiModelId"], "value": "$first_model" },
+          { "when": "sync_models_and_models_non_empty", "keys": ["openAiModels"], "value": "$models" }
+        ]
+      },
+      {
+        "path": "~/.roo/mcp.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server"
+      }
+    ],
+    "rules": "~/.roo/rules/zenpie.md",
+    "skills": "~/.roo/skills"
+  },
+  "workspace": {
+    "structured": [
+      {
+        "path": "$WORKSPACE/.roo/mcp.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server"
+      }
+    ],
+    "rules": "$WORKSPACE/.roo/rules/zenpie.md",
+    "skills": "$WORKSPACE/.roo/skills"
+  },
+  "model_cleanups": [
+    {
+      "scope": "global",
+      "path": "~/.roo/settings.json",
+      "format": "jsonc",
+      "checks": [
+        {
+          "predicate": { "kind": "jsonc_is_zenpie_url", "keys": ["openAiBaseUrl"] },
+          "remove_keys": [["apiProvider"], ["openAiBaseUrl"], ["openAiApiKey"], ["openAiModelId"], ["openAiModels"]]
+        },
+        {
+          "predicate": { "kind": "jsonc_is_zenpie_key", "keys": ["openAiApiKey"] },
+          "remove_keys": [["apiProvider"], ["openAiBaseUrl"], ["openAiApiKey"], ["openAiModelId"], ["openAiModels"]]
+        }
+      ]
+    }
+  ],
+  "progressive_skills": true
+}

@@ -1,0 +1,90 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-crush",
+  "agent_id": "crush",
+  "label": "Crush",
+  "short_label": "Crush",
+  "aliases": ["charm-crush", "crush-cli"],
+  "binary": "crush",
+  "default_max_tokens": 16384,
+  "global": {
+    "structured": [
+      {
+        "path": "~/.config/crush/crush.json",
+        "format": "jsonc",
+        "owned": [["providers", "zenpie"], ["models", "large"], ["models", "small"], ["mcp", "zenpie"]],
+        "writes": [
+          {
+            "when": "sync_models",
+            "keys": ["providers", "zenpie"],
+            "takeover_keys": ["providers"],
+            "value": { "name": "ZenPie", "type": "openai-compat", "base_url": "$v1", "models": "$models_crush", "api_key": "$key" },
+            "takeover_value": { "zenpie": { "name": "ZenPie", "type": "openai-compat", "base_url": "$v1", "models": "$models_crush", "api_key": "$key" } }
+          },
+          { "when": "sync_models_and_first_model", "keys": ["models", "large"], "value": { "model": "$first_model", "provider": "zenpie" } },
+          { "when": "sync_models_and_first_model", "keys": ["models", "small"], "value": { "model": "$first_model", "provider": "zenpie" } },
+          {
+            "when": "sync_mcp",
+            "keys": ["mcp", "zenpie"],
+            "takeover_keys": ["mcp"],
+            "value": { "type": "http", "url": "$mcp", "headers": "$bearer_headers" },
+            "takeover_value": { "zenpie": { "type": "http", "url": "$mcp", "headers": "$bearer_headers" } }
+          }
+        ]
+      }
+    ],
+    "rules": "~/.config/crush/CRUSH.md",
+    "skills": "~/.config/crush/skills"
+  },
+  "workspace": {
+    "structured": [
+      {
+        "path": "$WORKSPACE/.crush.json",
+        "format": "jsonc",
+        "owned": [["providers", "zenpie"], ["models", "large"], ["models", "small"], ["mcp", "zenpie"]],
+        "writes": [
+          {
+            "when": "sync_models",
+            "keys": ["providers", "zenpie"],
+            "takeover_keys": ["providers"],
+            "value": { "name": "ZenPie", "type": "openai-compat", "base_url": "$v1", "models": "$models_crush", "api_key": "$key" },
+            "takeover_value": { "zenpie": { "name": "ZenPie", "type": "openai-compat", "base_url": "$v1", "models": "$models_crush", "api_key": "$key" } }
+          },
+          { "when": "sync_models_and_first_model", "keys": ["models", "large"], "value": { "model": "$first_model", "provider": "zenpie" } },
+          { "when": "sync_models_and_first_model", "keys": ["models", "small"], "value": { "model": "$first_model", "provider": "zenpie" } },
+          {
+            "when": "sync_mcp",
+            "keys": ["mcp", "zenpie"],
+            "takeover_keys": ["mcp"],
+            "value": { "type": "http", "url": "$mcp", "headers": "$bearer_headers" },
+            "takeover_value": { "zenpie": { "type": "http", "url": "$mcp", "headers": "$bearer_headers" } }
+          }
+        ]
+      }
+    ],
+    "rules": "$WORKSPACE/CRUSH.md"
+  },
+  "model_cleanups": [
+    {
+      "scope": "global",
+      "path": "~/.config/crush/crush.json",
+      "format": "jsonc",
+      "checks": [
+        { "predicate": { "kind": "jsonc_has_path", "keys": ["providers", "zenpie"] }, "remove_keys": [["providers", "zenpie"]] },
+        { "predicate": { "kind": "jsonc_str_eq", "keys": ["models", "large", "provider"], "value": "zenpie" }, "remove_keys": [["models", "large"]] },
+        { "predicate": { "kind": "jsonc_str_eq", "keys": ["models", "small", "provider"], "value": "zenpie" }, "remove_keys": [["models", "small"]] }
+      ]
+    },
+    {
+      "scope": "workspace",
+      "path": "$WORKSPACE/.crush.json",
+      "format": "jsonc",
+      "checks": [
+        { "predicate": { "kind": "jsonc_has_path", "keys": ["providers", "zenpie"] }, "remove_keys": [["providers", "zenpie"]] },
+        { "predicate": { "kind": "jsonc_str_eq", "keys": ["models", "large", "provider"], "value": "zenpie" }, "remove_keys": [["models", "large"]] },
+        { "predicate": { "kind": "jsonc_str_eq", "keys": ["models", "small", "provider"], "value": "zenpie" }, "remove_keys": [["models", "small"]] }
+      ]
+    }
+  ],
+  "progressive_skills": true
+}

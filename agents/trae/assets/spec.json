@@ -1,0 +1,40 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-trae",
+  "agent_id": "trae",
+  "label": "Trae",
+  "short_label": "Trae",
+  "aliases": ["trae-ide", "trae_ide"],
+  "binary": "trae",
+  "auth_delivery": {
+    "kind": "manual_override",
+    "agent_key_id": "trae",
+    "notice": "MCP、规则与技能已同步；如需接入 ZenPie 模型路由，请在 Trae 模型管理中添加自定义 OpenAI 兼容模型并填写 ZenPie 网关 `/v1` 与专属密钥。"
+  },
+  "global": {
+    "structured": [
+      {
+        "path": "~/.trae/mcp.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server"
+      }
+    ],
+    "rules": "~/.trae/rules/zenpie.md",
+    "skills": "~/.trae/skills"
+  },
+  "workspace": {
+    "structured": [
+      {
+        "path": "$WORKSPACE/.trae/mcp.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server"
+      }
+    ],
+    "rules": "$WORKSPACE/.trae/rules/zenpie.md",
+    "skills": "$WORKSPACE/.trae/skills"
+  },
+  "progressive_skills": true,
+  "model_support": "manual"
+}

@@ -1,0 +1,76 @@
+{
+  "runtime": "simple-provider",
+  "id": "voyage",
+  "plugin_id": "provider-voyage",
+  "display_name": "Voyage AI",
+  "brand_label": "Voyage AI",
+  "short_label": "Voyage",
+  "api_host": "api.voyageai.com",
+  "api_base": "https://api.voyageai.com/v1",
+  "models_url": "",
+  "console_url": "https://dashboard.voyageai.com/organization/api-keys",
+  "key_label": "Voyage AI API 密钥",
+  "key_description": "可在 dashboard.voyageai.com/organization/api-keys 创建密钥。",
+  "key_placeholder": "pa-...",
+  "allowlist_group": "可选设置",
+  "allowlist_description": "可选：仅展示列表中的 Embeddings / Rerank 模型。",
+  "test_description": "向 Voyage AI 发送轻量嵌入探测请求验证 API 密钥。",
+  "models_error_prefix": "",
+  "status_summary": "Voyage AI 已就绪 · 专用 Embeddings 与 Rerank",
+  "aggregator": false,
+  "aliases": ["voyageai", "voyage-ai"],
+  "key_prefixes": ["pa-"],
+  "protocols": ["embeddings", "rerank"],
+  "table_title": "Voyage AI 接口与上游地址",
+  "table_columns": ["网关路径", "格式", "Voyage AI 地址"],
+  "table_rows": [
+    ["/v1/embeddings", "embeddings", "https://api.voyageai.com/v1/embeddings"],
+    ["/v1/rerank", "rerank", "https://api.voyageai.com/v1/rerank"]
+  ],
+  "api_key_only_msg": "Voyage AI 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+  "quota_unsupported_msg": "Voyage AI 暂不提供统一余额查询接口",
+  "auth_mode": "bearer",
+  "routes": [
+    ["/v1/embeddings", "https://api.voyageai.com/v1/embeddings"],
+    ["/v1/rerank", "https://api.voyageai.com/v1/rerank"]
+  ],
+  "static_models": {
+    "owned_by": "voyageai",
+    "groups": [
+      {
+        "protocol": "embeddings",
+        "ids": [
+          "voyage-4-large",
+          "voyage-4",
+          "voyage-4-lite",
+          "voyage-code-4",
+          "voyage-finance-2",
+          "voyage-law-2",
+          "voyage-3-large",
+          "voyage-3.5",
+          "voyage-3.5-lite",
+          "voyage-code-3",
+          "voyage-code-2"
+        ]
+      },
+      {
+        "protocol": "rerank",
+        "ids": [
+          "rerank-3",
+          "rerank-3-lite",
+          "rerank-2.5",
+          "rerank-2.5-lite"
+        ]
+      }
+    ],
+    "probe_request": {
+      "url": "https://api.voyageai.com/v1/embeddings",
+      "body": {
+        "model": "voyage-4-lite",
+        "input": "ping"
+      }
+    },
+    "probe_error_prefix": "探测 Voyage AI 连接失败",
+    "success_message_suffix": "个嵌入/重排模型"
+  }
+}
