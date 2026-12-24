@@ -1,6 +1,6 @@
 # `provider-aihubmix`（AIHubMix）
 
-这是 ZenPie 的模型供应商插件（`slot = "provider"`，`version = "0.0.3"`，`activation = "lazy"`，见 [plugin.toml](plugin.toml)），用于接入 AIHubMix 聚合网关（`aihubmix.com`）。
+这是 ZenPie 的模型供应商插件（`slot = "provider"`，`version = "0.0.6"`，`activation = "lazy"`，见 [plugin.toml](plugin.toml)），用于接入 AIHubMix 聚合网关（`aihubmix.com`）。
 
 ## 怎么配置与拿 Key
 
