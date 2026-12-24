@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use super::{Restore, Stream};
@@ -16,7 +18,7 @@ fn write_event(out: &mut Vec<u8>, name: Option<&str>, v: &Value) {
         out.push(b'\n');
     }
     out.extend_from_slice(b"data: ");
-    out.extend_from_slice(v.to_string().as_bytes());
+    let _ = serde_json::to_writer(&mut *out, v);
     out.extend_from_slice(b"\n\n");
 }
 
@@ -52,15 +54,14 @@ fn boundary(buf: &[u8]) -> Option<usize> {
     None
 }
 
-fn sse_lines(mut s: &str) -> Vec<&str> {
-    let mut out = Vec::new();
+fn for_each_sse_line<'a>(mut s: &'a str, mut f: impl FnMut(&'a str)) {
     while !s.is_empty() {
         let b = s.as_bytes();
         let mut end = 0;
         while end < b.len() && b[end] != b'\n' && b[end] != b'\r' {
             end += 1;
         }
-        out.push(&s[..end]);
+        f(&s[..end]);
         if end == b.len() {
             break;
         }
@@ -71,7 +72,6 @@ fn sse_lines(mut s: &str) -> Vec<&str> {
         };
         s = &s[end + skip..];
     }
-    out
 }
 
 fn ends_with_sse_separator(out: &[u8]) -> bool {
@@ -151,20 +151,20 @@ fn process_sse_message(stream: &mut Stream<'_>, msg: &[u8], out: &mut Vec<u8>) {
         out.extend_from_slice(msg);
         return;
     };
-    let lines = sse_lines(text);
-    let mut data: Option<String> = None;
-    for line in &lines {
+    let mut data: Option<Cow<'_, str>> = None;
+    for_each_sse_line(text, |line| {
         if let Some(d) = line.strip_prefix("data:") {
             let d = d.strip_prefix(' ').unwrap_or(d);
             match &mut data {
                 Some(acc) => {
-                    acc.push('\n');
-                    acc.push_str(d);
+                    let owned = acc.to_mut();
+                    owned.push('\n');
+                    owned.push_str(d);
                 }
-                None => data = Some(d.to_string()),
+                None => data = Some(Cow::Borrowed(d)),
             }
         }
-    }
+    });
     let parsed = data
         .as_deref()
         .and_then(|d| serde_json::from_str::<Value>(d).ok())
@@ -202,13 +202,13 @@ fn process_sse_message(stream: &mut Stream<'_>, msg: &[u8], out: &mut Vec<u8>) {
         out.extend_from_slice(msg);
         return;
     }
-    for line in &lines {
+    for_each_sse_line(text, |line| {
         if !line.is_empty() && !line.starts_with("data:") {
             out.extend_from_slice(line.as_bytes());
             out.push(b'\n');
         }
-    }
+    });
     out.extend_from_slice(b"data: ");
-    out.extend_from_slice(v.to_string().as_bytes());
+    let _ = serde_json::to_writer(&mut *out, &v);
     out.extend_from_slice(b"\n\n");
 }

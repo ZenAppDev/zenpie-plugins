@@ -21,10 +21,9 @@ fn redact_str(
         counts: BTreeMap::new(),
         items: Vec::new(),
         item_index: HashMap::new(),
-        cache: None,
     };
     let mut s = s.to_string();
-    r.redact(&mut s, false);
+    r.redact(&mut s, false, None, None);
     (s, r.map)
 }
 
@@ -38,7 +37,6 @@ fn kinds(s: &str) -> Vec<(String, Kind)> {
         counts: BTreeMap::new(),
         items: Vec::new(),
         item_index: HashMap::new(),
-        cache: None,
     };
     r.hits(s, false)
         .into_iter()

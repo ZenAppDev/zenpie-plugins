@@ -124,7 +124,8 @@ impl std::fmt::Display for PatternError {
 
 #[derive(Debug, Clone)]
 pub struct Settings {
-    off: Vec<Kind>,
+    enabled_mask: u16,
+    fingerprint_material: String,
     pub hostnames: Vec<String>,
     pub custom_words: Vec<String>,
     pub patterns: Vec<Pattern>,
@@ -146,38 +147,51 @@ impl Settings {
             out.dedup();
             out
         };
-        Settings {
-            off: Kind::ALL
-                .into_iter()
-                .filter(|k| {
-                    let nested = v["types"][k.key()].as_bool();
-                    let flat_key = format!("type_{}", k.key());
-                    let flat = v.get(&flat_key).and_then(Value::as_bool);
-                    flat.or(nested) == Some(false)
-                })
+        let mut enabled_mask = 0u16;
+        let mut off_keys = Vec::new();
+        for k in Kind::ALL {
+            let nested = v["types"][k.key()].as_bool();
+            let flat_key = format!("type_{}", k.key());
+            let flat = v.get(&flat_key).and_then(Value::as_bool);
+            if flat.or(nested) == Some(false) {
+                off_keys.push(k.key());
+            } else {
+                enabled_mask |= 1u16 << (k as u8);
+            }
+        }
+        let hostnames = list("hostnames");
+        let custom_words = list("custom_words");
+        let patterns: Vec<Pattern> = match &v["custom_patterns"] {
+            Value::Null => Vec::new(),
+            Value::Array(a) => a
+                .iter()
+                .enumerate()
+                .map(|(i, p)| Pattern::new(i, p))
                 .collect(),
-            hostnames: list("hostnames"),
-            custom_words: list("custom_words"),
-            patterns: match &v["custom_patterns"] {
-                Value::Null => Vec::new(),
-                Value::Array(a) => a
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| Pattern::new(i, p))
-                    .collect(),
-                other => vec![Pattern::new(0, other)],
-            },
+            other => vec![Pattern::new(0, other)],
+        };
+        let pattern_sources: Vec<&Option<String>> = patterns.iter().map(|p| &p.source).collect();
+        let fingerprint_material =
+            json!([off_keys, hostnames, custom_words, pattern_sources]).to_string();
+        Settings {
+            enabled_mask,
+            fingerprint_material,
+            hostnames,
+            custom_words,
+            patterns,
         }
     }
 
     pub fn on(&self, k: Kind) -> bool {
-        !self.off.contains(&k)
+        (self.enabled_mask & (1u16 << (k as u8))) != 0
     }
 
-    pub(crate) fn fingerprint_material(&self) -> String {
-        let off: Vec<&str> = self.off.iter().map(|k| k.key()).collect();
-        let patterns: Vec<&Option<String>> = self.patterns.iter().map(|p| &p.source).collect();
-        json!([off, self.hostnames, self.custom_words, patterns]).to_string()
+    pub(crate) fn any_enabled(&self) -> bool {
+        self.enabled_mask != 0
+    }
+
+    pub(crate) fn fingerprint_material(&self) -> &str {
+        &self.fingerprint_material
     }
 
     pub fn pattern_error(&self) -> Option<PatternError> {
@@ -246,15 +260,35 @@ pub struct Redacted {
 }
 
 pub const MAX_KNOWN_USERS: usize = 8;
-const CACHE_MIN_FIELD: usize = 256;
+const CACHE_MIN_FIELD: usize = 64;
+const MODE_PLAIN: u8 = 0;
+const MODE_JSON_RAW: u8 = 1;
+const MODE_JSON_PARSED: u8 = 2;
 
 fn collect_home_users(s: &str, json_str: bool, users: &mut Vec<String>) {
+    if s.len() < 7 || !has_path_sep(s.as_bytes()) {
+        return;
+    }
     for (a, b) in home_user_spans_in(s, json_str) {
         let name = &s[a..b];
         if !users.iter().any(|u| u == name) {
             users.push(name.to_string());
         }
     }
+}
+
+fn compute_fingerprint(key: &Key, cfg: &Settings, users: &[String]) -> [u8; 32] {
+    let mut sorted_users: Vec<&str> = users.iter().map(String::as_str).collect();
+    sorted_users.sort_unstable();
+    let joined = sorted_users.join("\n");
+    crypto::mac(
+        key,
+        &[
+            b"field-cache-v1",
+            cfg.fingerprint_material().as_bytes(),
+            joined.as_bytes(),
+        ],
+    )
 }
 
 pub fn redact_body(
@@ -265,12 +299,41 @@ pub fn redact_body(
     known_users: &mut Vec<String>,
     cache: &mut FieldCache,
 ) -> Option<Redacted> {
+    if !cfg.any_enabled() {
+        return None;
+    }
     let mut v: Value = serde_json::from_slice(raw).ok().filter(Value::is_object)?;
     let model = v.as_object_mut()?.remove("model");
 
+    let fp_pre = compute_fingerprint(key, cfg, known_users);
+    let mut cache_keys = crypto::field_cache_keys(key, &fp_pre);
+    let can_skip_cached = cache.fingerprint() == fp_pre;
+
+    let prev_users_len = known_users.len();
     let mut users = known_users.clone();
     if cfg.on(Kind::Username) {
         walk_wire(&mut v, None, false, &mut |is_json_str, s| {
+            if s.len() < 7 || !has_path_sep(s.as_bytes()) {
+                return;
+            }
+            if can_skip_cached && s.len() >= CACHE_MIN_FIELD {
+                if is_json_str {
+                    let d_parsed =
+                        crypto::field_digest(&cache_keys, MODE_JSON_PARSED, s.as_bytes());
+                    if cache.contains(&d_parsed) {
+                        return;
+                    }
+                    let d_raw = crypto::field_digest(&cache_keys, MODE_JSON_RAW, s.as_bytes());
+                    if cache.contains(&d_raw) {
+                        return;
+                    }
+                } else {
+                    let d = crypto::field_digest(&cache_keys, MODE_PLAIN, s.as_bytes());
+                    if cache.contains(&d) {
+                        return;
+                    }
+                }
+            }
             if is_json_str
                 && let Ok(mut parsed) = serde_json::from_str::<Value>(s)
                 && (parsed.is_object() || parsed.is_array())
@@ -282,24 +345,22 @@ pub fn redact_body(
                 collect_home_users(s, is_json_str, &mut users);
             }
         });
-        for u in &users[known_users.len()..] {
+        for u in &users[prev_users_len..] {
             known_users.push(u.clone());
         }
         let drop = known_users.len().saturating_sub(MAX_KNOWN_USERS);
         known_users.drain(..drop);
     }
 
-    let mut sorted_users = users.clone();
-    sorted_users.sort();
-    let material = cfg.fingerprint_material();
-    let fp = crypto::mac(
-        key,
-        &[
-            b"field-cache-v1",
-            material.as_bytes(),
-            sorted_users.join("\n").as_bytes(),
-        ],
-    );
+    let fp = if users.len() == prev_users_len {
+        fp_pre
+    } else {
+        let updated = compute_fingerprint(key, cfg, &users);
+        if updated != fp_pre {
+            cache_keys = crypto::field_cache_keys(key, &updated);
+        }
+        updated
+    };
     cache.use_fingerprint(fp);
     let mut r = Redactor {
         key,
@@ -310,13 +371,12 @@ pub fn redact_body(
         counts: BTreeMap::new(),
         items: Vec::new(),
         item_index: HashMap::new(),
-        cache: Some((fp, cache)),
     };
     walk_wire(&mut v, None, false, &mut |is_json_str, s| {
         if is_json_str {
-            r.redact_json_string(s);
+            r.redact_json_string(s, Some((&cache_keys, cache)));
         } else {
-            r.redact(s, false);
+            r.redact(s, false, Some((&cache_keys, cache)), None);
         }
     });
     if r.map.is_empty() {
@@ -373,22 +433,26 @@ pub(crate) fn walk_wire(
         Value::String(s) if !s.starts_with("data:") => f(false, s),
         Value::Array(a) => a.iter_mut().for_each(|x| walk_wire(x, None, in_payload, f)),
         Value::Object(m) if !is_opaque(m) => {
-            let obj_type = m.get("type").and_then(Value::as_str).map(str::to_string);
-            let is_tool_use = obj_type.as_deref() == Some("tool_use");
+            let (is_tool_use, is_json_args_parent, is_partial_json_parent) = {
+                let obj_type = m.get("type").and_then(Value::as_str);
+                (
+                    obj_type == Some("tool_use"),
+                    matches!(parent_key, Some("function" | "function_call"))
+                        || matches!(
+                            obj_type,
+                            Some(
+                                "function_call"
+                                    | "mcp_call"
+                                    | "response.function_call_arguments.done"
+                                    | "response.mcp_call_arguments.done"
+                            )
+                        ),
+                    obj_type == Some("input_json_delta"),
+                )
+            };
             let is_fn_call = parent_key == Some("functionCall")
                 || (m.contains_key("name") && m.contains_key("args"));
             let is_fn_resp = parent_key == Some("functionResponse");
-            let is_json_args_parent = matches!(parent_key, Some("function" | "function_call"))
-                || matches!(
-                    obj_type.as_deref(),
-                    Some(
-                        "function_call"
-                            | "mcp_call"
-                            | "response.function_call_arguments.done"
-                            | "response.mcp_call_arguments.done"
-                    )
-                );
-            let is_partial_json_parent = obj_type.as_deref() == Some("input_json_delta");
             for (k, x) in m.iter_mut() {
                 if is_signature_key(k) {
                     continue;
@@ -540,6 +604,67 @@ fn extract_path_prefix(s: &str, start: usize, kind: Kind, hits: &[Hit]) -> Optio
     Some(format!("{seg}{sep_char}"))
 }
 
+struct FieldDelta {
+    entries: Vec<(String, String)>,
+    counts: BTreeMap<&'static str, u64>,
+    items: Vec<CachedItem>,
+    item_idx: HashMap<String, usize>,
+}
+
+impl FieldDelta {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            counts: BTreeMap::new(),
+            items: Vec::new(),
+            item_idx: HashMap::new(),
+        }
+    }
+
+    fn record(
+        &mut self,
+        kind: &'static str,
+        original: &str,
+        replacement: &str,
+        disp_orig: String,
+        disp_rep: String,
+    ) {
+        if let Some(&idx) = self.item_idx.get(replacement) {
+            let ci = &mut self.items[idx];
+            ci.count += 1;
+            if ci.display_original == ci.original && disp_orig != original {
+                ci.display_original = disp_orig;
+                ci.display_replacement = disp_rep;
+            }
+        } else {
+            self.item_idx
+                .insert(replacement.to_string(), self.items.len());
+            self.items.push(CachedItem {
+                kind,
+                original: original.to_string(),
+                replacement: replacement.to_string(),
+                display_original: disp_orig,
+                display_replacement: disp_rep,
+                count: 1,
+            });
+        }
+        self.entries
+            .push((replacement.to_string(), original.to_string()));
+        *self.counts.entry(kind).or_default() += 1;
+    }
+
+    fn into_result(mut self, output: Option<String>) -> FieldResult {
+        self.entries.sort();
+        self.entries.dedup();
+        FieldResult {
+            output,
+            entries: self.entries,
+            counts: self.counts.into_iter().collect(),
+            items: self.items,
+        }
+    }
+}
+
 struct Redactor<'a> {
     key: &'a Key,
     cfg: &'a Settings,
@@ -549,10 +674,34 @@ struct Redactor<'a> {
     counts: BTreeMap<&'static str, u64>,
     items: Vec<ReplacedItem>,
     item_index: HashMap<String, usize>,
-    cache: Option<([u8; 32], &'a mut FieldCache)>,
 }
 
 impl Redactor<'_> {
+    fn apply_cached(&mut self, hit: &FieldResult, s: &mut String) -> bool {
+        for (t, o) in &hit.entries {
+            self.map.entry(t.clone()).or_insert_with(|| o.clone());
+        }
+        for &(k, n) in &hit.counts {
+            *self.counts.entry(k).or_default() += n;
+        }
+        for item in &hit.items {
+            self.record_item(
+                item.kind,
+                &item.original,
+                &item.replacement,
+                &item.display_original,
+                &item.display_replacement,
+                item.count,
+            );
+        }
+        if let Some(out) = &hit.output {
+            s.clone_from(out);
+            true
+        } else {
+            false
+        }
+    }
+
     fn record_item(
         &mut self,
         kind: &'static str,
@@ -583,63 +732,73 @@ impl Redactor<'_> {
         }
     }
 
-    fn redact_json_string(&mut self, s: &mut String) {
+    fn redact_json_string(
+        &mut self,
+        s: &mut String,
+        mut cache: Option<(&[u64; 4], &mut FieldCache)>,
+    ) {
+        if let Some((keys, fc)) = cache.as_mut()
+            && s.len() >= CACHE_MIN_FIELD
+        {
+            let d = crypto::field_digest(keys, MODE_JSON_PARSED, s.as_bytes());
+            if let Some(hit) = fc.get(&d) {
+                self.apply_cached(hit, s);
+                return;
+            }
+        }
         if let Ok(mut parsed) = serde_json::from_str::<Value>(s)
             && (parsed.is_object() || parsed.is_array())
         {
+            let cache_outer = cache.is_some() && s.len() >= CACHE_MIN_FIELD;
+            let outer_digest = cache
+                .as_ref()
+                .filter(|_| cache_outer)
+                .map(|(keys, _)| crypto::field_digest(keys, MODE_JSON_PARSED, s.as_bytes()));
+            let mut delta = cache_outer.then(FieldDelta::new);
             let mut changed = false;
             walk_wire(&mut parsed, None, true, &mut |_, leaf| {
-                if self.redact(leaf, false) {
+                if self.redact(leaf, false, None, delta.as_mut()) {
                     changed = true;
                 }
             });
-            if changed && let Ok(encoded) = serde_json::to_string(&parsed) {
-                *s = encoded;
+            let output = if changed {
+                serde_json::to_string(&parsed).ok()
+            } else {
+                None
+            };
+            if let Some(out) = &output {
+                s.clone_from(out);
+            }
+            if let (Some(d), Some(delta), Some((_, fc))) = (outer_digest, delta, cache) {
+                fc.put(d, delta.into_result(output));
             }
             return;
         }
-        self.redact(s, true);
+        self.redact(s, true, cache, None);
     }
 
-    fn redact(&mut self, s: &mut String, json_str: bool) -> bool {
-        let digest = match &self.cache {
-            Some((fp, _)) if s.len() >= CACHE_MIN_FIELD => {
-                let mode = [u8::from(json_str)];
-                Some(crypto::mac(self.key, &[b"field", fp, &mode, s.as_bytes()]))
+    fn redact(
+        &mut self,
+        s: &mut String,
+        json_str: bool,
+        mut cache: Option<(&[u64; 4], &mut FieldCache)>,
+        mut outer_delta: Option<&mut FieldDelta>,
+    ) -> bool {
+        let digest = match cache.as_ref() {
+            Some((keys, _)) if s.len() >= CACHE_MIN_FIELD => {
+                let mode = if json_str { MODE_JSON_RAW } else { MODE_PLAIN };
+                Some(crypto::field_digest(keys, mode, s.as_bytes()))
             }
             _ => None,
         };
-        if let (Some(d), Some((_, cache))) = (&digest, &mut self.cache)
-            && let Some(hit) = cache.get(d).cloned()
+        if let (Some(d), Some((_, fc))) = (&digest, cache.as_mut())
+            && let Some(hit) = fc.get(d)
         {
-            for (t, o) in &hit.entries {
-                self.map.entry(t.clone()).or_insert_with(|| o.clone());
-            }
-            for (k, n) in &hit.counts {
-                *self.counts.entry(k).or_default() += n;
-            }
-            for item in &hit.items {
-                self.record_item(
-                    item.kind,
-                    &item.original,
-                    &item.replacement,
-                    &item.display_original,
-                    &item.display_replacement,
-                    item.count,
-                );
-            }
-            if let Some(out) = &hit.output {
-                s.clone_from(out);
-                return true;
-            }
-            return false;
+            return self.apply_cached(hit, s);
         }
 
         let hits = self.hits(s, json_str);
-        let mut entries = Vec::new();
-        let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
-        let mut field_items: Vec<CachedItem> = Vec::new();
-        let mut field_idx: HashMap<String, usize> = HashMap::new();
+        let mut local_delta = digest.is_some().then(FieldDelta::new);
         let output = (!hits.is_empty()).then(|| {
             let mut out = String::with_capacity(s.len());
             let mut last = 0;
@@ -653,52 +812,32 @@ impl Redactor<'_> {
                     None => (original.to_string(), t.clone()),
                 };
                 self.record_item(h.kind.key(), original, &t, &disp_orig, &disp_rep, 1);
-                if let Some(&idx) = field_idx.get(&t) {
-                    let ci = &mut field_items[idx];
-                    ci.count += 1;
-                    if ci.display_original == ci.original && disp_orig != original {
-                        ci.display_original = disp_orig;
-                        ci.display_replacement = disp_rep;
-                    }
-                } else {
-                    field_idx.insert(t.clone(), field_items.len());
-                    field_items.push(CachedItem {
-                        kind: h.kind.key(),
-                        original: original.to_string(),
-                        replacement: t.clone(),
-                        display_original: disp_orig,
-                        display_replacement: disp_rep,
-                        count: 1,
-                    });
+                *self.counts.entry(h.kind.key()).or_default() += 1;
+                if let Some(d) = local_delta.as_mut() {
+                    d.record(
+                        h.kind.key(),
+                        original,
+                        &t,
+                        disp_orig.clone(),
+                        disp_rep.clone(),
+                    );
                 }
-                entries.push((t, original.to_string()));
-                *counts.entry(h.kind.key()).or_default() += 1;
+                if let Some(d) = outer_delta.as_deref_mut() {
+                    d.record(h.kind.key(), original, &t, disp_orig, disp_rep);
+                }
                 last = h.end;
             }
             out.push_str(&s[last..]);
             out
         });
-        for (k, n) in &counts {
-            *self.counts.entry(k).or_default() += n;
-        }
         let changed = if let Some(out) = &output {
             s.clone_from(out);
             true
         } else {
             false
         };
-        if let (Some(d), Some((_, cache))) = (digest, &mut self.cache) {
-            entries.sort();
-            entries.dedup();
-            cache.put(
-                d,
-                FieldResult {
-                    output,
-                    entries,
-                    counts: counts.into_iter().collect(),
-                    items: field_items,
-                },
-            );
+        if let (Some(d), Some(delta), Some((_, fc))) = (digest, local_delta, cache) {
+            fc.put(d, delta.into_result(output));
         }
         changed
     }
@@ -722,25 +861,9 @@ impl Redactor<'_> {
     fn hits(&self, s: &str, json_str: bool) -> Vec<Hit> {
         let mut v = Vec::new();
         let on = |k| self.cfg.on(k);
-        if on(Kind::Secret) {
-            secrets(s, json_str, &mut v);
-        }
-        if on(Kind::Email) {
-            emails(s, json_str, &mut v);
-        }
-        if on(Kind::Phone) {
-            phones(s, json_str, &mut v);
-        }
-        if on(Kind::IdCard) {
-            id_cards(s, json_str, &mut v);
-        }
-        if on(Kind::Ip) {
-            ipv4(s, json_str, &mut v);
-            ipv6(s, json_str, &mut v);
-        }
-        if on(Kind::Mac) {
-            macs(s, json_str, &mut v);
-        }
+        let scan_home_users = on(Kind::Username) && !self.users.is_empty();
+        let has_open_brace2 =
+            scan_builtin(s, json_str, self.cfg.enabled_mask, scan_home_users, &mut v);
         if on(Kind::Hostname) {
             for h in &self.cfg.hostnames {
                 terms(s, h, Kind::Hostname, true, json_str, &mut v);
@@ -758,44 +881,44 @@ impl Redactor<'_> {
                 }
             }
         }
-        if on(Kind::Username) && !self.users.is_empty() {
-            for (start, end) in home_user_spans_in(s, json_str) {
-                v.push(Hit {
-                    start,
-                    end,
-                    kind: Kind::Username,
-                });
-            }
+        if scan_home_users {
             for u in self.users.iter().filter(|u| u.len() >= 3) {
                 terms(s, u, Kind::Username, false, json_str, &mut v);
             }
         }
-        if s.contains("{{") {
+        if v.is_empty() {
+            return v;
+        }
+        if has_open_brace2 {
             let b = s.as_bytes();
             let kept: Vec<(usize, usize)> = s
                 .match_indices("{{")
                 .filter_map(|(i, _)| placeholder_len(&b[i..], true).map(|n| (i, i + n)))
                 .collect();
-            v.retain(|h| !kept.iter().any(|(a, z)| h.start >= *a && h.end <= *z));
-        }
-        v.sort_by_key(|h| (h.start, Reverse(h.end)));
-        let mut out: Vec<Hit> = Vec::with_capacity(v.len());
-        for h in v {
-            match out.last_mut() {
-                Some(last) if h.start < last.end => last.end = last.end.max(h.end),
-                _ => out.push(h),
+            if !kept.is_empty() {
+                v.retain(|h| !kept.iter().any(|(a, z)| h.start >= *a && h.end <= *z));
             }
         }
-        out
+        if v.len() > 1 {
+            v.sort_by_key(|h| (h.start, Reverse(h.end)));
+            let mut out: Vec<Hit> = Vec::with_capacity(v.len());
+            for h in v {
+                match out.last_mut() {
+                    Some(last) if h.start < last.end => last.end = last.end.max(h.end),
+                    _ => out.push(h),
+                }
+            }
+            out
+        } else {
+            v
+        }
     }
 }
 
 mod detectors;
 #[cfg(test)]
 use detectors::home_user_spans;
-use detectors::{
-    emails, home_user_spans_in, id_cards, ipv4, ipv6, macs, pattern_hits, phones, secrets, terms,
-};
+use detectors::{has_path_sep, home_user_spans_in, pattern_hits, scan_builtin, terms};
 
 #[cfg(test)]
 mod tests;

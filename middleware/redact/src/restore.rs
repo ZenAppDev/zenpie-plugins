@@ -22,6 +22,9 @@ pub struct Restore {
     map: HashMap<String, String>,
     words: Vec<String>,
     words_lower: HashMap<String, String>,
+    word_first_alpha_mask: u32,
+    word_min_len: usize,
+    word_max_len: usize,
 }
 
 fn is_word(b: u8) -> bool {
@@ -157,8 +160,17 @@ impl Restore {
         let map: HashMap<String, String> = entries.into_iter().collect();
         let mut words = Vec::new();
         let mut words_lower = HashMap::new();
+        let mut word_first_alpha_mask = 0u32;
+        let mut word_min_len = usize::MAX;
+        let mut word_max_len = 0usize;
         for (k, v) in &map {
-            if !k.starts_with("{{") {
+            if !k.starts_with("{{") && !k.is_empty() {
+                let first = k.as_bytes()[0];
+                if first.is_ascii_alphabetic() {
+                    word_first_alpha_mask |= 1u32 << ((first | 0x20) - b'a');
+                }
+                word_min_len = word_min_len.min(k.len());
+                word_max_len = word_max_len.max(k.len());
                 words.push(k.clone());
                 words_lower
                     .entry(k.to_ascii_lowercase())
@@ -169,11 +181,19 @@ impl Restore {
             map,
             words,
             words_lower,
+            word_first_alpha_mask,
+            word_min_len,
+            word_max_len,
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    #[inline]
+    fn word_starts_with(&self, c: u8) -> bool {
+        (self.word_first_alpha_mask & (1u32 << ((c | 0x20) - b'a'))) != 0
     }
 
     fn lookup_placeholder(&self, raw: &str) -> Option<&str> {
@@ -182,6 +202,28 @@ impl Restore {
         }
         let inner = raw.strip_prefix("{{")?.strip_suffix("}}")?.trim();
         let (kind, tail) = inner.split_once('_')?;
+        let mut buf = [0u8; 64];
+        let total = 2 + kind.len() + 1 + tail.len() + 2;
+        if total <= buf.len() {
+            buf[0] = b'{';
+            buf[1] = b'{';
+            let mut p = 2;
+            for &b in kind.as_bytes() {
+                buf[p] = b.to_ascii_uppercase();
+                p += 1;
+            }
+            buf[p] = b'_';
+            p += 1;
+            for &b in tail.as_bytes() {
+                buf[p] = b.to_ascii_lowercase();
+                p += 1;
+            }
+            buf[p] = b'}';
+            buf[p + 1] = b'}';
+            if let Ok(key) = std::str::from_utf8(&buf[..total]) {
+                return self.map.get(key).map(String::as_str);
+            }
+        }
         let canonical = format!(
             "{{{{{}_{}}}}}",
             kind.to_ascii_uppercase(),
@@ -191,8 +233,21 @@ impl Restore {
     }
 
     fn lookup_word(&self, raw: &str) -> Option<&str> {
+        if raw.len() < self.word_min_len || raw.len() > self.word_max_len {
+            return None;
+        }
         if let Some(orig) = self.map.get(raw) {
             return Some(orig.as_str());
+        }
+        let bytes = raw.as_bytes();
+        if bytes.len() <= 64 {
+            let mut buf = [0u8; 64];
+            for (dst, &src) in buf[..bytes.len()].iter_mut().zip(bytes) {
+                *dst = src.to_ascii_lowercase();
+            }
+            if let Ok(lower) = std::str::from_utf8(&buf[..bytes.len()]) {
+                return self.words_lower.get(lower).map(String::as_str);
+            }
         }
         self.words_lower
             .get(&raw.to_ascii_lowercase())
@@ -208,16 +263,16 @@ impl Restore {
         }
     }
 
-    fn scan(
+    fn scan_opt(
         &self,
         s: &str,
         json: bool,
         mut boundary: bool,
-        out: &mut String,
         restored: &mut u64,
         miss: &mut u64,
-    ) -> bool {
+    ) -> (Option<String>, bool) {
         let b = s.as_bytes();
+        let mut out: Option<String> = None;
         let (mut i, mut last) = (0, 0);
         while i < b.len() {
             let c = b[i];
@@ -225,8 +280,9 @@ impl Restore {
                 if let Some(n) = placeholder_len(&b[i..], false) {
                     match self.lookup_placeholder(&s[i..i + n]) {
                         Some(orig) => {
-                            out.push_str(&s[last..i]);
-                            Self::push_original(out, orig, json);
+                            let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+                            buf.push_str(&s[last..i]);
+                            Self::push_original(buf, orig, json);
                             last = i + n;
                             *restored += 1;
                         }
@@ -252,7 +308,7 @@ impl Restore {
                 i += 3;
                 boundary = true;
             } else if is_word(c) {
-                if boundary && c.is_ascii_alphabetic() && !self.words.is_empty() {
+                if boundary && c.is_ascii_alphabetic() && self.word_starts_with(c) {
                     let end = i + b[i..]
                         .iter()
                         .take_while(|x| x.is_ascii_alphabetic())
@@ -260,8 +316,9 @@ impl Restore {
                     if !b.get(end).is_some_and(|x| is_word(*x))
                         && let Some(orig) = self.lookup_word(&s[i..end])
                     {
-                        out.push_str(&s[last..i]);
-                        Self::push_original(out, orig, json);
+                        let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+                        buf.push_str(&s[last..i]);
+                        Self::push_original(buf, orig, json);
                         last = end;
                         *restored += 1;
                     }
@@ -275,8 +332,10 @@ impl Restore {
                 boundary = true;
             }
         }
-        out.push_str(&s[last..]);
-        boundary
+        if let Some(buf) = out.as_mut() {
+            buf.push_str(&s[last..]);
+        }
+        (out, boundary)
     }
 
     pub fn text(&self, s: &str, json: bool, miss: &mut u64) -> String {
@@ -291,9 +350,9 @@ impl Restore {
         restored: &mut u64,
         miss: &mut u64,
     ) -> String {
-        let mut out = String::with_capacity(s.len());
-        self.scan(s, json, true, &mut out, restored, miss);
-        out
+        self.scan_opt(s, json, true, restored, miss)
+            .0
+            .unwrap_or_else(|| s.to_string())
     }
 
     #[cfg(test)]
@@ -350,17 +409,19 @@ impl Restore {
                     boundary = true;
                 }
             } else if is_word(c) {
-                if boundary && c.is_ascii_alphabetic() && !self.words.is_empty() {
+                if boundary && c.is_ascii_alphabetic() && self.word_starts_with(c) {
                     let end = i + b[i..]
                         .iter()
                         .take_while(|x| x.is_ascii_alphabetic())
                         .count();
                     if end == b.len() {
                         let tail = &b[i..];
-                        if self.words.iter().any(|w| {
-                            w.len() >= tail.len()
-                                && w.as_bytes()[..tail.len()].eq_ignore_ascii_case(tail)
-                        }) {
+                        if tail.len() <= self.word_max_len
+                            && self.words.iter().any(|w| {
+                                w.len() >= tail.len()
+                                    && w.as_bytes()[..tail.len()].eq_ignore_ascii_case(tail)
+                            })
+                        {
                             return i;
                         }
                     }
@@ -456,13 +517,36 @@ impl<'a> Stream<'a> {
         }
     }
 
-    fn feed(&mut self, key: Key, json: bool, text: &str, last: bool) -> String {
+    fn feed(&mut self, key: Key, json: bool, text: &str, last: bool) -> Option<String> {
         let r = self.r;
         let p = self.pending.entry(key).or_insert(Pending {
             text: String::new(),
             boundary: true,
             json,
         });
+        if p.text.is_empty() {
+            let k = if last {
+                text.len()
+            } else {
+                r.hold_from_with_boundary(text, json, p.boundary)
+            };
+            let (out, next_boundary) = r.scan_opt(
+                &text[..k],
+                json,
+                p.boundary,
+                &mut self.restored,
+                &mut self.miss,
+            );
+            p.boundary = next_boundary;
+            if k < text.len() {
+                p.text.push_str(&text[k..]);
+                return Some(out.unwrap_or_else(|| text[..k].to_string()));
+            }
+            if last {
+                self.pending.remove(&key);
+            }
+            return out;
+        }
         let mut s = std::mem::take(&mut p.text);
         s.push_str(text);
         let k = if last {
@@ -470,20 +554,25 @@ impl<'a> Stream<'a> {
         } else {
             r.hold_from_with_boundary(&s, json, p.boundary)
         };
-        let mut out = String::with_capacity(k);
-        p.boundary = r.scan(
+        let (replaced, next_boundary) = r.scan_opt(
             &s[..k],
             json,
             p.boundary,
-            &mut out,
             &mut self.restored,
             &mut self.miss,
         );
-        p.text = s[k..].to_string();
+        p.boundary = next_boundary;
+        if k < s.len() {
+            p.text.push_str(&s[k..]);
+        }
         if last {
             self.pending.remove(&key);
         }
-        out
+        let out = replaced.unwrap_or_else(|| {
+            s.truncate(k);
+            s
+        });
+        (out != text).then_some(out)
     }
 
     fn drain(&mut self, pick: impl Fn(&Key) -> bool) -> Vec<(Key, String)> {
@@ -494,16 +583,14 @@ impl<'a> Stream<'a> {
             if p.text.is_empty() {
                 continue;
             }
-            let mut s = String::with_capacity(p.text.len());
-            self.r.scan(
+            let (replaced, _) = self.r.scan_opt(
                 &p.text,
                 p.json,
                 p.boundary,
-                &mut s,
                 &mut self.restored,
                 &mut self.miss,
             );
-            out.push((k, s));
+            out.push((k, replaced.unwrap_or(p.text)));
         }
         out
     }
@@ -562,41 +649,63 @@ impl<'a> Stream<'a> {
             before: Vec::new(),
             changed: false,
         };
-        let ev_type = v.get("type").and_then(Value::as_str).map(str::to_string);
-        if let Some(t) = ev_type.as_deref()
-            && t.starts_with("response.")
-        {
-            self.shape = Some(Shape::Responses);
-            self.responses(t, v, &mut emit);
-        } else if v.get("choices").is_some_and(Value::is_array) {
-            self.shape = Some(Shape::OpenAi);
-            self.template = json!({});
-            for k in ["id", "object", "created", "model", "system_fingerprint"] {
-                if let Some(x) = v.get(k) {
-                    self.template[k] = x.clone();
+        enum Kind {
+            Responses,
+            OpenAi,
+            Gemini,
+            Error,
+            Anthropic,
+            Other,
+        }
+        let kind = match v.get("type").and_then(Value::as_str) {
+            Some(t) if t.starts_with("response.") => Kind::Responses,
+            _ if v.get("choices").is_some_and(Value::is_array) => Kind::OpenAi,
+            _ if v.get("candidates").is_some_and(Value::is_array) => Kind::Gemini,
+            Some("error") => Kind::Error,
+            Some(t) if is_anthropic_event(t) => Kind::Anthropic,
+            _ => Kind::Other,
+        };
+        match kind {
+            Kind::Responses => {
+                self.shape = Some(Shape::Responses);
+                self.responses(v, &mut emit);
+            }
+            Kind::OpenAi => {
+                self.shape = Some(Shape::OpenAi);
+                if self.template.is_null() {
+                    self.template = json!({});
+                    for k in ["id", "object", "created", "model", "system_fingerprint"] {
+                        if let Some(x) = v.get(k) {
+                            self.template[k] = x.clone();
+                        }
+                    }
+                }
+                self.openai(v, &mut emit);
+            }
+            Kind::Gemini => {
+                self.shape = Some(Shape::Gemini);
+                if self.template.is_null() {
+                    self.template = json!({});
+                    for k in ["modelVersion", "responseId"] {
+                        if let Some(x) = v.get(k) {
+                            self.template[k] = x.clone();
+                        }
+                    }
+                }
+                self.gemini(v, &mut emit);
+            }
+            Kind::Error => {
+                if self.shape == Some(Shape::Responses) {
+                    self.responses(v, &mut emit);
+                } else if self.shape.is_some() {
+                    emit.before = self.finish();
                 }
             }
-            self.openai(v, &mut emit);
-        } else if v.get("candidates").is_some_and(Value::is_array) {
-            self.shape = Some(Shape::Gemini);
-            self.template = json!({});
-            for k in ["modelVersion", "responseId"] {
-                if let Some(x) = v.get(k) {
-                    self.template[k] = x.clone();
-                }
+            Kind::Anthropic => {
+                self.shape = Some(Shape::Anthropic);
+                self.anthropic(v, &mut emit);
             }
-            self.gemini(v, &mut emit);
-        } else if ev_type.as_deref() == Some("error") {
-            if self.shape == Some(Shape::Responses) {
-                self.responses("error", v, &mut emit);
-            } else if self.shape.is_some() {
-                emit.before = self.finish();
-            }
-        } else if let Some(t) = ev_type.as_deref()
-            && is_anthropic_event(t)
-        {
-            self.shape = Some(Shape::Anthropic);
-            self.anthropic(t, v, &mut emit);
+            Kind::Other => {}
         }
         emit
     }
@@ -612,12 +721,11 @@ impl<'a> Stream<'a> {
     }
 
     fn set(&mut self, slot: &mut Value, key: Key, json: bool, last: bool, emit: &mut Emit) {
-        if let Some(t) = slot.as_str() {
-            let out = self.feed(key, json, t, last);
-            if out != t {
-                *slot = out.into();
-                emit.changed = true;
-            }
+        if let Some(t) = slot.as_str()
+            && let Some(out) = self.feed(key, json, t, last)
+        {
+            *slot = out.into();
+            emit.changed = true;
         }
     }
 
@@ -632,8 +740,7 @@ impl<'a> Stream<'a> {
         let mut miss = 0;
         let r = self.r;
         walk_wire(v, parent_key, in_payload, &mut |is_json, s| {
-            let out = r.text_with_counts(s, is_json, &mut restored, &mut miss);
-            if out != *s {
+            if let Some(out) = r.scan_opt(s, is_json, true, &mut restored, &mut miss).0 {
                 *s = out;
                 emit.changed = true;
             }
@@ -642,10 +749,10 @@ impl<'a> Stream<'a> {
         self.miss += miss;
     }
 
-    fn anthropic(&mut self, t: &str, v: &mut Value, emit: &mut Emit) {
+    fn anthropic(&mut self, v: &mut Value, emit: &mut Emit) {
         let idx = v["index"].as_u64().unwrap_or(0);
-        match t {
-            "content_block_delta" => {
+        match v.get("type").and_then(Value::as_str) {
+            Some("content_block_delta") => {
                 let Some(d) = v.get_mut("delta") else { return };
                 match d["type"].as_str() {
                     Some("text_delta") => {
@@ -657,13 +764,13 @@ impl<'a> Stream<'a> {
                     _ => {}
                 }
             }
-            "content_block_start" => {
+            Some("content_block_start") => {
                 if let Some(b) = v.get_mut("content_block") {
                     self.whole(b, Some("content_block"), false, emit);
                 }
             }
-            "content_block_stop" => emit.before = self.flush(|k| k.0 == idx),
-            "message_delta" | "message_stop" => emit.before = self.finish(),
+            Some("content_block_stop") => emit.before = self.flush(|k| k.0 == idx),
+            Some("message_delta" | "message_stop") => emit.before = self.finish(),
             _ => {}
         }
     }
@@ -718,23 +825,36 @@ impl<'a> Stream<'a> {
         }
     }
 
-    fn responses(&mut self, t: &str, v: &mut Value, emit: &mut Emit) {
+    fn responses(&mut self, v: &mut Value, emit: &mut Emit) {
         let item = v["output_index"].as_u64().unwrap_or(0);
-        if let Some(&(_, field, json)) = RESPONSES_DELTAS.iter().find(|d| d.0 == t) {
+        let delta_spec = v
+            .get("type")
+            .and_then(Value::as_str)
+            .and_then(|t| RESPONSES_DELTAS.iter().find(|d| d.0 == t).copied());
+        if let Some((_, field, json)) = delta_spec {
             let key = (item, field, v["content_index"].as_u64().unwrap_or(0));
-            self.deltas.insert(key, v.clone());
+            self.deltas.entry(key).or_insert_with(|| v.clone());
             if let Some(slot) = v.get_mut("delta") {
                 self.set(slot, key, json, false, emit);
             }
-        } else if !t.contains("reasoning") {
-            match t {
-                "response.completed" | "response.failed" | "response.incomplete" | "error" => {
+        } else {
+            let (skip_reasoning, flush_all, flush_item) =
+                match v.get("type").and_then(Value::as_str) {
+                    Some(t) if t.contains("reasoning") => (true, false, false),
+                    Some(
+                        "response.completed" | "response.failed" | "response.incomplete" | "error",
+                    ) => (false, true, false),
+                    Some(t) if t.ends_with(".done") => (false, false, true),
+                    _ => (false, false, false),
+                };
+            if !skip_reasoning {
+                if flush_all {
                     emit.before = self.finish();
+                } else if flush_item {
+                    emit.before = self.flush(|k| k.0 == item);
                 }
-                _ if t.ends_with(".done") => emit.before = self.flush(|k| k.0 == item),
-                _ => {}
+                self.whole(v, None, false, emit);
             }
-            self.whole(v, None, false, emit);
         }
         self.renumber(v, emit);
     }
@@ -859,28 +979,32 @@ pub fn restore_json_with_counts(
 ) -> Option<Vec<u8>> {
     let mut v: Value = serde_json::from_slice(body).ok()?;
     let mut st = Stream::new(r);
+    let mut changed = false;
     if let Value::Array(items) = &mut v {
         let mut out = Vec::with_capacity(items.len());
         for mut it in items.drain(..) {
             let e = st.event(&mut it);
+            changed |= e.changed || !e.before.is_empty();
             out.extend(e.before.into_iter().map(|(_, x)| x));
             out.push(it);
         }
-        out.extend(st.finish().into_iter().map(|(_, x)| x));
+        let tail = st.finish();
+        changed |= !tail.is_empty();
+        out.extend(tail.into_iter().map(|(_, x)| x));
         v = Value::Array(out);
     } else {
-        st.whole(
-            &mut v,
-            None,
-            false,
-            &mut Emit {
-                before: Vec::new(),
-                changed: false,
-            },
-        );
+        let mut emit = Emit {
+            before: Vec::new(),
+            changed: false,
+        };
+        st.whole(&mut v, None, false, &mut emit);
+        changed = emit.changed;
     }
     *restored += st.restored;
     *miss += st.miss;
+    if !changed {
+        return None;
+    }
     serde_json::to_vec(&v).ok()
 }
 
