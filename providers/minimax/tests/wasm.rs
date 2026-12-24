@@ -49,7 +49,7 @@ fn args(provider: &str) -> Value {
 async fn stage4_accepts_manifest_and_lists_regions_per_settings() {
     let fx = Fixture::new(&[]);
     let abi = fx.plugin.module().abi();
-    assert_eq!(abi.abi, "1.0");
+    assert_eq!(abi.abi, "1.1");
     assert!(abi.worlds.iter().any(|w| w == "provider-plugin"));
 
     let listed = fx

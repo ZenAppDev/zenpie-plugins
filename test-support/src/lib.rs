@@ -771,7 +771,7 @@ macro_rules! define_agent_fixture {
 macro_rules! assert_agent_stage4_contract {
     ($fx:expr, $expected_agent_id:expr, $expected_plugin_id:expr) => {{
         let abi = $fx.plugin.module().abi();
-        assert_eq!(abi.abi, "1.0");
+        assert_eq!(abi.abi, "1.1");
         assert!(abi.worlds.iter().any(|w| w == "agent-plugin"));
 
         let listed = $fx
