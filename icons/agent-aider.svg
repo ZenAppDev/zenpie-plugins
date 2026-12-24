@@ -1,4 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
-  <rect x="2" y="2" width="20" height="20" rx="5" fill="#16A34A"/>
-  <path d="M7.5 17 12 6.5 16.5 17M9.3 13.5h5.4" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><title>Aider</title><rect width="24" height="24" rx="5" fill="#003B1D"/><path d="M7.5 3h7.5v3.5H7.5V3zM15 6.5h3v11h-3v-11zM7.5 10H15v3.5H7.5V10zM4.5 13.5h3v4h-3v-4zM7.5 17.5H15V21H7.5v-3.5zM17.5 17.5h3V21h-3v-3.5z" fill="#00F59B"/></svg>
