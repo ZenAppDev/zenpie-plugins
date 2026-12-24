@@ -10,7 +10,7 @@
 
 ## 清单与权限（`plugin.toml`）
 
-- 插件 ID：`observer-otel`（版本 `0.0.6`，要求宿主 `>= 0.0.6`）
+- 插件 ID：`observer-otel`（版本 `0.0.7`，要求宿主 `>= 0.0.6`）
 - 槽位：`observer`（多例模块 `default`）
 - 最小权限：`storage = true`（接收端域名由用户在设置页通过 `granted_hosts` 动态放行，令牌存于 `observer-otel-auth` 密钥池）
 - 超时限制：`call_timeout_ms = 15000`
