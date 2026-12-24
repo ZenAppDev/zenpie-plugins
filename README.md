@@ -23,7 +23,7 @@
 
 ### From the ZenPie desktop app (Windows / macOS)
 
-Open **Plugins → Marketplace** in [ZenPie](https://github.com/ZenAppDev/zenpie) to browse the official plugins listed in [`registry.json`](registry.json). Check the permissions and SHA-256 checksum, then install. Manage enabled plugins, updates, and settings under **Plugins → Installed**.
+Open **Plugins → Marketplace** in [ZenPie](https://github.com/ZenAppDev/zenpie) to browse the official plugins served from the v2 split registry at [`https://zenappdev.github.io/zenpie-plugins/index.json`](https://zenappdev.github.io/zenpie-plugins/index.json) (hosted on the `registry` branch via GitHub Pages). Check the permissions and SHA-256 checksum, then install. Manage enabled plugins, updates, and settings under **Plugins → Installed**.
 
 ### From the `zenpie` CLI or Docker server (`ghcr.io/zenappdev/zenpie`)
 
@@ -40,7 +40,7 @@ The first `install` command only prints the requested permissions and `new_combi
 
 ## Plugin catalog
 
-Published plugin packages are on [GitHub Releases](https://github.com/ZenAppDev/zenpie-plugins/releases) and listed in [`registry.json`](registry.json).
+Published plugin packages are on [GitHub Releases](https://github.com/ZenAppDev/zenpie-plugins/releases) (batch tags `r<N>`) and indexed at [`https://zenappdev.github.io/zenpie-plugins/index.json`](https://zenappdev.github.io/zenpie-plugins/index.json). Thin config-only providers and agents share the Core Wasm runtimes in [`runtimes/`](runtimes) and store plugin-specific metadata in `assets/spec.json`.
 
 ### Core components (`core/`)
 
@@ -134,13 +134,9 @@ AI tool plugins do not edit your files directly. They read your current settings
 | [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | Backs up your ZenPie settings to a private GitHub repository over HTTPS, without a local git install. |
 | [`tools-model-catalog`](tools/model-catalog) | `tools` | `lazy` | `zenpie` | Refreshes model limits, prices, and release dates so provider models stay up to date. |
 
-### Standalone local MCP servers (`servers/`)
+### Companion local MCP server
 
-These are native Rust programs. They run outside the `wasmi` sandbox and connect to ZenPie's `mcp-hub` over loopback HTTP or stdio. They do not change the `zenpie` program.
-
-| Crate | Transport | Summary |
-| --- | --- | --- |
-| [`zenpie-browser`](servers/zenpie-browser) | Loopback HTTP (`/mcp`) & `stdio` (`zenpie-browser mcp`) | Lets an AI tool use your signed-in Chromium tabs in separate ZenPie tab groups, over loopback HTTP or stdio. |
+`zenpie-browser` lives in its own repository: [ZenAppDev/zenpie-browser](https://github.com/ZenAppDev/zenpie-browser).
 
 ## How plugin slots work
 
@@ -166,18 +162,18 @@ Do not add crates that need `cc`, `cmake`, or native C libraries, such as `opens
 
 ### Build and verify locally
 
-Install Rust through `rustup`. [`rust-toolchain.toml`](rust-toolchain.toml) tracks Rust `nightly` with `rustfmt`, `clippy`, and `wasm32-unknown-unknown`. Builds pass `-Zunstable-options --jobs-frontend=8` to `rustc` through [`.cargo/config.toml`](.cargo/config.toml).
+Install Rust `stable` through `rustup` with `rustfmt`, `clippy`, and the `wasm32-unknown-unknown` target.
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie-plugins.git
 cd zenpie-plugins
-cargo fmt --all -- --check
+cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo xtask build
 cargo xtask check
 cargo xtask pack --out dist
-cargo xtask verify-registry
+cargo xtask verify-registry --registry <registry-dir>
 ```
 
 `cargo xtask check` uses the code in `zenpie-host` in the main repository and runs `cargo xtask lint-gate`. It checks manifests, `wasmi` ABI exports, Wasm size budgets, [`catalogs/mcp-curated.json`](catalogs/mcp-curated.json) and [`catalogs/skills-curated.json`](catalogs/skills-curated.json), Rust rules (no `mod.rs`, no `#[allow(...)]`, no `dead_code`, at most 1100 lines per file), and SVG icons. CI runs the same checks.
@@ -185,6 +181,7 @@ cargo xtask verify-registry
 Scaffold a new plugin crate:
 
 ```bash
+cargo xtask new provider provider-example --declarative
 cargo xtask new provider provider-example
 # Supported slots: provider, agent, middleware, observer, tools
 ```
@@ -194,9 +191,9 @@ cargo xtask new provider provider-example
 ### Submit a PR to `ZenAppDev/zenpie-plugins`
 
 1. Run `cargo xtask new <slot> <plugin-id>`, or add your plugin under `core/`, `providers/`, `agents/`, `middleware/`, `observers/`, or `tools/` with `plugin.toml`, `icon.svg`, and `README.md`. Register the crate in [`Cargo.toml`](Cargo.toml).
-2. Set or increase `version` in `plugin.toml`. Do not edit [`registry.json`](registry.json) by hand.
-3. Open a pull request. [`.github/workflows/validate.yml`](.github/workflows/validate.yml) runs formatting, clippy, the Rust lint gate, unit and `wasmi` tests, Wasm builds, manifest and ABI checks, Wasm size budgets, deterministic packing, and registry verification.
-4. When a maintainer merges the PR to `main` (or triggers the release workflow manually), CI automatically detects unpublished `<id>-v<version>` plugin versions, publishes only those updated `.zenpie-plugin` archives to GitHub Releases, and automatically updates [`registry.json`](registry.json) on `main` (creating and auto-merging a `release/sync-registry-*` PR when branch protection requires PRs).
+2. Set or increase `version` in `plugin.toml`. Do not edit the `registry` branch by hand.
+3. Open a pull request. [`.github/workflows/validate.yml`](.github/workflows/validate.yml) runs formatting, clippy, the Rust lint gate, unit and `wasmi` tests, Wasm builds, manifest and ABI checks, Wasm size budgets, deterministic packing, and v2 registry verification.
+4. When a maintainer merges the PR to `main` (or triggers the release workflow manually), [`.github/workflows/release.yml`](.github/workflows/release.yml) builds only unpublished plugin versions, uploads them in a single batch Release `r<N>`, and updates the `registry` branch (served via GitHub Pages).
 
 ### Publish from a standalone GitHub repository
 

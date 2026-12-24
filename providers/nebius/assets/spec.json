@@ -1,0 +1,36 @@
+{
+  "runtime": "simple-provider",
+  "id": "nebius",
+  "plugin_id": "provider-nebius",
+  "display_name": "Nebius Token Factory",
+  "brand_label": "Nebius Token Factory",
+  "short_label": "Nebius",
+  "api_host": "api.tokenfactory.nebius.com",
+  "api_base": "https://api.tokenfactory.nebius.com/v1",
+  "models_url": "https://api.tokenfactory.nebius.com/v1/models",
+  "console_url": "https://tokenfactory.nebius.com/project/api-keys",
+  "key_label": "Nebius API 密钥",
+  "key_description": "可在 tokenfactory.nebius.com/project/api-keys 创建密钥。",
+  "key_placeholder": "v1....",
+  "allowlist_group": "可选设置",
+  "allowlist_description": "可选：仅展示列表中的模型。",
+  "test_description": "使用已保存的 API 密钥请求 Nebius 模型列表。",
+  "models_error_prefix": "获取 Nebius 模型列表失败",
+  "status_summary": "Nebius Token Factory 已就绪 · 支持 OpenAI Chat 与 Embeddings",
+  "aggregator": true,
+  "aliases": ["nebius-token-factory", "nebius-studio"],
+  "protocols": ["openai"],
+  "table_title": "Nebius Token Factory 接口与上游地址",
+  "table_columns": ["网关路径", "格式", "Nebius 地址"],
+  "table_rows": [
+    ["/v1/chat/completions", "openai", "https://api.tokenfactory.nebius.com/v1/chat/completions"],
+    ["/v1/embeddings", "embeddings", "https://api.tokenfactory.nebius.com/v1/embeddings"]
+  ],
+  "api_key_only_msg": "Nebius Token Factory 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+  "quota_unsupported_msg": "Nebius Token Factory 暂不提供统一余额查询接口",
+  "auth_mode": "bearer",
+  "routes": [
+    ["/v1/chat/completions", "https://api.tokenfactory.nebius.com/v1/chat/completions"],
+    ["/v1/embeddings", "https://api.tokenfactory.nebius.com/v1/embeddings"]
+  ]
+}

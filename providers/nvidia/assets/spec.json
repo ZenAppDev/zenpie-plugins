@@ -1,0 +1,37 @@
+{
+  "runtime": "simple-provider",
+  "id": "nvidia",
+  "plugin_id": "provider-nvidia",
+  "display_name": "NVIDIA NIM",
+  "brand_label": "NVIDIA NIM",
+  "short_label": "NVIDIA",
+  "api_host": "integrate.api.nvidia.com",
+  "api_base": "https://integrate.api.nvidia.com/v1",
+  "models_url": "https://integrate.api.nvidia.com/v1/models",
+  "console_url": "https://build.nvidia.com/settings/api-keys",
+  "key_label": "NVIDIA NIM API 密钥",
+  "key_description": "可在 build.nvidia.com/settings/api-keys 创建 nvapi-... 密钥。",
+  "key_placeholder": "nvapi-...",
+  "allowlist_group": "可选设置",
+  "allowlist_description": "可选：仅展示列表中的模型。",
+  "test_description": "使用已保存的 API 密钥请求 NVIDIA NIM 模型列表。",
+  "models_error_prefix": "获取 NVIDIA NIM 模型列表失败",
+  "status_summary": "NVIDIA NIM 已就绪 · 支持 OpenAI Chat 与 Embeddings",
+  "aggregator": true,
+  "aliases": ["nvidia-nim", "nim"],
+  "key_prefixes": ["nvapi-"],
+  "protocols": ["openai"],
+  "table_title": "NVIDIA NIM 接口与上游地址",
+  "table_columns": ["网关路径", "格式", "NVIDIA NIM 地址"],
+  "table_rows": [
+    ["/v1/chat/completions", "openai", "https://integrate.api.nvidia.com/v1/chat/completions"],
+    ["/v1/embeddings", "embeddings", "https://integrate.api.nvidia.com/v1/embeddings"]
+  ],
+  "api_key_only_msg": "NVIDIA NIM 仅支持通过 API 密钥接入，请在设置页中配置密钥",
+  "quota_unsupported_msg": "NVIDIA NIM 暂不提供统一余额查询接口",
+  "auth_mode": "bearer",
+  "routes": [
+    ["/v1/chat/completions", "https://integrate.api.nvidia.com/v1/chat/completions"],
+    ["/v1/embeddings", "https://integrate.api.nvidia.com/v1/embeddings"]
+  ]
+}

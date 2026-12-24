@@ -1,6 +1,6 @@
 # MCP 工具中心（`mcp-hub`）
 
-> 版本：`0.0.9` · 最低宿主版本：`0.0.8`
+> 版本：`0.0.10` · 最低宿主版本：`0.0.8`
 
 `mcp-hub` 是 ZenPie 的独占 MCP 总控插件（`mcp` 槽位，`cardinality = "exclusive"`，eager 启用），在桌面端侧边栏「工具与技能」中展示。它负责聚合远程/本机 MCP 服务、扩展工具插件与联邦对等节点工具，并按「启用状态 × 目标 AI 工具 × 常驻/按需加载」三维矩阵控制每个客户端可见的工具清单。本插件不包含内置搜索引擎或媒体生成实现；联网搜索由 [`tools-web-search`](../../tools/web-search/README.md) 提供，图像与视频生成由 [`tools-media-gen`](../../tools/media-gen/README.md) 提供，两者均通过同一套三维矩阵管理。
 
@@ -19,6 +19,7 @@
 ## 权限说明
 
 - `allow_local_http`：允许访问用户显式配置的本机与内网 HTTP/HTTPS 端点，`0.0.0.0`、组播、链路本地与云元数据地址（`169.254.0.0/16`、`fe80::/10`）始终拦截。
+- `http_allow_hosts` 包含 `zenappdev.github.io`，用于拉取官方精选目录 `https://zenappdev.github.io/zenpie-plugins/catalogs/mcp-curated.json`。
 - `mcp_stdio`：允许通过宿主桥接派生本机 stdio MCP 子进程；无界面/远端服务模式下默认关闭，需启动参数显式开启。
 
 ## 限制

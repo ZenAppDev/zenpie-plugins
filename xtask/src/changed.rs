@@ -34,8 +34,7 @@ pub fn compute_affected(changed_files: &[String], plugins: &[PluginDir]) -> Affe
             continue;
         }
 
-        // 工作区级依赖、工具链或所有插件共用的 kit 运行库变动 → 全量构建与测试
-        if matches!(path, "Cargo.toml" | "Cargo.lock" | "rust-toolchain.toml")
+        if matches!(path, "Cargo.toml" | "Cargo.lock")
             || path.starts_with(".cargo/")
             || (path.starts_with("kit/") && !is_markdown_only(path))
         {
@@ -46,14 +45,32 @@ pub fn compute_affected(changed_files: &[String], plugins: &[PluginDir]) -> Affe
             };
         }
 
-        // 纯文档、目录黄页、索引或技能说明：仅需静态门禁（lint-gate / fmt / verify-registry）
         if is_markdown_only(path)
-            || path == "registry.json"
             || path == "LICENSE"
             || path == ".gitignore"
             || path.starts_with("catalogs/")
             || path.starts_with(".agents/")
         {
+            continue;
+        }
+
+        if path.starts_with("runtimes/simple-provider/") && !is_markdown_only(path) {
+            rust_packages.insert("zenpie-runtime-simple-provider".to_string());
+            for p in plugins {
+                if p.runtime.as_deref() == Some("simple-provider") {
+                    wasm_plugin_ids.insert(p.manifest.id.clone());
+                }
+            }
+            continue;
+        }
+
+        if path.starts_with("runtimes/profile-agent/") && !is_markdown_only(path) {
+            rust_packages.insert("zenpie-runtime-profile-agent".to_string());
+            for p in plugins {
+                if p.runtime.as_deref() == Some("profile-agent") {
+                    wasm_plugin_ids.insert(p.manifest.id.clone());
+                }
+            }
             continue;
         }
 
@@ -75,22 +92,14 @@ pub fn compute_affected(changed_files: &[String], plugins: &[PluginDir]) -> Affe
             continue;
         }
 
-        if let Some(rest) = path.strip_prefix("servers/") {
-            if let Some(slug) = rest.split('/').next().filter(|s| !s.is_empty()) {
-                rust_packages.insert(slug.to_string());
-            }
-            continue;
-        }
-
-        // 匹配具体插件目录（如 providers/custom/...）
         let mut matched_plugin = false;
         for p in plugins {
             let prefix = format!("{}/", p.rel);
             if path == p.rel || path.starts_with(&prefix) {
                 matched_plugin = true;
                 wasm_plugin_ids.insert(p.manifest.id.clone());
-                if let Some(crate_name) = &p.crate_name {
-                    rust_packages.insert(crate_name.clone());
+                if let Some(crate_name) = p.build_crate() {
+                    rust_packages.insert(crate_name.to_string());
                 }
                 break;
             }
@@ -107,17 +116,16 @@ pub fn compute_affected(changed_files: &[String], plugins: &[PluginDir]) -> Affe
         };
     }
 
-    // 若改动了 xtask / test-support / workflow 但未改动任何具体插件，挑一个最小插件做快速端到端冒烟
     if workflow_or_tooling_touched
         && wasm_plugin_ids.is_empty()
         && let Some(smoke) = plugins
             .iter()
             .find(|p| p.manifest.id == "agent-dsh")
-            .or_else(|| plugins.iter().find(|p| p.crate_name.is_some()))
+            .or_else(|| plugins.iter().find(|p| p.build_crate().is_some()))
     {
         wasm_plugin_ids.insert(smoke.manifest.id.clone());
-        if let Some(crate_name) = &smoke.crate_name {
-            rust_packages.insert(crate_name.clone());
+        if let Some(crate_name) = smoke.build_crate() {
+            rust_packages.insert(crate_name.to_string());
         }
     }
 
@@ -193,6 +201,7 @@ cardinality = "multi"
                 dir: PathBuf::from(rel),
                 manifest: Manifest::parse(&toml).expect("manifest"),
                 crate_name: Some(id.to_string()),
+                runtime: None,
             }
         };
         vec![
@@ -225,7 +234,6 @@ cardinality = "multi"
                 "README.md".into(),
                 "providers/ollama/README.md".into(),
                 "catalogs/mcp-curated.json".into(),
-                "registry.json".into(),
             ],
             &plugins,
         );

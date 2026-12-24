@@ -1,19 +1,12 @@
 name: Release Plugins
 
-# 合并到 main（或手动触发）时自动执行增量发布：
-# 先轻量检测是否存在「<id>-v<version> 尚未发布」的插件；无新版本时跳过构建，
-# 有新版本时仅编译并打包未发布插件，已发布的版本直接复用 GitHub Release 产物；
-# 随后重建 registry.json，断言每个 download_url 可达且内容哈希一致，再写回 main（受保护分支自动提同步 PR 并自动 Squash 合并）。
-
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'registry.json'
   workflow_dispatch:
     inputs:
       zenpie_ref:
-        description: "ZenAppDev/zenpie 的分支或提交"
+        description: "ZenAppDev/zenpie branch or commit"
         required: false
 
 permissions:
@@ -33,55 +26,98 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       has_unpublished: ${{ steps.plan.outputs.has_unpublished }}
+      needs_registry_update: ${{ steps.plan.outputs.needs_registry_update }}
       new_plugin_ids: ${{ steps.plan.outputs.new_plugin_ids }}
+      next_revision: ${{ steps.plan.outputs.next_revision }}
+      next_tag: ${{ steps.plan.outputs.next_tag }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Fetch v2 registry branch
+        run: |
+          set -euo pipefail
+          git fetch origin registry
+          mkdir -p "$RUNNER_TEMP/prev-registry"
+          git archive origin/registry | tar -x -C "$RUNNER_TEMP/prev-registry"
 
       - name: Detect unpublished plugin versions
         id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[].tag_name' > /tmp/released-tags.txt
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import os, sys, tomllib
-          released = set()
-          with open("/tmp/released-tags.txt") as f:
-              for line in f:
-                  t = line.strip()
-                  if t:
-                      released.add(t)
-          to_build = []
+          import json, os, sys, tomllib
+
+          prev_dir = os.path.join(os.environ["RUNNER_TEMP"], "prev-registry")
+          prev_rev = 0
+          idx_path = os.path.join(prev_dir, "index.json")
+          if os.path.isfile(idx_path):
+              with open(idx_path, encoding="utf-8") as f:
+                  prev_rev = int(json.load(f).get("revision", 0))
+
+          new_ids = []
+          icons_changed = False
           for cat in ["core", "providers", "agents", "middleware", "observers", "tools"]:
               if not os.path.isdir(cat):
                   continue
               for slug in sorted(os.listdir(cat)):
                   pdir = os.path.join(cat, slug)
                   ptoml = os.path.join(pdir, "plugin.toml")
-                  ctoml = os.path.join(pdir, "Cargo.toml")
                   if not os.path.isfile(ptoml):
                       continue
                   with open(ptoml, "rb") as f:
                       m = tomllib.load(f)
-                  if m.get("kind", "wasm") == "wasm" and not os.path.isfile(ctoml):
-                      continue
                   pid, ver = m["id"], m["version"]
-                  if f"{pid}-v{ver}" not in released:
-                      to_build.append(pid)
-          print(f"unpublished plugins ({len(to_build)}): {', '.join(to_build) or '(none)'}", file=sys.stderr)
-          print(f"new_plugin_ids={','.join(to_build)}")
-          print(f"has_unpublished={'true' if to_build else 'false'}")
+                  has_impl = os.path.isfile(os.path.join(pdir, "Cargo.toml")) or os.path.isfile(os.path.join(pdir, "assets", "spec.json"))
+                  if m.get("kind", "wasm") == "wasm" and not has_impl:
+                      continue
+                  detail_path = os.path.join(prev_dir, "plugins", f"{pid}.json")
+                  known_versions = set()
+                  if os.path.isfile(detail_path):
+                      with open(detail_path, encoding="utf-8") as df:
+                          for v in json.load(df).get("versions", []):
+                              known_versions.add(v.get("version"))
+                  if ver not in known_versions:
+                      new_ids.append(pid)
+                  src_icon = os.path.join(pdir, "icon.svg")
+                  dst_icon = os.path.join(prev_dir, "icons", f"{pid}.svg")
+                  src_b = open(src_icon, "rb").read() if os.path.isfile(src_icon) else None
+                  dst_b = open(dst_icon, "rb").read() if os.path.isfile(dst_icon) else None
+                  if src_b != dst_b:
+                      icons_changed = True
+
+          catalogs_changed = False
+          if os.path.isdir("catalogs"):
+              for name in sorted(os.listdir("catalogs")):
+                  if not name.endswith(".json"):
+                      continue
+                  raw = open(os.path.join("catalogs", name), "rb").read()
+                  expected = json.dumps(json.loads(raw), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                  dst = os.path.join(prev_dir, "catalogs", name)
+                  prev_b = open(dst, "rb").read() if os.path.isfile(dst) else None
+                  if prev_b != expected:
+                      catalogs_changed = True
+
+          has_unpublished = bool(new_ids)
+          needs_update = has_unpublished or icons_changed or catalogs_changed
+          next_rev = prev_rev + (1 if needs_update else 0)
+          next_tag = f"r{next_rev}"
+          print(f"unpublished ({len(new_ids)}): {', '.join(new_ids) or '(none)'} icons={icons_changed} catalogs={catalogs_changed} tag={next_tag}", file=sys.stderr)
+          print(f"has_unpublished={'true' if has_unpublished else 'false'}")
+          print(f"needs_registry_update={'true' if needs_update else 'false'}")
+          print(f"new_plugin_ids={','.join(new_ids)}")
+          print(f"next_revision={next_rev}")
+          print(f"next_tag={next_tag}")
           PY
 
   release:
     needs: detect
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      needs.detect.outputs.has_unpublished == 'true'
+      needs.detect.outputs.needs_registry_update == 'true'
     permissions:
       contents: write
-      pull-requests: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -95,9 +131,16 @@ jobs:
           ref: ${{ env.ZENPIE_REF }}
           path: .zenpie-src
 
+      - name: Fetch v2 registry branch
+        run: |
+          set -euo pipefail
+          git fetch origin registry
+          mkdir -p "$RUNNER_TEMP/prev-registry"
+          git archive origin/registry | tar -x -C "$RUNNER_TEMP/prev-registry"
+
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly
+          toolchain: stable
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
@@ -118,153 +161,95 @@ jobs:
           cargo update -p zenpie-plugin -p zenpie-decl -p zenpie-host -p zenpie-abi -p zenpie-core -p zenpie-x
           echo "ZENPIE_SDK_DIR=$PWD/.zenpie-src" >> "$GITHUB_ENV"
 
-      - name: Resolve unpublished plugin versions and reuse published assets
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Resolve unpublished plugins
         run: |
           set -euo pipefail
-          published=dist/published
-          mkdir -p "$published"
-          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[].tag_name' > dist/released-tags.txt
-          python3 - <<'PY' >> "$GITHUB_ENV"
-          import os, subprocess, tomllib
-          released = set()
-          with open("dist/released-tags.txt") as f:
-              for line in f:
-                  t = line.strip()
-                  if t:
-                      released.add(t)
-          to_build = []
-          for cat in ["core", "providers", "agents", "middleware", "observers", "tools"]:
-              if not os.path.isdir(cat):
-                  continue
-              for slug in sorted(os.listdir(cat)):
-                  pdir = os.path.join(cat, slug)
-                  ptoml = os.path.join(pdir, "plugin.toml")
-                  ctoml = os.path.join(pdir, "Cargo.toml")
-                  if not os.path.isfile(ptoml):
-                      continue
-                  with open(ptoml, "rb") as f:
-                      m = tomllib.load(f)
-                  if m.get("kind", "wasm") == "wasm" and not os.path.isfile(ctoml):
-                      continue
-                  pid, ver = m["id"], m["version"]
-                  tag = f"{pid}-v{ver}"
-                  if tag in released:
-                      r = subprocess.run([
-                          "gh", "release", "download", tag,
-                          "--dir", "dist/published",
-                          "--pattern", "*.zenpie-plugin",
-                          "--pattern", "*.sha256",
-                          "--clobber",
-                      ])
-                      if r.returncode == 0:
-                          print(f"reused {tag}", flush=True, file=os.sys.stderr)
-                          continue
-                  to_build.append(pid)
-          print(f"NEW_PLUGIN_IDS={','.join(to_build)}")
-          PY
+          cargo xtask unpublished --registry "$RUNNER_TEMP/prev-registry" --github-output "$GITHUB_ENV"
 
-      - name: Build, check and pack only unpublished plugin versions
+      - name: Build, check, pack, and publish batch release
+        if: env.NEW_PLUGIN_IDS != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cargo xtask build --only "$NEW_PLUGIN_IDS"
           cargo xtask check --only "$NEW_PLUGIN_IDS"
           cargo xtask pack --out dist --only "$NEW_PLUGIN_IDS"
+          NOTES="Batch release \`${NEXT_TAG}\` for plugins: ${NEW_PLUGIN_IDS}"
+          gh release create "$NEXT_TAG" dist/*.zenpie-plugin dist/*.sha256 \
+            --title "Plugin Batch $NEXT_TAG" \
+            --notes "$NOTES" \
+            --target "$GITHUB_SHA"
 
-      - name: Publish releases for new plugin versions
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Generate and verify v2 split registry
         run: |
           set -euo pipefail
-          published=dist/published
-          mkdir -p "$published"
-          shopt -s nullglob
-          for pkg in dist/*.zenpie-plugin; do
-            name=$(basename "$pkg" .zenpie-plugin)
-            version=${name##*-}
-            id=${name%-"$version"}
-            tag="${id}-v${version}"
-            gh release create "$tag" "$pkg" "$pkg.sha256" \
-              --title "$id v$version" \
-              --notes "$id v$version — SHA-256 \`$(cut -d' ' -f1 "$pkg.sha256")\`" \
-              --target "$GITHUB_SHA"
-            cp "$pkg" "$pkg.sha256" "$published/"
-          done
+          mkdir -p dist
+          cargo xtask registry \
+            --prev "$RUNNER_TEMP/prev-registry" \
+            --dist dist \
+            --out "$RUNNER_TEMP/next-registry" \
+            --tag "$NEXT_TAG"
+          cargo xtask verify-registry \
+            --registry "$RUNNER_TEMP/next-registry" \
+            --dist dist
 
-      - name: Rebuild and verify registry.json against published assets
+      - name: Verify newly published release assets over HTTP
+        if: env.NEW_PLUGIN_IDS != ''
         run: |
           set -euo pipefail
-          cargo xtask registry --dist dist/published
-          cargo xtask verify-registry --dist dist/published
           python3 - <<'PY'
-          import hashlib, json, urllib.request
-          index = json.load(open("registry.json"))
-          for p in index["plugins"]:
-              data = urllib.request.urlopen(p["download_url"], timeout=60).read()
-              actual = hashlib.sha256(data).hexdigest()
-              assert actual == p["sha256"], f'{p["id"]}: {actual} != {p["sha256"]}'
-              print("ok", p["id"], p["version"], actual)
+          import hashlib, json, os, time, urllib.request
+
+          reg_dir = os.path.join(os.environ["RUNNER_TEMP"], "next-registry")
+          ids = [s.strip() for s in os.environ["NEW_PLUGIN_IDS"].split(",") if s.strip()]
+          for pid in ids:
+              detail = json.load(open(os.path.join(reg_dir, "plugins", f"{pid}.json"), encoding="utf-8"))
+              top = detail["versions"][0]
+              url = top["download_url"]
+              expected = top["sha256"]
+              last_err = None
+              for attempt in range(3):
+                  try:
+                      data = urllib.request.urlopen(url, timeout=60).read()
+                      actual = hashlib.sha256(data).hexdigest()
+                      assert actual == expected, f"{pid}: {actual} != {expected}"
+                      print("ok", pid, top["version"], top["tag"], actual)
+                      last_err = None
+                      break
+                  except Exception as exc:
+                      last_err = exc
+                      time.sleep(2 * (attempt + 1))
+              if last_err is not None:
+                  raise last_err
           PY
 
-      - name: Commit registry.json back to main (or auto-merge sync PR when protected)
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Push v2 registry to registry branch
         run: |
           set -euo pipefail
-          if git diff --quiet -- registry.json; then
-            echo "registry.json 无变化"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add registry.json
-          git commit -m "chore(registry): 🔧 Update registry.json"
-          git checkout -- .
-          for i in 1 2 3; do
-            git pull --rebase origin main
-            if out=$(git push origin HEAD:main 2>&1); then
-              echo "$out"
+          git fetch origin registry
+          work_dir="$RUNNER_TEMP/registry-work"
+          rm -rf "$work_dir"
+          git worktree add -B registry "$work_dir" origin/registry
+          find "$work_dir" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$RUNNER_TEMP/next-registry/." "$work_dir/"
+          (
+            cd "$work_dir"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if git diff --cached --quiet; then
+              echo "registry branch unchanged"
               exit 0
             fi
-            echo "$out"
-            if echo "$out" | grep -qiE "protected branch|GH006|GH013|rule violations|Changes must be made through a pull request"; then
-              sync_branch="release/sync-registry-${GITHUB_RUN_ID}"
-              git push origin "HEAD:refs/heads/${sync_branch}"
-              if ! pr_url=$(gh pr create --base main --head "${sync_branch}" \
-                --title "chore(registry): 🔧 Sync registry.json" \
-                --body "Automated plugin release updated \`registry.json\`."); then
-                echo "::warning::Branch protection blocked direct push and auto-PR creation failed; pushed ${sync_branch} for manual PR."
+            git commit -m "chore(registry): publish ${NEXT_TAG}"
+            for i in 1 2 3; do
+              if git push origin HEAD:refs/heads/registry; then
                 exit 0
               fi
-              echo "Created sync PR: ${pr_url}"
-              merge_state="failed"
-              for m in 1 2 3 4 5; do
-                sleep $((m * 3))
-                if gh pr merge "$pr_url" --squash \
-                  --subject "chore(registry): 🔧 Update registry.json" \
-                  --body ""; then
-                  merge_state="merged"
-                  break
-                fi
-              done
-              if [ "$merge_state" != "merged" ]; then
-                if gh pr merge "$pr_url" --auto --squash \
-                  --subject "chore(registry): 🔧 Update registry.json" \
-                  --body "" 2>/dev/null; then
-                  merge_state="auto"
-                fi
-              fi
-              if [ "$merge_state" = "merged" ]; then
-                echo "Auto-merged sync PR: ${pr_url}"
-                git push origin --delete "${sync_branch}" || true
-              elif [ "$merge_state" = "auto" ]; then
-                echo "Enabled auto-merge for sync PR: ${pr_url}"
-              else
-                echo "::warning::Created ${pr_url} but auto-merge failed; please merge manually."
-              fi
-              exit 0
-            fi
-            sleep $((i * 5))
-          done
-          exit 1
+              git fetch origin registry
+              git rebase origin/registry
+              sleep $((i * 3))
+            done
+            exit 1
+          )

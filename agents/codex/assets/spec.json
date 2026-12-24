@@ -1,0 +1,83 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-codex",
+  "agent_id": "codex",
+  "label": "Codex CLI",
+  "short_label": "Codex",
+  "aliases": ["codex-cli", "codex_cli", "openai-codex"],
+  "binary": "codex",
+  "global": {
+    "structured": [
+      {
+        "path": "~/.codex/config.toml",
+        "format": "toml",
+        "owned": [["model_providers", "zenpie"], ["profiles", "zenpie"], ["mcp_servers", "zenpie"], ["model_provider"], ["model"], ["model_reasoning_effort"]],
+        "writes": [
+          { "when": "sync_models", "keys": ["model_provider"], "value": "zenpie" },
+          { "when": "sync_models_and_first_model", "keys": ["model"], "value": "$first_model" },
+          { "when": "reasoning_effort_changed", "keys": ["model_reasoning_effort"], "value": "$reasoning_effort" },
+          { "when": "sync_models", "keys": ["model_providers", "zenpie", "name"], "value": "ZenPie" },
+          { "when": "sync_models", "keys": ["model_providers", "zenpie", "base_url"], "value": "$v1" },
+          { "when": "sync_models", "keys": ["model_providers", "zenpie", "wire_api"], "value": "responses" },
+          { "when": "sync_models", "keys": ["model_providers", "zenpie", "http_headers"], "value": null },
+          { "when": "sync_models", "keys": ["profiles", "zenpie"], "value": null },
+          { "when": "sync_models_and_key", "keys": ["model_providers", "zenpie", "experimental_bearer_token"], "value": "$key" },
+          { "when": "full_takeover_sync_mcp", "keys": ["mcp_servers"], "value": null },
+          { "when": "sync_mcp", "keys": ["mcp_servers", "zenpie", "url"], "value": "$mcp" },
+          { "when": "sync_mcp_and_bearer", "keys": ["mcp_servers", "zenpie", "http_headers"], "value": { "Authorization": "$bearer" } }
+        ]
+      }
+    ],
+    "rules": "~/.codex/AGENTS.md",
+    "skills": "~/.codex/skills"
+  },
+  "workspace": {
+    "structured": [
+      {
+        "path": "$WORKSPACE/.codex/config.toml",
+        "format": "toml",
+        "owned": [["model_providers", "zenpie"], ["profiles", "zenpie"], ["mcp_servers", "zenpie"], ["model_provider"], ["model"], ["model_reasoning_effort"]],
+        "writes": [
+          { "when": "sync_models", "keys": ["model_provider"], "value": "zenpie" },
+          { "when": "sync_models_and_first_model", "keys": ["model"], "value": "$first_model" },
+          { "when": "reasoning_effort_changed", "keys": ["model_reasoning_effort"], "value": "$reasoning_effort" },
+          { "when": "sync_models", "keys": ["model_providers", "zenpie", "name"], "value": "ZenPie" },
+          { "when": "sync_models", "keys": ["model_providers", "zenpie", "base_url"], "value": "$v1" },
+          { "when": "sync_models", "keys": ["model_providers", "zenpie", "wire_api"], "value": "responses" },
+          { "when": "sync_models", "keys": ["model_providers", "zenpie", "http_headers"], "value": null },
+          { "when": "sync_models", "keys": ["profiles", "zenpie"], "value": null },
+          { "when": "sync_models_and_key", "keys": ["model_providers", "zenpie", "experimental_bearer_token"], "value": "$key" },
+          { "when": "full_takeover_sync_mcp", "keys": ["mcp_servers"], "value": null },
+          { "when": "sync_mcp", "keys": ["mcp_servers", "zenpie", "url"], "value": "$mcp" },
+          { "when": "sync_mcp_and_bearer", "keys": ["mcp_servers", "zenpie", "http_headers"], "value": { "Authorization": "$bearer" } }
+        ]
+      }
+    ],
+    "rules": "$WORKSPACE/AGENTS.md",
+    "skills": "$WORKSPACE/.codex/skills"
+  },
+  "model_cleanups": [
+    {
+      "scope": "global",
+      "path": "~/.codex/config.toml",
+      "format": "toml",
+      "checks": [
+        { "predicate": { "kind": "toml_has_table", "table": "model_providers.zenpie" }, "remove_keys": [["model_providers", "zenpie"]] },
+        { "predicate": { "kind": "toml_has_table", "table": "profiles.zenpie" }, "remove_keys": [["profiles", "zenpie"]] },
+        { "predicate": { "kind": "toml_top_eq", "key": "model_provider", "value": "zenpie" }, "remove_keys": [["model_provider"], ["model"], ["model_reasoning_effort"]] }
+      ]
+    },
+    {
+      "scope": "workspace",
+      "path": "$WORKSPACE/.codex/config.toml",
+      "format": "toml",
+      "checks": [
+        { "predicate": { "kind": "toml_has_table", "table": "model_providers.zenpie" }, "remove_keys": [["model_providers", "zenpie"]] },
+        { "predicate": { "kind": "toml_has_table", "table": "profiles.zenpie" }, "remove_keys": [["profiles", "zenpie"]] },
+        { "predicate": { "kind": "toml_top_eq", "key": "model_provider", "value": "zenpie" }, "remove_keys": [["model_provider"], ["model"], ["model_reasoning_effort"]] }
+      ]
+    }
+  ],
+  "progressive_skills": true,
+  "supports_reasoning_effort": true
+}

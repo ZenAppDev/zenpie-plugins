@@ -1,7 +1,7 @@
 schema_version = 1
 id = "mcp-hub"
 name = "MCP 工具中心"
-version = "0.0.9"
+version = "0.0.10"
 abi_version = "1.0"
 decl_version = "1.0"
 min_host_version = "0.0.8"
@@ -24,7 +24,7 @@ label = "MCP 工具"
 [capabilities]
 # 仅保留多源 MCP 黄页目录域名；联网搜索与媒体工具由各自独立的 Slot::Tools 插件声明外网权限
 http_allow_hosts = [
-  "raw.githubusercontent.com",
+  "zenappdev.github.io",
   "registry.modelcontextprotocol.io",
   "glama.ai",
   "api.smithery.ai",

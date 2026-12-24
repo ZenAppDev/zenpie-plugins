@@ -1,0 +1,40 @@
+{
+  "runtime": "profile-agent",
+  "plugin_id": "agent-cursor",
+  "agent_id": "cursor",
+  "label": "Cursor",
+  "short_label": "Cursor",
+  "aliases": ["cursor-ide", "cursor_ide"],
+  "binary": "cursor",
+  "auth_delivery": {
+    "kind": "manual_override",
+    "agent_key_id": "cursor",
+    "notice": "MCP、规则与技能已自动同步；如需走 ZenPie 模型路由，请在 Cursor Settings -> Models -> Override OpenAI Base URL 填入 ZenPie 网关 `/v1` 与专属密钥。"
+  },
+  "global": {
+    "structured": [
+      {
+        "path": "~/.cursor/mcp.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server"
+      }
+    ],
+    "rules": "~/.cursor/rules/zenpie.mdc",
+    "skills": "~/.cursor/skills"
+  },
+  "workspace": {
+    "structured": [
+      {
+        "path": "$WORKSPACE/.cursor/mcp.json",
+        "format": "jsonc",
+        "owned": [["mcpServers", "zenpie"]],
+        "preset": "http_mcp_server"
+      }
+    ],
+    "rules": "$WORKSPACE/.cursor/rules/zenpie.mdc",
+    "skills": "$WORKSPACE/.cursor/skills"
+  },
+  "progressive_skills": true,
+  "model_support": "manual"
+}
