@@ -41,7 +41,7 @@ const CLIENT_HEADERS: &[(&str, &str)] = &[
 async fn stage4_accepts_manifest_lists_provider_and_serves_ui_decl() {
     let fx = Fixture::new(&[]);
     let abi = fx.plugin.module().abi();
-    assert_eq!(abi.abi, "1.0");
+    assert_eq!(abi.abi, "1.1");
     assert!(abi.worlds.iter().any(|w| w == "provider-plugin"));
 
     let listed = fx

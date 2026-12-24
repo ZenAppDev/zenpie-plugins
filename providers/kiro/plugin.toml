@@ -1,8 +1,8 @@
 schema_version = 1
 id = "provider-kiro"
 name = "Kiro (AWS)"
-version = "0.1.5"
-abi_version = "1.0"
+version = "0.1.6"
+abi_version = "1.1"
 decl_version = "1.0"
 min_host_version = "0.0.7"
 kind = "wasm"

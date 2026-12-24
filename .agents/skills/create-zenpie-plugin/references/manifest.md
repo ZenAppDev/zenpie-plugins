@@ -81,12 +81,12 @@ idle_reclaim_secs = 300
 
 ## 四个字段的校验位置
 
-- `abi_version`：在 `manifest.rs` 的 `Manifest::validate` 里查，取值必须在支持列表内（当前 `["1.1", "1.0"]`）。哪个 world 能在哪个 ABI 代里运行，由主仓 `crates/zenpie-abi/src/core.rs` 的 `world_supported_in_generation` 判断，在 Stage 4 拦：目前只有 `protocol-plugin` 限定 `1.1`。
+- `abi_version`：在 `manifest.rs` 的 `Manifest::validate` 里查，取值必须为当前支持的版本 `"1.1"`。
 - `version`：发版时自己递增，`manifest.rs` 不校验它的格式。依赖新宿主能力时把 `min_host_version` 调高，并在提交说明里写原因。
 - `kind`：由 TOML 解析时的 `PluginKind` 枚举拦，只接受 `"wasm"`、`"rust-dylib"` 或 `"declarative"` 这三个值。它没有默认值，必须显式写（脚手架写的是 `"wasm"`）。
 - `min_host_version`：清单校验阶段不查。真正拦的时候在宿主启动与安装时：主仓 `crates/zenpie-host/src/gate.rs` 的 `decide()` 拿它与当前宿主版本比，过低返回 `HostTooOld`；`discovery/staging.rs` 的 `check_min_host_version` 在安装前再挡一次。所以你在本地跑 `cargo xtask check` 看不到 `min_host_version` 的问题，到用户机器上才会被拦。本仓库现有插件都用 `"0.0.6"`～`"0.0.8"`。
 
-`abi_version` 和 `kind` 都必须显式写，没有默认值。选哪个 ABI 由槽位决定：`protocol` 用 `"1.1"`，其余槽位用 `"1.0"`。`kind` 在本仓写 `"wasm"`。
+`abi_version` 和 `kind` 都必须显式写，没有默认值。`abi_version` 统一写 `"1.1"`，`kind` 在本仓写 `"wasm"`。
 
 ## 改名：`replaces`
 

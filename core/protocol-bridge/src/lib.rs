@@ -538,13 +538,13 @@ pub fn format_models_catalog_pure(ctx: &Value, raw_body: &[u8]) -> Result<Vec<u8
 
 // ---------------------------------------------------------------- WIT 1.1 导出
 
-zenpie_plugin::abi_section_1_1!("protocol-plugin");
-zenpie_plugin::export_1_1!("protocol", "capabilities", wasm_capabilities);
-zenpie_plugin::export_1_1!("protocol", "translate-request", wasm_translate_request);
-zenpie_plugin::export_1_1!("protocol", "translate-response", wasm_translate_response);
-zenpie_plugin::export_1_1!("ui-decl", "describe", wasm_describe);
-zenpie_plugin::export_1_1!("ui-decl", "render-view", wasm_describe);
-zenpie_plugin::export_1_1!("ui-decl", "invoke-action", wasm_invoke_action);
+zenpie_plugin::abi_section!("protocol-plugin");
+zenpie_plugin::export!("protocol", "capabilities", wasm_capabilities);
+zenpie_plugin::export!("protocol", "translate-request", wasm_translate_request);
+zenpie_plugin::export!("protocol", "translate-response", wasm_translate_response);
+zenpie_plugin::export!("ui-decl", "describe", wasm_describe);
+zenpie_plugin::export!("ui-decl", "render-view", wasm_describe);
+zenpie_plugin::export!("ui-decl", "invoke-action", wasm_invoke_action);
 
 fn wasm_capabilities(_: Value) -> Option<Value> {
     result(Ok(capabilities_json()))
@@ -582,7 +582,7 @@ fn wasm_invoke_action(args: Value) -> Option<Value> {
 
 #[cfg(target_arch = "wasm32")]
 fn wasm_translate_request(args: Value) -> Option<Value> {
-    use zenpie_plugin::guest::v1_1::host;
+    use zenpie_plugin::guest::host;
 
     let ctx = &args["ctx"];
     let req = &args["req"];
@@ -622,7 +622,7 @@ fn wasm_translate_request(args: Value) -> Option<Value> {
 
 #[cfg(target_arch = "wasm32")]
 fn wasm_translate_response(args: Value) -> Option<Value> {
-    use zenpie_plugin::guest::v1_1::host;
+    use zenpie_plugin::guest::host;
 
     use crate::response_pipeline::{StreamTranslator, raw_looks_like_sse};
 
