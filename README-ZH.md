@@ -118,6 +118,7 @@ AI 工具插件不会直接改你的文件。它们读取你现在的设置，�
 | [`agent-crush`](agents/crush) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 `crush.json` 配置、技能和 `CRUSH.md` 规则同步给 Crush。 |
 | [`agent-qwen-cli`](agents/qwen-cli) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把配置、MCP 工具、技能和 `QWEN.md` 规则同步给 Qwen Code CLI。 |
 | [`agent-kimi-cli`](agents/kimi-cli) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 `config.toml` 配置、技能和 `AGENTS.md` 规则同步给 Kimi CLI。 |
+| [`agent-freehand`](agents/freehand) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 OpenAI Responses 网关配置、连接列表、API 密钥、MCP 工具、技能和 `AGENTS.md` 规则同步给 Microsoft Freehand。 |
 | [`agent-trae`](agents/trae) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 MCP 工具、技能和规则同步给 Trae。 |
 | [`agent-kiro-crew`](agents/kiro-crew) | `agent` | `lazy` | `zenpie-agent` | 先预览并备份，再把 Kiro / Kiro Crew 配置、MCP 工具、技能与 steering 规则同步到位。 |
 

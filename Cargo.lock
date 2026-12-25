@@ -55,6 +55,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-freehand"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+]
+
+[[package]]
 name = "agent-gemini-cli"
 version = "0.0.1"
 dependencies = [

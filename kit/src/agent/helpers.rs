@@ -247,6 +247,7 @@ pub fn extract_private_mcp_servers(format: &str, raw: &str) -> Vec<String> {
                 return Vec::new();
             };
             push_mcp_map_keys(&mut out, doc.get("mcpServers"), false);
+            push_mcp_map_keys(&mut out, doc.get("mcp_servers"), false);
             push_mcp_map_keys(&mut out, doc.get("context_servers"), false);
             if let Some(mcp) = doc.get("mcp") {
                 push_mcp_map_keys(&mut out, mcp.get("servers"), false);

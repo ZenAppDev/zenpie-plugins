@@ -20,6 +20,7 @@ members = [
   "agents/goose",
   "agents/qwen-cli",
   "agents/kimi-cli",
+  "agents/freehand",
   "providers/openai",
   "providers/anthropic",
   "providers/gemini",
