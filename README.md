@@ -118,6 +118,7 @@ AI tool plugins do not edit your files directly. They read your current settings
 | [`agent-crush`](agents/crush) | `agent` | `lazy` | `zenpie-agent` | Syncs `crush.json` provider/MCP settings, skills, and `CRUSH.md` rules to Crush, with a preview and backup first. |
 | [`agent-qwen-cli`](agents/qwen-cli) | `agent` | `lazy` | `zenpie-agent` | Syncs settings, MCP tools, skills, and `QWEN.md` rules to Qwen Code CLI, with a preview and backup first. |
 | [`agent-kimi-cli`](agents/kimi-cli) | `agent` | `lazy` | `zenpie-agent` | Syncs `config.toml` provider/MCP settings, skills, and `AGENTS.md` rules to Kimi CLI, with a preview and backup first. |
+| [`agent-freehand`](agents/freehand) | `agent` | `lazy` | `zenpie-agent` | Syncs OpenAI Responses gateway config, saved connection list, API key, MCP tools, skills, and `AGENTS.md` rules to Microsoft Freehand, with a preview and backup first. |
 | [`agent-trae`](agents/trae) | `agent` | `lazy` | `zenpie-agent` | Syncs MCP tools, skills, and rules to Trae, with a preview and backup first. |
 | [`agent-kiro-crew`](agents/kiro-crew) | `agent` | `lazy` | `zenpie-agent` | Syncs Kiro / Kiro Crew config, MCP tools, skills, and steering rules, with a preview and backup first. |
 

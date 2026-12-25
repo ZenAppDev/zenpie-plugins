@@ -159,7 +159,7 @@ pub fn arg_value(args: &[String], name: &str) -> Option<String> {
 }
 
 fn remap_flags() -> String {
-    let mut flags = vec!["-C link-arg=-zstack-size=262144".to_string()];
+    let mut flags = vec!["-C".to_string(), "link-arg=-zstack-size=262144".to_string()];
     let canon = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p).display().to_string();
     flags.push(format!(
         "--remap-path-prefix={}=/zenpie-plugins",
@@ -177,7 +177,7 @@ fn remap_flags() -> String {
             canon(PathBuf::from(sdk))
         ));
     }
-    flags.join(" ")
+    flags.join("\x1f")
 }
 
 fn parse_only_filter(
@@ -224,8 +224,8 @@ fn build(args: &[String]) -> Result<(), String> {
     let mut cmd = Command::new(&cargo);
     cmd.current_dir(root())
         .args(["build", "--release", "--target", "wasm32-unknown-unknown"])
-        .env("RUSTFLAGS", remap_flags())
-        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+        .env("CARGO_ENCODED_RUSTFLAGS", remap_flags())
+        .env_remove("RUSTFLAGS");
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--config" && i + 1 < args.len() {

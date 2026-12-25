@@ -1,0 +1,34 @@
+schema_version = 1
+id = "agent-freehand"
+name = "Freehand"
+version = "0.0.1"
+abi_version = "1.1"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "为 Microsoft Freehand 同步 OpenAI Responses 网关配置、连接列表、API 密钥、MCP 工具、技能库与 AGENTS.md 规则（写入前可预览变更并自动备份）。"
+
+[[modules]]
+slot = "agent"
+name = "freehand"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "grid_cards"
+label = "Freehand"
+icon = "icon.svg"
+
+[capabilities]
+agent_paths = [
+  "~/.freehand/config.json",
+  "~/.freehand/auth.json",
+  "~/.freehand/AGENTS.md",
+  "~/.freehand/skills/**",
+  "$WORKSPACE/AGENTS.md",
+  "$WORKSPACE/.freehand/skills/**",
+]
+probe_binaries = ["freehand"]

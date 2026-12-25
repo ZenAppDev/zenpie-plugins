@@ -8,7 +8,7 @@
 
 ## 管理的路径与能力
 
-- **可执行探测**：`opencode`
+- **可执行探测**：`opencode`，以及 OpenCode Desktop（Stable / Beta / Dev）与 OpenCode (Rune) 在 Windows、macOS、Linux 上的默认安装路径（`probe_paths`）
 - **配置文件**：`~/.config/opencode/opencode.json`、`$WORKSPACE/opencode.json`、`$WORKSPACE/.opencode/**`
 - **规则文件**：`~/.config/opencode/AGENTS.md`、`$WORKSPACE/AGENTS.md`
 - **技能目录**：`~/.config/opencode/skills/**`、`$WORKSPACE/.opencode/**`
