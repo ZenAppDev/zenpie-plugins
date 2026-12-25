@@ -287,27 +287,6 @@ fn save_cached_blob(io: &dyn GitHubIo, blob_sha: &str, bytes: &[u8]) {
     }
 }
 
-pub fn clear_cache(io: &dyn GitHubIo) {
-    for index_key in [
-        "mem.sync.tree.idx",
-        "mem.sync.blob.idx",
-        "tree.idx.json",
-        "blob.idx.json",
-    ] {
-        if let Some(raw) = io.storage_read(index_key)
-            && let Ok(val) = serde_json::from_slice::<Value>(&raw)
-            && let Some(arr) = val.get("entries").and_then(Value::as_array)
-        {
-            for item in arr {
-                if let Some(k) = item.get("k").and_then(Value::as_str) {
-                    io.storage_delete(k);
-                }
-            }
-        }
-        io.storage_delete(index_key);
-    }
-}
-
 struct RepoMeta {
     default_branch: String,
     can_push: bool,

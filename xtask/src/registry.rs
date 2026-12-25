@@ -44,11 +44,10 @@ fn write_json_min(path: &Path, value: &impl serde::Serialize) -> Result<(), Stri
     std::fs::write(path, bytes).map_err(|e| format!("写入 {}：{e}", path.display()))
 }
 
-fn copy_catalogs(root: &Path, out: &Path) -> Result<bool, String> {
+fn copy_catalogs(root: &Path, out: &Path) -> Result<(), String> {
     let src_dir = root.join("catalogs");
     let dst_dir = out.join("catalogs");
     std::fs::create_dir_all(&dst_dir).map_err(|e| e.to_string())?;
-    let mut copied = false;
     if let Ok(entries) = std::fs::read_dir(&src_dir) {
         let mut files: Vec<PathBuf> = entries
             .filter_map(Result::ok)
@@ -64,10 +63,9 @@ fn copy_catalogs(root: &Path, out: &Path) -> Result<bool, String> {
                 Err(_) => raw,
             };
             std::fs::write(dst_dir.join(name), min).map_err(|e| e.to_string())?;
-            copied = true;
         }
     }
-    Ok(copied)
+    Ok(())
 }
 
 fn catalogs_differ(root: &Path, prev: &Path) -> bool {
@@ -158,163 +156,10 @@ fn entry_from_detail(
     }
 }
 
-fn seed_from_v1(
-    root: &Path,
-    list: &[PluginDir],
-    seed_path: &Path,
-    out: &Path,
-) -> Result<(), String> {
-    let raw = std::fs::read(seed_path).map_err(|e| format!("读取 {}：{e}", seed_path.display()))?;
-    let v1: Value = serde_json::from_slice(&raw).map_err(|e| format!("解析 v1 索引失败：{e}"))?;
-    let dirs: BTreeMap<&str, &PluginDir> =
-        list.iter().map(|p| (p.manifest.id.as_str(), p)).collect();
-    let revision = v1["revision"].as_u64().unwrap_or(0);
-    let updated_at = v1["updated_at"].as_str().unwrap_or_default().to_string();
-    let plugins_arr = v1["plugins"]
-        .as_array()
-        .ok_or_else(|| "v1 索引缺少 plugins 数组".to_string())?;
-
-    if out.exists() {
-        std::fs::remove_dir_all(out).map_err(|e| e.to_string())?;
-    }
-    std::fs::create_dir_all(out.join("plugins")).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(out.join("icons")).map_err(|e| e.to_string())?;
-
-    let mut entries = Vec::new();
-    for item in plugins_arr {
-        let id = item["id"].as_str().unwrap_or_default().to_string();
-        if id.is_empty() {
-            return Err("v1 索引条目缺少 id".into());
-        }
-        let kind = match item["kind"].as_str().unwrap_or("wasm") {
-            "declarative" => PluginKind::Declarative,
-            "rust-dylib" => PluginKind::RustDylib,
-            _ => PluginKind::Wasm,
-        };
-        let slots: Vec<SlotDecl> = item["slots"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| {
-                        Some(SlotDecl {
-                            slot: s["slot"].as_str()?.to_string(),
-                            cardinality: s["cardinality"].as_str()?.to_string(),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let targets: Vec<String> = item["targets"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_else(|| vec!["*".into()]);
-        let replaces: Vec<String> = item["replaces"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let rel_ver = PluginReleaseVersion {
-            version: item["version"].as_str().unwrap_or_default().to_string(),
-            tag: item["tag"].as_str().unwrap_or_default().to_string(),
-            abi_version: item["abi_version"].as_str().unwrap_or("1.1").to_string(),
-            decl_version: item["decl_version"].as_str().map(str::to_string),
-            min_host_version: item["min_host_version"].as_str().map(str::to_string),
-            kind,
-            targets: targets.clone(),
-            slots: slots.clone(),
-            license: item["license"].as_str().map(str::to_string),
-            download_url: item["download_url"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-            sha256: item["sha256"].as_str().unwrap_or_default().to_string(),
-            published_at: item["published_at"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-            summary: item["summary"].as_str().map(str::to_string),
-            changelog_url: item["changelog_url"].as_str().map(str::to_string),
-            deprecated: item.get("deprecated").filter(|v| !v.is_null()).cloned(),
-        };
-        let detail = PluginDetailIndex {
-            schema_version: REGISTRY_SCHEMA_VERSION,
-            id: id.clone(),
-            repository: REPOSITORY.into(),
-            versions: vec![rel_ver.clone()],
-        };
-        write_json_min(&out.join("plugins").join(format!("{id}.json")), &detail)?;
-
-        let icon = if let Some(pd) = dirs.get(id.as_str())
-            && pd.dir.join("icon.svg").is_file()
-        {
-            std::fs::copy(
-                pd.dir.join("icon.svg"),
-                out.join("icons").join(format!("{id}.svg")),
-            )
-            .map_err(|e| format!("复制图标 {id}：{e}"))?;
-            Some(format!("icons/{id}.svg"))
-        } else {
-            None
-        };
-
-        entries.push(RegistryEntry {
-            id: id.clone(),
-            name: item["name"].as_str().unwrap_or(&id).to_string(),
-            description: item["description"].as_str().unwrap_or_default().to_string(),
-            license: rel_ver.license,
-            path: item["path"].as_str().unwrap_or_default().to_string(),
-            version: rel_ver.version,
-            tag: rel_ver.tag,
-            abi_version: rel_ver.abi_version,
-            decl_version: rel_ver.decl_version,
-            min_host_version: rel_ver.min_host_version,
-            kind,
-            targets,
-            slots,
-            icon,
-            detail: format!("plugins/{id}.json"),
-            published_at: rel_ver.published_at,
-            summary: rel_ver.summary,
-            changelog_url: rel_ver.changelog_url,
-            deprecated: rel_ver.deprecated,
-            replaces,
-        });
-    }
-
-    copy_catalogs(root, out)?;
-    std::fs::write(out.join(".nojekyll"), b"").map_err(|e| e.to_string())?;
-    let index = RegistryIndex {
-        schema_version: REGISTRY_SCHEMA_VERSION,
-        repository: REPOSITORY.into(),
-        revision,
-        updated_at,
-        plugins: entries,
-    };
-    write_json_min(&out.join("index.json"), &index)?;
-    println!(
-        "seeded v2 registry revision {revision} ({} plugins) -> {}",
-        index.plugins.len(),
-        out.display()
-    );
-    Ok(())
-}
-
 pub fn build_registry(root: &Path, list: &[PluginDir], args: &[String]) -> Result<(), String> {
     let out_raw =
         arg_value(args, "--out").ok_or_else(|| "registry 命令需要 --out <dir>".to_string())?;
     let out = PathBuf::from(&out_raw);
-    if let Some(seed) = arg_value(args, "--seed-v1") {
-        return seed_from_v1(root, list, Path::new(&seed), &out);
-    }
 
     let prev = arg_value(args, "--prev").map(PathBuf::from);
     let dist = arg_value(args, "--dist").map(PathBuf::from);

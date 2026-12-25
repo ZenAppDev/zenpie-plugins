@@ -13,12 +13,12 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use zenpie_core::{Clock, Health, KeyId, KeySlot, ManualClock, PoolConfig, Strategy};
 use zenpie_host::bus::{BoxFuture, CallContext, PluginError};
+pub use zenpie_host::wasm::FsLocalProbe;
 use zenpie_host::wasm::{
     Body, CallOutput, HostGrants, HostKeyPools, HostServices, HttpTransport, InboundResponse,
     LocalProbe, MemorySettings, MemorySink, OutboundRequest, PluginStorage, WasmPlugin,
     WasmRuntime, unwrap_result,
 };
-pub use zenpie_host::wasm::{FsLocalProbe, LocalProbe as HostLocalProbe};
 use zenpie_host::{HostPolicy, Manifest};
 use zenpie_plugins_kit::{b64_decode, header};
 

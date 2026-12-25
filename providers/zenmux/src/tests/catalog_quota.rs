@@ -259,7 +259,7 @@ fn catalog_merges_models_with_frontend_details_and_plan_pricing() {
 }
 
 #[test]
-fn chat_models_keep_only_text_output_models_when_details_absent() {
+fn catalog_models_without_details_keeps_chat_media_and_passthrough_models() {
     let body = json!({"object": "list", "data": [
         {"id": "anthropic/claude-sonnet-4.5", "output_modalities": ["text"]},
         {"id": "alibaba/happywan", "output_modalities": ["video"]},
@@ -267,19 +267,28 @@ fn chat_models_keep_only_text_output_models_when_details_absent() {
         {"id": "openai/gpt-4o-audio-preview", "output_modalities": ["text", "audio"]},
         {"id": "no-modalities"}
     ]});
-    let models = chat_models(&body);
+    let models = catalog_models(&body, None, &BUILDER, None);
     let ids: Vec<&str> = models
         .iter()
         .map(|m| m["id"].as_str().expect("id"))
         .collect();
     assert_eq!(
         ids,
-        ["anthropic/claude-sonnet-4.5", "openai/gpt-4o-audio-preview"]
+        [
+            "alibaba/happywan",
+            "anthropic/claude-sonnet-4.5",
+            "openai/gpt-4o-audio-preview",
+            "openai/text-embedding-3-large",
+        ]
     );
-    assert_eq!(models[0]["preferred_api"], "messages");
-    assert!(models[0].get("supported_apis").is_none());
-    assert!(chat_models(&json!({})).is_empty());
-    assert!(chat_models(&json!({"data": "oops"})).is_empty());
+    let claude = models
+        .iter()
+        .find(|m| m["id"] == "anthropic/claude-sonnet-4.5")
+        .expect("claude");
+    assert_eq!(claude["preferred_api"], "messages");
+    assert!(claude.get("supported_apis").is_none());
+    assert!(catalog_models(&json!({}), None, &BUILDER, None).is_empty());
+    assert!(catalog_models(&json!({"data": "oops"}), None, &BUILDER, None).is_empty());
 }
 
 #[test]
@@ -465,13 +474,23 @@ fn quota_views_normalize_management_responses() {
 
 #[test]
 fn passthrough_paths_and_catalog_metadata_are_preserved() {
+    let primary_api = api_base_for(EndpointDomain::Primary.display_host());
     assert_eq!(
-        upstream_url(EMBEDDINGS_PATH).as_deref(),
-        Some(EMBEDDINGS_URL)
+        upstream_url_for(PRIMARY_DOMAIN, EMBEDDINGS_PATH).as_deref(),
+        Some(format!("{primary_api}/embeddings").as_str())
     );
-    assert_eq!(upstream_url(RERANK_PATH).as_deref(), Some(RERANK_URL));
-    assert_eq!(upstream_url(SYSTEMONE_PATH).as_deref(), Some(SYSTEMONE_URL));
-    assert_eq!(upstream_url("/v1/embeddings?foo=1"), None);
+    assert_eq!(
+        upstream_url_for(PRIMARY_DOMAIN, RERANK_PATH).as_deref(),
+        Some(format!("{primary_api}/rerank").as_str())
+    );
+    assert_eq!(
+        upstream_url_for(PRIMARY_DOMAIN, SYSTEMONE_PATH).as_deref(),
+        Some(format!("{primary_api}/systemone").as_str())
+    );
+    assert_eq!(
+        upstream_url_for(PRIMARY_DOMAIN, "/v1/embeddings?foo=1"),
+        None
+    );
 
     let client = json!([
         header("x-api-key", "zpk_gateway_key"),

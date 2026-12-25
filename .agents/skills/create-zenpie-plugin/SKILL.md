@@ -1,6 +1,6 @@
 ---
 name: create-zenpie-plugin
-description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插件的完整指引：选槽位与目录、用脚手架生成骨架、编写 plugin.toml / Cargo.toml / src/lib.rs / icon.svg / README.md、接入 workspace、实现 WIT 导出（含 ABI 1.0 / 1.1 与 zenpie-decl 1.1 的声明式界面）、补单测与真实 wasmi 端到端测试，并用 cargo xtask 跑通与 CI 相同的校验。用户提到「新建插件」「加一个 provider / agent / middleware / observer / tools / protocol / mcp / skills 插件」「create plugin」「scaffold plugin」或要修改 plugin.toml 清单时使用。
+description: 在 zenpie-plugins 仓库中新建（或补齐）一个 ZenPie 插件的完整指引：选槽位与目录、用脚手架生成骨架、编写 plugin.toml / Cargo.toml / src/lib.rs / icon.svg / README.md、接入 workspace、实现 WIT 导出（含 ABI 1.1 与 zenpie-decl 1.1 的声明式界面）、补单测与真实 wasmi 端到端测试，并用 cargo xtask 跑通与 CI 相同的校验。用户提到「新建插件」「加一个 provider / agent / middleware / observer / tools / protocol / mcp / skills 插件」「create plugin」「scaffold plugin」或要修改 plugin.toml 清单时使用。
 ---
 
 # 新建 ZenPie 插件
@@ -79,7 +79,6 @@ cargo xtask new provider provider-foo
 
 1. 先写纯函数层。所有业务逻辑写成接收 `&Value`（设置、入参）、返回 `Value` 或 `Result` 的普通函数，这样原生目标上就能单测，不需要宿主。
 2. 再写导出声明。
-   - ABI `1.0` 插件用 `zenpie_plugin::abi_section!("<world>")`、`zenpie_plugin::export!(iface, func, handler)` 和 `zenpie_plugin::guest::host`。除 `protocol` 外的槽位都用这一代：`provider`、`router`、`mcp`、`skills`、`agent`、`middleware`、`observer`、`tools`。
    - 所有插件统一使用 ABI `1.1`，使用 `zenpie_plugin::abi_section!("<world>")`、`zenpie_plugin::export!(iface, func, handler)` 和 `zenpie_plugin::guest::host`。
    - `world` 名是槽位接口名加 `-plugin` 后缀：`provider-plugin`、`router-plugin`、`protocol-plugin`、`mcp-hub-plugin`、`skills-hub-plugin`、`agent-plugin`、`middleware-plugin`、`observer-plugin`、`tools-plugin`。每个 world 里有哪些函数见 [references/slots.md](references/slots.md)。
    - 这个 world 的每个函数都要写一行导出。暂时不支持的函数就返回 `result(Err(PluginError::unsupported("原因")))`，不要省略导出，否则 Stage 4 会报缺导出。

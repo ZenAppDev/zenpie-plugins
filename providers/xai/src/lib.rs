@@ -21,7 +21,6 @@ pub use media::{
     translate_xai_image_response, translate_xai_video_create_response,
     translate_xai_video_status_response, video_status_url,
 };
-pub use zenpie_plugins_kit::STRIPPED_HEADERS;
 
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "xai";

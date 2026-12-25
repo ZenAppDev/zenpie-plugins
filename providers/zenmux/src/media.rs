@@ -15,8 +15,7 @@
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 pub use zenpie_plugins_kit::media::{
-    IMAGES_EDITS_PATH, IMAGES_GENERATIONS_PATH, MediaRoute, VIDEOS_PATH,
-    is_gemini_multimodal_image_model,
+    IMAGES_GENERATIONS_PATH, MediaRoute, VIDEOS_PATH, is_gemini_multimodal_image_model,
 };
 use zenpie_plugins_kit::media::{
     build_gemini_generate_content_image_body, collect_image_urls,

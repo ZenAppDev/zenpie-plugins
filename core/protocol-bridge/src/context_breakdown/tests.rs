@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::{extract_context_breakdown, raw_json_tokens, tokens_of};
 use crate::ir::ProtocolKind;
 use crate::telemetry_spec::telemetry_specs_json;
-use crate::ws_emulate::handle_inspect_inbound;
+use crate::ws_emulate::handle_inspect_inbound_with_headers;
 
 fn str_list(val: &Value, key: &str) -> Vec<String> {
     val.get(key)
@@ -403,20 +403,27 @@ fn inspect_inbound_honors_include_context_and_include_preview_flags() {
     }))
     .unwrap();
 
-    let off = handle_inspect_inbound(&json!({ "protocol": "anthropic" }), &raw).unwrap();
+    let off = handle_inspect_inbound_with_headers(
+        &json!({ "protocol": "anthropic" }),
+        &Value::Null,
+        &raw,
+    )
+    .unwrap();
     assert!(off.get("context_breakdown").is_none());
     assert!(off.get("preview_sections").is_none());
 
-    let ctx_only = handle_inspect_inbound(
+    let ctx_only = handle_inspect_inbound_with_headers(
         &json!({ "protocol": "anthropic", "include_context": true }),
+        &Value::Null,
         &raw,
     )
     .unwrap();
     assert!(ctx_only["context_breakdown"]["parts"].is_array());
     assert!(ctx_only.get("preview_sections").is_none());
 
-    let with_preview = handle_inspect_inbound(
+    let with_preview = handle_inspect_inbound_with_headers(
         &json!({ "protocol": "anthropic", "include_context": true, "include_preview": true }),
+        &Value::Null,
         &raw,
     )
     .unwrap();

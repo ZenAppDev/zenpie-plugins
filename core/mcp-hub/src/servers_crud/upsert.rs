@@ -47,7 +47,6 @@ fn not_found_resp(id: &str) -> Value {
 #[inline(never)]
 fn allow_local_flag(call: &Value) -> bool {
     call.get("allow_local")
-        .or_else(|| call.get("dev_network"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
 }

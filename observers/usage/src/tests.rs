@@ -6,6 +6,34 @@ use zenpie_decl::{
 
 use super::*;
 
+pub(crate) fn ingest_for_test(
+    event_type: &str,
+    payload: &Value,
+    cfg: &UsageSettings,
+    ledger: &mut UsageLedger,
+    ring: &mut TraceRing,
+) -> bool {
+    if let Some(rec) = UsageTraceRecord::from_observer_event(event_type, payload, cfg) {
+        let (inserted, delta, merged) = ring.upsert_with_delta_merged(rec.clone(), cfg.max_traces);
+        if inserted {
+            ledger.record(&rec, cfg.retention_days);
+        } else if !delta.is_zero() {
+            let target = merged.unwrap_or(rec);
+            ledger.apply_merge_delta(&target, &delta);
+        }
+        return true;
+    }
+    if let Some(patch) = UsageTraceRecord::mcp_completion_patch(event_type, payload, cfg) {
+        let (matched, delta, merged) = ring.merge_existing_merged(patch.clone());
+        if matched && !delta.is_zero() {
+            let target = merged.unwrap_or(patch);
+            ledger.apply_merge_delta(&target, &delta);
+        }
+        return matched;
+    }
+    false
+}
+
 fn sample_completed_event(req_id: &str, started_at_ms: u64, input: u64) -> Value {
     json!({
         "request_id": req_id,
@@ -106,7 +134,7 @@ fn observer_event_calibrates_context_computes_cost_and_queries_all_actions() {
     );
 
     ledger.record(&rec1, cfg.retention_days);
-    ring.push_or_replace(rec1, cfg.max_traces);
+    ring.upsert_with_delta_merged(rec1, cfg.max_traces);
 
     let info = build_recorder_info(&cfg, &ledger, &ring);
     assert_eq!(info["capability"], "usage-recorder");
@@ -280,7 +308,7 @@ fn federation_via_and_cross_zone_fallback_preserve_in_list_and_detail() {
         .expect("fed record");
     assert_eq!(fed_rec.via, vec!["node-a", "node-b"]);
     assert!(fed_rec.cross_zone_fallback);
-    ring.push_or_replace(fed_rec, cfg.max_traces);
+    ring.upsert_with_delta_merged(fed_rec, cfg.max_traces);
 
     let local_payload = json!({
         "request_id": "req_local_1",
@@ -294,7 +322,7 @@ fn federation_via_and_cross_zone_fallback_preserve_in_list_and_detail() {
             .expect("local record");
     assert!(local_rec.via.is_empty());
     assert!(!local_rec.cross_zone_fallback);
-    ring.push_or_replace(local_rec, cfg.max_traces);
+    ring.upsert_with_delta_merged(local_rec, cfg.max_traces);
 
     let list = query_list_traces(&ring, &previews, &json!({ "limit": 10 }));
     let items = list["items"].as_array().unwrap();
@@ -340,7 +368,7 @@ fn mcp_handshake_events_ignored_and_tool_call_pair_deduplicates_with_real_name()
             "latency_ms": 4
         });
         assert!(
-            !ingest_observer_event("request.completed", &ev, &cfg, &mut ledger, &mut ring),
+            !ingest_for_test("request.completed", &ev, &cfg, &mut ledger, &mut ring),
             "MCP control/nameless event should be ignored: {method}"
         );
     }
@@ -378,14 +406,14 @@ fn mcp_handshake_events_ignored_and_tool_call_pair_deduplicates_with_real_name()
         "latency_ms": 235,
         "via": ["peer-a"]
     });
-    assert!(ingest_observer_event(
+    assert!(ingest_for_test(
         "mcp.tool_called",
         &tool_called,
         &cfg,
         &mut ledger,
         &mut ring,
     ));
-    assert!(ingest_observer_event(
+    assert!(ingest_for_test(
         "request.completed",
         &completed,
         &cfg,
@@ -609,7 +637,7 @@ fn mcp_tool_calls_populate_flow_metrics_without_noise_or_tps_pollution() {
             "status": 200,
             "latency_ms": 8
         });
-        assert!(!ingest_observer_event(
+        assert!(!ingest_for_test(
             "mcp.tool_called",
             &ev,
             &cfg,

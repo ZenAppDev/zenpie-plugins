@@ -20,7 +20,6 @@ pub const CAS_MAX_RETRIES: usize = 16;
 pub trait StorageBackend {
     fn read(&self, key: &str) -> Result<Option<Vec<u8>>, PluginError>;
     fn write(&self, key: &str, data: &[u8]) -> Result<(), PluginError>;
-    fn delete(&self, key: &str) -> Result<(), PluginError>;
 }
 
 /// 纯 `serde_json::Value` 序列化契约（零 `serde_derive` 依赖，保持小体积 Wasm）。

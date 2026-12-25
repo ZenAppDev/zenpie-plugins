@@ -13,8 +13,6 @@ use zenpie_plugins_kit::{
     provider::{AuthMethodSpec, ProviderDescriptor, apply_pure_passthrough_metadata},
 };
 
-pub use zenpie_plugins_kit::STRIPPED_HEADERS;
-
 /// 国内站 provider ID。
 pub const CN_PROVIDER_ID: &str = "siliconflow-cn";
 /// 国际站 provider ID。

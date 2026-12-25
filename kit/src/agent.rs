@@ -45,7 +45,6 @@ mod detect;
 mod export;
 mod file_edits;
 mod helpers;
-mod launch;
 mod model_cleanup;
 mod owned;
 #[cfg(not(target_arch = "wasm32"))]
@@ -66,7 +65,6 @@ pub use helpers::{
     build_pi_family_model_base, clamp_agent_thinking_level, extract_private_mcp_servers,
     http_mcp_server_entries, parse_jsonc, supported_thinking_levels,
 };
-pub use launch::LaunchSpec;
 pub use model_cleanup::{
     ModelCleanup, is_zenpie_key, is_zenpie_url, jsonc_has_path, jsonc_str_at, jsonc_value_at,
     toml_has_table, toml_subtable_keys, toml_top_string, yaml_has_nested_key, yaml_nested_scalar,
@@ -428,15 +426,12 @@ pub struct Profile {
     pub binary: &'static str,
     pub probe_paths: &'static [&'static str],
     pub auth_delivery: Option<AuthDeliverySpec>,
-    pub launch: Option<LaunchSpec>,
     pub global: Scope,
     pub workspace: Option<Scope>,
     pub takeover_backups: &'static [TakeoverBackup],
     pub owned_files: &'static [OwnedFile],
     pub model_cleanups: &'static [ModelCleanup],
     pub file_edits: &'static [FileEdits],
-    pub legacy_cleanup_files: &'static [&'static str],
-    pub legacy_cleanup_rules: &'static [&'static str],
     pub progressive_skills: bool,
     pub model_support: ModelSupport,
     pub supports_mcp: bool,
@@ -453,7 +448,6 @@ impl Profile {
         binary: "",
         probe_paths: &[],
         auth_delivery: None,
-        launch: None,
         global: Scope {
             structured: &[],
             rules: None,
@@ -464,8 +458,6 @@ impl Profile {
         owned_files: &[],
         model_cleanups: &[],
         file_edits: &[],
-        legacy_cleanup_files: &[],
-        legacy_cleanup_rules: &[],
         progressive_skills: true,
         model_support: ModelSupport::Sync,
         supports_mcp: true,
@@ -848,15 +840,6 @@ where
         &mut read_file,
     )?;
     cleanup::append_mcp_cleanup_ops(scope, gw.as_ref(), &mut ops, &mut read_file)?;
-    if !p.legacy_cleanup_files.is_empty() || !p.legacy_cleanup_rules.is_empty() {
-        cleanup::append_legacy_cleanup_ops(
-            p.plugin_id,
-            p.legacy_cleanup_files,
-            p.legacy_cleanup_rules,
-            &mut ops,
-            &mut read_file,
-        )?;
-    }
     backup::append_takeover_backup_ops(
         p.takeover_backups,
         backup_scope,

@@ -116,21 +116,6 @@ impl HttpClient for MockHttp {
 }
 
 #[test]
-fn skills_capabilities_declares_search_and_sources() {
-    let http = MockHttp::new();
-    let store = MemoryStore::new();
-    let out = invoke_action_with(&json!({"action": "skills-capabilities"}), &http, &store)
-        .expect("capabilities");
-    assert_eq!(out["skills_search"], true);
-    assert_eq!(out["sources"], json!(["curated", "skills_sh", "github"]));
-    assert_eq!(
-        out["categories"],
-        json!(["rust", "frontend", "review", "testing", "writing"])
-    );
-    assert_eq!(http.call_count(), 0);
-}
-
-#[test]
 fn skills_search_curated_returns_categorized_picks_on_empty_query_and_curated_source() {
     let http = MockHttp::new();
     let store = MemoryStore::new();
@@ -535,12 +520,6 @@ fn skills_curated_meta_exports_topics_rules_and_enriches_hits() {
     let http = MockHttp::new();
     let store = MemoryStore::new();
 
-    let caps = invoke_action_with(&json!({"action": "skills-capabilities"}), &http, &store)
-        .expect("capabilities");
-    assert_eq!(caps["topics"].as_array().expect("topics").len(), 6);
-    assert_eq!(caps["topics"][0]["code"], "all");
-    assert_eq!(caps["topics"][1]["label"], "Rust 与系统");
-
     let meta = invoke_action_with(
         &json!({
             "action": "skills-curated-meta",
@@ -553,6 +532,9 @@ fn skills_curated_meta_exports_topics_rules_and_enriches_hits() {
         &store,
     )
     .expect("skills-curated-meta");
+    assert_eq!(meta["topics"].as_array().expect("topics").len(), 6);
+    assert_eq!(meta["topics"][0]["code"], "all");
+    assert_eq!(meta["topics"][1]["label"], "Rust 与系统");
     assert_eq!(meta["schema_version"], 1);
     assert_eq!(meta["source_id"], "skills_sh");
     assert_eq!(meta["source_label"], "skills.sh");

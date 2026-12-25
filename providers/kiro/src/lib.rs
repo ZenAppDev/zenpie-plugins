@@ -41,7 +41,7 @@ pub use oauth::{
 pub use quota::parse_usage_response;
 pub use translate::{
     AnthropicStreamConverter, PreparedKiroRequest, build_kiro_request, is_allowed_inference_method,
-    key_outcome, kiro_headers,
+    kiro_headers,
 };
 pub use ui::describe;
 

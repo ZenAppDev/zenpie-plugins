@@ -58,9 +58,6 @@ pub fn list_agents(p: &Profile) -> Value {
     if let Some(delivery) = &p.auth_delivery {
         entry["auth_delivery"] = delivery.to_json();
     }
-    if let Some(launch) = &p.launch {
-        entry["launch"] = launch.to_json();
-    }
     Value::Array(vec![entry])
 }
 

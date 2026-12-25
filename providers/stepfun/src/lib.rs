@@ -24,9 +24,7 @@ use zenpie_plugin::{PluginError, result};
 
 pub use catalog::{catalog_models, is_model_id, parse_allowlist, seed_models};
 pub use quota::{parse_accounts_balance, parse_plan_usage};
-pub use routing::{
-    auth_headers, is_allowed_inference_method, is_anthropic_path, key_outcome, upstream_url,
-};
+pub use routing::{auth_headers, is_allowed_inference_method, key_outcome, upstream_url};
 pub use ui::describe;
 
 /// 网关 OpenAI Chat Completions 入口。

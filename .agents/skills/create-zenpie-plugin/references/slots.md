@@ -20,7 +20,7 @@ zenpie_plugin::export!("ui-decl", "invoke-action", invoke_action);
 
 宿主能力的函数清单在主仓 `crates/zenpie-plugin/src/guest.rs` 的 `host` 模块。能力开关和 `[capabilities]` 键的对应关系在 [manifest.md](manifest.md) 中。
 
-kit 里基于 ABI `1.0` 的 `guest::host` 做了封装，按模块分：
+kit 里基于 ABI `1.1` 的 `zenpie_plugin::guest::host` 做了封装，按模块分：
 
 | 模块 | 用途 |
 | --- | --- |
@@ -32,8 +32,6 @@ kit 里基于 ABI `1.0` 的 `guest::host` 做了封装，按模块分：
 | `zenpie_plugins_kit::media` | 生图 / 生视频 |
 | `zenpie_plugins_kit::agent` / `agent_skills` | `Profile`、`SyncPlan`、`agent_plugin!` 与技能同步 |
 | `zenpie_plugins_kit`（根） | `header`、`header_value`、`without_headers`、`STRIPPED_HEADERS`、`str_of`、`action_call`、`join_url`、`retry_after_ms`、`key_outcome`、`b64_encode`/`b64_decode`、Base64URL、时间戳解析、`mcp_text_result`/`mcp_error_result` |
-
-ABI `1.1` 插件直接调 `zenpie_plugin::guest::v1_1::host`，不要绕 kit 的 `1.0` 封装。
 
 ## provider（world `provider-plugin`）
 
@@ -114,10 +112,10 @@ pub static PROFILE: Profile = Profile {
 zenpie_plugins_kit::agent_plugin!(PROFILE);
 ```
 
-`Profile` 共 10 个字段（[`kit/src/agent.rs`](../../../../kit/src/agent.rs)）：`plugin_id`、`agent_id`、`label`、`short_label`、`aliases`、`binary`、`probe_paths`、`auth_delivery`、`global`、`workspace`。
+`Profile` 定义见 [`kit/src/agent.rs`](../../../../kit/src/agent.rs)，常用必填字段为 `plugin_id`、`agent_id`、`label`、`binary`、`global`、`workspace`、`progressive_skills`，其余可选字段（`short_label`、`aliases`、`probe_paths`、`auth_delivery`、`takeover_backups`、`owned_files`、`model_cleanups`、`file_edits`、`model_support`、`supports_mcp`、`supports_reasoning_effort`）统一用 `..Profile::DEFAULTS` 继承默认值。
 
-- **不要手写全 10 个字段**：`aliases`、`short_label`、`probe_paths`、`auth_delivery` 多数插件用默认值，统一在末尾写 `..Profile::DEFAULTS`。19 个现役 agent 插件全部这么写。
-- 脚手架生成的 agent 骨架只填了 8 个字段、且没有 `..Profile::DEFAULTS`，生成后要先补 `..Profile::DEFAULTS` 才能编过（`cargo xtask new agent agent-xxx` 之后立刻改）。
+- **不要手写全部字段**：末尾统一写 `..Profile::DEFAULTS`（脚手架生成的 agent 骨架已自动带上 `..Profile::DEFAULTS`），所有现役 Rust agent 插件全部这么写。
+- 纯配置型 Plan-Only agent 优先用 `cargo xtask new agent <id> --declarative` 复用共享 `runtimes/profile-agent`，无需新建 Rust crate。
 - `agent_plugin!` 会生成全部 7 个导出（agent 四个 + `ui-decl` 三件套）以及一个自检单测：读本 crate 编进来的 `plugin.toml`，断言 Profile 里所有计划写入路径都被 `agent_paths` 覆盖（`agent::self_check`）。
 - `probe_paths` 是非 PATH 目录下的附加探测位置；`auth_delivery` 声明独立 API Key 交付，可带系统钥匙串条目（`KeychainSpec` 的 `account` / `trusted_apps`），同步模型时宿主据此生成 `keychain` 操作。参考 `agents/zed`。
 - 插件只产出 `SyncPlan`，操作种类是 `edit_structured` / `edit_managed_markdown` / `sync_skill` / `manage_owned_file` / `keychain`，从不写盘。落盘由宿主复核白名单后执行。

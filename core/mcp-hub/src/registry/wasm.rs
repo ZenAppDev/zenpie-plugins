@@ -35,7 +35,9 @@ impl RegistryIo for WasmRegistryIo {
         let (outcome, retry_after) = key_outcome(status, retry_after_ms(resp_headers));
         host::keypool_report(pool, key_id, outcome, retry_after);
     }
+}
 
+impl WasmRegistryIo {
     fn is_pool_configured(&self, pool: &str) -> bool {
         match host::keypool_acquire(pool) {
             Ok((key_id, _)) => {

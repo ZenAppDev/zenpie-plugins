@@ -43,14 +43,13 @@ use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
 
 pub use catalog::{
-    api_to_protocol, catalog_models, catalog_models_with_custom, chat_models, family_preferred_api,
-    is_model_id, parse_allowlist, protocols_for_apis, select_preferred_api,
+    api_to_protocol, catalog_models, catalog_models_with_custom, family_preferred_api, is_model_id,
+    parse_allowlist, protocols_for_apis, select_preferred_api,
 };
 pub use media::{
-    IMAGES_EDITS_PATH, IMAGES_GENERATIONS_PATH, MediaKind, MediaRoute, VIDEOS_PATH,
-    build_vertex_gemini_image_request, build_vertex_gemini_image_request_for, classify_media_model,
-    direct_media_upstream_url_for, is_gemini_multimodal_image_model, parse_media_route,
-    translate_vertex_gemini_image_response,
+    IMAGES_GENERATIONS_PATH, MediaKind, MediaRoute, VIDEOS_PATH, build_vertex_gemini_image_request,
+    build_vertex_gemini_image_request_for, classify_media_model, direct_media_upstream_url_for,
+    is_gemini_multimodal_image_model, parse_media_route, translate_vertex_gemini_image_response,
 };
 pub use model_test::test_model_in_catalog;
 pub use pricing::{FlatPrices, model_cost};
@@ -163,9 +162,6 @@ pub fn is_connect_failover_error(err: &PluginError) -> bool {
     )
 }
 
-/// Google Gemini / Vertex AI 兼容接口的根地址。
-pub const GEMINI_BASE: &str = "https://zenmux.ai/api/vertex-ai/v1";
-
 /// 网关的 OpenAI Chat Completions 入口。
 pub const CHAT_PATH: &str = "/v1/chat/completions";
 /// 网关的 OpenAI Responses 入口。
@@ -178,18 +174,6 @@ pub const EMBEDDINGS_PATH: &str = zenpie_plugins_kit::EMBEDDINGS_PATH;
 pub const RERANK_PATH: &str = zenpie_plugins_kit::RERANK_PATH;
 /// 网关的 TypeSafe Jev `systemone` 结构化判定透传入口。
 pub const SYSTEMONE_PATH: &str = zenpie_plugins_kit::SYSTEMONE_PATH;
-/// `/v1/chat/completions` 对应的 ZenMux 上游。
-pub const CHAT_URL: &str = "https://zenmux.ai/api/v1/chat/completions";
-/// `/v1/responses` 对应的 ZenMux 上游。
-pub const RESPONSES_URL: &str = "https://zenmux.ai/api/v1/responses";
-/// `/v1/messages` 对应的 ZenMux 上游。
-pub const MESSAGES_URL: &str = "https://zenmux.ai/api/anthropic/v1/messages";
-/// `/v1/embeddings` 对应的 ZenMux 上游。
-pub const EMBEDDINGS_URL: &str = "https://zenmux.ai/api/v1/embeddings";
-/// `/v1/rerank` 对应的 ZenMux 上游。
-pub const RERANK_URL: &str = "https://zenmux.ai/api/v1/rerank";
-/// `/v1/systemone` 对应的 ZenMux 上游。
-pub const SYSTEMONE_URL: &str = "https://zenmux.ai/api/v1/systemone";
 /// 本插件支持的 ZenPie 协议集合。
 pub const PROTOCOLS: [&str; 4] = ["openai", "openai_responses", "anthropic", "gemini"];
 

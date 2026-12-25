@@ -617,7 +617,6 @@ impl DeclarativeAgentSpec {
                             op["target"].as_str().unwrap_or_default(),
                             op["name"].as_str().unwrap_or_default()
                         ),
-                        Some("keychain") => continue,
                         _ => op["path"].as_str().unwrap_or_default().to_string(),
                     };
                     if !path_allowed(&path, &entries) {

@@ -27,9 +27,7 @@ pub use media::{
     normalize_ark_video_status, parse_media_route, translate_ark_image_response,
     translate_ark_video_create_response, translate_ark_video_status_response,
 };
-pub use routing::{
-    auth_headers, is_allowed_inference_method, is_anthropic_path, key_outcome, upstream_url,
-};
+pub use routing::{auth_headers, is_allowed_inference_method, key_outcome, upstream_url};
 pub use ui::describe;
 
 /// 网关 OpenAI Chat Completions 入口。

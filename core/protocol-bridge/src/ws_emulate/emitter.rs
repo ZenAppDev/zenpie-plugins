@@ -281,11 +281,6 @@ pub struct EmulatedClientEmitter {
 
 impl EmulatedClientEmitter {
     #[inline(never)]
-    pub fn new(protocol: ProtocolKind, model: String, request_id: &str) -> Self {
-        Self::new_with_tools(protocol, model, request_id, BTreeMap::new())
-    }
-
-    #[inline(never)]
     pub fn new_with_tools(
         protocol: ProtocolKind,
         model: String,

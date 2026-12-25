@@ -2,6 +2,36 @@ use serde_json::json;
 
 use super::*;
 
+fn inject_reasoning_effort(
+    body: &mut Value,
+    target_protocol: ProtocolKind,
+    model_id: &str,
+    max_output: Option<u64>,
+    effort: &str,
+) -> bool {
+    inject_reasoning_effort_with_caps(body, target_protocol, model_id, max_output, effort, None)
+}
+
+fn inject_reasoning_effort_with_caps(
+    body: &mut Value,
+    target_protocol: ProtocolKind,
+    model_id: &str,
+    max_output: Option<u64>,
+    effort: &str,
+    model_capabilities: Option<&Value>,
+) -> bool {
+    inject_reasoning_effort_detailed(
+        body,
+        target_protocol,
+        model_id,
+        max_output,
+        effort,
+        model_capabilities,
+        false,
+    )
+    .applied
+}
+
 #[test]
 fn four_protocol_extract_inject_clamp_and_refusal() {
     assert_eq!(

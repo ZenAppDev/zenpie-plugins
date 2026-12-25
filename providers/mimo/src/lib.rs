@@ -41,8 +41,8 @@ pub use quota::{
     parse_daily_usage_summary, parse_payg_balance, parse_token_plan_quota, parse_utc_timestamp,
 };
 pub use routing::{
-    auth_headers, is_allowed_inference_method, is_anthropic_path, key_outcome,
-    sanitize_inference_body, should_sanitize_inference_body, upstream_url,
+    auth_headers, is_allowed_inference_method, key_outcome, sanitize_inference_body,
+    should_sanitize_inference_body, upstream_url,
 };
 pub use ui::describe;
 

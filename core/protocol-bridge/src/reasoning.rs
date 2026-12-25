@@ -7,10 +7,8 @@ use zenpie_plugins_kit::catalog::{bare_model_id, effort_rank, parse_two_part_ver
 
 use crate::ir::ProtocolKind;
 
+pub use inject::drop_unlisted_kimi_k2_effort;
 pub(crate) use inject::inject_reasoning_effort_detailed;
-pub use inject::{
-    drop_unlisted_kimi_k2_effort, inject_reasoning_effort, inject_reasoning_effort_with_caps,
-};
 pub use zenpie_plugins_kit::catalog::{EFFORT_ORDER, normalize_effort_list};
 
 fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {

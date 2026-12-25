@@ -324,7 +324,7 @@ pub fn discover_tools_response() -> Value {
     json!({ "tools": [] })
 }
 
-// ---------- Core Wasm ABI 1.0 导出（原生目标提供空桩） ----------
+// ---------- Core Wasm ABI 1.1 导出（原生目标提供空桩） ----------
 
 zenpie_plugin::abi_section!("tools-plugin");
 

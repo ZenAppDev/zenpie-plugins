@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Entry, Gateway, MAX_TAKEOVER_BACKUP_BYTES, Profile, Scope, Structured, entry, plan,
-    plan_with_reader, self_check,
+    Entry, Gateway, MAX_TAKEOVER_BACKUP_BYTES, Profile, Scope, Structured,
+    append_legacy_cleanup_ops, entry, plan, plan_with_reader,
 };
 
 fn mixed_entries(gw: &Gateway) -> Vec<Entry> {
@@ -63,8 +63,6 @@ fn mixed_profile() -> Profile {
             format: "jsonc",
             keys_to_remove: model_cleanup_keys,
         }],
-        legacy_cleanup_files: &["~/.mix/old-settings.json"],
-        legacy_cleanup_rules: &["~/.mix/OLD.md"],
         ..Profile::DEFAULTS
     }
 }
@@ -157,14 +155,21 @@ fn oversized_files_error_instead_of_silently_skipping_cleanup() {
         "gateway": { "base_url": "http://127.0.0.1:3625" }
     });
     assert!(plan_with_reader(&profile, &input, false, |_| Ok(Some(huge.clone()))).is_err());
+    let mut ops = Vec::new();
     assert!(
-        plan_with_reader(&profile, &input, false, |p| {
-            if p == "~/.mix/old-settings.json" {
-                Ok(Some(huge.clone()))
-            } else {
-                Ok(None)
-            }
-        })
+        append_legacy_cleanup_ops(
+            "agent-mix",
+            &["~/.mix/old-settings.json"],
+            &["~/.mix/OLD.md"],
+            &mut ops,
+            &mut |p| {
+                if p == "~/.mix/old-settings.json" {
+                    Ok(Some(huge.clone()))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
         .is_err()
     );
 }
@@ -248,20 +253,20 @@ fn has_path(ops: &[Value], kind: &str, path: &str) -> bool {
 
 #[test]
 fn legacy_cleanup_strips_only_own_block_preserving_surrounding_text() {
-    let profile = mixed_profile();
     let own_block = "<!-- zenpie:begin owner=\"agent-mix\" sha256=\"drifted\" -->\ntampered body\n<!-- zenpie:end -->\n";
-    let input = json!({
-        "scope": "global",
-        "rules": "keep",
-        "gateway": { "base_url": "http://127.0.0.1:3625" }
-    });
-    let sync = plan_with_reader(&profile, &input, false, |path| match path {
-        "~/.mix/old-settings.json" => Ok(Some("{}".into())),
-        "~/.mix/OLD.md" => Ok(Some(format!("head\n{own_block}tail\n"))),
-        _ => Ok(None),
-    })
-    .expect("sync");
-    let sops = sync["operations"].as_array().unwrap();
+    let mut sops = Vec::new();
+    append_legacy_cleanup_ops(
+        "agent-mix",
+        &["~/.mix/old-settings.json"],
+        &["~/.mix/OLD.md"],
+        &mut sops,
+        &mut |path| match path {
+            "~/.mix/old-settings.json" => Ok(Some("{}".into())),
+            "~/.mix/OLD.md" => Ok(Some(format!("head\n{own_block}tail\n"))),
+            _ => Ok(None),
+        },
+    )
+    .expect("legacy cleanup");
     assert!(sops.iter().any(|op| op["kind"] == "manage_owned_file"
         && op["path"] == "~/.mix/old-settings.json"
         && op["content"].is_null()));
@@ -270,22 +275,24 @@ fn legacy_cleanup_strips_only_own_block_preserving_surrounding_text() {
         && op["content"] == "head\ntail\n"));
 
     let foreign = managed_block("other-agent", "foreign\n");
-    let only_foreign = plan_with_reader(&profile, &input, false, |path| {
-        if path == "~/.mix/OLD.md" {
-            Ok(Some(foreign.clone()))
-        } else {
-            Ok(None)
-        }
-    })
+    let mut foreign_ops = Vec::new();
+    append_legacy_cleanup_ops(
+        "agent-mix",
+        &["~/.mix/old-settings.json"],
+        &["~/.mix/OLD.md"],
+        &mut foreign_ops,
+        &mut |path| {
+            if path == "~/.mix/OLD.md" {
+                Ok(Some(foreign.clone()))
+            } else {
+                Ok(None)
+            }
+        },
+    )
     .expect("foreign ignored");
     assert!(!has_path(
-        only_foreign["operations"].as_array().unwrap(),
+        &foreign_ops,
         "manage_owned_file",
         "~/.mix/OLD.md"
     ));
-
-    let manifest = "id = \"agent-mix\"\nagent_paths = [\n  \"~/.mix/settings.json\",\n  \"~/.mix/GEMINI.md\",\n  \"~/.mix/skills/**\",\n]\n";
-    assert!(self_check(&profile, manifest).is_err());
-    let full_manifest = "id = \"agent-mix\"\nagent_paths = [\n  \"~/.mix/settings.json\",\n  \"~/.mix/GEMINI.md\",\n  \"~/.mix/skills/**\",\n  \"~/.mix/old-settings.json\",\n  \"~/.mix/OLD.md\",\n]\n";
-    self_check(&profile, full_manifest).expect("full whitelist");
 }

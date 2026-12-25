@@ -16,8 +16,6 @@ use zenpie_plugins_kit::{
     },
 };
 
-pub use zenpie_plugins_kit::STRIPPED_HEADERS;
-
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "openrouter";
 pub const API_HOST: &str = "openrouter.ai";

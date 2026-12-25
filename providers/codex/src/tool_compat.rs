@@ -332,16 +332,6 @@ impl<'a> SseToolNameRestorer<'a> {
     }
 }
 
-pub fn restore_tool_names_in_sse(raw_sse: &[u8], renamed: &[(String, String)]) -> Vec<u8> {
-    if renamed.is_empty() {
-        return raw_sse.to_vec();
-    }
-    let mut restorer = SseToolNameRestorer::new(renamed);
-    let mut out = restorer.push(raw_sse);
-    out.extend_from_slice(&restorer.finish());
-    out
-}
-
 fn audio_mime_for_format(format: &str) -> &'static str {
     match format.trim().to_ascii_lowercase().as_str() {
         "mp3" | "mpeg" | "audio/mpeg" | "audio/mp3" => "audio/mpeg",

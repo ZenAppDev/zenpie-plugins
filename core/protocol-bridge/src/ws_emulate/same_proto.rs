@@ -727,16 +727,6 @@ fn strip_foreign_signatures_in_place(
     (changed, suppress_thinking)
 }
 
-/// 同协议（非转译）请求体预处理与 400 重试推理/上限改写入口。
-#[inline(never)]
-pub fn prepare_same_protocol_pure(
-    ctx: &Value,
-    req_headers: &Value,
-    raw_body: &[u8],
-) -> Result<PureRequestOut, PluginError> {
-    prepare_same_protocol_pure_with_url(ctx, req_headers, raw_body, "/")
-}
-
 /// 同协议（非转译）请求体预处理（支持缺省模型名时保留原始 `default_url`）。
 #[inline(never)]
 pub fn prepare_same_protocol_pure_with_url(

@@ -4,7 +4,7 @@
 
 ## 支持的接口格式与控制操作
 
-支持的端点与转换路径见 [`src/lib.rs`](src/lib.rs) 开头的注释，以及同文件里的 `ENDPOINTS_JSON`（包含 4 个可互转对话协议和 `embeddings` / `rerank` / `systemone` / `images` / `videos` 5 个直通端点）。插件通过 `protocol.capabilities` 向宿主声明端点表、鉴权头/查询键规则、错误样式、流式阶段与模型名遥测规则（`telemetry_specs.*.phase_rules` / `model_paths`，含 Gemini `modelVersion`、`model_version` 及 `/response/*` 信封路径）以及额度耗尽/联网搜索/推理参数识别标记（含 `reasoning` / `thinking` 预筛标记及 OpenAI Chat `thinking`、`enable_thinking`、`extra_body`、`google.thinking_config` 入站解析），宿主据此匹配请求并追踪实时阶段与上游实际服务模型。清单版本与权限见 [`plugin.toml`](plugin.toml)（当前版本 `0.0.12`）。
+支持的端点与转换路径见 [`src/lib.rs`](src/lib.rs) 开头的注释，以及同文件里的 `ENDPOINTS_JSON`（包含 4 个可互转对话协议和 `embeddings` / `rerank` / `systemone` / `images` / `videos` 5 个直通端点）。插件通过 `protocol.capabilities` 向宿主声明端点表、鉴权头/查询键规则、错误样式、流式阶段与模型名遥测规则（`telemetry_specs.*.phase_rules` / `model_paths`，含 Gemini `modelVersion`、`model_version` 及 `/response/*` 信封路径）以及额度耗尽/联网搜索/推理参数识别标记（含 `reasoning` / `thinking` 预筛标记及 OpenAI Chat `thinking`、`enable_thinking`、`extra_body`、`google.thinking_config` 入站解析），宿主据此匹配请求并追踪实时阶段与上游实际服务模型。清单版本与权限见 [`plugin.toml`](plugin.toml)（当前版本 `0.0.14`）。
 
 除常规请求与响应互转外，插件还提供入站特征、8 分区上下文构成与可选预览提取（`inspect-inbound`，支持 `include_context` / `include_preview`，采用分区软配额、最新轮次优先、溢出分配与折叠键对齐策略避免工具定义或早期轮次饿死最新轮次）、提示词提取（`extract-prompt-texts`）、同协议预处理（`prepare-same-protocol`）、联网搜索多轮仿真（`ws-*`，支持直接解析工具原始返回）以及模型列表格式化（`format-models-catalog`）。
 

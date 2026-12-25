@@ -11,7 +11,7 @@ use crate::ir::{
     GEMINI_SKIP_THOUGHT_SIGNATURE, ProtocolKind, is_foreign_signature_envelope,
     unwrap_foreign_signature, wrap_foreign_signature,
 };
-use crate::ws_emulate::same_proto::prepare_same_protocol_pure;
+use crate::ws_emulate::same_proto::prepare_same_protocol_pure_with_url;
 use fixtures::{
     parse_sse_json_events, sample_meta_json, sample_multi_turn_request, sample_non_stream_response,
     sample_stream_response, xlat_req, xlat_resp_json, xlat_resp_sse,
@@ -768,7 +768,7 @@ fn prepare_same_protocol_strips_foreign_zp_sig_across_anthropic_responses_and_ge
         ]
     }))
     .unwrap();
-    let anth_out = prepare_same_protocol_pure(
+    let anth_out = prepare_same_protocol_pure_with_url(
         &json!({
             "protocol": "anthropic",
             "inbound_model": "claude-sonnet-4-6",
@@ -777,6 +777,7 @@ fn prepare_same_protocol_strips_foreign_zp_sig_across_anthropic_responses_and_ge
         }),
         &empty_headers,
         &anth_raw,
+        "/",
     )
     .expect("prepare_same_protocol anthropic");
     let anth_val: serde_json::Value = serde_json::from_slice(&anth_out.body).unwrap();
@@ -798,7 +799,7 @@ fn prepare_same_protocol_strips_foreign_zp_sig_across_anthropic_responses_and_ge
         ]
     }))
     .unwrap();
-    let resp_out = prepare_same_protocol_pure(
+    let resp_out = prepare_same_protocol_pure_with_url(
         &json!({
             "protocol": "openai_responses",
             "inbound_model": "gpt-5.4",
@@ -806,6 +807,7 @@ fn prepare_same_protocol_strips_foreign_zp_sig_across_anthropic_responses_and_ge
         }),
         &empty_headers,
         &resp_raw,
+        "/",
     )
     .expect("prepare_same_protocol responses");
     let resp_val: serde_json::Value = serde_json::from_slice(&resp_out.body).unwrap();
@@ -830,7 +832,7 @@ fn prepare_same_protocol_strips_foreign_zp_sig_across_anthropic_responses_and_ge
         ]
     }))
     .unwrap();
-    let gem_out = prepare_same_protocol_pure(
+    let gem_out = prepare_same_protocol_pure_with_url(
         &json!({
             "protocol": "gemini",
             "inbound_model": "gemini-2.5-pro",
@@ -838,6 +840,7 @@ fn prepare_same_protocol_strips_foreign_zp_sig_across_anthropic_responses_and_ge
         }),
         &empty_headers,
         &gem_raw,
+        "/",
     )
     .expect("prepare_same_protocol gemini");
     let gem_val: serde_json::Value = serde_json::from_slice(&gem_out.body).unwrap();

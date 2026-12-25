@@ -135,32 +135,22 @@ fn device_and_pkce_oauth_helpers() {
         }
     );
 
-    let pkce =
-        build_pkce_authorize_url(DEFAULT_AUTH_BASE, DEFAULT_CLIENT_ID, &[7u8; 32], &[9u8; 16]);
-    assert!(
-        pkce.authorize_url
-            .starts_with("https://auth.openai.com/oauth/authorize?")
-    );
-    assert!(pkce.authorize_url.contains("code_challenge_method=S256"));
-    assert!(
-        pkce.authorize_url
-            .contains("codex_cli_simplified_flow=true")
-    );
+    let auth_url = build_host_pkce_authorization_url(DEFAULT_AUTH_BASE, DEFAULT_CLIENT_ID);
+    assert!(auth_url.starts_with("https://auth.openai.com/oauth/authorize?"));
+    assert!(auth_url.contains("codex_cli_simplified_flow=true"));
 
-    let callback = format!(
-        "http://localhost:1455/auth/callback?code=auth_code_1&state={}",
-        pkce.state
-    );
+    let state = "pkce_state_1";
+    let callback = format!("http://localhost:1455/auth/callback?code=auth_code_1&state={state}");
     assert_eq!(
-        parse_pkce_callback_input(&callback, &pkce.state).expect("callback ok"),
+        parse_pkce_callback_input(&callback, state).expect("callback ok"),
         "auth_code_1"
     );
     assert_eq!(
-        parse_pkce_callback_input("raw_code_2", &pkce.state).expect("raw code ok"),
+        parse_pkce_callback_input("raw_code_2", state).expect("raw code ok"),
         "raw_code_2"
     );
     assert_eq!(
-        parse_pkce_callback_input("", &pkce.state)
+        parse_pkce_callback_input("", state)
             .expect_err("empty waits")
             .code,
         "refused"
@@ -168,7 +158,7 @@ fn device_and_pkce_oauth_helpers() {
     assert_eq!(
         parse_pkce_callback_input(
             "http://localhost:1455/auth/callback?code=x&state=wrong",
-            &pkce.state
+            state
         )
         .expect_err("mismatch")
         .code,

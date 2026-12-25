@@ -196,29 +196,6 @@ pub fn auth_headers_with_context(client_headers: &Value, ctx: &CodexHeaderCtx<'_
     headers
 }
 
-/// 组装发往 ChatGPT Codex 后端的鉴权与协议请求头（默认版本便捷入口）。
-pub fn auth_headers(
-    client_headers: &Value,
-    access_token: &str,
-    account_id: Option<&str>,
-    expect_sse: bool,
-) -> Vec<Value> {
-    auth_headers_with_context(
-        client_headers,
-        &CodexHeaderCtx {
-            access_token,
-            account_id,
-            client_version: DEFAULT_CLIENT_VERSION,
-            expect_sse,
-            prompt_cache_key: None,
-            model: None,
-            service_tier: None,
-            turn_state: None,
-            cookie_header: None,
-        },
-    )
-}
-
 /// 构造 `/models` 查询请求头（携带 `version` 头）。
 pub fn metadata_headers(
     access_token: &str,

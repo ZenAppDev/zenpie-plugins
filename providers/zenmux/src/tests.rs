@@ -520,6 +520,11 @@ fn describe_renders_a_valid_form_settings_page() {
     assert_eq!(pools, [BUILDER.id, PAYG.id, MANAGEMENT_POOL]);
 
     let text = page.to_string();
+    let primary_host = EndpointDomain::Primary.display_host();
+    let chat_url = upstream_url_for(primary_host, CHAT_PATH).expect("chat url");
+    let responses_url = upstream_url_for(primary_host, RESPONSES_PATH).expect("responses url");
+    let messages_url = upstream_url_for(primary_host, MESSAGES_PATH).expect("messages url");
+    let gemini_base = gemini_base_for(primary_host);
     for expected in [
         "zenmux-builder",
         "zenmux-payg",
@@ -527,10 +532,10 @@ fn describe_renders_a_valid_form_settings_page() {
         "sk-mg-v1-",
         "sk-mgmt-",
         MANAGEMENT_CONSOLE_URL,
-        CHAT_URL,
-        RESPONSES_URL,
-        MESSAGES_URL,
-        GEMINI_BASE,
+        chat_url.as_str(),
+        responses_url.as_str(),
+        messages_url.as_str(),
+        gemini_base.as_str(),
     ] {
         assert!(text.contains(expected), "设置页应提到 {expected}");
     }

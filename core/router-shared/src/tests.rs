@@ -212,12 +212,6 @@ impl StorageBackend for MockEnv {
         }
         Ok(())
     }
-
-    fn delete(&self, key: &str) -> Result<(), PluginError> {
-        let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        g.kv.remove(key);
-        Ok(())
-    }
 }
 
 impl DecisionEnv for MockEnv {

@@ -35,7 +35,7 @@ where
     })())
 }
 
-pub fn simple_call<U, H>(
+fn simple_call<U, H>(
     spec: &SimpleProviderSpec,
     args: &Value,
     allow_method: impl FnOnce(&str, &str) -> bool,

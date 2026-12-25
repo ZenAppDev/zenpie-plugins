@@ -3,7 +3,7 @@ use serde_json::json;
 use crate::codecs::format_sse;
 use crate::ir::{ProtocolKind, unwrap_foreign_signature, wrap_foreign_signature};
 use crate::translate_response_non_stream_pure;
-use crate::ws_emulate::same_proto::prepare_same_protocol_pure;
+use crate::ws_emulate::same_proto::prepare_same_protocol_pure_with_url;
 
 use super::fixtures::{parse_sse_json_events, sample_meta_json, xlat_req, xlat_resp_sse};
 
@@ -352,7 +352,7 @@ fn openai_chat_pi_to_anthropic_deepseek_and_claude_multi_turn_thinking_and_switc
         );
     }
     for same_target in ["gpt-5.4", "gemini-2.5-pro"] {
-        let same_out = prepare_same_protocol_pure(
+        let same_out = prepare_same_protocol_pure_with_url(
             &json!({
                 "protocol": "openai_chat",
                 "inbound_model": same_target,
@@ -360,6 +360,7 @@ fn openai_chat_pi_to_anthropic_deepseek_and_claude_multi_turn_thinking_and_switc
             }),
             &json!([]),
             &serde_json::to_vec(&chat_turn2_cold).unwrap(),
+            "/",
         )
         .expect("prepare_same_protocol openai_chat");
         let same_json: serde_json::Value = serde_json::from_slice(&same_out.body).unwrap();

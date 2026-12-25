@@ -8,10 +8,7 @@ mod tests;
 mod tool_groups;
 
 pub(crate) use tool_groups::assignment_to_json;
-pub use tool_groups::{
-    DETACHED_PLUGIN_SUFFIX, strip_detached_plugin_suffix, tool_groups_normalize_action,
-    tool_plugin_id,
-};
+pub use tool_groups::tool_groups_normalize_action;
 
 use std::sync::OnceLock;
 

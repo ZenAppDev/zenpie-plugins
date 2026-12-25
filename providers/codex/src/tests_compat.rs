@@ -213,8 +213,10 @@ fn tool_names_and_strict_schema_match_codex_backend_rules() {
     let sse_in = format!(
         "event: response.output_item.done\ndata: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"{calc_clean}\",\"arguments\":\"{{}}\"}}}}\n\n"
     );
-    let sse_out = String::from_utf8(restore_tool_names_in_sse(sse_in.as_bytes(), &renamed))
-        .expect("utf8 sse");
+    let mut restorer = SseToolNameRestorer::new(&renamed);
+    let mut sse_bytes = restorer.push(sse_in.as_bytes());
+    sse_bytes.extend_from_slice(&restorer.finish());
+    let sse_out = String::from_utf8(sse_bytes).expect("utf8 sse");
     assert!(sse_out.contains("\"name\":\"mcp:calc tool\""));
     assert!(!sse_out.contains(&calc_clean));
 }
@@ -351,10 +353,9 @@ fn prompt_cache_key_compact_cleaning_audio_and_catalog_metadata() {
     assert_eq!(cat[0]["capabilities"]["input"]["audio"], true);
     assert_eq!(cat[0]["service_tiers"], json!(["priority", "ultrafast"]));
 
-    let pkce =
-        build_pkce_authorize_url(DEFAULT_AUTH_BASE, DEFAULT_CLIENT_ID, &[1u8; 32], &[2u8; 16]);
-    assert!(pkce.authorize_url.contains("api.connectors.read"));
-    assert!(pkce.authorize_url.contains("api.connectors.invoke"));
+    let auth_url = build_host_pkce_authorization_url(DEFAULT_AUTH_BASE, DEFAULT_CLIENT_ID);
+    assert!(auth_url.contains("api.connectors.read"));
+    assert!(auth_url.contains("api.connectors.invoke"));
 
     let uh = Value::Array(usage_headers("at_1", Some("acct-1"), "0.179.0"));
     assert!(

@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::net::clean_text;
 use zenpie_plugins_kit::provider::oauth::percent_decode_form;
-use zenpie_plugins_kit::{b64_encode, days_from_civil};
+use zenpie_plugins_kit::{b64_encode, days_from_civil, form_encode_component};
 
 use crate::{
     cat2, cat3, cat4, cat5, err_code, err_input, opt_str_trimmed, parse_json_bytes, u_str,
@@ -18,8 +18,6 @@ pub const RETRY_BASE_SECS: u64 = 30;
 pub const RETRY_MAX_SECS: u64 = 15 * 60;
 /// `Retry-After` 单次等待上限（24 小时）。
 pub const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
-
-pub use zenpie_plugins_kit::form_encode_component;
 
 #[inline(never)]
 fn push_form_param(body: &mut String, k: &str, v: &str) {

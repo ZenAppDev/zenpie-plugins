@@ -60,7 +60,6 @@ impl DecisionKind {
 /// 解析后的路由组决策配置。
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecisionConfig {
-    pub enabled: bool,
     pub kind: Option<DecisionKind>,
     pub base_url: String,
     pub model: String,
@@ -136,7 +135,6 @@ impl DecisionConfig {
             .map(str::to_string);
 
         Some(Self {
-            enabled: true,
             kind,
             base_url,
             model,
