@@ -40,7 +40,7 @@ const CLIENT_HEADERS: &[(&str, &str)] = &[
 #[tokio::test]
 async fn stage4_accepts_manifest_lists_provider_and_serves_ui_decl() {
     let fx = Fixture::new(&[]);
-    let abi = fx.plugin.module().abi();
+    let abi = fx.abi();
     assert_eq!(abi.abi, "1.1");
     assert!(abi.worlds.iter().any(|w| w == "provider-plugin"));
 
@@ -465,9 +465,9 @@ async fn messages_sse_rewrites_amr_redacted_thinking_and_preserves_anthropic_red
 #[tokio::test]
 async fn passthrough_keeps_body_bytes_out_of_wasm_memory() {
     let fx = Fixture::new(&[(PROVIDER, API_KEY)]);
-    let big = vec![b'x'; 1024 * 1024];
-    let mut memory_after_warmup = 0;
-    for round in 0..3 {
+    // 9 MiB 超过宿主实例池化内存上限（8 MiB）：若字节进了 Wasm 线性内存，实例会被丢弃而无法复用
+    let big = vec![b'x'; 9 * 1024 * 1024];
+    for _ in 0..3 {
         fx.http.push(Reply::ok(big.clone()));
         assert_eq!(
             fx.inference(PROVIDER, json!({}), CHAT_PATH, CLIENT_HEADERS, CHAT_BODY)
@@ -476,15 +476,12 @@ async fn passthrough_keeps_body_bytes_out_of_wasm_memory() {
                 .body,
             big
         );
-        if round == 0 {
-            memory_after_warmup = fx.plugin.idle_memory_bytes();
-        }
     }
     assert_eq!(fx.plugin.idle_instances(), 1, "三次调用复用同一个实例");
     assert_eq!(
-        fx.plugin.idle_memory_bytes(),
-        memory_after_warmup,
-        "直通路径不得让线性内存随上游字节增长"
+        fx.plugin.instantiations(),
+        1,
+        "直通路径不得把 9 MiB 上游负载读入 Wasm 线性内存导致实例超出池化上限"
     );
 }
 

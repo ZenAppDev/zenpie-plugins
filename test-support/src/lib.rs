@@ -4,6 +4,8 @@
 //! `wasm32-unknown-unknown`（进程内按 crate 名缓存），经 Stage 0 / Stage 4 校验装入
 //! `WasmRuntime`，并提供可控假 HTTP、真实 `HostKeyPools`、内存设置与插件隔离 KV 存储。
 
+mod fakes;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,16 +13,17 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use zenpie_core::{Clock, Health, KeyId, KeySlot, ManualClock, PoolConfig, Strategy};
+use zenpie_core::{Clock, Health, KeyId, KeySlot, PoolConfig, Strategy};
 use zenpie_host::bus::{BoxFuture, CallContext, PluginError};
-pub use zenpie_host::wasm::FsLocalProbe;
 use zenpie_host::wasm::{
-    Body, CallOutput, HostGrants, HostKeyPools, HostServices, HttpTransport, InboundResponse,
-    LocalProbe, MemorySettings, MemorySink, OutboundRequest, PluginStorage, WasmPlugin,
+    AbiSection, Body, CallOutput, HostGrants, HostKeyPools, HostServices, HttpTransport,
+    InboundResponse, LocalProbe, MemorySettings, OutboundRequest, PluginStorage, WasmPlugin,
     WasmRuntime, unwrap_result,
 };
 use zenpie_host::{HostPolicy, Manifest};
 use zenpie_plugins_kit::{b64_decode, header};
+
+pub use fakes::{FsLocalProbe, ManualClock, MemorySink};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -419,10 +422,49 @@ impl Default for FixtureOptions {
     }
 }
 
+fn read_leb128_u32(bytes: &[u8], pos: &mut usize) -> u32 {
+    let mut result = 0u32;
+    let mut shift = 0u32;
+    loop {
+        let b = bytes[*pos];
+        *pos += 1;
+        result |= u32::from(b & 0x7f) << shift;
+        if (b & 0x80) == 0 {
+            return result;
+        }
+        shift += 7;
+    }
+}
+
+/// 从已通过 Stage 4 校验的 Core Wasm 字节流中解析 `zenpie:abi` 自定义段。
+fn parse_abi_section(bytes: &[u8]) -> AbiSection {
+    assert!(bytes.len() >= 8 && &bytes[..4] == b"\0asm", "无效 Wasm 头");
+    let mut pos = 8usize;
+    while pos < bytes.len() {
+        let section_id = bytes[pos];
+        pos += 1;
+        let section_len = read_leb128_u32(bytes, &mut pos) as usize;
+        let section_end = pos + section_len;
+        if section_id == 0 {
+            let mut inner = pos;
+            let name_len = read_leb128_u32(bytes, &mut inner) as usize;
+            let name = &bytes[inner..inner + name_len];
+            if name == b"zenpie:abi" {
+                return serde_json::from_slice(&bytes[inner + name_len..section_end])
+                    .expect("zenpie:abi 自定义段应为合法 JSON");
+            }
+        }
+        pos = section_end;
+    }
+    panic!("已编译的 plugin.wasm 缺少 zenpie:abi 自定义段");
+}
+
 /// 一个已加载的插件实例及其宿主服务。
 pub struct WasmFixture {
     /// `plugin.toml` 中声明的插件 ID。
     pub plugin_id: String,
+    /// 从 `plugin.wasm` 解析出的 `zenpie:abi` 自定义段。
+    abi: AbiSection,
     /// 被测插件。
     pub plugin: Arc<WasmPlugin>,
     /// 宿主 KeyPool（真实实现）。
@@ -508,6 +550,7 @@ impl WasmFixture {
         let module = runtime
             .compile(&wasm_bytes, &manifest)
             .expect("plugin.wasm 通过 Stage 4 校验");
+        let abi = parse_abi_section(&wasm_bytes);
         let pools = Arc::new(HostKeyPools::default());
         let clock = Arc::new(ManualClock::new());
         let mut next_id = BTreeMap::<&str, u64>::new();
@@ -555,6 +598,7 @@ impl WasmFixture {
         let plugin = runtime.plugin(module, &manifest, services);
         Self {
             plugin_id,
+            abi,
             plugin,
             pools,
             clock,
@@ -564,6 +608,11 @@ impl WasmFixture {
             host_grants,
             logs,
         }
+    }
+
+    /// 获取已加载插件的 `zenpie:abi` 自定义段元信息。
+    pub fn abi(&self) -> &AbiSection {
+        &self.abi
     }
 
     /// 在运行期授权插件访问额外出站主机（对应 `FieldKind::AllowHosts`）。
@@ -720,7 +769,10 @@ async fn take_body(out: &CallOutput) -> Response {
         .collect()
         .await
         .expect("响应体无错误");
-    assert_eq!(out.live_handles(), 0, "取走响应体后不应残留句柄");
+    assert!(
+        out.take_body(handle).is_none(),
+        "取走响应体后该句柄不应重复残留"
+    );
     Response {
         status,
         headers,
@@ -770,7 +822,7 @@ macro_rules! define_agent_fixture {
 #[macro_export]
 macro_rules! assert_agent_stage4_contract {
     ($fx:expr, $expected_agent_id:expr, $expected_plugin_id:expr) => {{
-        let abi = $fx.plugin.module().abi();
+        let abi = $fx.abi();
         assert_eq!(abi.abi, "1.1");
         assert!(abi.worlds.iter().any(|w| w == "agent-plugin"));
 

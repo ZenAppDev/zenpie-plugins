@@ -330,9 +330,9 @@ async fn inference_routes_all_lanes_and_preserves_native_agent_headers() {
 #[tokio::test]
 async fn body_handle_passthrough_keeps_wasm_memory_flat() {
     let f = Fixture::new(&[(BM_CODING, BM_KEY)]);
-    let payload = vec![b'z'; 1024 * 1024];
+    // 9 MiB 超过宿主实例池化内存上限（8 MiB）：若负载进入 Wasm 线性内存，实例会被丢弃而无法复用
+    let payload = vec![b'z'; 9 * 1024 * 1024];
 
-    let mut mem_after = Vec::new();
     for _ in 0..3 {
         f.http.push(Reply::ok(payload.clone()));
         let resp = f
@@ -344,13 +344,14 @@ async fn body_handle_passthrough_keeps_wasm_memory_flat() {
                 &payload,
             )
             .await
-            .expect("1MiB passthrough");
+            .expect("9MiB passthrough");
         assert_eq!(resp.body.len(), payload.len());
-        mem_after.push(f.plugin.idle_memory_bytes());
     }
+    assert_eq!(f.plugin.idle_instances(), 1, "三次调用复用同一个实例");
     assert_eq!(
-        mem_after[1], mem_after[2],
-        "连续 1 MiB 透传后 Wasm 线性内存不应持续增长：{mem_after:?}"
+        f.plugin.instantiations(),
+        1,
+        "连续 9 MiB 透传不得导致 Wasm 线性内存超过池化上限"
     );
 }
 
