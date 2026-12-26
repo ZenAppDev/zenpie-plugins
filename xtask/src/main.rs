@@ -27,6 +27,10 @@ const CATEGORIES: [&str; 6] = [
     "tools",
 ];
 
+fn primary_slot(manifest: &Manifest) -> Option<&'static str> {
+    manifest.modules.first().map(|m| m.slot.as_str())
+}
+
 fn wasm_size_budget_bytes(p: &PluginDir) -> u64 {
     match p.runtime.as_deref() {
         Some("profile-agent") => return 380_000,
@@ -39,7 +43,7 @@ fn wasm_size_budget_bytes(p: &PluginDir) -> u64 {
         "mcp-hub" => 600_000,
         "observer-usage" => 410_000,
         "provider-zenmux" => 450_000,
-        _ => match p.manifest.primary_slot().map(|s| s.as_str()) {
+        _ => match primary_slot(&p.manifest) {
             Some("agent") => 230_000,
             Some("observer") => 320_000,
             Some("router" | "skills") => 380_000,
@@ -97,7 +101,7 @@ fn read_declared_runtime(
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| format!("{rel}: assets/spec.json 缺少非空字符串字段 runtime"))?;
-    let primary_slot = manifest.primary_slot().map(|s| s.as_str());
+    let primary_slot = primary_slot(manifest);
     match (runtime, primary_slot) {
         ("simple-provider", Some("provider")) | ("profile-agent", Some("agent")) => {
             Ok(Some(runtime.to_string()))
@@ -395,7 +399,7 @@ fn check(args: &[String]) -> Result<(), String> {
         {
             errors.push(format!("{}: plugin.toml 缺少 license 字段", p.rel));
         }
-        let expected_cat = match p.manifest.primary_slot().map(|s| s.as_str()) {
+        let expected_cat = match primary_slot(&p.manifest) {
             Some("router" | "mcp" | "skills" | "protocol") => "core",
             Some("provider") => "providers",
             Some("agent") => "agents",
@@ -442,7 +446,7 @@ fn check(args: &[String]) -> Result<(), String> {
                     let started = std::time::Instant::now();
                     match rt.compile(&bytes, &p.manifest) {
                         Ok(m) => {
-                            let size = m.size();
+                            let size = bytes.len();
                             if p.runtime.is_some()
                                 && let Err(e) = smoke_declarative_wasm(&rt, &tok, m, p)
                             {
