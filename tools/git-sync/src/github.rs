@@ -14,7 +14,7 @@ use crate::{
 };
 
 const API_VERSION: &str = "2022-11-28";
-const USER_AGENT: &str = "ZenPie-Git-Sync/0.0.7";
+const USER_AGENT: &str = "ZenPie-Git-Sync/0.0.10";
 const DEFAULT_TIMEOUT_MS: u32 = 15_000;
 const MAX_BLOB_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CACHE_BLOB_BYTES: usize = 512 * 1024;

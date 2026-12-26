@@ -29,7 +29,7 @@ pub use github::{
 };
 pub use ui::describe_ui;
 
-pub const PLUGIN_VERSION: &str = "0.0.7";
+pub const PLUGIN_VERSION: &str = "0.0.10";
 /// GitHub REST API 默认地址。
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 /// 默认同步分支名。
