@@ -1,7 +1,17 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::ws_emulate::same_proto::prepare_same_protocol_pure;
+use crate::ws_emulate::same_proto::prepare_same_protocol_pure_with_url;
+
+fn pack_round_step_input(header_json: &Value, raw_upstream: &[u8]) -> Vec<u8> {
+    let header_bytes = serde_json::to_vec(header_json).unwrap_or_default();
+    let len = header_bytes.len() as u32;
+    let mut out = Vec::with_capacity(4 + header_bytes.len() + raw_upstream.len());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&header_bytes);
+    out.extend_from_slice(raw_upstream);
+    out
+}
 
 #[test]
 fn inspect_inbound_extracts_effort_and_web_search_all_four_protocols() {
@@ -14,7 +24,9 @@ fn inspect_inbound_extracts_effort_and_web_search_all_four_protocols() {
         "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 2, "allowed_domains": ["rust-lang.org"]}]
     }))
     .unwrap();
-    let meta = handle_inspect_inbound(&json!({"protocol": "anthropic"}), &anth).unwrap();
+    let meta =
+        handle_inspect_inbound_with_headers(&json!({"protocol": "anthropic"}), &Value::Null, &anth)
+            .unwrap();
     assert_eq!(meta["reasoning_effort"], "high");
     assert_eq!(meta["web_search"]["max_uses"], 2);
     assert_eq!(
@@ -35,7 +47,7 @@ fn prepare_same_protocol_rewrites_strip_quirks_emulate_and_effort() {
         "tools": [{"type": "web_search_20250305", "name": "web_search"}]
     }))
     .unwrap();
-    let out = prepare_same_protocol_pure(
+    let out = prepare_same_protocol_pure_with_url(
         &json!({
             "protocol": "anthropic",
             "upstream_model": "deepseek-v4.1-flash",
@@ -44,6 +56,7 @@ fn prepare_same_protocol_rewrites_strip_quirks_emulate_and_effort() {
         }),
         &json!([]),
         &req_raw,
+        "/",
     )
     .unwrap();
     let body: Value = serde_json::from_slice(&out.body).unwrap();
@@ -62,7 +75,7 @@ fn prepare_same_protocol_rewrites_strip_quirks_emulate_and_effort() {
         "tools": [{"type": "web_search"}]
     }))
     .unwrap();
-    let out_emu = prepare_same_protocol_pure(
+    let out_emu = prepare_same_protocol_pure_with_url(
         &json!({
             "protocol": "openai_responses",
             "upstream_model": "gpt-5.2",
@@ -72,6 +85,7 @@ fn prepare_same_protocol_rewrites_strip_quirks_emulate_and_effort() {
         }),
         &json!([]),
         &hist_req,
+        "/",
     )
     .unwrap();
     let body_emu: Value = serde_json::from_slice(&out_emu.body).unwrap();

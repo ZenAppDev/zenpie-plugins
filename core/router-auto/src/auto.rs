@@ -566,8 +566,8 @@ pub fn augment_settings<E: StorageBackend + CatalogEnv>(
     let now_ms = ctx.get("now_ms").and_then(Value::as_u64);
     let only = match ctx.get("op").and_then(Value::as_str) {
         Some("status") => return None,
-        // `list-models` / `auto-groups` 需要全量派生。
-        Some("list-models") | Some("auto-groups") => None,
+        // `list-models` 需要全量派生。
+        Some("list-models") => None,
         // 选路只在模型名、别名或默认路由指向派生组时才读目录。
         _ => {
             let key = cfg.wanted_key(settings, ctx)?;

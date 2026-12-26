@@ -118,38 +118,6 @@ pub fn drop_unlisted_kimi_k2_effort(
 }
 
 #[inline(never)]
-pub fn inject_reasoning_effort(
-    body: &mut Value,
-    target_protocol: ProtocolKind,
-    model_id: &str,
-    max_output: Option<u64>,
-    effort: &str,
-) -> bool {
-    inject_reasoning_effort_with_caps(body, target_protocol, model_id, max_output, effort, None)
-}
-
-#[inline(never)]
-pub fn inject_reasoning_effort_with_caps(
-    body: &mut Value,
-    target_protocol: ProtocolKind,
-    model_id: &str,
-    max_output: Option<u64>,
-    effort: &str,
-    model_capabilities: Option<&Value>,
-) -> bool {
-    inject_reasoning_effort_detailed(
-        body,
-        target_protocol,
-        model_id,
-        max_output,
-        effort,
-        model_capabilities,
-        false,
-    )
-    .applied
-}
-
-#[inline(never)]
 pub(crate) fn inject_reasoning_effort_detailed(
     body: &mut Value,
     target_protocol: ProtocolKind,

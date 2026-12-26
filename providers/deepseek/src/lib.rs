@@ -6,8 +6,6 @@ use zenpie_plugins_kit::{
     provider::{DEFAULT_ANTHROPIC_VERSION, SimpleProviderSpec, auth_headers_for_path},
 };
 
-pub use zenpie_plugins_kit::STRIPPED_HEADERS;
-
 pub const PROVIDER_ID: &str = "deepseek";
 pub const API_HOST: &str = "api.deepseek.com";
 pub const API_BASE: &str = "https://api.deepseek.com";

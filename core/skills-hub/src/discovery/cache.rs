@@ -215,7 +215,7 @@ fn resolve_redirect(
     Ok(next)
 }
 
-pub(super) fn http_get_with_redirects(
+fn http_get_with_redirects(
     http: &impl HttpClient,
     url: &str,
     headers: &[(&str, &str)],

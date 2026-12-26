@@ -26,8 +26,8 @@ pub use ledger::{
     MAX_BUCKETS, MAX_PREVIEWS_CAP, MAX_RETENTION_DAYS, MAX_TRACES_CAP, MergeDelta,
     PREVIEW_INDEX_KEY, PREVIEW_KEY_PREFIX, PreviewIndex, RollupCell, TRACES_STORAGE_KEY, TraceRing,
     TraceToolCall, USAGE_STORAGE_KEY, UsageBucket, UsageLedger, UsageSettings, UsageTraceRecord,
-    extract_preview_sections, ingest_observer_event, is_legacy_mcp_noise_trace,
-    is_mcp_control_method, is_mcp_noise_target, preview_storage_key, store_preview_with_eviction,
+    extract_preview_sections, is_legacy_mcp_noise_trace, is_mcp_control_method,
+    is_mcp_noise_target, preview_storage_key, store_preview_with_eviction,
 };
 pub use preview::build_prompt_text_reply;
 pub use queries::{

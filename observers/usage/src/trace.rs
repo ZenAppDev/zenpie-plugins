@@ -792,10 +792,6 @@ impl TraceRing {
         })
     }
 
-    pub fn push_or_replace(&mut self, rec: UsageTraceRecord, max_traces: usize) -> bool {
-        self.upsert_with_delta(rec, max_traces).0
-    }
-
     fn merge_into_existing(
         &mut self,
         incoming: UsageTraceRecord,
@@ -830,15 +826,6 @@ impl TraceRing {
         (true, MergeDelta::default(), None)
     }
 
-    pub fn upsert_with_delta(
-        &mut self,
-        rec: UsageTraceRecord,
-        max_traces: usize,
-    ) -> (bool, MergeDelta) {
-        let (inserted, delta, _) = self.upsert_with_delta_merged(rec, max_traces);
-        (inserted, delta)
-    }
-
     pub fn merge_existing_merged(
         &mut self,
         patch: UsageTraceRecord,
@@ -847,11 +834,6 @@ impl TraceRing {
             Some((delta, merged)) => (true, delta, merged),
             None => (false, MergeDelta::default(), None),
         }
-    }
-
-    pub fn merge_existing(&mut self, patch: UsageTraceRecord) -> (bool, MergeDelta) {
-        let (matched, delta, _) = self.merge_existing_merged(patch);
-        (matched, delta)
     }
 
     pub fn find(&self, request_id: &str) -> Option<&UsageTraceRecord> {

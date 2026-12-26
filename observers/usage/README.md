@@ -12,7 +12,7 @@
 
 ## 清单与权限（`plugin.toml`）
 
-- 插件 ID：`observer-usage`（版本 `0.2.1`，要求宿主 `>= 0.0.6`）
+- 插件 ID：`observer-usage`（版本 `0.2.4`，要求宿主 `>= 0.0.6`）
 - 槽位：`observer`（多例模块 `default`）
 - 最小权限：仅 `storage = true`（零外网请求权限、零本机文件读取权限）
 - 超时限制：`call_timeout_ms = 10000`

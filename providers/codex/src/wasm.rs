@@ -416,29 +416,11 @@ pub fn finish(args: Value) -> Option<Value> {
                 }
             }
             "pkce" => {
-                let code_verifier = str_of(&saved, "code_verifier").trim().to_string();
-                let redirect_uri = str_of(&saved, "redirect_uri").trim().to_string();
-                if code_verifier.is_empty() || redirect_uri.is_empty() {
-                    return Err(PluginError::new(
-                        "state-mismatch",
-                        "PKCE 登录会话数据不完整，请重新发起登录",
-                    ));
-                }
-                let code = parse_pkce_callback_input(str_of(&args, "input"), &auth_id)?;
-                let exchange_body = build_pkce_token_exchange_body(
-                    &cfg.client_id,
-                    &code,
-                    &redirect_uri,
-                    &code_verifier,
-                );
-                let (tok_status, _, tok_resp) = post_form_json(
-                    &oauth_token_url(&cfg.auth_base),
-                    &exchange_body,
-                    &cfg.client_version,
-                )?;
-                let cred = interpret_token_exchange_with_now(tok_status, &tok_resp, None, now)?;
                 let _ = host::storage_delete(&key);
-                Ok(cred.to_json())
+                Err(PluginError::new(
+                    "state-mismatch",
+                    "旧版 PKCE 登录会话已失效，请重新发起浏览器登录",
+                ))
             }
             _ => Err(PluginError::new(
                 "state-mismatch",

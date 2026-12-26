@@ -34,12 +34,12 @@ pub use catalog::{
 };
 pub use oauth::{
     DeviceStart, DeviceTokenPoll, JwtClaims, OAuthMethod, PROACTIVE_REFRESH_LEAD_SECS,
-    PkceAuthRequest, REFRESH_REASON_FORCED, REFRESH_REASON_PROACTIVE, REFRESH_REASON_UNAUTHORIZED,
-    StoredCredential, build_host_pkce_authorization_url, build_pkce_authorize_url,
-    build_pkce_token_exchange_body, build_refresh_payload, decode_jwt_claims, device_token_url,
-    device_usercode_url, extract_token_error_code, interpret_device_poll, interpret_device_start,
-    interpret_token_exchange_with_now, is_permanent_token_error, oauth_token_url, parse_credential,
-    parse_pkce_callback_input, resolve_oauth_method, resolve_refresh_reason,
+    REFRESH_REASON_FORCED, REFRESH_REASON_PROACTIVE, REFRESH_REASON_UNAUTHORIZED, StoredCredential,
+    build_host_pkce_authorization_url, build_pkce_token_exchange_body, build_refresh_payload,
+    decode_jwt_claims, device_token_url, device_usercode_url, extract_token_error_code,
+    interpret_device_poll, interpret_device_start, interpret_token_exchange_with_now,
+    is_permanent_token_error, oauth_token_url, parse_credential, parse_pkce_callback_input,
+    resolve_oauth_method, resolve_refresh_reason,
 };
 pub use quota::{
     codex_goes_on_credits, extract_codex_error_detail, format_usage_http_error,
@@ -47,7 +47,7 @@ pub use quota::{
     parse_usage_response_with_now,
 };
 pub use routing::{
-    CodexHeaderCtx, PreparedRequest, auth_headers, auth_headers_with_context, codex_user_agent,
+    CodexHeaderCtx, PreparedRequest, auth_headers_with_context, codex_user_agent,
     extract_completed_response_from_sse, instructions_after_input, is_allowed_inference_method,
     key_outcome, normalize_compact_body, normalize_responses_body,
     normalize_responses_body_with_instructions, upstream_url, usage_headers,
@@ -60,7 +60,7 @@ pub use sticky::{
 pub use tool_compat::{
     SseToolNameRestorer, codex_tool_name, ensure_cached_web_search, is_responses_lite,
     is_valid_codex_tool_name, normalize_input_audio, normalize_tool_strict,
-    restore_tool_names_in_sse, restore_tool_names_in_value, sanitize_tool_names_with_map,
+    restore_tool_names_in_value, sanitize_tool_names_with_map,
 };
 pub use ui::describe;
 

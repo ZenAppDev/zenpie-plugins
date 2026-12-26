@@ -19,15 +19,14 @@ use zenpie_plugins_kit::{action_call, percent_encode};
 
 use cache::{CacheSyncParams, cache_sync};
 use curated::{
-    CURATED_CATEGORIES, bundled_curated_slice, curated_meta_action, curated_topics_json,
-    enrich_skill_metadata, search_curated, source_label_for,
+    CURATED_CATEGORIES, bundled_curated_slice, curated_meta_action, enrich_skill_metadata,
+    search_curated, source_label_for,
 };
 use github::{Repository, resolve_commit};
 
 pub use cache::{
     CacheStore, DETAIL_TTL_SECS, HttpClient, HttpResponse, MAX_CACHE_ENTRIES, SEARCH_TTL_SECS,
 };
-pub use curated::{CuratedSkill, parse_curated_skills, valid_curated_category};
 pub use github::{is_commit_sha, portable_part, portable_path};
 pub use import::parse_skill_import;
 
@@ -475,12 +474,6 @@ pub fn invoke_action_with(
 ) -> Result<Value, PluginError> {
     let (call, action) = action_call(args);
     match action {
-        "skills-capabilities" => Ok(json!({
-            "skills_search": true,
-            "sources": ["curated", "skills_sh", "github"],
-            "categories": CURATED_CATEGORIES,
-            "topics": curated_topics_json(),
-        })),
         "skills-curated-meta" => Ok(curated_meta_action(call)),
         "skills-search" => skills_search(call, http, store),
         "skills-discover" => skills_discover(call, http, store),

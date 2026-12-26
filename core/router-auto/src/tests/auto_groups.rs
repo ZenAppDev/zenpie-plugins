@@ -67,13 +67,6 @@ impl StorageBackend for Env {
             .insert(key.to_string(), data.to_vec());
         Ok(())
     }
-    fn delete(&self, key: &str) -> Result<(), PluginError> {
-        self.store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(key);
-        Ok(())
-    }
 }
 
 impl CatalogEnv for Env {

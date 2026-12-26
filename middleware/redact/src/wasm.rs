@@ -738,7 +738,7 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
             };
             Ok(dry_run_text(sample, &key, &cfg, &known_users()))
         }
-        "clear_history" | "clear_replacements" => {
+        "clear_history" => {
             let _ = host::storage_delete(HISTORY_STORE);
             let next_gen = increment_u64_cas(GEN_STORE);
             LOCAL_GEN.set(next_gen);

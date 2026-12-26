@@ -100,10 +100,6 @@ impl RegistryIo for MockIo {
     }
 
     fn report_key(&self, _pool: &str, _key_id: &str, _status: u16, _resp_headers: &Value) {}
-
-    fn is_pool_configured(&self, pool: &str) -> bool {
-        self.keys.contains_key(pool)
-    }
 }
 
 #[test]

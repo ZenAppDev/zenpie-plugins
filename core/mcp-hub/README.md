@@ -1,6 +1,6 @@
 # MCP 工具中心（`mcp-hub`）
 
-> 版本：`0.0.10` · 最低宿主版本：`0.0.8`
+> 版本：`0.0.12` · 最低宿主版本：`0.0.8`
 
 `mcp-hub` 是 ZenPie 的独占 MCP 总控插件（`mcp` 槽位，`cardinality = "exclusive"`，eager 启用），在桌面端侧边栏「工具与技能」中展示。它负责聚合远程/本机 MCP 服务、扩展工具插件与联邦对等节点工具，并按「启用状态 × 目标 AI 工具 × 常驻/按需加载」三维矩阵控制每个客户端可见的工具清单。本插件不包含内置搜索引擎或媒体生成实现；联网搜索由 [`tools-web-search`](../../tools/web-search/README.md) 提供，图像与视频生成由 [`tools-media-gen`](../../tools/media-gen/README.md) 提供，两者均通过同一套三维矩阵管理。
 

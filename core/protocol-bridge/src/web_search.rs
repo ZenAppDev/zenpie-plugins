@@ -786,18 +786,6 @@ impl LineCiter {
         }
     }
 
-    pub fn hits(&self) -> &[CanonicalSearchHit] {
-        &self.hits
-    }
-
-    pub fn pending(&self) -> &str {
-        &self.pending
-    }
-
-    pub fn offset(&self) -> usize {
-        self.offset
-    }
-
     pub fn to_json(&self) -> Value {
         json!({
             "hits": self.hits.iter().map(CanonicalSearchHit::to_json).collect::<Vec<_>>(),

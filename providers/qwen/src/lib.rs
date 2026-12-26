@@ -30,9 +30,7 @@ pub use media::{
     translate_dashscope_image_response, translate_dashscope_task_status_response,
     translate_dashscope_video_create_response,
 };
-pub use routing::{
-    auth_headers, is_allowed_inference_method, is_anthropic_path, key_outcome, upstream_url,
-};
+pub use routing::{auth_headers, is_allowed_inference_method, key_outcome, upstream_url};
 pub use ui::describe;
 
 /// 网关 OpenAI Chat Completions 入口。

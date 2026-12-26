@@ -7,11 +7,11 @@ use zenpie_plugins_kit::provider::oauth::{
     parse_interval_secs, parse_pkce_callback_input as kit_parse_pkce_callback_input,
 };
 use zenpie_plugins_kit::{
-    b64url_decode, b64url_encode, form_urlencoded, parse_utc_datetime_to_unix_secs, percent_encode,
-    sha256_digest, sha256_hex_prefix,
+    b64url_decode, form_urlencoded, parse_utc_datetime_to_unix_secs, percent_encode,
+    sha256_hex_prefix,
 };
 
-use crate::{DEFAULT_ORIGINATOR, DEFAULT_PKCE_REDIRECT_URI};
+use crate::DEFAULT_ORIGINATOR;
 
 /// 主动续期提前量（秒）：距离 JWT `exp` 不足 5 分钟时提前刷新，避免请求中撞上过期。
 pub const PROACTIVE_REFRESH_LEAD_SECS: u64 = 300;
@@ -431,19 +431,6 @@ pub fn interpret_device_poll(status: u16, body: &Value) -> DeviceTokenPoll {
     }
 }
 
-/// PKCE 浏览器登录启动参数。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PkceAuthRequest {
-    /// `state` 参数（同时作为 `auth_id`）。
-    pub state: String,
-    /// PKCE `code_verifier`。
-    pub code_verifier: String,
-    /// 回调地址。
-    pub redirect_uri: String,
-    /// 完整浏览器登录 URL。
-    pub authorize_url: String,
-}
-
 pub fn build_host_pkce_authorization_url(auth_base: &str, client_id: &str) -> String {
     let query = [
         ("response_type", "code"),
@@ -464,48 +451,6 @@ pub fn build_host_pkce_authorization_url(auth_base: &str, client_id: &str) -> St
         "{}/oauth/authorize?{query}",
         auth_base.trim_end_matches('/')
     )
-}
-
-pub fn build_pkce_authorize_url(
-    auth_base: &str,
-    client_id: &str,
-    verifier_seed: &[u8; 32],
-    state_seed: &[u8; 16],
-) -> PkceAuthRequest {
-    let code_verifier = b64url_encode(verifier_seed);
-    let challenge_digest = sha256_digest(code_verifier.as_bytes());
-    let code_challenge = b64url_encode(&challenge_digest);
-    let state = b64url_encode(state_seed);
-    let redirect_uri = DEFAULT_PKCE_REDIRECT_URI.to_string();
-    let query = [
-        ("response_type", "code"),
-        ("client_id", client_id),
-        ("redirect_uri", redirect_uri.as_str()),
-        (
-            "scope",
-            "openid profile email offline_access api.connectors.read api.connectors.invoke",
-        ),
-        ("code_challenge", code_challenge.as_str()),
-        ("code_challenge_method", "S256"),
-        ("id_token_add_organizations", "true"),
-        ("codex_cli_simplified_flow", "true"),
-        ("originator", DEFAULT_ORIGINATOR),
-        ("state", state.as_str()),
-    ]
-    .iter()
-    .map(|(k, v)| format!("{k}={}", percent_encode(v)))
-    .collect::<Vec<_>>()
-    .join("&");
-    let authorize_url = format!(
-        "{}/oauth/authorize?{query}",
-        auth_base.trim_end_matches('/')
-    );
-    PkceAuthRequest {
-        state,
-        code_verifier,
-        redirect_uri,
-        authorize_url,
-    }
 }
 
 /// 解析用户回填的浏览器回调链接、查询串或裸授权码，并在存在 `state` 时校验一致性。

@@ -21,7 +21,6 @@ use zenpie_plugins_kit::{
 };
 
 pub use zenpie_plugins_kit::STRIPPED_HEADERS;
-pub use zenpie_plugins_kit::provider::is_loopback_url;
 
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "ollama";
@@ -495,6 +494,7 @@ mod tests {
     use zenpie_decl::{
         PluginUiDescribe, validate_actions, validate_config_schema, validate_status_view,
     };
+    use zenpie_plugins_kit::provider::is_loopback_url;
 
     #[test]
     fn base_url_models_and_ui_decl_validate() {

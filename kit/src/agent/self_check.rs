@@ -115,15 +115,5 @@ pub fn self_check(p: &Profile, manifest: &str) -> Result<(), String> {
             return Err(format!("文件感知编辑路径 {} 不在 agent_paths 内", f.path));
         }
     }
-    for path in p.legacy_cleanup_files.iter().chain(p.legacy_cleanup_rules) {
-        if !path_allowed(path, &entries) {
-            return Err(format!("遗留清理路径 {path} 不在 agent_paths 内"));
-        }
-    }
-    if let Some(path) = p.launch.and_then(|l| l.config_path)
-        && !path_allowed(path, &entries)
-    {
-        return Err(format!("启动配置路径 {path} 不在 agent_paths 内"));
-    }
     Ok(())
 }

@@ -187,10 +187,6 @@ impl Restore {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
-    }
-
     #[inline]
     fn word_starts_with(&self, c: u8) -> bool {
         (self.word_first_alpha_mask & (1u32 << ((c | 0x20) - b'a'))) != 0

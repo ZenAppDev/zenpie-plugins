@@ -37,9 +37,6 @@ pub use ui::{describe, describe_with_status, invoke_action};
 /// 连续失败多少次后降级到队尾。
 pub const BREAKER_THRESHOLD: u64 = 3;
 
-/// 对话生成协议集合（允许经独占 `protocol` 槽位做跨协议互转）。
-pub const CHAT_PROTOCOLS: &[&str] = &["openai_chat", "openai_responses", "anthropic", "gemini"];
-
 /// 非对话透传协议集合（严格限制 Tier-1 同协议直通，禁止跨协议转换与外部决策重入）。
 pub const PASSTHROUGH_PROTOCOLS: &[&str] =
     &["embeddings", "rerank", "systemone", "images", "videos"];
@@ -75,11 +72,6 @@ pub fn normalize_protocol(raw: &str) -> String {
 /// 判断协议名是否归一化为非对话透传协议（`embeddings`、`rerank`、`systemone`、`images`、`videos`）。
 pub fn is_passthrough_only_protocol(raw: &str) -> bool {
     PASSTHROUGH_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
-}
-
-/// 判断协议名是否归一化为对话生成协议（`CHAT_PROTOCOLS`）。
-pub fn is_chat_protocol(raw: &str) -> bool {
-    CHAT_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
 }
 
 /// 两个协议名在归一化语义下是否等价（例如 `"openai"` 与 `"openai_chat"`）。
@@ -159,9 +151,6 @@ impl StorageBackend for NoopEnv {
         Ok(None)
     }
     fn write(&self, _key: &str, _data: &[u8]) -> Result<(), PluginError> {
-        Ok(())
-    }
-    fn delete(&self, _key: &str) -> Result<(), PluginError> {
         Ok(())
     }
 }

@@ -54,8 +54,6 @@ pub trait RegistryIo {
     fn acquire_optional_key(&self, pool: &str) -> OptionalKey;
     /// Report a KeyPool lease outcome.
     fn report_key(&self, pool: &str, key_id: &str, status: u16, resp_headers: &Value);
-    /// True if a KeyPool is configured and currently has at least one usable key.
-    fn is_pool_configured(&self, pool: &str) -> bool;
 }
 
 /// Read an existing cached snapshot without network I/O.

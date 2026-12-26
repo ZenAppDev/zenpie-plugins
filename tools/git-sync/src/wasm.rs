@@ -6,7 +6,6 @@ use zenpie_plugin::{PluginError, result};
 use zenpie_plugins_kit::wasm::http_json;
 use zenpie_plugins_kit::{action_call, b64_decode, b64_encode, str_of};
 
-use crate::github::clear_cache;
 use crate::{
     CommitPushParams, GitHubIo, GitHubTarget, backend_info_json, commit_and_push, describe_ui,
     discover_tools_response, fetch_head, read_tree, resolve_github_target, verify_private_repo,
@@ -141,13 +140,9 @@ pub fn invoke_action(args: Value) -> Option<Value> {
     let io = WasmGitHubIo { now_secs };
 
     match action {
-        "sync-backend-info" | "remote-sync-info" => result(Ok(backend_info_json())),
+        "sync-backend-info" => result(Ok(backend_info_json())),
         "sync-normalize-target" => result(crate::planner::normalize_target(call)),
         "sync-plan-merge" => result(crate::planner::plan_merge(call)),
-        "sync-clear-cache" => {
-            clear_cache(&io);
-            result(Ok(json!({"cleared": true})))
-        }
         "sync-remote-check" | "test_connection" => {
             let res = (|| -> Result<Value, PluginError> {
                 let target = resolve_target_from_call(call)?;

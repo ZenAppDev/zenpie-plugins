@@ -14,12 +14,6 @@ use emitter::{EmulatedClientEmitter, RoundParsed, RoundToolCall, RoundUsage};
 use round::{append_target_round_exchange, format_hits_for_model, parse_round_payload};
 use same_proto::{extract_inbound_web_search, remove_standin_tool_from_target};
 
-/// `ctx.op == "inspect-inbound"`：提取入站推理强度、原生 `web_search` 声明与路由特征。
-#[inline(never)]
-pub fn handle_inspect_inbound(ctx: &Value, raw_body: &[u8]) -> Result<Value, PluginError> {
-    handle_inspect_inbound_with_headers(ctx, &Value::Null, raw_body)
-}
-
 /// `ctx.op == "inspect-inbound"`（含入站请求头）：提取推理强度、`web_search` 与结构化路由特征。
 #[inline(never)]
 pub fn handle_inspect_inbound_with_headers(
@@ -142,17 +136,6 @@ pub fn handle_ws_append_round(ctx: &Value, raw_body: &[u8]) -> Result<Vec<u8>, P
     append_target_round_exchange(proto, &mut req, &parsed, &results);
     serde_json::to_vec(&req)
         .map_err(|e| PluginError::internal(format!("serialize ws-append-round request: {e}")))
-}
-
-/// 构造二进制帧 `[4B LE header_len][header_json][raw_upstream_bytes]`。
-pub fn pack_round_step_input(header_json: &Value, raw_upstream: &[u8]) -> Vec<u8> {
-    let header_bytes = serde_json::to_vec(header_json).unwrap_or_default();
-    let len = header_bytes.len() as u32;
-    let mut out = Vec::with_capacity(4 + header_bytes.len() + raw_upstream.len());
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&header_bytes);
-    out.extend_from_slice(raw_upstream);
-    out
 }
 
 /// `ctx.op == "ws-parse-emit-round"`：解析一轮原始上游响应并增量吐出客户端 SSE 帧。

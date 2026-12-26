@@ -613,7 +613,7 @@ pub fn invoke_action(args: Value) -> Option<Value> {
         "registry-sources" => result(registry::wasm::sources_info()),
         "registry-search" => result(registry::wasm::search(call)),
         "registry-preview" => result(registry::wasm::preview(call)),
-        "test-server" | "test_server" => {
+        "test-server" => {
             let server_id = str_of(call, "server_id");
             let s = settings("default");
             let Some(server) = servers(&s).into_iter().find(|sv| sv.id == server_id) else {

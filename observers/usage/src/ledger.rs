@@ -827,38 +827,6 @@ impl UsageLedger {
     }
 }
 
-pub fn ingest_observer_event(
-    event_type: &str,
-    payload: &Value,
-    cfg: &UsageSettings,
-    ledger: &mut UsageLedger,
-    ring: &mut TraceRing,
-) -> bool {
-    if let Some(rec) = UsageTraceRecord::from_observer_event(event_type, payload, cfg) {
-        let (inserted, delta) = ring.upsert_with_delta(rec.clone(), cfg.max_traces);
-        if inserted {
-            ledger.record(&rec, cfg.retention_days);
-        } else if !delta.is_zero()
-            && let Some(merged) = ring.find(&rec.request_id).cloned()
-        {
-            ledger.apply_merge_delta(&merged, &delta);
-        }
-        return true;
-    }
-    if let Some(patch) = UsageTraceRecord::mcp_completion_patch(event_type, payload, cfg) {
-        let req_id = patch.request_id.clone();
-        let (matched, delta) = ring.merge_existing(patch);
-        if matched
-            && !delta.is_zero()
-            && let Some(merged) = ring.find(&req_id).cloned()
-        {
-            ledger.apply_merge_delta(&merged, &delta);
-        }
-        return matched;
-    }
-    false
-}
-
 pub(crate) fn upsert_bucket<'a>(
     map: &'a mut BTreeMap<String, UsageBucket>,
     key: &str,

@@ -223,11 +223,6 @@ fn parse_variable_pricings(endpoint: &Map<String, Value>) -> Vec<Value> {
 
 use zenpie_plugins_kit::provider::{normalize_efforts, positive_u64};
 
-fn has_modality(list: Option<&Value>, name: &str) -> bool {
-    list.and_then(Value::as_array)
-        .is_some_and(|arr| arr.iter().any(|m| m.as_str() == Some(name)))
-}
-
 /// Whether `model_id` is a known reasoning model whose ZenMux frontend entry occasionally reports
 /// `supports_reasoning: null` or `0` (verified live on `deepseek/deepseek-v4-flash` and
 /// `openai/gpt-5.1-codex`). Never overrides explicitly non-reasoning models like `gpt-4o-mini`,
@@ -1063,25 +1058,6 @@ fn finalize_entry(
     }
 
     Some(Value::Object(merged))
-}
-
-/// 仅从 `/api/v1/models` 提取可对话模型（过滤纯透传模型，兼容旧单参调用与单元测试）。
-pub fn chat_models(body: &Value) -> Vec<Value> {
-    catalog_models(body, None, &BUILDER, None)
-        .into_iter()
-        .filter(|m| {
-            has_modality(m.get("output_modalities"), "text")
-                && !m
-                    .get("protocols")
-                    .and_then(Value::as_array)
-                    .is_some_and(|arr| {
-                        !arr.is_empty()
-                            && arr
-                                .iter()
-                                .all(|p| p.as_str().is_some_and(is_passthrough_protocol))
-                    })
-        })
-        .collect()
 }
 
 #[cfg(test)]

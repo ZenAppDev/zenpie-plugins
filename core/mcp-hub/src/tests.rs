@@ -52,6 +52,13 @@ fn visibility_and_modes() {
     );
 }
 
+fn server_url(server: &Server) -> Option<&str> {
+    match &server.transport {
+        ServerTransport::Http { url, .. } => Some(url.as_str()),
+        ServerTransport::Stdio { .. } => None,
+    }
+}
+
 #[test]
 fn naming_entries_and_sse_parsing() {
     assert_eq!(
@@ -60,17 +67,18 @@ fn naming_entries_and_sse_parsing() {
     );
     assert_eq!(split_id("ctx7::resolve"), Some(("ctx7", "resolve")));
     let sv = &servers(&settings())[0];
-    let st = entry(
+    let st = entry_with_schema(
         sv,
         LoadMode::Static,
         &json!({"name": "a", "description": "d", "inputSchema": {"type": "object"}}),
+        true,
     );
     assert_eq!(st["input_schema"], json!({"type": "object"}));
-    let dy = entry(sv, LoadMode::Dynamic, &json!({"name": "a"}));
+    let dy = entry_with_schema(sv, LoadMode::Dynamic, &json!({"name": "a"}), false);
     assert!(dy.get("input_schema").is_none(), "动态条目不直出 Schema");
     let sse = b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n";
     assert_eq!(
-        parse_rpc_body(sse).expect("sse")["result"],
+        parse_rpc_body_for_id(sse, None).expect("sse")["result"],
         json!({"tools": []})
     );
     assert_eq!(
@@ -120,8 +128,11 @@ fn sample_plugin_tools() -> Vec<ReflectedPluginTool> {
 fn plugin_tools_are_invisible_until_assigned() {
     let s = settings();
     let tools = sample_plugin_tools();
-    assert!(plugin_tool_entries(&s, Some("claude"), &tools).is_empty());
-    assert!(!plugin_tool_assignment(&s, "tools-media-gen", "generate_image").enabled);
+    assert!(plugin_tool_entries_with_schemas(&s, Some("claude"), &tools, false).is_empty());
+    assert!(
+        !find_plugin_tool_assignment_in(&assignments_of(&s), "tools-media-gen", "generate_image")
+            .enabled
+    );
 }
 
 #[test]
@@ -146,7 +157,7 @@ fn plugin_tools_support_per_tool_per_plugin_legacy_and_collision_disambiguation(
         keywords: Vec::new(),
     });
 
-    let claude = plugin_tool_entries(&s, Some("claude"), &tools);
+    let claude = plugin_tool_entries_with_schemas(&s, Some("claude"), &tools, false);
     let names: Vec<&str> = claude.iter().filter_map(|e| e["name"].as_str()).collect();
     assert_eq!(
         names,
@@ -170,7 +181,7 @@ fn plugin_tools_support_per_tool_per_plugin_legacy_and_collision_disambiguation(
     );
     assert_eq!(claude[2]["category"], "media");
 
-    let codex = plugin_tool_entries(&s, Some("codex"), &tools);
+    let codex = plugin_tool_entries_with_schemas(&s, Some("codex"), &tools, false);
     let codex_names: Vec<&str> = codex.iter().filter_map(|e| e["name"].as_str()).collect();
     assert_eq!(
         codex_names,
@@ -197,8 +208,10 @@ fn peers() -> Vec<PeerTools> {
 #[test]
 fn peers_are_invisible_until_assigned() {
     let s = settings();
-    assert!(peer_entries(&s, Some("claude"), &peers(), &BTreeSet::new()).is_empty());
-    assert!(!peer_assignment(&s, "corp-gpu").enabled);
+    assert!(
+        peer_entries_with_schemas(&s, Some("claude"), &peers(), &BTreeSet::new(), false).is_empty()
+    );
+    assert!(!find_peer_assignment_in(&assignments_of(&s), "corp-gpu").enabled);
     assert_eq!(peers()[1].label, "cloud-hk", "缺省展示名取 id");
 }
 
@@ -212,7 +225,7 @@ fn peer_matrix_targets_modes_and_names() {
     let reserved: BTreeSet<String> = ["web_search".to_string(), "fetch".to_string()]
         .into_iter()
         .collect();
-    let claude = peer_entries(&s, Some("claude"), &peers(), &reserved);
+    let claude = peer_entries_with_schemas(&s, Some("claude"), &peers(), &reserved, false);
     let names: Vec<&str> = claude.iter().filter_map(|e| e["name"].as_str()).collect();
     assert_eq!(
         names,
@@ -244,7 +257,7 @@ fn peer_matrix_targets_modes_and_names() {
         "动态条目不直出 Schema"
     );
 
-    let codex = peer_entries(&s, Some("codex"), &peers(), &reserved);
+    let codex = peer_entries_with_schemas(&s, Some("codex"), &peers(), &reserved, false);
     let names: Vec<&str> = codex.iter().filter_map(|e| e["name"].as_str()).collect();
     assert_eq!(
         names,
@@ -342,7 +355,7 @@ fn servers_trim_whitespace_and_reject_empty_id_or_url() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, "ctx7");
     assert_eq!(list[0].label, "ctx7");
-    assert_eq!(list[0].url(), Some("https://mcp.context7.com/mcp"));
+    assert_eq!(server_url(&list[0]), Some("https://mcp.context7.com/mcp"));
 }
 
 #[test]
@@ -404,7 +417,7 @@ fn stdio_servers_parse_command_args_env_and_reject_invalid_records() {
 
     assert_eq!(list[0].id, "fs");
     assert_eq!(list[0].label, "Filesystem");
-    assert_eq!(list[0].url(), None);
+    assert_eq!(server_url(&list[0]), None);
     assert!(list[0].resolved_auth_headers().is_empty());
     assert_eq!(
         list[0].transport,
@@ -462,7 +475,7 @@ fn stdio_servers_parse_command_args_env_and_reject_invalid_records() {
     );
 
     assert_eq!(list[3].id, "loopback-http");
-    assert_eq!(list[3].url(), Some("http://127.0.0.1:8787/mcp"));
+    assert_eq!(server_url(&list[3]), Some("http://127.0.0.1:8787/mcp"));
     assert!(list[3].resolved_env().is_empty());
 
     let claude: Vec<(String, LoadMode)> = visible_servers(&s, Some("claude"))
@@ -483,10 +496,11 @@ fn stdio_servers_parse_command_args_env_and_reject_invalid_records() {
         .collect();
     assert_eq!(codex, ["plaintext-env-obj", "loopback-http"]);
 
-    let stdio_entry = entry(
+    let stdio_entry = entry_with_schema(
         &list[0],
         LoadMode::Static,
         &json!({"name": "read_file", "description": "Read", "inputSchema": {"type": "object"}}),
+        true,
     );
     assert_eq!(stdio_entry["id"], "fs::read_file");
     assert_eq!(stdio_entry["name"], "fs__read_file");
@@ -682,7 +696,7 @@ fn build_stdio_request_and_prefix_disambiguation_match_contract() {
         category: None,
         keywords: Vec::new(),
     }];
-    let entries = plugin_tool_entries(&s, Some("claude"), &tools);
+    let entries = plugin_tool_entries_with_schemas(&s, Some("claude"), &tools, false);
     assert_eq!(entries[0]["name"], "tools-custom__localfs__read");
 }
 

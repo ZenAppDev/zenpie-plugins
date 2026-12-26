@@ -25,11 +25,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
     outputs:
-      has_unpublished: ${{ steps.plan.outputs.has_unpublished }}
       needs_registry_update: ${{ steps.plan.outputs.needs_registry_update }}
-      new_plugin_ids: ${{ steps.plan.outputs.new_plugin_ids }}
-      next_revision: ${{ steps.plan.outputs.next_revision }}
-      next_tag: ${{ steps.plan.outputs.next_tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -104,11 +100,7 @@ jobs:
           next_rev = prev_rev + (1 if needs_update else 0)
           next_tag = f"r{next_rev}"
           print(f"unpublished ({len(new_ids)}): {', '.join(new_ids) or '(none)'} icons={icons_changed} catalogs={catalogs_changed} tag={next_tag}", file=sys.stderr)
-          print(f"has_unpublished={'true' if has_unpublished else 'false'}")
           print(f"needs_registry_update={'true' if needs_update else 'false'}")
-          print(f"new_plugin_ids={','.join(new_ids)}")
-          print(f"next_revision={next_rev}")
-          print(f"next_tag={next_tag}")
           PY
 
   release:

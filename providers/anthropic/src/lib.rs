@@ -14,8 +14,6 @@ use zenpie_plugins_kit::{
     },
 };
 
-pub use zenpie_plugins_kit::STRIPPED_HEADERS;
-
 /// Provider ID 与缺省 KeyPool 名。
 pub const PROVIDER_ID: &str = "anthropic";
 /// Anthropic 官方根地址。
@@ -49,7 +47,7 @@ pub fn upstream_url(gateway_path: &str) -> Option<&'static str> {
 }
 
 /// 组装转发给 Anthropic 的请求头：
-/// 剥离 `STRIPPED_HEADERS`，注入 `x-api-key`，缺省补充 `anthropic-version: 2023-06-01`，
+/// 剥离敏感与宿主保留请求头，注入 `x-api-key`，缺省补充 `anthropic-version: 2023-06-01`，
 /// 原样保留 `anthropic-beta` 与 `User-Agent` 等业务头。
 pub fn auth_headers(client_headers: &Value, api_key: &str) -> Vec<Value> {
     anthropic_auth_headers(client_headers, api_key, ANTHROPIC_VERSION)

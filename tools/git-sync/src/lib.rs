@@ -29,7 +29,7 @@ pub use github::{
 };
 pub use ui::describe_ui;
 
-pub const PLUGIN_VERSION: &str = "0.0.7";
+pub const PLUGIN_VERSION: &str = "0.0.10";
 /// GitHub REST API 默认地址。
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 /// 默认同步分支名。
@@ -324,7 +324,7 @@ pub fn discover_tools_response() -> Value {
     json!({ "tools": [] })
 }
 
-// ---------- Core Wasm ABI 1.0 导出（原生目标提供空桩） ----------
+// ---------- Core Wasm ABI 1.1 导出（原生目标提供空桩） ----------
 
 zenpie_plugin::abi_section!("tools-plugin");
 

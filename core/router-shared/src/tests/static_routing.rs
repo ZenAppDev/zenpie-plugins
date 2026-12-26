@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use crate::{
-    BREAKER_THRESHOLD, State, candidate_key, describe, is_chat_protocol,
-    is_passthrough_only_protocol, normalize_protocol, record, select, select_with_env,
+    BREAKER_THRESHOLD, State, candidate_key, describe, is_passthrough_only_protocol,
+    normalize_protocol, record, select, select_with_env,
 };
 
 use super::{MockEnv, decision_settings, providers, settings};
@@ -523,10 +523,8 @@ fn normalizes_all_passthrough_and_chat_protocol_aliases() {
         "video",
     ] {
         assert!(is_passthrough_only_protocol(p), "{p}");
-        assert!(!is_chat_protocol(p), "{p}");
     }
     for p in ["openai", "chat", "responses", "claude", "google"] {
-        assert!(is_chat_protocol(p), "{p}");
         assert!(!is_passthrough_only_protocol(p), "{p}");
     }
 }

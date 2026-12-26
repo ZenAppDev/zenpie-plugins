@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 
-use crate::ledger::{UsageLedger, ingest_observer_event};
+use crate::ledger::UsageLedger;
 use crate::queries::{query_list_traces, query_summary};
 use crate::settings::UsageSettings;
+use crate::tests::ingest_for_test;
 use crate::trace::{TraceRing, UsageTraceRecord};
 
 fn event(request_id: &str, model: &str, provider: &str, mut extra: Value) -> Value {
@@ -214,7 +215,7 @@ fn unpriced_payg_requests_aggregate_into_summary_and_list_but_subscription_and_l
     );
 
     for p in [&unknown1, &unknown2, &sub, &local] {
-        assert!(ingest_observer_event(
+        assert!(ingest_for_test(
             "request.completed",
             p,
             &cfg,

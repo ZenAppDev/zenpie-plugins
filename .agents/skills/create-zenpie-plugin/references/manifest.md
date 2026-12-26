@@ -84,7 +84,7 @@ idle_reclaim_secs = 300
 - `abi_version`：在 `manifest.rs` 的 `Manifest::validate` 里查，取值必须为当前支持的版本 `"1.1"`。
 - `version`：发版时自己递增，`manifest.rs` 不校验它的格式。依赖新宿主能力时把 `min_host_version` 调高，并在提交说明里写原因。
 - `kind`：由 TOML 解析时的 `PluginKind` 枚举拦，只接受 `"wasm"`、`"rust-dylib"` 或 `"declarative"` 这三个值。它没有默认值，必须显式写（脚手架写的是 `"wasm"`）。
-- `min_host_version`：清单校验阶段不查。真正拦的时候在宿主启动与安装时：主仓 `crates/zenpie-host/src/gate.rs` 的 `decide()` 拿它与当前宿主版本比，过低返回 `HostTooOld`；`discovery/staging.rs` 的 `check_min_host_version` 在安装前再挡一次。所以你在本地跑 `cargo xtask check` 看不到 `min_host_version` 的问题，到用户机器上才会被拦。本仓库现有插件都用 `"0.0.6"`～`"0.0.8"`。
+- `min_host_version`：清单校验阶段仅对声明式插件强校验 `>= "0.2.4"`（`xtask/src/main.rs`），其余插件在宿主启动与安装时校验：主仓 `crates/zenpie-host/src/gate.rs` 的 `decide()` 拿它与当前宿主版本比，过低返回 `HostTooOld`；`discovery/staging.rs` 的 `check_min_host_version` 在安装前再挡一次。本仓库独立 Rust 插件一般使用 `"0.0.6"`～`"0.1.6-rc.1"`，声明式共享运行时插件使用 `"0.2.4"` 及以上。
 
 `abi_version` 和 `kind` 都必须显式写，没有默认值。`abi_version` 统一写 `"1.1"`，`kind` 在本仓写 `"wasm"`。
 

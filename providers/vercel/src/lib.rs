@@ -7,8 +7,6 @@ use zenpie_plugins_kit::{
     provider::{DEFAULT_ANTHROPIC_VERSION, SimpleProviderSpec, auth_headers_for_path},
 };
 
-pub use zenpie_plugins_kit::STRIPPED_HEADERS;
-
 pub const PROVIDER_ID: &str = "vercel";
 pub const API_HOST: &str = "ai-gateway.vercel.sh";
 pub const API_BASE: &str = "https://ai-gateway.vercel.sh/v1";
@@ -80,10 +78,6 @@ pub fn auth_headers(client_headers: &Value, api_key: &str, gateway_path: &str) -
 
 pub fn check_key(secret: &str) -> Result<String, PluginError> {
     zenpie_plugins_kit::check_non_blank_key(secret, "Vercel AI Gateway")
-}
-
-pub fn parse_allowlist(settings_val: &Value) -> Option<Vec<String>> {
-    zenpie_plugins_kit::provider::parse_simple_allowlist(settings_val)
 }
 
 fn parse_per_1m(v: Option<&Value>) -> Option<f64> {

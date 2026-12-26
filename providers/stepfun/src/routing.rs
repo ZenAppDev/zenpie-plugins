@@ -1,10 +1,8 @@
 //! StepFun 路径路由、鉴权头构建与 KeyPool 健康判定。
 
 use serde_json::Value;
+pub use zenpie_plugins_kit::provider::is_post_only as is_allowed_inference_method;
 use zenpie_plugins_kit::provider::{auth_headers_for_path, key_outcome_with_default_retry};
-pub use zenpie_plugins_kit::provider::{
-    is_anthropic_path, is_post_only as is_allowed_inference_method,
-};
 
 use crate::{
     ANTHROPIC_VERSION, CHAT_PATH, COUNT_TOKENS_PATH, EMBEDDINGS_PATH, MESSAGES_PATH, ProviderSpec,

@@ -22,7 +22,7 @@ pub mod ui;
 pub use ui::describe;
 
 /// 插件自身版本（与 `plugin.toml` 的 `version` 保持同步）。
-pub const PLUGIN_VERSION: &str = "0.0.9";
+pub const PLUGIN_VERSION: &str = "0.0.12";
 
 /// MCP 协议版本（HTTP 与 stdio 统一复用）。
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -86,14 +86,6 @@ pub struct Server {
 }
 
 impl Server {
-    /// 返回 HTTP 传输的端点地址；stdio 服务返回 `None`。
-    pub fn url(&self) -> Option<&str> {
-        match &self.transport {
-            ServerTransport::Http { url, .. } => Some(url.as_str()),
-            ServerTransport::Stdio { .. } => None,
-        }
-    }
-
     /// 返回启用中的 OAuth 2.1 运行时精简配置；未启用或 stdio 服务返回 `None`。
     pub fn oauth_config(&self) -> Option<&oauth::OAuthRuntimeConfig> {
         match &self.transport {
@@ -568,30 +560,11 @@ fn find_plugin_tool_assignment_in(list: &[Assignment], plugin_id: &str, name: &s
     }
 }
 
-/// 查询某条 `Slot::Tools` 反射工具的分配记录；未配置时默认关闭（`enabled: false`）。
-///
-/// 匹配优先级：
-/// 1. 精确单工具分配 `tool:<plugin_id>::<name>`；
-/// 2. 整插件分配 `tool:<plugin_id>`；
-/// 3. 裸工具名 `<name>`。
-pub fn plugin_tool_assignment(settings: &Value, plugin_id: &str, name: &str) -> Assignment {
-    let list = assignments_of(settings);
-    find_plugin_tool_assignment_in(&list, plugin_id, name)
-}
-
 /// 按三维矩阵生成对某个 Agent 可见的 `Slot::Tools` 反射工具目录条目（纯函数）。
 ///
 /// - 默认保留工具原生名称（如 `web_search`、`generate_image`）；
 /// - 与本机远程 MCP 服务前缀 `<server>__` 或其他可见插件工具同名时自动加 `<plugin_id>__<name>` 消歧；
 /// - `static` 模式直出 `input_schema`，`dynamic` 模式省略 Schema 交由 `zenpie_find_tools` 按需展开。
-pub fn plugin_tool_entries(
-    settings: &Value,
-    agent: Option<&str>,
-    tools: &[ReflectedPluginTool],
-) -> Vec<Value> {
-    plugin_tool_entries_with_schemas(settings, agent, tools, false)
-}
-
 pub fn plugin_tool_entries_with_schemas(
     settings: &Value,
     agent: Option<&str>,
@@ -681,12 +654,6 @@ fn find_peer_assignment_in(list: &[Assignment], peer: &str) -> Assignment {
         })
 }
 
-/// 某个对等节点的分配；未配置时默认不可见（需在矩阵里显式开启并勾选 Agent）。
-pub fn peer_assignment(settings: &Value, peer: &str) -> Assignment {
-    let list = assignments_of(settings);
-    find_peer_assignment_in(&list, peer)
-}
-
 /// 宿主经 `ctx.peers` 下发的一个对等节点（只含对端**自有**工具，宿主已按安全域与在线态过滤）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerTools {
@@ -730,15 +697,6 @@ pub fn parse_peers(ctx: &Value) -> Vec<PeerTools> {
 ///
 /// 条目 id 为 `peer:<peer_id>::<tool>`，并带 `peer: {id, tool}` 供宿主单跳转发；静态条目直出 Schema。
 /// `reserved_names` 为本机已暴露的插件工具名集合，若同名则自动加 `<peer_id>__` 前缀。
-pub fn peer_entries(
-    settings: &Value,
-    agent: Option<&str>,
-    peers: &[PeerTools],
-    reserved_names: &BTreeSet<String>,
-) -> Vec<Value> {
-    peer_entries_with_schemas(settings, agent, peers, reserved_names, false)
-}
-
 pub fn peer_entries_with_schemas(
     settings: &Value,
     agent: Option<&str>,
@@ -918,10 +876,6 @@ pub fn parse_rpc_body_for_id(raw: &[u8], expected_id: Option<&Value>) -> Option<
     flush(&mut data_lines, &mut fallback).or(fallback)
 }
 
-pub fn parse_rpc_body(raw: &[u8]) -> Option<Value> {
-    parse_rpc_body_for_id(raw, None)
-}
-
 pub fn rpc_error_message(resp: &Value) -> Option<String> {
     let err = resp.get("error").filter(|e| !e.is_null())?;
     let msg = str_of(err, "message").trim();
@@ -942,10 +896,6 @@ pub fn tool_input_schema(tool: &Value) -> Value {
         .filter(|v| v.is_object())
         .cloned()
         .unwrap_or_else(|| jobj!("type": "object"))
-}
-
-pub fn entry(server: &Server, mode: LoadMode, tool: &Value) -> Value {
-    entry_with_schema(server, mode, tool, mode == LoadMode::Static)
 }
 
 pub fn entry_with_schema(
@@ -1024,9 +974,6 @@ pub fn invoke_pure_action(
         }
         "mcp-server-prepare-delete" => {
             Some(servers_crud::prepare_delete_action(input).map_err(PluginError::invalid_input))
-        }
-        "mcp-oauth-prepare-logout" => {
-            Some(oauth::prepare_logout_action(input).map_err(PluginError::invalid_input))
         }
         _ => None,
     }

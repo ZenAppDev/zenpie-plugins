@@ -151,10 +151,6 @@ impl WarningSink {
         }
     }
 
-    pub fn mode(&self) -> LossyMode {
-        self.mode
-    }
-
     /// 记录一次跨协议不可无损表达的降级；`strict` 模式下立即失败（映射为 HTTP 400 `unsupported_feature`）。
     pub fn warn_or_reject(&mut self, code: &str, detail: &str) -> Result<(), PluginError> {
         if self.mode == LossyMode::Strict {

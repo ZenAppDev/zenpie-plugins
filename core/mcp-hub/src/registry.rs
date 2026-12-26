@@ -31,11 +31,8 @@ pub use external::{
     glama_detail_url, glama_search_url, parse_glama_preview, parse_glama_search,
     parse_smithery_preview, parse_smithery_search, smithery_detail_url, smithery_search_url,
 };
-pub use fetch::{
-    CachedGetParams, CachedSnap, OptionalKey, RegistryIo, cache_read, cached_get_json,
-    execute_preview, execute_search,
-};
-pub use merge::{MultiCursor, matches_listing_query, merge_multi_source, rank_listings};
+pub use fetch::{OptionalKey, RegistryIo, execute_preview, execute_search};
+pub use merge::{MultiCursor, matches_listing_query, merge_multi_source};
 pub use official::{
     official_detail_url, official_search_url, parse_official_preview, parse_official_search,
     parse_remote_endpoint,

@@ -14,7 +14,7 @@ use crate::{
 };
 
 const API_VERSION: &str = "2022-11-28";
-const USER_AGENT: &str = "ZenPie-Git-Sync/0.0.7";
+const USER_AGENT: &str = "ZenPie-Git-Sync/0.0.10";
 const DEFAULT_TIMEOUT_MS: u32 = 15_000;
 const MAX_BLOB_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CACHE_BLOB_BYTES: usize = 512 * 1024;
@@ -284,27 +284,6 @@ fn save_cached_blob(io: &dyn GitHubIo, blob_sha: &str, bytes: &[u8]) {
         let store = IoStore(io);
         let ts = next_cache_ts(io);
         BLOB_CACHE.put_bytes(&store, &clean, bytes, ts);
-    }
-}
-
-pub fn clear_cache(io: &dyn GitHubIo) {
-    for index_key in [
-        "mem.sync.tree.idx",
-        "mem.sync.blob.idx",
-        "tree.idx.json",
-        "blob.idx.json",
-    ] {
-        if let Some(raw) = io.storage_read(index_key)
-            && let Ok(val) = serde_json::from_slice::<Value>(&raw)
-            && let Some(arr) = val.get("entries").and_then(Value::as_array)
-        {
-            for item in arr {
-                if let Some(k) = item.get("k").and_then(Value::as_str) {
-                    io.storage_delete(k);
-                }
-            }
-        }
-        io.storage_delete(index_key);
     }
 }
 

@@ -20,9 +20,6 @@ impl StorageBackend for WasmEnv {
     fn write(&self, key: &str, data: &[u8]) -> Result<(), PluginError> {
         host::storage_write(key, data)
     }
-    fn delete(&self, key: &str) -> Result<(), PluginError> {
-        host::storage_delete(key)
-    }
 }
 
 impl DecisionEnv for WasmEnv {

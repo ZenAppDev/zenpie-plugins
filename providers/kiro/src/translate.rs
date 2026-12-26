@@ -110,10 +110,6 @@ pub fn key_outcome_for_body(
     }
 }
 
-pub fn key_outcome(status: u16, retry_after: Option<u64>) -> (&'static str, Option<u64>) {
-    key_outcome_for_body(status, retry_after, None)
-}
-
 /// 构造发往 Kiro Runtime / Management 接口的标准请求头。
 pub fn kiro_headers(
     access_token: &str,
