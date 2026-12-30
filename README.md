@@ -69,6 +69,7 @@ Published plugin packages are on [GitHub Releases](https://github.com/ZenAppDev/
 | [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | Lets you use Open Design Cloud with browser device-code sign-in or an API key for chat, passthrough, and media, plus Design Plan quota. |
 | [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | Lets you use Zhipu BigModel and Z.ai Coding Plan or pay-as-you-go models with an API key or browser sign-in, plus quota lookup. |
 | [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | Lets you use official DeepSeek models and check your account balance. |
+| [`provider-opencode`](providers/opencode) | `provider` | `lazy` | `zenpie` | Lets you use OpenCode Go subscription or pay-as-you-go (Zen) models with an API key or device-code OAuth, and check Go usage limits. |
 | [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | Lets you use many models from different providers with one OpenRouter key. |
 | [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | Lets you use a local Ollama server or Ollama Cloud, finds installed models automatically, and supports Chat, Responses, and Embeddings. |
 | [`provider-mimo`](providers/mimo) | `provider` | `lazy` | `zenpie` | Lets you use Xiaomi MiMo plans and check quota and daily usage. |

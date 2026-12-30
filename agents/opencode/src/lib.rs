@@ -12,7 +12,6 @@
 //!     让 OpenCode 启动即默认使用 ZenPie；
 //!   - `mcp.servers.zenpie`：`type = "remote"`、`url` 指向网关 `/mcp`、`oauth = false`
 //!     （避免对本地/Bearer 网关触发 OAuth 自动探测）；
-//!   - 若旧版 `agent-opencode` 遗留了 V1 键 `provider.zenpie` / `mcp.zenpie`，同步与解绑时一并清理；
 //! - `AGENTS.md`：受管区块；`skills/`：静态模式技能的受管副本。
 
 use serde_json::{Map, Value, json};
@@ -117,11 +116,8 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         });
         if gw.full_takeover {
             edits.push(entry(&["providers"], json!({"zenpie": provider_obj})));
-            edits.push(entry(&["provider"], Value::Null));
         } else {
             edits.push(entry(&["providers", "zenpie"], provider_obj));
-            // 清理旧版插件写入的 OpenCode V1 键（不存在时 zenpie-edit 直接跳过）
-            edits.push(entry(&["provider", "zenpie"], Value::Null));
         }
         if let Some(default_model) = resolved.first() {
             let model_ref = if gw.reasoning_effort_changed {
@@ -159,7 +155,6 @@ fn config(gw: &Gateway) -> Vec<Entry> {
         } else {
             edits.push(entry(&["mcp", "servers", "zenpie"], mcp));
         }
-        edits.push(entry(&["mcp", "zenpie"], Value::Null));
     }
     edits
 }
@@ -167,8 +162,6 @@ fn config(gw: &Gateway) -> Vec<Entry> {
 const OWNED: &[&[&str]] = &[
     &["providers", "zenpie"],
     &["mcp", "servers", "zenpie"],
-    &["provider", "zenpie"],
-    &["mcp", "zenpie"],
     &["model"],
 ];
 
@@ -179,9 +172,6 @@ fn cleanup_config(raw: &str, _gw: &Gateway) -> Vec<&'static [&'static str]> {
     let mut keys: Vec<&'static [&'static str]> = Vec::new();
     if jsonc_has_path(&doc, &["providers", "zenpie"]) {
         keys.push(&["providers", "zenpie"]);
-    }
-    if jsonc_has_path(&doc, &["provider", "zenpie"]) {
-        keys.push(&["provider", "zenpie"]);
     }
     if jsonc_str_at(&doc, &["model"]).is_some_and(|m| m.starts_with("zenpie/")) {
         keys.push(&["model"]);
@@ -327,7 +317,7 @@ mod tests {
     use zenpie_plugins_kit::agent::{describe, list_agents, plan};
 
     #[test]
-    fn global_sync_writes_opencode_v2_schema_and_cleans_v1_keys() {
+    fn global_sync_writes_opencode_v2_schema() {
         let input = json!({
             "scope": "global",
             "gateway": {
@@ -345,7 +335,7 @@ mod tests {
 
         assert_eq!(ops[0]["path"], "~/.config/opencode/opencode.json");
         let edits = ops[0]["edits"].as_array().expect("edits");
-        assert_eq!(edits.len(), 5);
+        assert_eq!(edits.len(), 3);
 
         assert_eq!(edits[0]["keys"], json!(["providers", "zenpie"]));
         assert_eq!(
@@ -381,15 +371,11 @@ mod tests {
 
         assert_eq!(
             edits[1],
-            json!({"keys": ["provider", "zenpie"], "value": null})
-        );
-        assert_eq!(
-            edits[2],
             json!({"keys": ["model"], "value": "zenpie/claude-sonnet"})
         );
-        assert_eq!(edits[3]["keys"], json!(["mcp", "servers", "zenpie"]));
+        assert_eq!(edits[2]["keys"], json!(["mcp", "servers", "zenpie"]));
         assert_eq!(
-            edits[3]["value"],
+            edits[2]["value"],
             json!({
                 "type": "remote",
                 "url": "http://127.0.0.1:3625/mcp",
@@ -398,8 +384,7 @@ mod tests {
             })
         );
         // V2 Mcp.RemoteConfigEncoded 禁止 enabled 字段
-        assert!(edits[3]["value"].get("enabled").is_none());
-        assert_eq!(edits[4], json!({"keys": ["mcp", "zenpie"], "value": null}));
+        assert!(edits[2]["value"].get("enabled").is_none());
 
         assert_eq!(ops[1]["path"], "~/.config/opencode/AGENTS.md");
         assert_eq!(ops[1]["body"], "Use ZenPie MCP.");
@@ -425,13 +410,12 @@ mod tests {
         let edits = ops[0]["edits"].as_array().expect("edits");
         assert_eq!(edits[0]["keys"], json!(["providers"]));
         assert!(edits[0]["value"].get("zenpie").is_some());
-        assert_eq!(edits[1], json!({"keys": ["provider"], "value": null}));
         assert_eq!(
-            edits[2],
+            edits[1],
             json!({"keys": ["model"], "value": "zenpie/MiniMax-M4"})
         );
-        assert_eq!(edits[3]["keys"], json!(["mcp", "servers"]));
-        assert!(edits[3]["value"].get("zenpie").is_some());
+        assert_eq!(edits[2]["keys"], json!(["mcp", "servers"]));
+        assert!(edits[2]["value"].get("zenpie").is_some());
         assert_eq!(ops[1]["kind"], "manage_owned_file");
         assert_eq!(ops[1]["path"], "~/.config/opencode/AGENTS.md");
     }
@@ -458,7 +442,7 @@ mod tests {
         });
         let p = plan(&PROFILE, &input, false).expect("plan");
         let edits = p["operations"][0]["edits"].as_array().expect("edits");
-        assert_eq!(edits.len(), 4);
+        assert_eq!(edits.len(), 2);
         assert!(!edits.iter().any(|e| e["keys"] == json!(["model"])));
     }
 
@@ -475,7 +459,7 @@ mod tests {
             json!({"baseURL": "http://127.0.0.1:3625/v1"})
         );
         assert_eq!(
-            edits[3]["value"],
+            edits[2]["value"],
             json!({
                 "type": "remote",
                 "url": "http://127.0.0.1:3625/mcp",
@@ -485,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_sync_and_unsync_cover_v2_and_legacy_v1_keys() {
+    fn workspace_sync_and_unsync_cover_owned_v2_keys() {
         let sync = plan(
             &PROFILE,
             &json!({
@@ -515,8 +499,6 @@ mod tests {
             json!([
                 {"keys": ["providers", "zenpie"]},
                 {"keys": ["mcp", "servers", "zenpie"]},
-                {"keys": ["provider", "zenpie"]},
-                {"keys": ["mcp", "zenpie"]},
                 {"keys": ["model"]},
             ])
         );
@@ -576,7 +558,7 @@ mod tests {
             "zenmux-builder/claude-sonnet-4 (ZenMux Builder)"
         );
         assert_eq!(
-            edits[2],
+            edits[1],
             json!({"keys": ["model"], "value": "zenpie/anthropic/claude-sonnet-4"})
         );
     }
@@ -628,7 +610,7 @@ mod tests {
         );
         assert!(models["openai/gpt-4o-mini"].get("variants").is_none());
         assert_eq!(
-            edits[2],
+            edits[1],
             json!({"keys": ["model"], "value": "zenpie/anthropic/claude-sonnet-4#high"})
         );
 
@@ -662,7 +644,7 @@ mod tests {
             json!({"id": "none", "body": {"reasoning_effort": "none"}})
         );
         assert_eq!(
-            off_edits[2],
+            off_edits[1],
             json!({"keys": ["model"], "value": "zenpie/openai/gpt-5.4#none"})
         );
     }

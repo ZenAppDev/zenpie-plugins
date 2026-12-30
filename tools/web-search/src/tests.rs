@@ -358,7 +358,7 @@ fn source(kind: &str) -> Source {
 }
 
 #[test]
-fn magpie_aligned_providers_build_requests_and_parse_replies() {
+fn search_providers_build_requests_and_parse_replies() {
     // Firecrawl v2：POST /v2/search，Bearer，data.web 数组
     let (m, u, h, b) = build_search(&source("firecrawl"), "rust", 5, Some("fc-k"));
     assert_eq!(

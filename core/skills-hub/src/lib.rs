@@ -62,7 +62,7 @@ pub trait SkillProbe {
     }
 }
 
-/// 空探测实现（仅使用内联 `files`，供纯内联单测和兼容旧调用方使用）。
+/// 空探测实现（仅使用内联 `files`）。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopProbe;
 
@@ -80,7 +80,7 @@ impl SkillProbe for NoopProbe {
     }
 }
 
-/// 一个技能元数据条目（可选携带向后兼容的内联 `files`）。
+/// 一个技能元数据条目（可携带内联 `files`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Skill {
     /// id（也是落盘目录名）。
@@ -95,7 +95,7 @@ pub struct Skill {
     pub path: String,
     /// 来源元数据（原样透传给调用方）。
     pub source: Value,
-    /// 向后兼容的内联 `相对路径 → 文本`（新宿主下为空，正文按需从 `$ZENPIE_SKILLS/` 读取）。
+    /// 内联 `相对路径 → 文本`（为空时正文按需从 `$ZENPIE_SKILLS/` 读取）。
     pub files: Map<String, Value>,
 }
 

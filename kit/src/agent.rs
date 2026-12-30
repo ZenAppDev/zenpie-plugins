@@ -57,7 +57,6 @@ use zenpie_plugin::PluginError;
 #[cfg(test)]
 use self::self_check::path_allowed;
 pub use backup::{BackupScope, MAX_TAKEOVER_BACKUP_BYTES, TakeoverBackup, TakeoverBackupKind};
-pub use cleanup::append_legacy_cleanup_ops;
 pub use detect::detect;
 pub use file_edits::{FileEdit, FileEdits};
 pub use helpers::{
@@ -238,7 +237,6 @@ impl Gateway {
 
     /// 返回按 `models` 顺序（缺省时按 `model_details` 顺序）归一化后的模型列表与最佳展示标签。
     ///
-    /// 旧版 1.0 宿主仅传 `gateway.models` 时平滑回退为裸模型 ID，保持 100% 向后兼容。
     pub fn resolved_models(&self) -> Vec<ResolvedModel> {
         let mut used = vec![false; self.model_details.len()];
         let mut out = Vec::with_capacity(self.models.len().max(self.model_details.len()));

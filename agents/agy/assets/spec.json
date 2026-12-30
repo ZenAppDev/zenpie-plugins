@@ -25,8 +25,6 @@
     "rules": "~/.gemini/config/GEMINI.md",
     "skills": "~/.gemini/config/skills"
   },
-  "legacy_cleanup_files": ["~/.gemini/antigravity-cli/zenpie-settings.json"],
-  "legacy_cleanup_rules": ["~/.gemini/config/AGENTS.md"],
   "progressive_skills": false,
   "model_support": "none"
 }

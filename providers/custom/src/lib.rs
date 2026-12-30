@@ -1,6 +1,6 @@
 //! `provider-custom`：纯自定义模型接口供应商（`provider` 多例槽位）。
 //!
-//! 取代旧版 `provider-std` 中的自定义端点能力，默认**绝不**自动创建 OpenAI / Anthropic / Gemini
+//! 提供自定义端点能力，默认**绝不**自动创建 OpenAI / Anthropic / Gemini
 //! 官方供应商；仅按用户显式配置的多实例 `instances` 或顶层快捷表单（`api_base` + `protocol`）
 //! 接入第三方中转站或局域网自托管服务。
 //!

@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Entry, Gateway, MAX_TAKEOVER_BACKUP_BYTES, Profile, Scope, Structured,
-    append_legacy_cleanup_ops, entry, plan, plan_with_reader,
+    Entry, Gateway, MAX_TAKEOVER_BACKUP_BYTES, Profile, Scope, Structured, entry, plan,
+    plan_with_reader,
 };
 
 fn mixed_entries(gw: &Gateway) -> Vec<Entry> {
@@ -65,13 +65,6 @@ fn mixed_profile() -> Profile {
         }],
         ..Profile::DEFAULTS
     }
-}
-
-fn managed_block(owner: &str, body: &str) -> String {
-    format!(
-        "<!-- zenpie:begin owner=\"{owner}\" sha256=\"{}\" -->\n{body}<!-- zenpie:end -->\n",
-        crate::sha256_hex(body.as_bytes())
-    )
 }
 
 #[test]
@@ -155,23 +148,6 @@ fn oversized_files_error_instead_of_silently_skipping_cleanup() {
         "gateway": { "base_url": "http://127.0.0.1:3625" }
     });
     assert!(plan_with_reader(&profile, &input, false, |_| Ok(Some(huge.clone()))).is_err());
-    let mut ops = Vec::new();
-    assert!(
-        append_legacy_cleanup_ops(
-            "agent-mix",
-            &["~/.mix/old-settings.json"],
-            &["~/.mix/OLD.md"],
-            &mut ops,
-            &mut |p| {
-                if p == "~/.mix/old-settings.json" {
-                    Ok(Some(huge.clone()))
-                } else {
-                    Ok(None)
-                }
-            },
-        )
-        .is_err()
-    );
 }
 
 #[test]
@@ -244,55 +220,4 @@ fn rules_absent_null_or_blank_remove_block_while_nonempty_writes_expected_op() {
         };
         assert_eq!(p["operations"], expected);
     }
-}
-
-fn has_path(ops: &[Value], kind: &str, path: &str) -> bool {
-    ops.iter()
-        .any(|op| op["kind"] == kind && op["path"] == path)
-}
-
-#[test]
-fn legacy_cleanup_strips_only_own_block_preserving_surrounding_text() {
-    let own_block = "<!-- zenpie:begin owner=\"agent-mix\" sha256=\"drifted\" -->\ntampered body\n<!-- zenpie:end -->\n";
-    let mut sops = Vec::new();
-    append_legacy_cleanup_ops(
-        "agent-mix",
-        &["~/.mix/old-settings.json"],
-        &["~/.mix/OLD.md"],
-        &mut sops,
-        &mut |path| match path {
-            "~/.mix/old-settings.json" => Ok(Some("{}".into())),
-            "~/.mix/OLD.md" => Ok(Some(format!("head\n{own_block}tail\n"))),
-            _ => Ok(None),
-        },
-    )
-    .expect("legacy cleanup");
-    assert!(sops.iter().any(|op| op["kind"] == "manage_owned_file"
-        && op["path"] == "~/.mix/old-settings.json"
-        && op["content"].is_null()));
-    assert!(sops.iter().any(|op| op["kind"] == "manage_owned_file"
-        && op["path"] == "~/.mix/OLD.md"
-        && op["content"] == "head\ntail\n"));
-
-    let foreign = managed_block("other-agent", "foreign\n");
-    let mut foreign_ops = Vec::new();
-    append_legacy_cleanup_ops(
-        "agent-mix",
-        &["~/.mix/old-settings.json"],
-        &["~/.mix/OLD.md"],
-        &mut foreign_ops,
-        &mut |path| {
-            if path == "~/.mix/OLD.md" {
-                Ok(Some(foreign.clone()))
-            } else {
-                Ok(None)
-            }
-        },
-    )
-    .expect("foreign ignored");
-    assert!(!has_path(
-        &foreign_ops,
-        "manage_owned_file",
-        "~/.mix/OLD.md"
-    ));
 }

@@ -7,9 +7,9 @@ use zenpie_plugins_kit::{action_call, str_of};
 
 use crate::calibrate::ContextPreview;
 use crate::ledger::{
-    LEGACY_LEDGER_STORAGE_KEY, LEGACY_TRACES_STORAGE_KEY, PREVIEW_INDEX_KEY, PreviewIndex,
-    TRACES_STORAGE_KEY, TraceRing, USAGE_STORAGE_KEY, UsageLedger, UsageSettings, UsageTraceRecord,
-    extract_preview_sections, preview_storage_key, store_preview_with_eviction,
+    PREVIEW_INDEX_KEY, PreviewIndex, TRACES_STORAGE_KEY, TraceRing, USAGE_STORAGE_KEY, UsageLedger,
+    UsageSettings, UsageTraceRecord, extract_preview_sections, preview_storage_key,
+    store_preview_with_eviction,
 };
 use crate::preview::build_prompt_text_reply;
 use crate::queries::{
@@ -194,7 +194,6 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
                 }
                 "traces" => {
                     let _ = host::storage_delete(TRACES_STORAGE_KEY);
-                    let _ = host::storage_delete(LEGACY_TRACES_STORAGE_KEY);
                     clear_all_previews();
                     Ok(json!({
                         "ok": true,
@@ -205,8 +204,6 @@ pub fn ui_invoke_action(args: Value) -> Option<Value> {
                 _ => {
                     let _ = host::storage_delete(USAGE_STORAGE_KEY);
                     let _ = host::storage_delete(TRACES_STORAGE_KEY);
-                    let _ = host::storage_delete(LEGACY_LEDGER_STORAGE_KEY);
-                    let _ = host::storage_delete(LEGACY_TRACES_STORAGE_KEY);
                     clear_all_previews();
                     Ok(json!({
                         "ok": true,

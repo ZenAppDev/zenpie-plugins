@@ -4,7 +4,7 @@
 
 use serde_json::{Map, Value, json};
 
-/// 提示词预算档位（与 Kiro IDE / magpie 一致：xhigh 与 max 同为 50k）。
+/// 提示词预算档位（与 Kiro IDE 一致：xhigh 与 max 同为 50k）。
 const BUDGETS: [(&str, u64); 5] = [
     ("low", 10_000),
     ("medium", 20_000),

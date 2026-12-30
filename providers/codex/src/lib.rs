@@ -82,8 +82,6 @@ pub const DEFAULT_ORIGINATOR: &str = "codex_cli_rs";
 pub const DEFAULT_CLIENT_VERSION: &str = "0.179.0";
 /// 持久化存储键：按模型缓存上游 `/codex/models` 返回的官方指令（冷启动直接 `call` 也可命中）。
 pub const BASE_INSTRUCTIONS_STORAGE_KEY: &str = "codex.base_instructions";
-/// 兼容旧版易失存储键：读取回退使用。
-pub const BASE_INSTRUCTIONS_MEM_KEY: &str = "mem.codex.base_instructions";
 /// `429` 缺少 `Retry-After` 时的缺省退避毫秒数。
 pub const RATE_LIMIT_RETRY_MS: u64 = 5_000;
 /// 网关 Responses 对话入口。

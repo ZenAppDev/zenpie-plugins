@@ -18,7 +18,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  ZENPIE_REF: ${{ inputs.zenpie_ref || 'main' }}
+  # SDK pinned to the serde_json-based commit matching Cargo.lock until plugins migrate to zenpie_abi::json
+  ZENPIE_REF: ${{ inputs.zenpie_ref || '34897ccea04fa10c3a45e67a0b929e8b51ae0934' }}
 
 jobs:
   detect:

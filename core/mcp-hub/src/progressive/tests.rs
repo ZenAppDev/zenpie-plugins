@@ -183,7 +183,7 @@ fn resolve_callable_entry_and_progressive_actions_work_end_to_end() {
 }
 
 #[test]
-fn tool_groups_normalize_unifies_per_tool_and_bare_legacy_assignments() {
+fn tool_groups_normalize_unifies_per_tool_and_bare_assignments() {
     let settings = json!({
         "assignments": [
             {"id": "tool:tools-web-search::web_search", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}},

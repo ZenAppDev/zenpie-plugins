@@ -301,7 +301,6 @@ fn push_group_entry(
     group_assignments: &mut Vec<Value>,
     spec: GroupSpec<'_>,
     candidates: &[&Assignment],
-    legacy_ids: Vec<Value>,
 ) {
     let merged = merge_tool_assignments(
         &spec.canonical_id,
@@ -325,7 +324,6 @@ fn push_group_entry(
         "summary": spec.summary,
         "detached": spec.detached,
         "assignment": merged_json,
-        "legacy_ids": legacy_ids,
     ));
 }
 
@@ -368,24 +366,13 @@ pub fn tool_groups_normalize_action(call: &Value) -> Value {
                 .find(|(k, _)| k == &pid)
                 .map(|(_, list)| bare_names_for_tools(list))
                 .unwrap_or_default();
-            let extra_legacy: Vec<String> = call
-                .get("legacy_ids")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
             let keep_exact_per_tool = up.id.starts_with(&per_tool_prefix);
             assigned.retain(|a| {
                 a.id != up.id
                     && (keep_exact_per_tool
                         || (a.id != canonical_id
                             && !a.id.starts_with(&per_tool_prefix)
-                            && !vec_has(&bare_legacy, &a.id)
-                            && !vec_has(&extra_legacy, &a.id)))
+                            && !vec_has(&bare_legacy, &a.id)))
             });
             assigned.push(up);
         } else {
@@ -409,14 +396,12 @@ pub fn tool_groups_normalize_action(call: &Value) -> Value {
         let summary = reflected_tool_summary(plugin_tools);
 
         let mut candidates: Vec<&Assignment> = Vec::new();
-        let mut legacy_ids = Vec::new();
         for a in &assigned {
-            if a.id == canonical_id {
+            if a.id == canonical_id
+                || a.id.starts_with(&per_tool_prefix)
+                || vec_has(&bare_names, &a.id)
+            {
                 candidates.push(a);
-                vec_push_uniq(&mut consumed_ids, a.id.clone());
-            } else if a.id.starts_with(&per_tool_prefix) || vec_has(&bare_names, &a.id) {
-                candidates.push(a);
-                legacy_ids.push(Value::String(a.id.clone()));
                 vec_push_uniq(&mut consumed_ids, a.id.clone());
             }
         }
@@ -431,7 +416,6 @@ pub fn tool_groups_normalize_action(call: &Value) -> Value {
                 detached: false,
             },
             &candidates,
-            legacy_ids,
         );
     }
 
@@ -453,11 +437,6 @@ pub fn tool_groups_normalize_action(call: &Value) -> Value {
     for (pid, cands) in detached_by_pid {
         let canonical_id = cat2(TOOL_PREFIX, &pid);
         let fallback_label = pid.strip_prefix("tools-").unwrap_or(&pid).to_string();
-        let legacy_ids: Vec<Value> = cands
-            .iter()
-            .filter(|a| a.id != canonical_id)
-            .map(|a| Value::String(a.id.clone()))
-            .collect();
         push_group_entry(
             &mut groups,
             &mut group_assignments,
@@ -469,7 +448,6 @@ pub fn tool_groups_normalize_action(call: &Value) -> Value {
                 detached: true,
             },
             &cands,
-            legacy_ids,
         );
     }
 

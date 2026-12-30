@@ -587,7 +587,7 @@ fn matches_allowlist(id: &str, strip_models_prefix: bool, allowlist: Option<&[St
 }
 
 /// 上游模型条目的展示名：`display_name`、`displayName`、`name` 中第一个非空且不等于 ID 的值，都没有时用 ID。
-/// 顺序与 magpie 一致：有的供应商把 `name` 写成 ID 或 slug、把可读名放在 `display_name`（Kimi 的 `k3` / `K3`）。
+/// 部分供应商把 `name` 写成 ID 或 slug、把可读名放在 `display_name`（如 Kimi 的 `k3` / `K3`）。
 pub fn upstream_model_name<'a>(obj: &'a Map<String, Value>, id: &'a str) -> &'a str {
     ["display_name", "displayName", "name"]
         .into_iter()

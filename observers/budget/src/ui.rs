@@ -356,7 +356,7 @@ pub fn build_status_view(ledger: &Ledger, cfg: &BudgetSettings) -> StatusView {
     }
 }
 
-/// 构造完整 `ui-decl` 描述（向后兼容 1.0 `layout`/`nodes` + 1.1 `config_schema`/`actions`/`status`）。
+/// 构造完整 `ui-decl` 描述（含 `layout`/`nodes` 与 `config_schema`/`actions`/`status`）。
 pub fn build_ui_describe(ledger: &Ledger, cfg: &BudgetSettings) -> PluginUiDescribe {
     let mut model_rows: Vec<Vec<String>> = ledger
         .by_model

@@ -1,0 +1,30 @@
+schema_version = 1
+id = "provider-opencode"
+name = "OpenCode Go / Zen"
+version = "0.0.1"
+abi_version = "1.1"
+decl_version = "1.0"
+min_host_version = "0.0.6"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "接入 OpenCode Go 订阅套餐与 OpenCode Console 按量付费（Zen），支持 API Key 与设备码 OAuth 登录、实时模型目录、多协议推理与 Go 额度查询。"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "OpenCode Go / Zen"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["opencode.ai"]
+storage = true
+
+[limits]
+call_timeout_ms = 600000

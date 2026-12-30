@@ -22,6 +22,7 @@ members = [
   "agents/kimi-cli",
   "agents/freehand",
   "providers/openai",
+  "providers/opencode",
   "providers/anthropic",
   "providers/gemini",
   "providers/custom",

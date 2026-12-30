@@ -69,6 +69,7 @@ zenpie plugins enable provider-openai
 | [`provider-opendesign`](providers/opendesign) | `provider` | `lazy` | `zenpie` | 用浏览器设备码登录或 API 密钥使用 Open Design Cloud，支持对话、透传、媒体生成及 Design Plan 额度查询。 |
 | [`provider-glm`](providers/glm) | `provider` | `lazy` | `zenpie` | 用 API 密钥或浏览器登录使用智谱 BigModel 与 Z.ai Coding Plan / 按量付费模型，并查看额度与余额。 |
 | [`provider-deepseek`](providers/deepseek) | `provider` | `lazy` | `zenpie` | 使用 DeepSeek 官方模型，并查看账户余额。 |
+| [`provider-opencode`](providers/opencode) | `provider` | `lazy` | `zenpie` | 使用 OpenCode Go 订阅或按量付费（Zen）模型，支持 API 密钥或设备码 OAuth 登录，并查看 Go 额度。 |
 | [`provider-openrouter`](providers/openrouter) | `provider` | `lazy` | `zenpie` | 用一个 OpenRouter 密钥使用多家供应商的模型。 |
 | [`provider-ollama`](providers/ollama) | `provider` | `lazy` | `zenpie` | 使用本机 Ollama 服务或 Ollama Cloud，自动发现已安装模型，支持 Chat、Responses 与 Embeddings。 |
 | [`provider-mimo`](providers/mimo) | `provider` | `lazy` | `zenpie` | 使用小米 MiMo 套餐，并查看额度和每日用量。 |

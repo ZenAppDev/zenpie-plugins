@@ -54,7 +54,7 @@ pub enum ServerTransport {
     Http {
         /// Streamable HTTP 端点。
         url: String,
-        /// 鉴权 KeyPool（`Authorization: Bearer`，向下兼容单头配置）。
+        /// 鉴权 KeyPool（`Authorization: Bearer`）。
         auth_pool: Option<String>,
         /// 多请求头鉴权声明（支持自定义请求头名及可选 `Bearer ` 前缀）。
         auth_headers: Vec<AuthHeader>,
@@ -94,7 +94,7 @@ impl Server {
         }
     }
 
-    /// 归一化后的全部 HTTP 鉴权请求头（同时兼容 `auth_headers` 与旧版 `auth_pool`，按小写头名去重且首项生效）。
+    /// 归一化后的全部 HTTP 鉴权请求头（合并 `auth_headers` 与 `auth_pool` 的 Bearer 头，按小写头名去重且首项生效）。
     /// stdio 服务返回空列表。
     pub fn resolved_auth_headers(&self) -> Vec<AuthHeader> {
         let ServerTransport::Http {

@@ -614,12 +614,7 @@ pub fn call(args: Value) -> Option<Value> {
             .filter(|m| !m.is_empty())
             .and_then(|model_id| {
                 let stored = load_json(BASE_INSTRUCTIONS_STORAGE_KEY);
-                let fallback = if stored.is_object() {
-                    stored
-                } else {
-                    load_json(BASE_INSTRUCTIONS_MEM_KEY)
-                };
-                fallback
+                stored
                     .as_object()
                     .and_then(|map| lookup_base_instructions(map, &model_id))
             });
