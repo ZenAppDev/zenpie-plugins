@@ -146,12 +146,12 @@ cargo xtask verify-registry --registry /tmp/prev-registry
 
 ```toml
 [patch."https://github.com/ZenAppDev/zenpie"]
-zenpie-plugin = { path = "/abs/path/to/zenpie/crates/zenpie-plugin" }
-zenpie-decl = { path = "/abs/path/to/zenpie/crates/zenpie-decl" }
-zenpie-host = { path = "/abs/path/to/zenpie/crates/zenpie-host" }
-zenpie-abi = { path = "/abs/path/to/zenpie/crates/zenpie-abi" }
-zenpie-core = { path = "/abs/path/to/zenpie/crates/zenpie-core" }
-zenpie-x = { path = "/abs/path/to/zenpie/crates/zenpie-x" }
+zenpie-plugin = { path = "/abs/path/to/zenpie/crates/shared/zenpie-plugin" }
+zenpie-decl = { path = "/abs/path/to/zenpie/crates/shared/zenpie-decl" }
+zenpie-host = { path = "/abs/path/to/zenpie/crates/gateway/zenpie-host" }
+zenpie-abi = { path = "/abs/path/to/zenpie/crates/shared/zenpie-abi" }
+zenpie-core = { path = "/abs/path/to/zenpie/crates/gateway/zenpie-core" }
+zenpie-x = { path = "/abs/path/to/zenpie/crates/shared/zenpie-x" }
 ```
 
 跑测试时，在外层命令之外还要另设环境变量 `ZENPIE_SDK_CONFIG=<同一个文件>`。原因是 test-support 的夹具会自己再起一个 `cargo build` 去编译插件的 wasm（见 [test-support/src/lib.rs](../../../test-support/src/lib.rs)），外层命令的 `--config` 不会传进那个子进程。夹具只有看到 `ZENPIE_SDK_CONFIG` 才会带上同一份 patch，否则插件的 wasm 会按 git 上的 SDK 编译，联调测不到本地改动：

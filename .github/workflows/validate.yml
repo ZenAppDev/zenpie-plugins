@@ -57,12 +57,12 @@ jobs:
           cat >> .cargo/config.toml <<EOF
 
           [patch."https://github.com/ZenAppDev/zenpie"]
-          zenpie-plugin = { path = ".zenpie-src/crates/zenpie-plugin" }
-          zenpie-decl = { path = ".zenpie-src/crates/zenpie-decl" }
-          zenpie-host = { path = ".zenpie-src/crates/zenpie-host" }
-          zenpie-abi = { path = ".zenpie-src/crates/zenpie-abi" }
-          zenpie-core = { path = ".zenpie-src/crates/zenpie-core" }
-          zenpie-x = { path = ".zenpie-src/crates/zenpie-x" }
+          zenpie-plugin = { path = ".zenpie-src/crates/shared/zenpie-plugin" }
+          zenpie-decl = { path = ".zenpie-src/crates/shared/zenpie-decl" }
+          zenpie-host = { path = ".zenpie-src/crates/gateway/zenpie-host" }
+          zenpie-abi = { path = ".zenpie-src/crates/shared/zenpie-abi" }
+          zenpie-core = { path = ".zenpie-src/crates/gateway/zenpie-core" }
+          zenpie-x = { path = ".zenpie-src/crates/shared/zenpie-x" }
           EOF
           cargo update -p zenpie-plugin -p zenpie-decl -p zenpie-host -p zenpie-abi -p zenpie-core -p zenpie-x
           echo "ZENPIE_SDK_DIR=$PWD/.zenpie-src" >> "$GITHUB_ENV"
