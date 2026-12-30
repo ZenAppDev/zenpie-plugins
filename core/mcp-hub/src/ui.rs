@@ -1,4 +1,4 @@
-//! `mcp-hub` 声明式界面定义（`zenpie-decl 1.1`，向后兼容 `1.0` `layout` + `nodes`）。
+//! `mcp-hub` 声明式界面定义（`zenpie-decl`）。
 //!
 //! 除只读服务/工具/对等节点表格外，完整声明：
 //! - `status`（`StatusView`）：已配置 MCP 服务统计；

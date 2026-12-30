@@ -12,7 +12,7 @@
 //!   未指定时跟随主模型；同步保留 `settings.json` 里已有的合法 `model`（用户在 `/model` 选的模型 ID、
 //!   带供应商前缀的模型 ID，或显式指定了档位模型的档位名），不整表覆盖 `modelSettings`；
 //! - `~/.claude/settings.json` 的 `modelPicker`：把网关模型列进 Claude Code 的 `/model`，先读现有文件再决定
-//!   （用户自己写的列表不动），与 magpie 的 `writePicker` 对齐；
+//!   （用户自己写的列表不动）；
 //! - 权限模式由 `gateway.yolo_mode`（缺省 `true`）控制：开启时写入
 //!   `permissions.defaultMode = "bypassPermissions"`、`permissions.disableAutoMode = "disable"` 与
 //!   `skipDangerousModePermissionPrompt: true`，关闭、解绑或关闭「同步模型配置」时清掉 0.0.9 版

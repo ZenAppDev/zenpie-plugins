@@ -2,8 +2,6 @@ use serde_json::Value;
 
 pub const USAGE_STORAGE_KEY: &str = "usage-v2.json";
 pub const TRACES_STORAGE_KEY: &str = "traces-v2.json";
-pub const LEGACY_LEDGER_STORAGE_KEY: &str = "ledger-v1.json";
-pub const LEGACY_TRACES_STORAGE_KEY: &str = "traces-v1.json";
 pub const PREVIEW_INDEX_KEY: &str = "mem.preview_index";
 pub const PREVIEW_KEY_PREFIX: &str = "mem.preview.";
 

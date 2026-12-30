@@ -41,7 +41,7 @@ pub const BREAKER_THRESHOLD: u64 = 3;
 pub const PASSTHROUGH_PROTOCOLS: &[&str] =
     &["embeddings", "rerank", "systemone", "images", "videos"];
 
-/// 网关原生支持的推理协议集合（未显式限制协议的 Peer 候选在 `list-models` 中保持向后兼容默认协议集）。
+/// 网关原生支持的推理协议集合（未显式限制协议的 Peer 候选在 `list-models` 中使用网关默认协议集）。
 pub const STANDARD_PROTOCOLS: &[&str] = &["openai", "anthropic", "gemini"];
 
 /// 将协议别名归一化为规范协议 ID（大小写不敏感、去除首尾空白）。

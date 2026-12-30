@@ -1,7 +1,7 @@
 schema_version = 1
 id = "agent-agy"
 name = "Antigravity CLI"
-version = "0.0.9"
+version = "0.0.10"
 abi_version = "1.1"
 decl_version = "1.0"
 min_host_version = "0.2.4"
@@ -27,7 +27,5 @@ agent_paths = [
   "~/.gemini/config/mcp_config.json",
   "~/.gemini/config/GEMINI.md",
   "~/.gemini/config/skills/**",
-  "~/.gemini/config/AGENTS.md",
-  "~/.gemini/antigravity-cli/zenpie-settings.json",
 ]
 probe_binaries = ["agy"]

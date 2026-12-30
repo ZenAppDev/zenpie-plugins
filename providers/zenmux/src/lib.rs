@@ -290,7 +290,7 @@ pub fn check_management_key(secret: &str) -> Result<String, PluginError> {
 /// 解析 `provider.quota` 应当读取的管理 KeyPool 名称。
 ///
 /// 缺省为 [`MANAGEMENT_POOL`]（`zenmux-management`）。若宿主经 `cred.pool` 显式传入了自定义管理池名则遵循它；
-/// 若传入的是推理计划池（`zenmux-builder` / `zenmux-payg`，例如旧版宿主未识别 `quota_pool`），则安全回退到
+/// 若传入的是推理计划池（`zenmux-builder` / `zenmux-payg`），则安全回退到
 /// [`MANAGEMENT_POOL`]，绝不误取推理 Key 并将其标为失效。
 pub fn quota_pool_of(args: &Value) -> String {
     let pool = zenpie_plugins_kit::str_of(&args["cred"], "pool").trim();

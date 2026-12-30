@@ -6,7 +6,7 @@
 
 **agy 不支持通过本插件接入 ZenPie 模型网关或思考档位。**
 
-- 插件不会写入 `~/.gemini/antigravity-cli/settings.json` 或任何 `settings.json`，也不会注入环境变量或包装启动命令（0.0.5 起移除 `shell_wrapper`）。
+- 插件不会写入 `~/.gemini/antigravity-cli/settings.json` 或任何 `settings.json`，也不会注入环境变量或包装启动命令。
 - `list-agents` 返回能力声明：
   - `model_support = "none"`、`supports_mcp = true`、`supports_reasoning_effort = false`
   - `auth_delivery.kind = "manual_override"`、`agent_key_id = "agy"`
@@ -30,15 +30,6 @@
 - 关闭「同步 MCP」（`sync_mcp = false`）或解绑：删除 `mcp_config.json` 中的 `mcpServers.zenpie`，保留用户其它 MCP 服务器和文件内其它键；若文件或该键不存在则不产生删除操作。
 - 关闭「同步规则」或规则文本为空（输入缺省 `rules`、`rules: null` 或纯空白，或解绑）：移除 `GEMINI.md` 中属于本插件的受管区块，保留区块外用户内容；移除与写入均由宿主受管区块编辑器执行（宿主校验当前区块 sha256，手改过 GEMINI.md 区块时按宿主规则提示 Drift 并中止该文件写入）。
 - 解绑：按传入技能名移除 `~/.gemini/config/skills` 下对应技能副本。
-
-## 0.0.4 旧配置自动清理
-
-0.0.4 曾写入模型伴随配置并把规则写到 `AGENTS.md`。0.0.5 在每次同步与解绑时顺手清理旧残留（路径保留在 `agent_paths` 中仅供清理，不在 `describe` 配置表中展示）：
-
-- `~/.gemini/antigravity-cli/zenpie-settings.json`：若文件存在则删除；不存在则不产生操作。
-- `~/.gemini/config/AGENTS.md`：剪除其中 `owner="agent-agy"` 的受管区块（`<!-- zenpie:begin owner="agent-agy" ... -->` 到 `<!-- zenpie:end -->` 整段），保留区块外用户原文；若文件只剩空白则删除空文件。其它插件的区块不动。
-  - 剪块按标记文本定位，不校验区块内 sha，因此用户手改过的旧区块也能直接清掉且不会触发宿主 Drift 报错。
-  - 上述读取若遇到文件超过 1 MiB 上限会返回错误提示，请先手动精简该文件。
 
 ## 安装检测与清单能力
 

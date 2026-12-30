@@ -54,7 +54,7 @@ async fn stage4_opencode_contract_vision_and_effort_clamping() {
     );
     // Default model does not declare reasoning efforts -> omit `#high` suffix.
     assert_eq!(
-        edits[2],
+        edits[1],
         json!({"keys": ["model"], "value": "zenpie/openai/gpt-4o-mini"})
     );
 }

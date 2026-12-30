@@ -486,7 +486,7 @@ pub fn encode_request(
                     json!({"type": "adaptive", "display": "summarized"}),
                 );
                 // 未指定强度（如 adaptive 无 effort）时不发 effort，交由厂商默认；
-                // Claude 4.6 支持 max 但不支持 xhigh，xhigh 上调为 max（对齐 magpie）
+                // Claude 4.6 支持 max 但不支持 xhigh，xhigh 上调为 max
                 if let Some(eff) = th.explicit_effort() {
                     let effort = match eff {
                         "minimal" => "low",

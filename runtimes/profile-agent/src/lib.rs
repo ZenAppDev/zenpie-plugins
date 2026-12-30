@@ -2,9 +2,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;
 use zenpie_plugins_kit::agent::{
-    Gateway, append_legacy_cleanup_ops, clamp_token_limits, extract_private_mcp_servers,
-    gateway as parse_gateway, is_zenpie_key, is_zenpie_url, jsonc_has_path, jsonc_str_at,
-    parse_jsonc, toml_has_table, toml_top_string, yaml_top_scalar,
+    Gateway, clamp_token_limits, extract_private_mcp_servers, gateway as parse_gateway,
+    is_zenpie_key, is_zenpie_url, jsonc_has_path, jsonc_str_at, parse_jsonc, toml_has_table,
+    toml_top_string, yaml_top_scalar,
 };
 use zenpie_plugins_kit::agent_skills::{
     ROUTER_SKILL_NAME, build_dynamic_skills_router, parse_dynamic_skills,
@@ -123,10 +123,6 @@ pub struct DeclarativeAgentSpec {
     pub workspace: Option<ScopeSpec>,
     #[serde(default)]
     pub model_cleanups: Vec<CleanupRuleSpec>,
-    #[serde(default)]
-    pub legacy_cleanup_files: Vec<String>,
-    #[serde(default)]
-    pub legacy_cleanup_rules: Vec<String>,
     #[serde(default = "default_true")]
     pub progressive_skills: bool,
     #[serde(default = "default_model_support")]
@@ -423,19 +419,6 @@ impl DeclarativeAgentSpec {
                 }
             }
         }
-        if !self.legacy_cleanup_files.is_empty() || !self.legacy_cleanup_rules.is_empty() {
-            let files: Vec<&str> = self
-                .legacy_cleanup_files
-                .iter()
-                .map(String::as_str)
-                .collect();
-            let rules: Vec<&str> = self
-                .legacy_cleanup_rules
-                .iter()
-                .map(String::as_str)
-                .collect();
-            append_legacy_cleanup_ops(&self.plugin_id, &files, &rules, &mut ops, &mut read_file)?;
-        }
         if let Some(path) = scope.rules.as_deref() {
             match (unsync, input.get("rules")) {
                 (true, _) | (false, Some(Value::Null)) => {
@@ -628,15 +611,6 @@ impl DeclarativeAgentSpec {
         for c in &self.model_cleanups {
             if !path_allowed(&c.path, &entries) {
                 return Err(format!("模型清理路径 {} 不在 agent_paths 内", c.path));
-            }
-        }
-        for path in self
-            .legacy_cleanup_files
-            .iter()
-            .chain(self.legacy_cleanup_rules.iter())
-        {
-            if !path_allowed(path, &entries) {
-                return Err(format!("遗留清理路径 {path} 不在 agent_paths 内"));
             }
         }
         Ok(())

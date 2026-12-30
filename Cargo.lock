@@ -1178,6 +1178,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-opencode"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "zenpie-decl",
+ "zenpie-plugin",
+ "zenpie-plugins-kit",
+ "zenpie-plugins-test-support",
+]
+
+[[package]]
 name = "provider-opendesign"
 version = "0.0.1"
 dependencies = [

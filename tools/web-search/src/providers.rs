@@ -34,10 +34,7 @@ fn anysearch_url(base_url: &str, endpoint: &str) -> String {
 fn auth_headers(kind: &str, secret: Option<&str>) -> Vec<Value> {
     let mut out = Vec::new();
     if kind == "you" {
-        out.push(header(
-            "user-agent",
-            "zenpie-web-search/1 youdotcom-integration/yetone-magpie",
-        ));
+        out.push(header("user-agent", "zenpie-web-search/1.0"));
     }
     if kind == "jina" {
         out.push(header("x-respond-with", "no-content"));
