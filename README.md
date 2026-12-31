@@ -132,6 +132,7 @@ AI tool plugins do not edit your files directly. They read your current settings
 | [`observer-usage`](observers/usage) | `observer` | `lazy` | `zenpie` | Records request usage, token/cost totals, and per-request context breakdowns (system prompt, tools, skills, memory, files, and chat) for the Usage view and Flow Canvas. |
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | Sends request timing and token use to a tracing service such as Grafana, Jaeger, or Langfuse. |
 | [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | Lets AI tools search the web and fetch pages through several search services. |
+| [`tools-browser`](tools/browser) | `tools` | `lazy` | `zenpie` | Lets authorized agents use separate background tabs in a paired Chrome browser, read snapshots, take screenshots, and record actions. Requires the local bridge and browser extension. |
 | [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | Lets AI tools generate images and videos using provider keys you already added. |
 | [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | Backs up your ZenPie settings to a private GitHub repository over HTTPS, without a local git install. |
 | [`tools-model-catalog`](tools/model-catalog) | `tools` | `lazy` | `zenpie` | Refreshes model limits, prices, and release dates so provider models stay up to date. |
