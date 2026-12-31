@@ -11,6 +11,7 @@
 pub mod agent;
 pub mod agent_skills;
 pub mod catalog;
+mod headers;
 pub mod media;
 pub mod net;
 pub mod provider;
@@ -18,6 +19,8 @@ pub mod quota;
 pub mod scrub;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
+
+pub use headers::{STRIPPED_HEADERS, header, header_value, without_headers};
 
 use serde_json::{Value, json};
 
@@ -359,41 +362,6 @@ pub fn b64_decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// WIT `http-header` JSON。
-pub fn header(name: &str, value: &str) -> Value {
-    json!({"name": name, "value": b64_encode(value.as_bytes())})
-}
-
-/// 从 WIT header 列表取一个头（大小写不敏感）。
-pub fn header_value(headers: &Value, name: &str) -> Option<String> {
-    headers.as_array()?.iter().find_map(|h| {
-        let n = h.get("name")?.as_str()?;
-        if !n.eq_ignore_ascii_case(name) {
-            return None;
-        }
-        let raw = b64_decode(h.get("value")?.as_str()?)?;
-        String::from_utf8(raw).ok()
-    })
-}
-
-/// 不转发给上游的客户端凭据头与宿主保留 / 逐跳头。
-pub const STRIPPED_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "x-goog-api-key",
-    "api-key",
-    "proxy-authorization",
-    "cookie",
-    "host",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "upgrade",
-    "te",
-    "trailer",
-    "keep-alive",
-];
-
 /// 纯整数 RFC 3339 UTC 格式化（Howard Hinnant `civil_from_days`，零时间库依赖，Wasm 安全）。
 pub fn format_unix_secs_rfc3339(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
@@ -607,23 +575,6 @@ pub fn check_non_blank_key(
         ));
     }
     Ok(key.to_string())
-}
-
-/// 去掉某些请求头（重设鉴权前清掉客户端带来的同名头）。
-pub fn without_headers(headers: &Value, names: &[&str]) -> Vec<Value> {
-    headers
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|h| {
-                    h.get("name")
-                        .and_then(Value::as_str)
-                        .is_none_or(|n| !names.iter().any(|x| x.eq_ignore_ascii_case(n)))
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 pub const QUOTA_EXHAUSTION_MARKERS: &[&str] = &[

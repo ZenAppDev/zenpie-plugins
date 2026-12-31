@@ -12,6 +12,8 @@ use zenpie_plugins_kit::{b64_decode, header_value, sha256_hex_prefix};
 pub const TURN_STATE_TTL_SECS: u64 = 2 * 3_600;
 /// Cookie Jar 默认空闲 TTL（6 小时）。
 pub const COOKIE_DEFAULT_TTL_SECS: u64 = 6 * 3_600;
+/// Cloudflare `__cf_bm` 缺少显式过期属性时的兜底 TTL（30 分钟，对齐 Cloudflare 语义）。
+const CF_BM_DEFAULT_TTL_SECS: u64 = 30 * 60;
 /// 单账号最多保留的 `turn_state` 条目数，防止易失存储无限增长。
 const MAX_TURN_STATE_ENTRIES: usize = 64;
 
@@ -90,6 +92,79 @@ pub fn extract_allowed_set_cookies(resp_headers: &Value, now_unix_secs: u64) -> 
     updates
 }
 
+fn parse_http_month(mon: &str) -> Option<u32> {
+    match mon {
+        s if s.eq_ignore_ascii_case("jan") => Some(1),
+        s if s.eq_ignore_ascii_case("feb") => Some(2),
+        s if s.eq_ignore_ascii_case("mar") => Some(3),
+        s if s.eq_ignore_ascii_case("apr") => Some(4),
+        s if s.eq_ignore_ascii_case("may") => Some(5),
+        s if s.eq_ignore_ascii_case("jun") => Some(6),
+        s if s.eq_ignore_ascii_case("jul") => Some(7),
+        s if s.eq_ignore_ascii_case("aug") => Some(8),
+        s if s.eq_ignore_ascii_case("sep") => Some(9),
+        s if s.eq_ignore_ascii_case("oct") => Some(10),
+        s if s.eq_ignore_ascii_case("nov") => Some(11),
+        s if s.eq_ignore_ascii_case("dec") => Some(12),
+        _ => None,
+    }
+}
+
+/// 纯整数解析 RFC 7231 / IMF-fixdate HTTP `Expires`（如 `Thu, 31 Dec 2026 19:21:20 GMT`）为 Unix 秒。
+fn parse_http_expires(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let after_day = trimmed
+        .split_once(',')
+        .map_or(trimmed, |(_, rest)| rest.trim());
+    let mut parts = after_day.split_whitespace();
+    let day_str = parts.next()?;
+    let (day, month, year, time_str) = if let Some(m) = parse_http_month(day_str) {
+        // 兼容 asctime: `Sun Nov 6 08:49:37 1994`
+        let d: u32 = parts.next()?.parse().ok()?;
+        let t = parts.next()?;
+        let y: i64 = parts.next()?.parse().ok()?;
+        (d, m, y, t)
+    } else if day_str.contains('-') {
+        // 兼容 RFC 850: `Sunday, 06-Nov-94 08:49:37 GMT`
+        let mut dm = day_str.split('-');
+        let d: u32 = dm.next()?.parse().ok()?;
+        let m = parse_http_month(dm.next()?)?;
+        let y_raw: i64 = dm.next()?.parse().ok()?;
+        let y = if y_raw < 100 { 2000 + y_raw } else { y_raw };
+        let t = parts.next()?;
+        (d, m, y, t)
+    } else {
+        // 标准 IMF-fixdate: `31 Dec 2026 19:21:20 GMT`
+        let d: u32 = day_str.parse().ok()?;
+        let m = parse_http_month(parts.next()?)?;
+        let y: i64 = parts.next()?.parse().ok()?;
+        let t = parts.next()?;
+        (d, m, y, t)
+    };
+    if !(1..=31).contains(&day) || !(1970..=9999).contains(&year) {
+        return None;
+    }
+    let mut hms = time_str.split(':');
+    let hour: u64 = hms.next()?.parse().ok()?;
+    let min: u64 = hms.next()?.parse().ok()?;
+    let sec: u64 = hms.next()?.parse().ok()?;
+    if hms.next().is_some() || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    // Howard Hinnant `days_from_civil`
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let mp = u64::from(if month > 2 { month - 3 } else { month + 9 });
+    let doy = (153 * mp + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3_600 + min * 60 + sec.min(59))
+}
+
 fn parse_single_set_cookie(raw: &str, now_unix_secs: u64) -> Option<CookieUpdate> {
     let mut parts = raw.split(';');
     let first = parts.next()?.trim();
@@ -100,13 +175,20 @@ fn parse_single_set_cookie(raw: &str, now_unix_secs: u64) -> Option<CookieUpdate
     }
     let cookie_val = cookie_val.trim();
     let mut max_age: Option<i64> = None;
+    let mut expires_epoch: Option<u64> = None;
     for attr in parts {
         let attr = attr.trim();
-        if let Some((k, v)) = attr.split_once('=')
-            && k.trim().eq_ignore_ascii_case("max-age")
-            && let Ok(n) = v.trim().parse::<i64>()
-        {
-            max_age = Some(n);
+        if let Some((k, v)) = attr.split_once('=') {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("max-age")
+                && let Ok(n) = v.trim().parse::<i64>()
+            {
+                max_age = Some(n);
+            } else if key.eq_ignore_ascii_case("expires")
+                && let Some(ts) = parse_http_expires(v)
+            {
+                expires_epoch = Some(ts);
+            }
         }
     }
     if max_age.is_some_and(|n| n <= 0) || cookie_val.is_empty() {
@@ -116,11 +198,28 @@ fn parse_single_set_cookie(raw: &str, now_unix_secs: u64) -> Option<CookieUpdate
             expires_at: 0,
         });
     }
-    let ttl = max_age
-        .filter(|&n| n > 0)
-        .map_or(COOKIE_DEFAULT_TTL_SECS, |n| n as u64);
-    let expires_at = if now_unix_secs > 0 {
-        now_unix_secs.saturating_add(ttl)
+    let expires_at = if let Some(n) = max_age.filter(|&n| n > 0) {
+        if now_unix_secs > 0 {
+            now_unix_secs.saturating_add(n as u64)
+        } else {
+            0
+        }
+    } else if let Some(exp) = expires_epoch {
+        if now_unix_secs > 0 && exp <= now_unix_secs {
+            return Some(CookieUpdate {
+                name: cookie_name.to_string(),
+                value: None,
+                expires_at: 0,
+            });
+        }
+        exp
+    } else if now_unix_secs > 0 {
+        let fallback_ttl = if cookie_name == "__cf_bm" {
+            CF_BM_DEFAULT_TTL_SECS
+        } else {
+            COOKIE_DEFAULT_TTL_SECS
+        };
+        now_unix_secs.saturating_add(fallback_ttl)
     } else {
         0
     };
