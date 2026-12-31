@@ -13,7 +13,7 @@
 | 代码格式和 Clippy 不得有警告 | [.github/workflows/validate.yml](.github/workflows/validate.yml) |
 | 禁止使用 `unsafe`，禁止死代码，禁止新建 `mod.rs` | 根 [Cargo.toml](Cargo.toml) 的 `[workspace.lints]` |
 | 不能新建 `mod.rs`，不能用 `#[allow(...)]` 压掉死代码告警；工作区成员 `Cargo.toml` 必须声明 `[lints] workspace = true`；单个文件不能超过 1100 行（含 `.md` 和 `.toml`）；同时校验精选 MCP 目录和精选 Skills 目录 | `cargo xtask lint-gate`（`check` 和 CI 都会跑它） |
-| 原生测试和真实 `wasmi` 端到端测试要通过（[test-support](test-support) 夹具；agent 插件自检 `agent_paths` 是否覆盖所有计划写入） | `cargo test --workspace` |
+| 原生测试和真实 `wasmi` 端到端测试要通过（[test-support](test-support) 夹具；agent 插件自检 `agent_paths` 是否覆盖所有计划写入） | `cargo nextest run --workspace`（本地无 nextest 时可用 `cargo test --workspace`） |
 | Stage 0 清单校验（含 `license`）、Stage 4 `wasmi` ABI 校验、导入白名单、`id` 去重、目录和槽位是否匹配、Wasm 体积上限、SVG 图标安全，以及声明式 `assets/spec.json` 校验（schema、`min_host_version >= 0.2.4`、`agent_paths` 自检、禁止与 `Cargo.toml` 共存、真实 `wasmi` `asset-read` 冒烟） | `cargo xtask check`（它复用主仓 `zenpie-host` 的校验代码） |
 | 打包结果是确定的，两次打包的 SHA-256 应该一致 | `validate.yml` 里的双次 `cargo xtask pack` 比对 |
 | v2 分片索引（`index.json`、`plugins/<id>.json`、`icons/<id>.svg`、`catalogs/*.json`）的结构与清单同版本关键字段一致 | `cargo xtask verify-registry --registry <dir>` |
