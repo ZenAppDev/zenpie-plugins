@@ -1,0 +1,81 @@
+Cargo.toml
+  s_21b321445ef3df::t_0ebc1169c4e128 56-57
+README-ZH.md
+  s_21b321445ef3df::t_1888248ab06c23 135
+README.md
+  s_21b321445ef3df::t_260a87beb3c2c4 135
+tools/browser/Cargo.toml
+  s_21b321445ef3df::t_63f07af83de71f 1-25
+tools/browser/LICENSE
+  s_21b321445ef3df::t_06c4e5e7343123 1-21
+tools/browser/README.md
+  s_21b321445ef3df::t_b8ae2bdaaca714 1-139
+tools/browser/assets/extension/accessibility.js
+  s_21b321445ef3df::t_9309a56cabef07 1-130
+tools/browser/assets/extension/background.js
+  s_21b321445ef3df::t_25aad0db86fc0c 1-141
+tools/browser/assets/extension/browser.js
+  s_21b321445ef3df::t_c6807bbf3b7d1c 1-143
+tools/browser/assets/extension/capture.js
+  s_21b321445ef3df::t_1c4d742b072e99 1-69
+tools/browser/assets/extension/debugger.js
+  s_21b321445ef3df::t_40982a5cfb1d56 1-250
+tools/browser/assets/extension/diff.js
+  s_21b321445ef3df::t_58cb34d46eaf84 1-47
+tools/browser/assets/extension/dispatcher.js
+  s_21b321445ef3df::t_ae7c046f668798 1-138
+tools/browser/assets/extension/elements.js
+  s_21b321445ef3df::t_8f93bbf279c3f1 1-177
+tools/browser/assets/extension/gif.js
+  s_21b321445ef3df::t_8ae5811d3aa4d9 1-76
+tools/browser/assets/extension/input.js
+  s_21b321445ef3df::t_5cef2162bfeace 1-48
+tools/browser/assets/extension/interact.js
+  s_21b321445ef3df::t_4b313403927d46 1-151
+tools/browser/assets/extension/keyboard.js
+  s_21b321445ef3df::t_f1a918ae603d2b 1-91
+tools/browser/assets/extension/manifest.json
+  s_21b321445ef3df::t_b2d12cb5a4ec06 1-41
+tools/browser/assets/extension/mp4.js
+  s_21b321445ef3df::t_d49fbc34a321fa 1-122
+tools/browser/assets/extension/offscreen.html
+  s_21b321445ef3df::t_74e6d09e6ba093 1-6
+tools/browser/assets/extension/offscreen.js
+  s_21b321445ef3df::t_309f1a04c98ec5 1-50
+tools/browser/assets/extension/popup.css
+  s_21b321445ef3df::t_3ad0cc13c378bd 1-54
+tools/browser/assets/extension/popup.html
+  s_21b321445ef3df::t_b724d248a173a9 1-52
+tools/browser/assets/extension/popup.js
+  s_21b321445ef3df::t_99a58eddb839af 1-69
+tools/browser/assets/extension/recording.js
+  s_21b321445ef3df::t_4b27b6a835e46f 1-81
+tools/browser/assets/extension/sandbox.html
+  s_21b321445ef3df::t_a0438a2846a153 1-6
+tools/browser/assets/extension/sandbox.js
+  s_21b321445ef3df::t_e3428f346821a0 1-79
+tools/browser/assets/extension/schema.json
+  s_21b321445ef3df::t_5172814c19a721 1-48
+tools/browser/assets/extension/scripts.js
+  s_21b321445ef3df::t_369e1258c426cf 1-78
+tools/browser/assets/extension/sessions.js
+  s_21b321445ef3df::t_9e09c010efaf64 1-172
+tools/browser/assets/extension/video.js
+  s_21b321445ef3df::t_35316ca41382a5 1-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "97b695bee8c4cc0c26b12670578fd2cf9b5907c4",
+  "prompts": {},
+  "sessions": {
+    "s_21b321445ef3df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc71-abbb-7210-9599-74be6d79caa4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
