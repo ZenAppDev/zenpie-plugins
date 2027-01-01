@@ -1,0 +1,26 @@
+[package]
+name = "tools-sessions"
+description = "ZenPie 本机跨 Agent 会话检索"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hmac = "0.13"
+sha2 = "0.11"
+serde_json.workspace = true
+zenpie-decl.workspace = true
+zenpie-plugin.workspace = true
+zenpie-plugins-kit.workspace = true
+
+[dev-dependencies]
+zenpie-host.workspace = true
+zenpie-plugins-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

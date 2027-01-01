@@ -179,6 +179,15 @@ jobs:
             cargo nextest run $RUST_PKG_ARGS --no-fail-fast --status-level fail --final-status-level pass
           fi
 
+      - uses: actions/setup-node@v7
+        if: env.BUILD_SCOPE == 'full' || contains(env.WASM_ONLY_IDS, 'tools-sessions')
+        with:
+          node-version: '22'
+
+      - name: Test local session access with synthetic histories
+        if: env.BUILD_SCOPE == 'full' || contains(env.WASM_ONLY_IDS, 'tools-sessions')
+        run: node --test tools/sessions/tests/*.test.cjs
+
       - name: Build Core Wasm plugins
         run: |
           set -euo pipefail
