@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "ZenPie Browser",
+  "version": "0.0.1",
+  "description": "让 ZenPie 在 Chrome 或 Microsoft Edge 的独立后台标签中浏览网页、填写表单、读取快照并截图。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7BkqIQmPLFFm2zM5m2X9t3fXqz1cx1UjT2e+zh598x80XZK1rOQLUwGlYA2TwgtN7hR1C7qI7lI3v4jSd9wnBpbTLQRXvqE3P9NxP/KI1S5VRLJbjzrjHsD6Q4xk9mTINGscnIdh5PfD+nCLlpIhYSACqsKJ9RNV4ZSWc/JtUDE1g6X4TVZ0KHjMy/xLABTwEZ3ijYXqbIW7QD9XHsKc4lIHx7t5fT0RtUZ8rUEgeENR6pWeJ40wue+809Hf/E0PHLh888b6ywA+Ei2xmaoDAjQPMKeLP/yepkN5Wab0GVFtEPtbdlAYXquC43rvsXcR8zEa2aCVWWxdjWXj5DgnPwIDAQAB",
+  "incognito": "not_allowed",
+  "minimum_chrome_version": "125",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "webNavigation",
+    "tabGroups",
+    "storage",
+    "alarms",
+    "offscreen"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "ZenPie Browser",
+    "default_popup": "popup.html"
+  },
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "sandbox": {
+    "pages": [
+      "sandbox.html"
+    ]
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' ws://127.0.0.1:*",
+    "sandbox": "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-eval'; worker-src blob:; connect-src 'none';"
+  }
+}

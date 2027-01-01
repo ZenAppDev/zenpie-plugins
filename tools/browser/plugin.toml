@@ -1,0 +1,29 @@
+schema_version = 1
+id = "tools-browser"
+name = "ZenPie Browser"
+version = "0.0.1"
+abi_version = "1.1"
+decl_version = "1.0"
+min_host_version = "0.2.4"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "在 Chrome 或 Microsoft Edge 的独立标签组里浏览网页，读取无障碍快照，填写表单，截图并录制操作。需配套浏览器扩展和本机桥接程序。"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "浏览器"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["127.0.0.1"]
+
+[limits]
+call_timeout_ms = 60000

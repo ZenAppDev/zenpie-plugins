@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <title>ZenPie Browser</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icon-48.png" width="32" height="32" alt="">
+    <h1>ZenPie Browser</h1>
+    <span id="version"></span>
+  </header>
+  <main>
+    <section id="connection" aria-live="polite">
+      <div class="row">
+        <h2><i></i><span id="state">正在检查连接</span></h2>
+        <button id="toggle" type="button" hidden>暂停</button>
+      </div>
+      <p id="hint">正在读取本机连接状态。</p>
+    </section>
+    <details id="pairing" open>
+      <summary>本机配对</summary>
+      <form id="settings">
+        <label for="key">配对码</label>
+        <input type="password" id="key" autocomplete="off" spellcheck="false" maxlength="64" placeholder="粘贴 64 位配对码">
+        <p>运行 <code>zenpie-browser --pair</code> 查看。请在 ZenPie 插件设置中填入同一配对码。</p>
+        <label for="port">桥接地址</label>
+        <div class="address">
+          <span>127.0.0.1</span>
+          <input type="number" id="port" aria-label="端口" min="1024" max="65535" value="3697" required>
+        </div>
+        <span id="error" role="alert" hidden></span>
+        <div class="row buttons">
+          <button id="save" type="submit">保存并连接</button>
+          <button id="forget" type="button" hidden>取消配对</button>
+        </div>
+      </form>
+    </details>
+    <div class="setting">
+      <label class="row" for="upload">
+        允许上传本机文件
+        <input type="checkbox" id="upload" role="switch">
+      </label>
+      <p>开启后，已授权的 Agent 可在网页表单中选择本机文件。仅在需要时开启。</p>
+    </div>
+  </main>
+  <footer>仅连接本机 · 在独立标签组中操作</footer>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

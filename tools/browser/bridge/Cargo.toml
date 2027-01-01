@@ -1,0 +1,21 @@
+[package]
+name = "zenpie-browser"
+description = "ZenPie Browser 本机桥接程序"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+getrandom = "0.4"
+hmac = "0.13"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11"
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tools-browser = { path = ".." }
+zenpie-plugins-kit.workspace = true
+
+[lints]
+workspace = true

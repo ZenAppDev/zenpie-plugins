@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZenPie 本地测试</title>
+<main style="min-height:1800px">
+  <h1 id="result">尚未提交</h1>
+  <label>姓名<input id="name"></label>
+  <label>城市<select id="city"><option value="bj">北京</option><option value="sh">上海</option></select></label>
+  <button onmouseenter="window.hovered=true" onclick="document.querySelector('#result').textContent='你好，'+document.querySelector('#name').value">提交</button>
+  <p><label>附件<input type="file" id="file"></label></p>
+  <button onmousedown="window.down=true">起点</button>
+  <button onmouseup="window.dragged=window.down">终点</button>
+  <button onclick="window.answer=prompt('输入文字')">询问</button>
+  <a href="/opened" target="_blank">另开</a>
+</main>
+</html>

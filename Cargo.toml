@@ -53,6 +53,8 @@ members = [
   "observers/otel",
   "observers/usage",
   "tools/web-search",
+  "tools/browser",
+  "tools/browser/bridge",
   "tools/media-gen",
   "tools/git-sync",
   "tools/model-catalog",

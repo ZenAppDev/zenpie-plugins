@@ -132,6 +132,7 @@ AI 工具插件不会直接改你的文件。它们读取你现在的设置，�
 | [`observer-usage`](observers/usage) | `observer` | `lazy` | `zenpie` | 记录请求历史、Token 与费用汇总，以及单次请求的上下文占比明细（系统提示词、各工具、技能、记忆与文件），与用量页和实时流转图联动。 |
 | [`observer-otel`](observers/otel) | `observer` | `lazy` | `zenpie` | 把请求耗时和 Token 用量发给 Grafana、Jaeger 或 Langfuse 等追踪服务。 |
 | [`tools-web-search`](tools/web-search) | `tools` | `lazy` | `zenpie` | 让 AI 工具通过多个搜索服务联网搜索和读取网页。 |
+| [`tools-browser`](tools/browser) | `tools` | `lazy` | `zenpie` | 让获授权的 Agent 在配对的 Chrome 或 Microsoft Edge 中操作独立后台标签，读取快照、截图和录制操作。需本机桥接程序和浏览器扩展。 |
 | [`tools-media-gen`](tools/media-gen) | `tools` | `lazy` | `zenpie` | 用你已添加的供应商密钥，让 AI 工具生成图片和视频。 |
 | [`tools-git-sync`](tools/git-sync) | `tools` | `lazy` | `zenpie` | 通过 HTTPS 把 ZenPie 设置备份到私有 GitHub 仓库，不需要本机装 git。 |
 | [`tools-model-catalog`](tools/model-catalog) | `tools` | `lazy` | `zenpie` | 刷新模型的上下文上限、价格和发布日期，让供应商模型信息保持最新。 |
