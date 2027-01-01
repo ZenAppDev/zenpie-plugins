@@ -10,14 +10,15 @@ pub fn describe_ui() -> PluginUiDescribe {
         layout: Some(PageLayout::FormSettings),
         config_schema: Some(ConfigSchema {
             title: Some("本机会话检索".into()),
-            description: Some("用 Node.js 22+ 运行包内 assets/sessions.cjs，指定项目、来源、Agent 和对应的调用密钥 ID（--key-id）。粘贴助手显示的配对码，保存后测试连接。".into()),
+            description: Some("在「工具 → 本机助手」中选择会话来源并启动，再将搜索和读取工具分配给可信的本机 Agent。需要 Node.js 22.15+。".into()),
             module: Some("default".into()),
             fields: vec![
                 FieldSpec {
                     key: "sessions_key".into(),
-                    label: "配对码".into(),
+                    label: "手动启动时的配对码".into(),
+                    advanced: true,
                     kind: FieldKind::Secret { pool: POOL.into() },
-                    description: Some("只保留一个有效配对码。请勿输入 ZenPie 管理密钥。".into()),
+                    description: Some("本机助手会自动配对。手动启动时只保留一个有效配对码，请勿输入管理密钥。".into()),
                     ..Default::default()
                 },
                 FieldSpec {

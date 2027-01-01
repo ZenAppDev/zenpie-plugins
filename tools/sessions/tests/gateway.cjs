@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 const { setTimeout: delay } = require("node:timers/promises");
 const { admin } = require("../../browser/setup.cjs");
 const { fixture, codexMsg, lines } = require("./fixtures.cjs");
+const { openCode, editor, kimi } = require("./clients.cjs");
 
 function extract(dir, id, packages) {
   const files = fs
@@ -58,6 +59,7 @@ async function mcp(caller, method, params = {}) {
   const response = await fetch("http://127.0.0.1:4625/mcp", {
     method: "POST",
     headers: {
+      ...caller.headers,
       authorization: "Bearer " + caller.secret,
       ...(caller.agentHint ? { "x-zenpie-agent": caller.agentHint } : {}),
       "content-type": "application/json",
@@ -66,6 +68,7 @@ async function mcp(caller, method, params = {}) {
     body: JSON.stringify({ jsonrpc: "2.0", id: ++seq, method, params }),
     signal: AbortSignal.timeout(50000),
   });
+  if (!response.ok) throw Error("MCP HTTP " + response.status);
   const message = await response.json();
   if (message.error) throw Error("MCP 返回错误 " + message.error.code + " " + message.error.message);
   return message.result;
@@ -112,12 +115,8 @@ async function run() {
         process.execPath,
         [
           path.join(src, "assets/sessions.cjs"),
-          "--project",
-          f.project,
           "--sources",
-          "claude,codex",
-          "--agents",
-          "codex",
+          "claude,codex,cursor,opencode,kimi",
           "--port",
           "4628",
           ...options,
@@ -139,7 +138,8 @@ async function run() {
     );
     assert.ok(summary.api_keys.some((row) => row.id === api.id && row.agent === "codex"));
     assert.ok(!JSON.stringify(summary).includes(api.secret));
-    const proc = await launchHelper("--key-id", api.id, "--key-id", second.id);
+    const legacy = process.env.ZENPIE_TEST_LEGACY_GATEWAY === "1";
+    let proc = await launchHelper();
     const pair = (value) =>
       execFileSync(
         process.execPath,
@@ -180,7 +180,24 @@ async function run() {
       assert.equal(d.annotations.readOnlyHint, true);
     }
     assert.ok(!(await mcp(other, "tools/list")).tools.some((d) => names.includes(d.name)));
-    // 网关能用客户端提示补全 Agent 名称。未获授权的密钥仍应在助手处被拒绝。
+    if (legacy) {
+      assert.match(await call(api, "search_sessions", { query: "checkout" }, true), /升级网关/);
+      await stop(proc);
+      proc = await launchHelper("--agents", "codex", "--key-id", api.id, "--key-id", second.id);
+      console.log("已验证旧网关无法自动扩大访问范围，显式兼容模式可用");
+    } else {
+      assert.equal((await call(second, "search_sessions", { query: "Checkout" })).results.length, 2);
+      for (const headers of [
+        { origin: "https://example.test" },
+        { "sec-fetch-site": "cross-site" },
+        { "x-zenpie-via": "test-peer" },
+        { "x-forwarded-for": "192.0.2.1" },
+      ]) {
+        assert.match(await call({ ...api, headers }, "search_sessions", { query: "checkout" }, true), /未获/);
+      }
+      console.log("已验证仅指定来源启动、同一 Agent 多连接和网页及转发请求隔离");
+    }
+    // 网关能用客户端提示补全 Agent 名称，但提示不能作为已绑定身份。
     const hinted = { ...unbound, agentHint: "codex" };
     assert.match(await call(hinted, "search_sessions", { query: "checkout" }, true), /未获/);
     console.log("已验证包内助手、配对、重复配置、按 Agent 分配和工具声明");
@@ -228,11 +245,46 @@ async function run() {
     await stop(proc);
     assert.match(await call(api, "read_session", { session }, true), /无法连接/);
     assert.ok(api.id);
-    await launchHelper("--key-id", api.id);
+    await launchHelper("--agents", "codex", "--key-id", api.id);
     assert.match(await call(api, "read_session", { session }, true), /过期/);
     assert.match(await call(second, "search_sessions", { query: "Checkout" }, true), /未获/);
     assert.equal((await call(api, "search_sessions", { query: "Checkout" })).results.length, 2);
     console.log("已验证助手离线、重启撤销编号及密钥 ID 白名单");
+    await Promise.all([openCode(f), editor(f), kimi(f)]);
+    const all = await call(api, "search_sessions", { query: "Checkout", context: 1 });
+    assert.deepEqual(all.results.map((row) => row.agent).sort(), [
+      "claude",
+      "codex",
+      "cursor",
+      "kimi",
+      "opencode",
+    ]);
+    for (const row of all.results) {
+      const page = await call(api, "read_session", { session: row.session });
+      assert.doesNotMatch(JSON.stringify(page), /hidden|forbidden/);
+    }
+    const [summaryHit] = (
+      await call(api, "search_sessions", {
+        agent: "opencode",
+        query: "read_file",
+        include_tools: true,
+        context: 1,
+      })
+    ).results;
+    assert.equal(summaryHit.before[0].snippet, "Checkout OpenCode");
+    assert.equal(
+      (await call(api, "read_session", { session: summaryHit.session, from: summaryHit.index })).messages[0]
+        .role,
+      "tool"
+    );
+    console.log("已验证五种来源的检索、相邻摘要和只显示名称的工具调用");
+    if (!legacy) {
+      await rpc("POST", "plugins/mcp-hub/disable", {});
+      // 停用 MCP 后的兼容反射目录可能仍列出工具，但调用不得读取记录。
+      assert.match(await call(api, "search_sessions", { query: "checkout" }, true), /未获/);
+      await rpc("POST", "plugins/mcp-hub/enable", {});
+      console.log("已验证手动启动时停用 MCP 仍会拒绝访问");
+    }
     // 只操作本测试临时网关内创建的合成配对码。
     const route = "keypools/tools-sessions/sessions/keys";
     const [owned] = await poolKeys();
@@ -253,7 +305,9 @@ async function run() {
   }
 }
 
-run().catch((err) => {
-  console.error(err.message);
-  process.exitCode = 1;
-});
+module.exports = { extract, start, stop, call };
+if (require.main === module)
+  run().catch((err) => {
+    console.error(err.message);
+    process.exitCode = 1;
+  });

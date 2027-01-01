@@ -16,7 +16,7 @@ fn signed(purpose: &str, data: &str) -> Reply {
 }
 
 fn call() -> Value {
-    json!({"ctx":{"agent":"codex","caller_key_id":"test-id"},"tool":"search_sessions","arguments":{"query":"回归"}})
+    json!({"ctx":{"agent":"codex","caller_key_id":"test-id","local_mcp_agent":"codex"},"tool":"search_sessions","arguments":{"query":"回归"}})
 }
 
 #[tokio::test]
@@ -64,6 +64,7 @@ async fn reflection_and_authenticated_requests() {
     let posted: Value = serde_json::from_slice(&req.body).unwrap();
     assert_eq!(posted["nonce"], NONCE);
     assert_eq!(posted["agent"], "codex");
+    assert_eq!(posted["local_mcp_agent"], "codex");
     assert_eq!(posted["caller"], zenpie_plugins_kit::sha256_hex(b"test-id"));
     assert_eq!(posted["args"], call()["arguments"]);
     assert!(!posted.to_string().contains("test-id"));
@@ -85,7 +86,14 @@ async fn reflection_and_authenticated_requests() {
 #[tokio::test]
 async fn rejects_invalid_or_unauthorized_input_before_http() {
     let fx = Fixture::with_settings(&[(POOL, KEY)], json!({}));
+    let mut unbound = call();
+    unbound["ctx"]["local_mcp_agent"] = Value::Null;
+    let mut mismatched = call();
+    mismatched["ctx"]["local_mcp_agent"] = json!("claude");
     for payload in [
+        unbound,
+        mismatched,
+        json!({"tool":"search_sessions","ctx":call()["ctx"],"arguments":{"query":"x","local_mcp_agent":"codex"}}),
         json!({"tool":"search_sessions","arguments":{"query":"x"}}),
         json!({"tool":"search_sessions","ctx":{"agent":"codex"},"arguments":{"query":"x"}}),
         json!({"tool":"search_sessions","ctx":call()["ctx"],"arguments":{"query":"x","caller_key_id":"another"}}),

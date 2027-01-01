@@ -16,7 +16,7 @@ const sign = (purpose, data) =>
 
 async function start(t) {
   const f = await fixture();
-  const cfg = await configure({ project: f.project, ...options }, f.home);
+  const cfg = await configure({ sources: options.sources }, f.home);
   const server = createServer(cfg, key);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -48,10 +48,18 @@ async function start(t) {
   return { post, f };
 }
 
-test("要求明确指定项目、来源和每个 Agent 的调用密钥 ID，拒绝模糊绑定或密钥原文", async (t) => {
+test("按来源启动，兼容模式拒绝模糊绑定或密钥原文", async (t) => {
   const f = await fixture();
   t.after(f.clean);
-  const valid = { project: f.project, ...options };
+  for (const managed of [false, true]) {
+    const config = await configure({ sources: "claude", managed }, f.home);
+    assert.deepEqual(config.sources, ["claude"]);
+    assert.equal(config.legacyCallers, null);
+    await assert.rejects(configure({ managed }, f.home), /--sources/);
+  }
+  await assert.rejects(configure({ ...options, managed: true }, f.home), /托管模式/);
+  await assert.rejects(configure({ sources: "codex", "key-id": ["no_agent"] }, f.home));
+  await assert.rejects(configure({ ...options, project: f.project }, f.home), /已移除 --project/);
   for (const option of [
     { project: "" },
     { sources: "all" },
@@ -73,7 +81,7 @@ test("要求明确指定项目、来源和每个 Agent 的调用密钥 ID，拒�
     { port: "localhost:1234" },
     { port: "80" },
   ]) {
-    await assert.rejects(configure({ ...valid, ...option }, f.home));
+    await assert.rejects(configure({ ...options, ...option }, f.home));
   }
   assert.throws(() => createServer({}, "weak"));
 });
@@ -94,6 +102,7 @@ test("只接受本机配对请求，一次性随机数和签名绑定查询与�
   const request = {
     caller: createHash("sha256").update("key_claude").digest("hex"),
     agent: "claude",
+    local_mcp_agent: "claude",
     nonce: challenge.data,
     tool: "search_sessions",
     args: { query: "checkout", agent: "codex" },
