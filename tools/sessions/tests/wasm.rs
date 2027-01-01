@@ -39,7 +39,15 @@ async fn reflection_and_authenticated_requests() {
     );
     let ui = fx.call("ui-decl", "describe", json!({})).await.unwrap();
     assert_eq!(ui["layout"], "form_settings");
-    assert!(ui.to_string().contains("secret"));
+    let pairing = ui["config_schema"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "sessions_key")
+        .unwrap();
+    assert_eq!(pairing["kind"]["type"], "secret");
+    assert_eq!(pairing["kind"]["pool"], POOL);
+    assert_eq!(pairing["advanced"], false);
     assert!(!ui.to_string().contains(KEY));
 
     let data = json!({"results":[{"session":format!("claude:{NONCE}"),"snippet":"回归"}]});

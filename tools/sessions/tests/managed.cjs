@@ -104,11 +104,6 @@ async function run() {
     assert.equal(initial.sessions.port, 4628);
     assert.equal(initial.browser.port, 4627);
     assert.ok(!("keys" in initial) && !("keys" in initial.sessions));
-    if (process.env.ZENPIE_TEST_GUI) {
-      installBridge(path.dirname(bridge), dir);
-      await require("./desktop.cjs").desktop(children, env, bin);
-      return;
-    }
     const sessions = {
       action: "start",
       kind: "sessions",

@@ -242,7 +242,15 @@ async function main() {
       install(source, home);
     }
     installBridge(__dirname, home);
-    console.log("已安装本机桥接程序。请在 ZenPie 工具页的本机助手中启动。首次安装插件后需重启网关。");
+    console.log(
+      cmd === "install"
+        ? "已安装 tools-browser 和本机桥接程序。请重启本机 ZenPie 网关。"
+        : "已安装本机桥接程序，插件和授权设置保持不变。"
+    );
+    const start = process.platform === "win32" ? ".\\zenpie-browser.exe" : "./zenpie-browser";
+    console.log(
+      `手动启动时，在解压目录运行 ${start} 并保持终端开启。可在另一终端运行 ${start} --pair 查看配对码。`
+    );
     return;
   }
   if (cmd !== "configure") throw Error("未知命令，请运行 node setup.cjs --help。");

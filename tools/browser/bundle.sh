@@ -50,11 +50,11 @@ shasum -a 256 -c SHA256SUMS >/dev/null
 echo "校验通过。将安装 tools-browser 和本机桥接程序。只需安装桥接程序时请使用 Install-Bridge.command。"
 read -r -p "按回车开始，或按 Ctrl+C 取消。" _
 node setup.cjs install
-echo "重启网关并启用插件后，可在「工具 → 本机助手」启动桥接程序并查看配对码。使用桌面管理时请在下一步留空。"
-echo "手动配置可以为指定 Agent 启用浏览器操作，授权访问浏览器的登录状态。"
+echo "网关重启后，请确认 mcp-hub 已启用，再回到这里继续。"
+echo "获授权的 Agent 可以操作浏览器中已登录的网页。"
 read -r -p "请输入可信的 Agent ID（例如 codex），留空只安装不授权。 " agent
 if [[ -z "$agent" ]]; then
-  echo "已保留原授权设置。稍后可以再次运行安装助手。"
+  echo "已保留原授权设置。需要配对和授权时，请重新运行 Install.command，或按 README.md 手动配置。"
   exit 0
 fi
 echo "管理密钥仅用于本次本机配置。请勿在这里填入浏览器配对码。"

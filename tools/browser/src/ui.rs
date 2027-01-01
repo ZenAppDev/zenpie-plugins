@@ -10,14 +10,14 @@ pub fn describe_ui() -> PluginUiDescribe {
         layout: Some(PageLayout::FormSettings),
         config_schema: Some(ConfigSchema {
             title: Some("连接浏览器".into()),
-            description: Some("从「工具 → 本机助手」或终端启动 zenpie-browser，把配对码填入 Chrome 或 Microsoft Edge 扩展。连接后只向可信的 Agent 分配 browser。".into()),
+            description: Some("在解压目录启动 zenpie-browser，将同一配对码填入插件和 Chrome 或 Microsoft Edge 扩展。只向可信的 Agent 分配 browser。".into()),
             module: Some("default".into()),
             fields: vec![
                 FieldSpec {
                     key: "browser_key".into(),
                     label: "配对码".into(),
                     kind: FieldKind::Secret { pool: POOL.into() },
-                    description: Some("本机助手自动配对。手动启动时运行 zenpie-browser --pair 查看，再将配对码填入此处。只保留一条。".into()),
+                    description: Some("手动启动时，在另一终端运行 zenpie-browser --pair 查看配对码。只保留一个有效配对码，请勿输入管理密钥。".into()),
                     ..Default::default()
                 },
                 FieldSpec {

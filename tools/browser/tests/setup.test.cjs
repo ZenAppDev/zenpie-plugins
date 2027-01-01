@@ -1,6 +1,7 @@
 // 配置助手不得在检测到冲突时启用插件，不得重置其他工具的授权。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { configure, installBridge } = require("../setup.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -48,6 +49,27 @@ test("重复配置保留已有配对码，不按标签覆盖手动密钥", async
   const { rpc, changes } = fixture([], [{ id: 5, label: "ZenPie Browser", masked: "0000••••0000" }]);
   await configure(rpc, input);
   assert.ok(!changes.some((c) => c.route.startsWith("keypools/")));
+});
+
+test("安装命令说明如何启动和查看配对码，单独安装桥接程序不要求重启网关", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browser-install-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, ".zenpie");
+  const bridge = process.platform === "win32" ? "zenpie-browser.exe" : "zenpie-browser";
+  fs.copyFileSync(require.resolve("../setup.cjs"), path.join(dir, "setup.cjs"));
+  fs.writeFileSync(path.join(dir, bridge), "bridge");
+  fs.mkdirSync(path.join(dir, "plugin", "assets"), { recursive: true });
+  for (const file of ["plugin.toml", "plugin.wasm"]) fs.writeFileSync(path.join(dir, "plugin", file), file);
+  for (const command of ["install-bridge", "install"]) {
+    const output = execFileSync(process.execPath, ["setup.cjs", command], {
+      cwd: dir,
+      env: { ...process.env, ZENPIE_HOME: home },
+      encoding: "utf8",
+    });
+    assert.ok(output.includes(bridge + " --pair"));
+    assert.equal(output.includes("重启"), command === "install");
+    assert.equal(fs.existsSync(path.join(home, "data", "plugins", "tools-browser")), command === "install");
+  }
 });
 
 test("桥接程序可单独安装，预检与重复安装不修改原文件", (t) => {
