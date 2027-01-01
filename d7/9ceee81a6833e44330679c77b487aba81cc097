@@ -1,0 +1,49 @@
+README-ZH.md
+  s_21b321445ef3df::t_be8bcb910e27fb 135
+README.md
+  s_21b321445ef3df::t_fe03727c3f9887 135
+tools/browser/README.md
+  s_21b321445ef3df::t_3eee6879d0b16f 3,11,19,29,50,52,58-67,130,145-154
+tools/browser/assets/extension/background.js
+  s_21b321445ef3df::t_dd64ade9114edf 2,11,17
+tools/browser/assets/extension/browser-name.js
+  s_21b321445ef3df::t_4d65048700c840 1-6
+tools/browser/assets/extension/manifest.json
+  s_21b321445ef3df::t_4ede8b7f58b6fd 5
+tools/browser/assets/extension/popup.js
+  s_21b321445ef3df::t_7926c7b76addcb 19-20
+tools/browser/assets/extension/schema.json
+  s_21b321445ef3df::t_cca0cf2acbeb65 13
+tools/browser/bridge/src/relay.rs
+  s_21b321445ef3df::t_2904af0dbd7d47 20,25-27,29-33,55,86,102-106,108-109,136,233-236,332,337-340,358-359,370,377-403,407-408
+tools/browser/bundle.sh
+  s_21b321445ef3df::t_c6e936b0a6e4c6 63
+tools/browser/plugin.toml
+  s_21b321445ef3df::t_a5d573495a3b63 12
+tools/browser/src/lib.rs
+  s_21b321445ef3df::t_3821c098640f2c 22,46
+tools/browser/src/ui.rs
+  s_21b321445ef3df::t_0b34bfa24c2318 13
+tools/browser/tests/browser-name.test.cjs
+  s_21b321445ef3df::t_0dd1030d6ac3c9 1-14
+tools/browser/tests/e2e.cjs
+  s_21b321445ef3df::t_44e496508bb1d1 24,112-115,119,121,123,130-137,139,154-158,209-236,248-249,284-291,457,466
+tools/browser/tests/wasm.rs
+  s_21b321445ef3df::t_daf689789f4e26 25-36,69,79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "d79ceee81a6833e44330679c77b487aba81cc097",
+  "prompts": {},
+  "sessions": {
+    "s_21b321445ef3df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc71-abbb-7210-9599-74be6d79caa4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
