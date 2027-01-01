@@ -22,6 +22,18 @@ async fn contract_and_authenticated_transport() {
             .len(),
         28
     );
+    assert!(
+        tool["keywords"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("edge"))
+    );
+    assert!(
+        tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("Microsoft Edge")
+    );
     let ui = fx.call("ui-decl", "describe", json!({})).await.unwrap();
     assert_eq!(ui["layout"], "form_settings");
     assert!(ui.to_string().contains("secret"));
@@ -54,7 +66,7 @@ async fn contract_and_authenticated_transport() {
     );
     fx.http.push(Reply::json(
         200,
-        &json!({"content":[{"type":"text","text":"b1 Chrome"}],"isError":false}),
+        &json!({"content":[{"type":"text","text":"b1 Chrome\nb2 Edge"}],"isError":false}),
     ));
     let status = fx
         .call(
@@ -64,7 +76,7 @@ async fn contract_and_authenticated_transport() {
         )
         .await
         .unwrap();
-    assert_eq!(status, json!({"ok":true,"message":"b1 Chrome"}));
+    assert_eq!(status, json!({"ok":true,"message":"b1 Chrome\nb2 Edge"}));
 }
 
 #[tokio::test]

@@ -10,7 +10,7 @@
     "url": {"type":"string","description":"导航地址，或 wait 等待的网址片段。"},
     "text": {"type":"string","description":"要输入或等待出现的文字。"},
     "front": {"type":"boolean","description":"仅在用户要求查看时将新标签切到前台。"},
-    "browser": {"type":"string","description":"browsers 返回的编号或名称，如 b1、Chrome。"},
+    "browser": {"type":"string","description":"browsers 返回的编号或名称，如 b1、Chrome、Edge 或 Microsoft Edge。同名时使用编号。"},
     "interactive": {"type":"boolean","description":"只保留可操作元素和标题。"},
     "maxChars": {"type":"integer","minimum":1,"maximum":200000},
     "double": {"type":"boolean"},

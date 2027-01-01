@@ -1,4 +1,5 @@
 // 只有在双方都证明持有配对码后，才接受来自本机的浏览器动作。
+import { browserName } from "./browser-name.js";
 import { setActive } from "./debugger.js";
 import { dispatch, reset } from "./dispatcher.js";
 import { forgetWorkspace } from "./sessions.js";
@@ -7,12 +8,13 @@ let socket;
 let timer;
 let generation = 0;
 let backoff = 1000;
+const name = browserName(navigator);
 const enc = new TextEncoder();
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 const nonce = () => hex(crypto.getRandomValues(new Uint8Array(16)));
 
 function status(state, id) {
-  chrome.storage.session.set({ status: { state, id, at: Date.now() } });
+  chrome.storage.session.set({ status: { state, id, name, at: Date.now() } });
   chrome.action.setBadgeText({ text: state === "ready" ? "" : state === "paused" ? "Ⅱ" : "!" });
   chrome.action.setBadgeBackgroundColor({ color: state === "rejected" ? "#b2412c" : "#546479" });
 }
@@ -63,7 +65,6 @@ async function connect() {
         if (current !== generation || socket !== ws) return;
         const msg = JSON.parse(event.data);
         if (msg.type === "challenge" && !ready && !proof && /^[a-f0-9]{32}$/.test(msg.nonce)) {
-          const name = /Edg\//.test(navigator.userAgent) ? "Edge" : navigator.brave ? "Brave" : "Chrome";
           const version = chrome.runtime.getManifest().version;
           const salt = nonce();
           const data = ["v1", msg.nonce, salt, profileId, name, version].join(":");

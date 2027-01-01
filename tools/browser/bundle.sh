@@ -60,7 +60,7 @@ read -rs -p "ZenPie 管理密钥（输入隐藏） " secret
 echo
 ZENPIE_ADMIN_KEY="$secret" node setup.cjs configure --enable --agent "$agent" "$@"
 unset secret
-echo "下一步请双击 Start.command，打开浏览器扩展管理页，加载本目录的 extension 文件夹。"
+echo "下一步请双击 Start.command，在 Chrome 打开 chrome://extensions，或在 Edge 打开 edge://extensions。开启开发者模式，加载本目录的 extension 文件夹。"
 echo "请在扩展内粘贴以下配对码，勿分享或截屏。"
 ./zenpie-browser --pair
 SH

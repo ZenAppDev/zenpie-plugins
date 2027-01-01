@@ -16,7 +16,8 @@ async function show() {
   ]);
   const state = paused ? "paused" : !key ? "unpaired" : status?.state || "offline";
   const [label, hint] = labels[state] || labels.offline;
-  $("state").textContent = label + (state === "ready" && status.id ? " · " + status.id : "");
+  $("state").textContent =
+    state === "ready" ? [label, status.id, status.name].filter(Boolean).join(" · ") : label;
   $("hint").textContent = hint;
   $("connection").dataset.state = state;
   $("toggle").hidden = !key;

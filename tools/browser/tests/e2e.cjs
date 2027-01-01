@@ -21,6 +21,7 @@ const hash = (s) => createHash("sha256").update(s).digest("hex");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zpb-test-"));
 const file = path.join(dir, "example.txt");
 const browsers = [];
+const primary = process.env.BROWSER_TEST_EDGE ? "Edge" : "Chrome";
 const covered = new Set();
 let bridge, zen, port, url;
 const page = fs.readFileSync(path.join(__dirname, "page.html"), "utf8");
@@ -108,24 +109,34 @@ async function call(action, args = {}, error) {
   return { text, image: r.content.find((p) => p.type === "image") };
 }
 
-async function ui(label) {
+async function ui(label, product = primary) {
+  // 在一次性测试资料中通过管道加载扩展。正式版浏览器可能忽略 --load-extension。
+  const executablePath =
+    product === "Edge" ? process.env.BROWSER_TEST_EDGE : process.env.BROWSER_TEST_EXECUTABLE;
   const ctx = await chromium.launchPersistentContext(path.join(dir, label), {
     headless: true,
     channel: "chromium",
-    executablePath: process.env.BROWSER_TEST_EXECUTABLE,
+    executablePath,
     viewport: { width: 1180, height: 790 },
+    ignoreDefaultArgs: ["--disable-extensions"],
     args: [
-      "--disable-extensions-except=" + extension,
-      "--load-extension=" + extension,
+      "--enable-unsafe-extension-debugging",
       "--no-first-run",
       "--disable-background-networking",
       "--use-mock-keychain",
     ],
   });
   browsers.push(ctx);
-  const sw = ctx.serviceWorkers()[0] || (await ctx.waitForEvent("serviceworker", { timeout: 10000 }));
+  const cdp = await ctx.browser().newBrowserCDPSession();
+  const { id: extensionId } = await cdp.send("Extensions.loadUnpacked", { path: extension });
+  await cdp.detach();
+  const root = "chrome-extension://" + extensionId + "/";
+  const predicate = (worker) => worker.url() === root + "background.js";
+  const sw =
+    ctx.serviceWorkers().find(predicate) ||
+    (await ctx.waitForEvent("serviceworker", { predicate, timeout: 10000 }));
   const popup = await ctx.newPage();
-  await popup.goto(new URL("popup.html", sw.url()).href);
+  await popup.goto(root + "popup.html");
   const state = (name) => popup.locator('#connection[data-state="' + name + '"]').waitFor({ timeout: 9000 });
   const pair = async (secret) => {
     await popup.locator("#pairing").evaluate((e) => (e.open = true));
@@ -140,7 +151,11 @@ async function ui(label) {
   }
   await pair(key);
   await state("ready");
-  const id = (await popup.locator("#state").innerText()).match(/b\d+/)[0];
+  const status = await popup.locator("#state").innerText();
+  const id = status.match(/b\d+/)[0];
+  assert.ok(status.endsWith(" · " + product), "浏览器识别错误，扩展显示 " + status);
+  assert.ok((await call("browsers")).text.includes(id + " " + product + " ·"), "桥接程序的浏览器名称不匹配");
+  console.log(product, ctx.browser().version(), id, "配对成功");
   return { ctx, popup, sw, id, state };
 }
 
@@ -191,6 +206,34 @@ function ref(snapshot, name) {
 const evaluate = async (script, args) => JSON.parse((await call("evaluate", { script, ...args })).text);
 const tabId = (text) => text.match(/Tab (t\d+)/)[1];
 
+async function switchBrowsers(edge) {
+  const chrome = await ui("companion", "Chrome");
+  const separate = { session: "another-agent-task" };
+  await call("use_browser", { browser: "Chrome", ...separate });
+  await call("tab_new", { url: url + "/parallel", ...separate });
+  await call("use_browser", { browser: "Chrome" });
+  await call("tab_new", { url: url + "/chrome" });
+  assert.equal(await evaluate("location.pathname"), "/chrome");
+  await call("use_browser", { browser: "Microsoft Edge" });
+  assert.equal(await evaluate("location.pathname"), "/second");
+  assert.equal(await evaluate("location.pathname", separate), "/parallel");
+  await edge.popup.locator("#toggle").click();
+  await edge.state("paused");
+  await call("tabs", {}, /已断开/);
+  assert.equal(await evaluate("location.pathname", separate), "/parallel");
+  await edge.popup.locator("#toggle").click();
+  await edge.state("ready");
+  assert.equal(await evaluate("location.pathname"), "/second");
+  await call("tab_close", separate);
+  await call("use_browser", { browser: "chrome" });
+  assert.equal(await evaluate("location.pathname"), "/chrome");
+  await call("tab_close");
+  await call("use_browser", { browser: "Edge" });
+  await chrome.ctx.close();
+  browsers.pop();
+  console.log("Edge 与 Chrome 同时在线、会话隔离和重连路由通过");
+}
+
 async function test() {
   await start();
   for (const [headers, status] of [
@@ -202,7 +245,8 @@ async function test() {
     assert.equal((await post({ action: "tabs" }, headers)).status, status);
   await call("browsers", {}, /OFFLINE/);
   const { popup, sw, ctx, state, id } = await ui("first");
-  assert.match((await call("browsers")).text, new RegExp(id));
+  await call("use_browser", { browser: primary });
+  assert.ok((await call("browsers")).text.includes("* " + id + " " + primary));
   await call("use_browser", { browser: id });
   await call("use_browser", { browser: "missing" }, /未找到/);
   console.log("配对和本机访问限制通过");
@@ -237,7 +281,14 @@ async function test() {
   await call("tab_close", { tab: copy, session: "other" }, /UNACTIONABLE/);
   await call("tab_select", { tab: copy, session: "other" }, /UNACTIONABLE/);
   await call("tab_close", { tab: copy });
-  for (const bad of ["chrome://settings", "file:///tmp/test", "javascript:alert(1)", "data:text/html,x"]) {
+  for (const bad of [
+    "chrome://settings",
+    "edge://settings",
+    "edge://extensions",
+    "file:///tmp/test",
+    "javascript:alert(1)",
+    "data:text/html,x",
+  ]) {
     await call("tab_new", { url: bad }, /PAGE_BLOCKED/);
   }
   const tab = tabId((await call("tab_new")).text);
@@ -403,8 +454,7 @@ async function test() {
   console.log("同源与跨域 iframe、Shadow DOM 及网站拒绝访问的提示通过");
   const second = await ui("second");
   assert.notEqual(second.id, id);
-  const name = (await call("browsers")).text.includes(" Edge ") ? "Edge" : "Chrome";
-  await call("use_browser", { browser: name }, /同名/);
+  await call("use_browser", { browser: primary }, /同名/);
   assert.equal(await evaluate("location.pathname"), "/second");
   await call("use_browser", { browser: second.id });
   await call("tab_new", { url: url + "/other" });
@@ -413,6 +463,7 @@ async function test() {
   await call("use_browser", { browser: id });
   await second.ctx.close();
   browsers.pop();
+  if (primary === "Edge") await switchBrowsers({ popup, state });
   const waiting = call("wait", { seconds: 2 }, /OUTCOME_UNKNOWN/);
   await delay(250);
   await call("text", {}, /BUSY/);

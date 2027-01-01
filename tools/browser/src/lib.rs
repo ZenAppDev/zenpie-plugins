@@ -19,7 +19,7 @@ pub const MAX_REQUEST: usize = 512 * 1024;
 pub const MAX_REPLY: usize = 6 * 1024 * 1024;
 
 const SCHEMA: &str = include_str!("../assets/extension/schema.json");
-const DESCRIPTION: &str = "Use your own background tabs in the user's paired Chrome. Selecting a user's tab opens a copy. Only use front=true when asked. Use the same optional session name across calls for parallel tasks.\n\
+const DESCRIPTION: &str = "Use your own background tabs in the user's paired Chrome or Microsoft Edge. Call browsers to list connections, then use_browser with Chrome, Edge or a listed id like b1 to switch for this session. Selecting a user's tab opens a copy. Only use front=true when asked. Use the same optional session name across calls for parallel tasks.\n\
 tabs, tab_new(url?, front?), tab_select(tab), tab_close(tab?), browsers, use_browser(browser), navigate(url), back, forward, reload.\n\
 snapshot(interactive?, ref?, maxChars?) returns an accessibility tree. Use its e12-style refs for click(ref, double?, button?, modifiers?), type(ref, text, clear?, submit?, slowly?), press(key, ref?), hover(ref), select(ref, values), scroll(direction?, amount?, ref?), drag(from, to), upload(ref, paths).\n\
 wait(text?, textGone?, url?, seconds?, timeout?), screenshot(ref?, fullPage?, png?, width?, height?, scale?, mobile?), evaluate(script, ref?), text(maxChars?), console(level?, limit?), dialog(accept?, promptText?). Add screenshot=true to an action for a preview. Read snapshot again for a full page instead of changes.\n\
@@ -43,7 +43,7 @@ pub fn descriptor(tool: &str) -> Result<Value, PluginError> {
     Ok(json!({
         "name": "browser", "title": "ZenPie Browser", "description": DESCRIPTION,
         "input_schema": schema, "category": "browser", "category_label": "浏览器",
-        "keywords": ["browser", "chrome", "浏览器", "快照", "截图"],
+        "keywords": ["browser", "chrome", "edge", "浏览器", "快照", "截图"],
         "annotations": {"readOnlyHint": false, "openWorldHint": true, "destructiveHint": true}
     }))
 }

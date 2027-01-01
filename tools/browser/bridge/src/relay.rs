@@ -17,15 +17,20 @@ use crate::{
     auth::{nonce, sign, valid_hex, verify},
 };
 
-const OFFLINE: &str =
-    "BROWSER_OFFLINE: 未连接浏览器，请在 Chrome 的 ZenPie Browser 扩展中配对或恢复连接。";
+const OFFLINE: &str = "BROWSER_OFFLINE: 未连接浏览器，请在 Chrome 或 Microsoft Edge 的 ZenPie Browser 扩展中配对或恢复连接。";
 const LOST: &str = "OUTCOME_UNKNOWN: 浏览器超时或断开。请重新读取页面确认结果，避免重复操作。";
 const BUSY: &str = "BUSY: 此会话还有一个动作正在执行，请稍后再试。";
 const CALL_TIMEOUT: Duration = Duration::from_secs(55);
 
-struct Browser {
+// 浏览器导入另一份资料时可能保留扩展的本地标识，跨浏览器不能据此接管已有会话。
+#[derive(Clone, PartialEq, Eq)]
+struct Profile {
     name: String,
-    profile: String,
+    id: String,
+}
+
+struct Browser {
+    profile: Profile,
     version: String,
     tx: mpsc::Sender<Job>,
 }
@@ -47,7 +52,7 @@ enum Dispatch {
 pub struct Relay {
     sequence: u64,
     browsers: BTreeMap<u64, Browser>,
-    chosen: HashMap<String, (String, Instant)>,
+    chosen: HashMap<String, (Profile, Instant)>,
 }
 
 impl Relay {
@@ -78,7 +83,7 @@ impl Relay {
             let mark = if Some(*id) == current { "*" } else { " " };
             lines.push(format!(
                 "{mark} b{id} {} · ZenPie Browser {}",
-                b.name, b.version
+                b.profile.name, b.version
             ));
         }
         mcp_text_result(&Value::String(lines.join("\n")))
@@ -94,8 +99,14 @@ impl Relay {
         }
         let id = if action == "use_browser" {
             let which = str_of(&call.args, "browser").trim();
+            let which = if which.eq_ignore_ascii_case("Microsoft Edge") {
+                "Edge"
+            } else {
+                which
+            };
             let mut matches = self.browsers.iter().filter(|(id, b)| {
-                which.eq_ignore_ascii_case(&format!("b{id}")) || b.name.eq_ignore_ascii_case(which)
+                which.eq_ignore_ascii_case(&format!("b{id}"))
+                    || b.profile.name.eq_ignore_ascii_case(which)
             });
             let Some((&id, _)) = matches.next() else {
                 return Err(mcp_error_result("未找到该浏览器，请先调用 browsers。"));
@@ -122,7 +133,7 @@ impl Relay {
             "browsers" => Some(self.list(&call.session)),
             "use_browser" => Some(mcp_text_result(&Value::String(format!(
                 "已选择 b{id} {}",
-                b.name
+                b.profile.name
             )))),
             _ => None,
         };
@@ -219,8 +230,10 @@ async fn handshake(
     let proof = sign(key, &format!("bridge:{data}"));
     Some((
         Browser {
-            name: name.to_owned(),
-            profile: profile.to_owned(),
+            profile: Profile {
+                name: name.to_owned(),
+                id: profile.to_owned(),
+            },
             version: version.to_owned(),
             tx,
         },
@@ -316,14 +329,16 @@ async fn relay(socket: &mut WebSocket, rx: &mut mpsc::Receiver<Job>) {
 mod tests {
     use super::*;
 
-    fn add(relay: &mut Relay, id: u64, profile: &str) -> mpsc::Receiver<Job> {
+    fn add(relay: &mut Relay, id: u64, name: &str, profile: &str) -> mpsc::Receiver<Job> {
         let (tx, rx) = mpsc::channel(1);
         relay.browsers.insert(
             id,
             Browser {
-                name: "Chrome".into(),
+                profile: Profile {
+                    name: name.into(),
+                    id: profile.into(),
+                },
                 version: "0.0.1".into(),
-                profile: profile.into(),
                 tx,
             },
         );
@@ -340,8 +355,8 @@ mod tests {
     #[test]
     fn selection_survives_disconnect_without_falling_back() {
         let mut r = Relay::default();
-        let _first = add(&mut r, 10, "first");
-        let _second = add(&mut r, 11, "second");
+        let _first = add(&mut r, 10, "Chrome", "first");
+        let _second = add(&mut r, 11, "Chrome", "second");
         let choose = |id| request("work", json!({"action":"use_browser","browser":id}));
         assert!(r.dispatch(choose("Chrome")).is_err());
         assert!(matches!(r.dispatch(choose("b10")), Ok(Dispatch::Reply(_))));
@@ -352,18 +367,45 @@ mod tests {
             r.dispatch(request("work", json!({"action":"text"})))
                 .is_err()
         );
-        let _reconnected = add(&mut r, 12, "first");
+        let _reconnected = add(&mut r, 12, "Chrome", "first");
         assert_eq!(r.current("work"), Some(12));
         r.chosen.get_mut("work").unwrap().1 -= Duration::from_secs(24 * 3600);
         r.expire();
         assert!(r.chosen.is_empty());
     }
 
+    #[test]
+    fn edge_selection_is_session_scoped_even_for_imported_profiles() {
+        let mut r = Relay::default();
+        let _chrome = add(&mut r, 1, "Chrome", "shared");
+        let _edge = add(&mut r, 2, "Edge", "shared");
+        let choose =
+            |session, name| request(session, json!({"action":"use_browser","browser":name}));
+        assert!(r.dispatch(choose("personal", "chrome")).is_ok());
+        assert!(r.dispatch(choose("work", "Microsoft Edge")).is_ok());
+        assert_eq!(r.current("personal"), Some(1));
+        assert_eq!(r.current("work"), Some(2));
+        r.browsers.remove(&2);
+        assert!(
+            r.dispatch(request("work", json!({"action":"tabs"})))
+                .is_err()
+        );
+        let _again = add(&mut r, 3, "Edge", "shared");
+        assert_eq!(r.current("work"), Some(3));
+        assert!(r.dispatch(choose("work", "eDgE")).is_ok());
+        let _extra = add(&mut r, 4, "Edge", "other");
+        assert!(r.dispatch(choose("work", "Microsoft Edge")).is_err());
+        assert_eq!(r.current("work"), Some(3));
+        assert!(r.dispatch(choose("work", "b4")).is_ok());
+        assert_eq!(r.current("work"), Some(4));
+        assert_eq!(r.current("personal"), Some(1));
+    }
+
     #[tokio::test]
     async fn disconnected_call_is_not_sent_to_another_browser() {
         let s = crate::Bridge::new(3697, nonce());
-        let mut rx = add(&mut s.relay.lock().unwrap(), 1, "first");
-        let mut other = add(&mut s.relay.lock().unwrap(), 0, "other");
+        let mut rx = add(&mut s.relay.lock().unwrap(), 1, "Chrome", "first");
+        let mut other = add(&mut s.relay.lock().unwrap(), 0, "Chrome", "other");
         let work = call(&s, request("test", json!({"action":"click","ref":"e1"})));
         let (answer, ()) = tokio::join!(work, async {
             let job = rx.recv().await.unwrap();

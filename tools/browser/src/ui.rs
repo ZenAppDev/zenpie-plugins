@@ -10,7 +10,7 @@ pub fn describe_ui() -> PluginUiDescribe {
         layout: Some(PageLayout::FormSettings),
         config_schema: Some(ConfigSchema {
             title: Some("连接浏览器".into()),
-            description: Some("在本机启动 zenpie-browser，把配对码分别填入此处和 Chrome 扩展。保存后测试连接，再在 MCP 工具里为可信的 Agent 启用 browser。".into()),
+            description: Some("在本机启动 zenpie-browser，把配对码分别填入此处和 Chrome 或 Microsoft Edge 扩展。保存后测试连接，再在 MCP 工具里为可信的 Agent 启用 browser。".into()),
             module: Some("default".into()),
             fields: vec![
                 FieldSpec {

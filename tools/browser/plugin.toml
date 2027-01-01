@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "在 Chrome 的独立标签组里浏览网页，读取无障碍快照，填写表单，截图并录制操作。需配套浏览器扩展和本机桥接程序。"
+description = "在 Chrome 或 Microsoft Edge 的独立标签组里浏览网页，读取无障碍快照，填写表单，截图并录制操作。需配套浏览器扩展和本机桥接程序。"
 
 [[modules]]
 slot = "tools"
