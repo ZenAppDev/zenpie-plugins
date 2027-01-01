@@ -55,6 +55,7 @@ members = [
   "tools/web-search",
   "tools/browser",
   "tools/browser/bridge",
+  "tools/sessions",
   "tools/media-gen",
   "tools/git-sync",
   "tools/model-catalog",

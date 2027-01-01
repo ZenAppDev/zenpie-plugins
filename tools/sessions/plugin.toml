@@ -1,0 +1,29 @@
+schema_version = 1
+id = "tools-sessions"
+name = "ZenPie Sessions"
+version = "0.0.1"
+abi_version = "1.1"
+decl_version = "1.0"
+min_host_version = "0.2.4"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "搜索指定项目的 Codex 和 Claude Code 本机会话，按页读取用户和助手的消息。需启动包内的 Node.js 只读助手并授权。"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+layout = "form_settings"
+label = "会话检索"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["127.0.0.1"]
+
+[limits]
+call_timeout_ms = 60000
