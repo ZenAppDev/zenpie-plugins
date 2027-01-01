@@ -59,6 +59,7 @@ async function mcp(caller, method, params = {}) {
     method: "POST",
     headers: {
       authorization: "Bearer " + caller.secret,
+      ...(caller.agentHint ? { "x-zenpie-agent": caller.agentHint } : {}),
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     },
@@ -127,6 +128,17 @@ async function run() {
     const api = await rpc("POST", "api-keys", { label: "test", agent: "codex" });
     const second = await rpc("POST", "api-keys", { label: "second", agent: "codex" });
     const other = await rpc("POST", "api-keys", { label: "other", agent: "claude" });
+    const unbound = await rpc("POST", "api-keys", { label: "unbound" });
+    const summary = JSON.parse(
+      execFileSync(bin, ["--home", dir, "key", "list", "--json"], {
+        env,
+        timeout: 8000,
+        stdio: "pipe",
+        encoding: "utf-8",
+      })
+    );
+    assert.ok(summary.api_keys.some((row) => row.id === api.id && row.agent === "codex"));
+    assert.ok(!JSON.stringify(summary).includes(api.secret));
     const proc = await launchHelper("--key-id", api.id, "--key-id", second.id);
     const pair = (value) =>
       execFileSync(
@@ -168,6 +180,9 @@ async function run() {
       assert.equal(d.annotations.readOnlyHint, true);
     }
     assert.ok(!(await mcp(other, "tools/list")).tools.some((d) => names.includes(d.name)));
+    // 网关能用客户端提示补全 Agent 名称。未获授权的密钥仍应在助手处被拒绝。
+    const hinted = { ...unbound, agentHint: "codex" };
+    assert.match(await call(hinted, "search_sessions", { query: "checkout" }, true), /未获/);
     console.log("已验证包内助手、配对、重复配置、按 Agent 分配和工具声明");
     const { results } = await call(api, "search_sessions", { query: "checkout" });
     assert.deepEqual(
@@ -178,6 +193,7 @@ async function run() {
     const page = await call(api, "read_session", { session, from: results[0].index });
     assert.equal(page.messages[0].text, "Checkout 已验收，移动端可正常滚动。");
     assert.doesNotMatch(JSON.stringify(page), /hidden/);
+    assert.match(await call(hinted, "read_session", { session }, true), /未获/);
     await call(second, "read_session", { session }, true);
     await call(api, "read_session", { session: "../.zenpie" }, true);
     assert.deepEqual((await call(api, "search_sessions", { query: "hidden" })).results, []);
