@@ -1,0 +1,83 @@
+tools/sessions/assets/sessions.cjs
+  s_21b321445ef3df::t_bc8334245df24e 1-13,15-17,19-27,49-55,57-60,67-71,76-101,111-125,131-144,147-158,161-167,178-192,196-200
+  s_21b321445ef3df::t_d7acaad6112039 14,18,28-48,56,61-66,72-75,102-110,126-130,145-146,159-160,168-177,193-195,201-205
+tools/sessions/tests/history.test.cjs
+  s_21b321445ef3df::t_8f4550b97b5f2d 11-12,16-21,23-25,28-33,41-44,57-60,65-68,78-81,102,104-105,138-141,149-163,281-289,292-293
+  s_21b321445ef3df::t_104de1cc2a04b7 166-182,184-196,198,200-209,211-233,235-275,277-278
+  s_21b321445ef3df::t_bc8334245df24e 1-10,13-15,26-27,34-40,45-54,56,61-64,69-77,82-101,106-137,142-148,164-165,279-280,291,294
+  s_21b321445ef3df::t_bd3447d8d4435b 55,290
+  s_21b321445ef3df::t_9f40222e9bcc8b 22,103,183,197,199,210,234,276
+tools/sessions/assets/pair.cjs
+  s_21b321445ef3df::t_8f2e3c53827d86 93-95,112-118,120-125,142
+  s_21b321445ef3df::t_d7f4380cb86745 1-92,96-111,119,126-141,143-157
+tools/sessions/src/wasm.rs
+  s_21b321445ef3df::t_bd3447d8d4435b 1-49,55-103,105-117
+  s_21b321445ef3df::t_d7acaad6112039 50-54,104
+tools/sessions/assets/history.cjs
+  s_21b321445ef3df::t_bc8334245df24e 1,3-8,10,12,18-28,33-35,38-44,50,55-74,77-94,101-127
+  s_21b321445ef3df::t_3471f4e4e114f7 2,9,11,13-17,36-37,51-54,75-76,95-98,100
+  s_21b321445ef3df::t_bd3447d8d4435b 45-49
+  s_21b321445ef3df::t_d7acaad6112039 99
+  s_21b321445ef3df::t_80ed4d5bf391e6 29-32
+tools/sessions/tests/gateway.cjs
+  s_21b321445ef3df::t_d7f4380cb86745 108-130
+  s_21b321445ef3df::t_11eeebbe13b113 131,135-143,145-149,220-228,230-232
+  s_21b321445ef3df::t_bc79e6c89d5237 13-15,61-62,93-99,132-134,144,153-162,173-176,187-191,200-203,205-208,214-219
+  s_21b321445ef3df::t_bd3447d8d4435b 1-12,16-60,63-92,100-107,150-152,163-172,177-186,192-199,204,209-213,233-243
+  s_21b321445ef3df::t_418d60ba5eb299 229
+tools/sessions/assets/messages.cjs
+  s_21b321445ef3df::t_3471f4e4e114f7 22-28,41-42,68-77,82-87,89,91-97,138-143,149-155,160-162,175-179,181-186,189-190,210,212-214,217-221
+  s_21b321445ef3df::t_b1e12e8c3ba180 170-171,187-188,193-195,207,209,239
+  s_21b321445ef3df::t_bc8334245df24e 1-21,29-40,43-62,66-67,88,90,98-101,133-137,144-148,156-159,163-169,172-173,180,191-192,196-200,208,211,215-216,222-238
+  s_21b321445ef3df::t_80ed4d5bf391e6 63-65,78-81,102-132,174,201-206
+tools/sessions/assets/files.cjs
+  s_21b321445ef3df::t_b1e12e8c3ba180 1-18,20-170
+  s_21b321445ef3df::t_824db377076d43 19
+.github/workflows/validate.yml
+  s_21b321445ef3df::t_d5fa5aeb76b3f8 182-190
+tools/sessions/src/ui.rs
+  s_21b321445ef3df::t_d7acaad6112039 1-47
+tools/sessions/tests/server.test.cjs
+  s_21b321445ef3df::t_a9cb3a45b563c3 1-10,12-69,73-126,128,130-131,136,145-157,167,169,185,188,190,193
+  s_21b321445ef3df::t_8f2e3c53827d86 11,70-72,127,129,132-135,137-144,158-166,168,170-184,186-187,189,191-192
+tools/sessions/tests/wasm.rs
+  s_21b321445ef3df::t_80ed4d5bf391e6 1-128
+Cargo.toml
+  s_21b321445ef3df::t_e3216c843874a1 58
+README-ZH.md
+  s_21b321445ef3df::t_b6dbd3f6429ffc 136
+README.md
+  s_21b321445ef3df::t_2c02374ab24099 136
+tools/sessions/Cargo.toml
+  s_21b321445ef3df::t_3131dc1122a6c6 1-26
+tools/sessions/README.md
+  s_21b321445ef3df::t_5a58046eb8a4a2 1-102
+tools/sessions/assets/tools.json
+  s_21b321445ef3df::t_04d32072236720 1-33
+tools/sessions/icon.svg
+  s_21b321445ef3df::t_203a2d6336c5da 1-6
+tools/sessions/plugin.toml
+  s_21b321445ef3df::t_81d9978a771880 1-29
+tools/sessions/src/lib.rs
+  s_21b321445ef3df::t_e6d4b7842f24e2 1-172
+tools/sessions/src/tests.rs
+  s_21b321445ef3df::t_1273c14749ee0e 1-85
+tools/sessions/tests/fixtures.cjs
+  s_21b321445ef3df::t_2365ac8823cb96 1-99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "d7dff2e68aed33906e17898908c3decea7d65046",
+  "prompts": {},
+  "sessions": {
+    "s_21b321445ef3df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc71-abbb-7210-9599-74be6d79caa4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
