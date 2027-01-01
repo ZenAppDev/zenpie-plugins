@@ -1,0 +1,19 @@
+.github/workflows/validate.yml
+  s_21b321445ef3df::t_161be8339c795a 182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "09a9051e48cf44d5187dee0021ed20ddaef0cf15",
+  "prompts": {},
+  "sessions": {
+    "s_21b321445ef3df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc71-abbb-7210-9599-74be6d79caa4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
