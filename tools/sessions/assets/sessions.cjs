@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 由用户在项目目录显式启动。仅使用 Node.js 内置模块，不在助手进程内接收管理密钥。
+// 由用户显式授权客户端后启动。仅使用 Node.js 内置模块，不在助手进程内接收管理密钥。
 "use strict";
 const http = require("node:http");
 const fs = require("node:fs/promises");
@@ -8,14 +8,17 @@ const os = require("node:os");
 const { parseArgs } = require("node:util");
 const { createHash, createHmac, randomBytes, timingSafeEqual } = require("node:crypto");
 const { history } = require("./history.cjs");
+const { supportsReadOnlyUri } = require("./database.cjs");
 const { QueryError } = require("./messages.cjs");
+const { search_sessions } = require("./tools.json");
+const sourcesAllowed = search_sessions.input_schema.properties.agent.enum;
 
 const HELP = [
-  "node assets/sessions.cjs --project . --sources codex,claude --agents codex --key-id key_example [--port 3698]",
-  "--project  只读取工作目录与此目录相同的消息。请在要授权的项目中运行，或指定绝对路径。",
-  "--sources  允许检索哪些本机记录，取值为 codex、claude 或 codex,claude。",
-  "--agents   允许哪些 ZenPie Agent 调用，填写绑定在密钥上的 Agent ID，多项用逗号分隔。",
-  "--key-id   必填。只填调用密钥的 ID，可重复。多个 Agent 时分别用 --key-id codex=key_a --key-id claude=key_b。",
+  "node assets/sessions.cjs --sources codex,claude [--port 3698]",
+  "--sources  允许跨项目检索的客户端，多项用逗号分隔。可选 " + sourcesAllowed.join("、") + "。",
+  "           Cursor 与 OpenCode 需要支持 SQLite 只读 URI 的 Node.js 22.15+。",
+  "在 ZenPie 中将搜索和读取工具分配给可信的本机 Agent。更改工具分配无需重启助手。",
+  "仅旧网关兼容模式需同时提供 --agents 和 --key-id，详见 README。",
   "按 Ctrl+C 停止并撤销会话编号。配对码只交给本机 ZenPie 的 sessions 密钥池。",
 ].join("\n");
 
@@ -25,8 +28,12 @@ function list(value, valid, label) {
   return items;
 }
 
-// 部分网关会用客户端提示补全 Agent，授权必须同时以网关注入的调用密钥 ID 为准。
-function bindings(agents, entries = []) {
+// 旧网关无法确认本机调用身份。仅当用户主动提供了完整的旧参数时才允许按原范围调用。
+function legacyBindings(values) {
+  if (values.agents === undefined && values["key-id"] === undefined) return null;
+  if (values.managed) throw Error("托管模式只接受会话来源，调用权限由 MCP 工具分配管理。");
+  const agents = list(values.agents, (v) => /^[A-Za-z0-9_.-]{1,64}$/.test(v), "--agents");
+  const entries = values["key-id"] ?? [];
   const callers = new Map();
   for (const entry of entries) {
     const parts = entry.trim().split("=");
@@ -47,24 +54,37 @@ function bindings(agents, entries = []) {
 }
 
 async function configure(values, home) {
-  if (!values.project?.trim()) throw Error("必须显式指定 --project。");
-  const dir = path.resolve(values.project);
-  const project = await fs.realpath(dir).catch(() => null);
-  if (!project || !(await fs.stat(project)).isDirectory()) throw Error("项目目录不可用。");
-  const sources = list(values.sources, (v) => v === "codex" || v === "claude", "--sources");
-  const agents = list(values.agents, (v) => /^[A-Za-z0-9_.-]{1,64}$/.test(v), "--agents");
-  const callers = bindings(agents, values["key-id"]);
+  // 旧命令必须明确迁移，禁止忽略旧的单项目授权并悄悄扩大访问范围。
+  if (Object.hasOwn(values, "project"))
+    throw Error(
+      "已移除 --project。现在会检索所选客户端的所有项目，请核对 --sources 和工具分配后移除旧参数。"
+    );
+  const sources = list(values.sources, (v) => sourcesAllowed.includes(v), "--sources");
+  const legacyCallers = legacyBindings(values);
   const port = values.port ?? "3698";
   if (!/^\d+$/.test(port) || +port < 1024 || +port > 65535) throw Error("端口应为 1024 到 65535 的整数。");
   const base = await fs.realpath(home);
   return {
-    project,
-    projects: new Set([dir, project]),
-    agents,
     sources,
-    callers,
+    legacyCallers,
     port: +port,
-    roots: { codex: path.join(base, ".codex/sessions"), claude: path.join(base, ".claude/projects") },
+    roots: {
+      codex: path.join(base, ".codex/sessions"),
+      claude: path.join(base, ".claude/projects"),
+      cursor: path.join(base, ".cursor"),
+      editor: path.join(
+        base,
+        process.platform === "darwin"
+          ? "Library/Application Support"
+          : process.platform === "win32"
+            ? "AppData/Roaming"
+            : ".config",
+        "Cursor/User/globalStorage/state.vscdb"
+      ),
+      kimi: path.join(base, ".kimi"),
+      kimiCode: path.join(base, ".kimi-code"),
+      opencode: path.join(base, ".local/share/opencode/opencode.db"),
+    },
   };
 }
 
@@ -163,21 +183,45 @@ function createServer(config, key) {
   return server;
 }
 
+// 网关托管时，匿名管道只传一行配对码。管道关闭即撤销本进程，避免网关异常退出留下孤儿。
+async function managedKey() {
+  const stdin = process.stdin;
+  stdin.once("end", () => process.exit(0));
+  stdin.once("error", () => process.exit(1));
+  return new Promise((resolve, reject) => {
+    let input = "";
+    stdin.setEncoding("utf8");
+    stdin.on("data", (chunk) => {
+      input += chunk;
+      if (input.length > 65) process.exit(1);
+      if (input.length === 65) {
+        if (!/^[\da-f]{64}\n$/i.test(input)) reject(Error("托管配对码无效。"));
+        else resolve(input.slice(0, 64));
+      }
+    });
+  });
+}
+
 async function main() {
   delete process.env.ZENPIE_ADMIN_KEY;
   const { values } = parseArgs({
     options: {
-      project: { type: "string" },
+      project: { type: "string" }, // 仅识别旧命令并拒绝，防止静默扩大授权。
       sources: { type: "string" },
       agents: { type: "string" },
       "key-id": { type: "string", multiple: true },
+      managed: { type: "boolean" },
       port: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) return console.log(HELP);
   const config = await configure(values, os.homedir());
-  const givenKey = process.env.ZENPIE_SESSIONS_KEY;
+  if (config.sources.some((s) => s === "cursor" || s === "opencode") && !supportsReadOnlyUri()) {
+    if (values.managed) console.log("ZENPIE_NODE_OLD");
+    throw Error("Cursor 和 OpenCode 需要支持 SQLite 只读 URI 的 Node.js 22.15 或更新版本。");
+  }
+  const givenKey = values.managed ? await managedKey() : process.env.ZENPIE_SESSIONS_KEY;
   delete process.env.ZENPIE_SESSIONS_KEY;
   if (givenKey === undefined && !process.stdout.isTTY) {
     throw Error("请在交互终端启动助手，或通过 ZENPIE_SESSIONS_KEY 提供随机配对码。");
@@ -185,14 +229,15 @@ async function main() {
   const key = givenKey ?? randomBytes(32).toString("hex");
   const server = createServer(config, key);
   server.on("error", () => {
+    if (values.managed) process.exit(1);
     console.error("无法监听本机端口，请确认端口可用。");
     process.exitCode = 1;
   });
   server.listen(config.port, "127.0.0.1", () => {
+    if (values.managed) return console.log("ZENPIE_READY_V1");
     console.log("ZenPie Sessions 已启动，端口 " + config.port + "。按 Ctrl+C 停止。");
-    console.log(
-      "项目 " + JSON.stringify(config.project) + "，来源 " + config.sources + "，授权 Agent " + config.agents
-    );
+    console.log("跨项目检索来源 " + config.sources + "。请在 ZenPie 中分配会话工具。");
+    if (config.legacyCallers) console.log("已启用旧版兼容模式，仅接受指定的调用方。");
     if (!givenKey) console.log("仅在本机配对，请勿分享或发给 Agent。\n" + key);
   });
 }

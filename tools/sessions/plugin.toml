@@ -1,7 +1,7 @@
 schema_version = 1
 id = "tools-sessions"
 name = "ZenPie Sessions"
-version = "0.0.1"
+version = "0.0.2"
 abi_version = "1.1"
 decl_version = "1.0"
 min_host_version = "0.2.4"
@@ -9,7 +9,7 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "搜索指定项目的 Codex 和 Claude Code 本机会话，按页读取用户和助手的消息。需启动包内的 Node.js 只读助手并授权。"
+description = "跨项目检索 Codex、Claude Code、Cursor、OpenCode 和 Kimi CLI 的本机会话，按页读取对话和可选的工具调用摘要。需启动只读助手并授权。"
 
 [[modules]]
 slot = "tools"

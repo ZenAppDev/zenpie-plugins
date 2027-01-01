@@ -18,7 +18,9 @@ function validate(tool, args) {
   for (const [k, v] of Object.entries(args)) {
     if (!Object.hasOwn(schema.properties, k)) throw new QueryError(400);
     const spec = schema.properties[k];
-    if (spec.type === "string") {
+    if (spec.type === "boolean") {
+      if (typeof v !== "boolean") throw new QueryError(400);
+    } else if (spec.type === "string") {
       if (
         typeof v !== "string" ||
         !v.trim() ||
@@ -58,7 +60,7 @@ function matcher(query) {
   }
   flush();
   if (!words.length || closing) throw new QueryError(400);
-  return (text) => {
+  const find = (text) => {
     const lower = text.toLowerCase();
     let first = Infinity,
       firstEnd = 0,
@@ -88,6 +90,8 @@ function matcher(query) {
     }
     return { start, end, lastEnd: pos };
   };
+  find.words = words;
+  return find;
 }
 
 // 尽量保留整组关键词，跨度超过一页时至少完整显示第一处命中。
@@ -155,27 +159,123 @@ function message(role, content, timestamp) {
   ) {
     return null;
   }
-  const time = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
+  const time =
+    typeof timestamp === "number"
+      ? new Date(timestamp).valueOf()
+      : typeof timestamp === "string"
+        ? Date.parse(timestamp)
+        : NaN;
   const visible = redact(text);
   return visible
     ? { role, timestamp: Number.isFinite(time) ? new Date(time).toISOString() : undefined, text: visible }
     : null;
 }
 
-// 只比较记录里的目录名，绝不用日志提供的路径访问磁盘。
-function sameProject(cwd, projects) {
-  return typeof cwd === "string" && path.isAbsolute(cwd) && projects.has(path.resolve(cwd));
+// 只用历史记录提供的目录名作为展示标签。既不返回绝对路径，也不据此访问文件。
+function workspaceName(cwd) {
+  if (typeof cwd !== "string" || !cwd || cwd.length > 4096) return;
+  const style = path.posix.isAbsolute(cwd) ? path.posix : path.win32.isAbsolute(cwd) ? path.win32 : null;
+  if (!style) return;
+  const name = style.basename(cwd);
+  if (!name || name === "." || name === "..") return;
+  return (
+    Array.from(
+      redact(name)
+        .replace(/[\r\n\t]/g, " ")
+        .trim()
+    )
+      .slice(0, 96)
+      .join("") || undefined
+  );
 }
 
-function decoder(file, projects, scope) {
+// 工具摘要仅取调用名。不要从工具参数、返回值、终端命令或描述字段推导摘要。
+function toolCall(name, timestamp) {
+  if (typeof name !== "string" || !/^[\w.:-]{1,96}$/.test(name) || redact(name) !== name) return null;
+  const item = message("assistant", "工具调用 · " + name, timestamp);
+  return { ...item, role: "tool" };
+}
+
+function conversation(role, content, timestamp, calls = []) {
+  if (role !== "user" && role !== "assistant") return [];
+  const parts = Array.isArray(content)
+    ? content.filter((part) => part && !part.synthetic && !part.ignored)
+    : content;
+  const visible = message(role, parts, timestamp);
+  const out = visible ? [visible] : [];
+  if (role === "assistant") {
+    const names = Array.isArray(calls)
+      ? calls.slice(0, 64).map((call) => call?.function?.name ?? call?.name)
+      : [];
+    if (Array.isArray(parts))
+      for (const part of parts) {
+        if (["tool", "tool_use", "tool-call", "tool_call"].includes(part.type))
+          names.push(part.tool ?? part.toolName ?? part.name);
+        if (names.length >= 64) break;
+      }
+    for (const name of names) {
+      const tool = toolCall(name, timestamp);
+      if (tool) out.push(tool);
+    }
+  }
+  return out;
+}
+
+function cursorMessage(role, content, time) {
+  if (role === "user") {
+    const text = textOnly(content);
+    const query = text.match(/<user_query>([\s\S]*?)<\/user_query>/i);
+    if (query) content = query[1];
+    else if (
+      /<(?:user_info|project_layout|rules|system_reminder|attached_files|agent_transcripts|cursor_rules_context|system_notification|user_query|agent_skills)\b/i.test(
+        text
+      )
+    )
+      return [];
+  }
+  return conversation(role, content, time);
+}
+
+function decoder(file) {
+  let started = false;
   let allowed = false;
+  let userTurn = false;
   let last;
   return (row) => {
-    if (!row || typeof row.type !== "string" || !row.type.trim()) {
-      // 无法确定跳过的是否为工作目录切换。下一条可信的目录记录之前禁止继承项目。
+    if (
+      !row ||
+      typeof row !== "object" ||
+      Array.isArray(row) ||
+      (!["kimi", "cursor"].includes(file.agent) && (typeof row.type !== "string" || !row.type.trim()))
+    ) {
+      // 损坏的记录可能隔断会话。等到下个可识别的回合再继续。
       allowed = false;
+      userTurn = false;
       last = null;
       return "unknown";
+    }
+    if (file.agent === "kimi" || file.agent === "cursor") {
+      if (row.isSubagent || row.isSubAgent || row.isSidechain || row.isMeta) return null;
+      file.workspace ??= workspaceName(row.cwd ?? row.workDir);
+      if (file.agent === "cursor") {
+        const role = row.role ?? row.message?.role;
+        if (row.message?.role && role !== row.message.role) return null;
+        return cursorMessage(role, row.message?.content ?? row.content, row.timestamp ?? row.createdAt);
+      }
+      if (file.wire) {
+        if (row.agentId && row.agentId !== "main") return null;
+        if (row.type === "turn.prompt") {
+          userTurn = row.origin?.kind === "user";
+          return userTurn ? message("user", row.input, row.time) : null;
+        }
+        if (!userTurn || row.type !== "context.append_loop_event") return null;
+        const event = row.event;
+        if (event?.type === "content.part" && event.part?.type === "text")
+          return message("assistant", event.part.text, row.time);
+        if (event?.type === "tool.call") return toolCall(event.name, row.time);
+        return null;
+      }
+      return conversation(row.role, row.content, row.timestamp, row.tool_calls);
     }
     if (file.agent === "claude") {
       if (
@@ -183,43 +283,35 @@ function decoder(file, projects, scope) {
         row.isSidechain ||
         row.isMeta ||
         row.isCompactSummary ||
-        row.toolUseResult ||
-        typeof row.cwd !== "string" ||
-        !path.isAbsolute(row.cwd)
+        row.toolUseResult
       )
         return null;
       if (row.sessionId && row.sessionId !== file.name.slice(0, -6)) return null;
       if (row.message?.role && row.message.role !== row.type) return null;
-      // 以首条有明确归属的主对话识别 Claude 文件，后续每条消息仍独立核对目录。
-      if (!sameProject(row.cwd, projects)) return scope.owned ? null : "stop";
-      scope.owned = true;
-      return message(row.type, row.message?.content, row.timestamp);
+      file.workspace ??= workspaceName(row.cwd);
+      return conversation(row.type, row.message?.content, row.timestamp);
     }
     const p = row.payload;
     if (row.type === "session_meta") {
-      // 同一文件若拼接了另一会话，不能把后面的消息归给第一段。
-      if (
-        scope.owned ||
-        !sameProject(p?.cwd, projects) ||
-        (row.cwd !== undefined && !sameProject(row.cwd, projects))
-      )
-        return "stop";
-      scope.owned = allowed = true;
+      // 不拼接其他会话。重新读取同一文件时也核对会话 ID，避免文件被原地改写后串号。
+      if (started || !p || typeof p !== "object" || Array.isArray(p) || p.source?.subagent) return "stop";
+      if (file.sourceId && file.sourceId !== p.id) throw new QueryError(404);
+      if (typeof p.id === "string" && p.id.length <= 192) file.sourceId = p.id;
+      file.workspace = workspaceName(p.cwd ?? row.cwd);
+      started = allowed = true;
+      return null;
     }
-    if (!scope.owned) return null;
+    if (!started) return null;
     if (row.type === "turn_context") {
       last = null;
-      allowed = sameProject(p?.cwd, projects) && (row.cwd === undefined || sameProject(row.cwd, projects));
-      if (typeof p?.cwd !== "string" || !path.isAbsolute(p.cwd)) return "unknown";
-      return null;
+      allowed = !!p && typeof p === "object" && !Array.isArray(p);
+      return allowed ? null : "unknown";
     }
     if (!allowed || !p) return null;
-    if (
-      (row.cwd !== undefined && !sameProject(row.cwd, projects)) ||
-      (p.cwd !== undefined && !sameProject(p.cwd, projects))
-    )
-      return null;
     let msg;
+    if (row.type === "response_item" && ["function_call", "custom_tool_call"].includes(p.type)) {
+      return toolCall(p.name, row.timestamp);
+    }
     if (row.type === "response_item" && p.type === "message") {
       msg = message(p.role, p.content, row.timestamp);
     } else if (row.type === "event_msg" && (p.type === "agent_message" || p.type === "user_message")) {
@@ -236,4 +328,14 @@ function decoder(file, projects, scope) {
   };
 }
 
-module.exports = { QueryError, validate, matcher, matchOffset, decoder, redact };
+module.exports = {
+  QueryError,
+  validate,
+  matcher,
+  matchOffset,
+  decoder,
+  redact,
+  workspaceName,
+  conversation,
+  cursorMessage,
+};

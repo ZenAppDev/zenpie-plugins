@@ -6,7 +6,30 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
-const { admin, install, configure, digest } = require("../setup.cjs");
+const net = require("node:net");
+const { admin, install, installBridge, configure, digest } = require("../setup.cjs");
+
+// Unix 上的本机助手管理仅通过测试网关的 IPC 调用。
+async function assistant(home, request) {
+  const socket = net.createConnection(path.join(home, "run/zenpie.sock"));
+  socket.setTimeout(15000, () => socket.destroy(Error("IPC 超时")));
+  try {
+    socket.write(JSON.stringify({ cmd: "assistants", request }) + "\n");
+    let data = "";
+    for await (const chunk of socket) {
+      data += chunk;
+      if (data.includes("\n")) {
+        const result = JSON.parse(data);
+        if (result.err) throw Error(result.err);
+        assert.ok(result.ok);
+        return result.ok;
+      }
+    }
+    throw Error("IPC 未响应");
+  } finally {
+    socket.destroy();
+  }
+}
 
 function extract(id, dest) {
   const dir = process.env.ZENPIE_TEST_PACKAGES;
@@ -16,7 +39,7 @@ function extract(id, dest) {
   execFileSync("tar", ["-xzf", path.join(dir, packages[0]), "-C", dest]);
 }
 
-async function start(secret, bridgePort, dir) {
+async function start(secret, bridgePort, dir, managedBin) {
   const home = fs.mkdtempSync(path.join(dir, "gateway-"));
   const source = path.join(dir, "plugin");
   extract("tools-browser", source);
@@ -72,6 +95,18 @@ async function start(secret, bridgePort, dir) {
     await configure(rpc, settings);
     await configure(rpc, settings);
     assert.equal((await rpc("GET", "keypools")).find((p) => p.plugin === "tools-browser").keys.length, 1);
+    if (managedBin) {
+      installBridge(path.dirname(managedBin), home);
+      const { browser } = await assistant(home, {
+        action: "start",
+        kind: "browser",
+        digest: settings.expected,
+      });
+      assert.ok(browser.running && browser.port === bridgePort);
+      const pair = await assistant(home, { action: "pair", kind: "browser", pid: browser.pid });
+      assert.ok(pair.code === secret && pair.pid === browser.pid);
+      console.log("网关托管桥接程序，沿用已有手动配对码");
+    }
     const api = await rpc("POST", "api-keys", { label: "qa", agent: "codex" });
     const other = await rpc("POST", "api-keys", { label: "other", agent: "claude" });
     let seq = 0;
@@ -105,4 +140,4 @@ async function start(secret, bridgePort, dir) {
   }
 }
 
-module.exports = { start };
+module.exports = { start, assistant };

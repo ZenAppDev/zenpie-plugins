@@ -1,38 +1,9 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
-const { createHash } = require("node:crypto");
 const path = require("node:path");
-const { configure } = require("../assets/sessions.cjs");
-const { history } = require("../assets/history.cjs");
 const { redact } = require("../assets/messages.cjs");
-const { fixture, lines, codexMeta, codexMsg, claudeMsg } = require("./fixtures.cjs");
-
-const callerId = (id) => createHash("sha256").update(id).digest("hex");
-const actor = { agent: "codex", caller: callerId("key_codex") };
-async function setup(t, options = {}) {
-  const f = await fixture();
-  t.after(f.clean);
-  const c = await configure(
-    {
-      project: f.project,
-      sources: "codex,claude",
-      agents: "codex",
-      "key-id": ["key_codex", "key_second"],
-      ...options,
-    },
-    f.home
-  );
-  const execute = history(c);
-  return {
-    ...f,
-    config: c,
-    search: (query, args, ctx = actor) =>
-      execute({ ...ctx, tool: "search_sessions", args: { query, ...args } }),
-    read: (session, args, ctx = actor) =>
-      execute({ ...ctx, tool: "read_session", args: { session, ...args } }),
-  };
-}
+const { lines, codexMeta, codexMsg, claudeMsg, callerId, actor, setup } = require("./fixtures.cjs");
 
 test("按更新时间返回不同来源的最后一次命中，去重并忽略隐藏内容", async (t) => {
   const f = await setup(t);
@@ -56,15 +27,15 @@ test("按更新时间返回不同来源的最后一次命中，去重并忽略�
   const page = await f.read(results[1].session);
   assert.deepEqual(
     page.messages.map((m) => m.role),
-    ["user", "assistant", "user"]
+    ["user", "assistant", "user", "user"]
   );
-  assert.match(page.messages[2].text, /已隐藏/);
+  assert.match(page.messages[3].text, /已隐藏/);
   assert.doesNotMatch(JSON.stringify(page), /hidden|\.codex|rollout-/);
   assert.equal(page.next, null);
   const claude = await f.read(results[0].session);
   assert.deepEqual(
     claude.messages.map((m) => m.role),
-    ["user", "assistant"]
+    ["user", "assistant", "user", "user"]
   );
   assert.doesNotMatch(JSON.stringify(claude), /hidden/);
   const hit = await f.read(results[1].session, { find: "OVERFLOW auto" });
@@ -96,7 +67,7 @@ test("按 Unicode 字符翻页，不跳过长消息或恰好位于边界的下�
   await assert.rejects(f.read(hit.session, { offset: 9999 }), { status: 400 });
 });
 
-test("调用方、Agent、来源和项目隔离，错误的参数不能变成路径", async (t) => {
+test("调用方、Agent 和来源隔离，错误的参数不能变成路径", async (t) => {
   const f = await setup(t, { sources: "codex" });
   const [hit] = (await f.search("Checkout")).results;
   await assert.rejects(f.read(hit.session, {}, { ...actor, caller: callerId("key_second") }), {
@@ -111,8 +82,14 @@ test("调用方、Agent、来源和项目隔离，错误的参数不能变成路
   await assert.rejects(f.search('"未闭合'), { status: 400 });
   await assert.rejects(f.search("x", { limit: 500 }), { status: 400 });
   await assert.rejects(f.read(hit.session, { from: 0, find: "x" }), { status: 400 });
-  await fs.writeFile(f.codex, lines([codexMeta(f.other), codexMsg("user", "hidden")]));
-  assert.deepEqual((await f.read(hit.session)).messages, []);
+  await fs.writeFile(
+    f.codex,
+    lines([
+      { type: "session_meta", payload: { id: "another-session", cwd: f.other } },
+      codexMsg("user", "changed"),
+    ])
+  );
+  await assert.rejects(f.read(hit.session), { status: 404 });
 });
 
 test("跳过链接、目录替换和无会话头的 Codex 文件", { skip: process.platform === "win32" }, async (t) => {
@@ -146,7 +123,23 @@ test("忽略超大或损坏的行，安全处理跨块字符和没有末尾换�
   assert.doesNotMatch(data.results[0].snippet, /�/);
 });
 
-test("每个 Agent 只接受单独绑定的调用密钥，拒绝同名未授权调用方和交叉使用", async (t) => {
+test("默认信任网关确认的本机调用方，旧网关、冒名提示和参数内的身份不能替代授权", async (t) => {
+  const f = await setup(t, { managed: true });
+  const [hit] = (await f.search("checkout")).results;
+  const next = { agent: "new-agent", local_mcp_agent: "new-agent", caller: callerId("new") };
+  assert.equal((await f.search("checkout", {}, next)).results.length, 2);
+  await assert.rejects(f.read(hit.session, {}, next), { status: 404 });
+  for (const local_mcp_agent of [null, undefined, "", true, "claude"]) {
+    const ctx = { ...actor, local_mcp_agent };
+    const status = local_mcp_agent == null ? 426 : 403;
+    await assert.rejects(f.search("checkout", { local_mcp_agent: "codex" }, ctx), { status });
+    await assert.rejects(f.read(hit.session, {}, ctx), { status });
+  }
+  await assert.rejects(f.search("checkout", {}, { ...actor, caller: "" }), { status: 403 });
+  await assert.rejects(f.search("checkout", { local_mcp_agent: "codex" }), { status: 400 });
+});
+
+test("旧网关兼容模式只接受明确授权的调用方，拒绝同名未授权调用方和交叉使用", async (t) => {
   const f = await setup(t, { agents: "codex,claude", "key-id": ["codex=key_codex", "claude=key_claude"] });
   const claude = { agent: "claude", caller: callerId("key_claude") };
   const [hit] = (await f.search("Checkout")).results;
@@ -163,16 +156,16 @@ test("每个 Agent 只接受单独绑定的调用密钥，拒绝同名未授权�
   }
 });
 
-test("Codex 遇到不可信记录后停止继承目录，直到下次明确授权的工作目录", async (t) => {
+test("Codex 损坏的回合不会拼接后续消息，下一轮可恢复且不跨会话头", async (t) => {
   const f = await setup(t, { sources: "codex" });
   const resume = { type: "turn_context", payload: { cwd: f.project } };
   const damaged = [
-    { type: "turn_context", payload: {} },
-    { type: "turn_context", payload: { cwd: "." } },
+    { type: "turn_context", payload: null },
+    { type: "turn_context", payload: [] },
     "{",
     { type: "turn_context", payload: { cwd: f.other, large: "x".repeat(2 ** 21) } },
     null,
-    { type: "turn_context", payload: { cwd: f.other } },
+    { type: "turn_context", payload: 1 },
   ];
   const records = [codexMeta(f.project), codexMsg("user", "local")];
   for (const [i, item] of damaged.entries())
@@ -211,30 +204,58 @@ test("Codex 遇到不可信记录后停止继承目录，直到下次明确授�
   assert.deepEqual((await f.read(hit.session, { find: "foreign" })).messages, []);
 });
 
-test("更近的其他项目大文件不占用正文扫描预算", async (t) => {
+test("授权的客户端跨目录检索，无需项目存在，来源筛选仍然生效", async (t) => {
   const f = await setup(t);
-  const dir = path.join(path.dirname(path.dirname(f.claude)), "sample-more");
-  await fs.mkdir(dir);
-  const future = Date.now() / 1000 + 1;
-  for (const id of ["a", "b"]) {
-    const file = path.join(dir, id + ".jsonl");
-    await fs.writeFile(
-      file,
-      lines([
-        { type: "file-history-snapshot" },
-        claudeMsg(f.other, "user", "Checkout outside", { sessionId: id }),
-      ])
-    );
-    await fs.truncate(file, 128 * 1024 * 1024);
-    await fs.utimes(file, future, future);
-  }
-  const found = await f.search("Checkout");
-  assert.equal(found.partial, false);
+  await fs.rm(f.other, { recursive: true });
+  const result = await f.search("跨项目样例");
+  assert.deepEqual(result.results.map((r) => r.agent).sort(), ["claude", "codex"]);
+  assert.ok(result.results.every((row) => row.workspace === path.basename(f.other)));
+  assert.equal((await f.search("跨项目样例", { agent: "codex" })).results.length, 1);
+  assert.equal((await f.search("没有目录的提问")).results.length, 1);
+  assert.equal((await f.search("轮次切换")).results.length, 1);
+  assert.equal((await f.search("另一工作区的问题")).results.length, 1);
+  assert.doesNotMatch(JSON.stringify(result), /\.claude|\.codex|rollout-/);
+  const [hit] = (await f.search("跨项目样例", { agent: "claude" })).results;
+  assert.equal((await f.read(hit.session)).messages[0].text, "跨项目样例 Claude Code");
+});
+
+test("未选中的来源即使含有大文件也不占用读取预算", async (t) => {
+  const f = await setup(t, { sources: "codex" });
+  await fs.truncate(f.claude, 300 * 1024 * 1024);
+  const result = await f.search("checkout");
+  assert.equal(result.partial, false);
   assert.deepEqual(
-    found.results.map((r) => r.agent),
-    ["claude", "codex"]
+    result.results.map((r) => r.agent),
+    ["codex"]
   );
-  assert.doesNotMatch(JSON.stringify(found), /outside/);
+});
+
+test("跨项目命中按更新时间排序，默认 10 个，最多 50 个且完整保留相邻消息", async (t) => {
+  const f = await setup(t, { sources: "claude" });
+  const tag = "跨项目结果上限";
+  const time = Math.trunc(Date.now() / 1000) - 100;
+  for (let i = 0; i < 51; i++) {
+    const sessionId = "case-" + i;
+    const file = path.join(path.dirname(f.claude), sessionId + ".jsonl");
+    const cwd = path.join(f.home, "gone-" + i);
+    const rows = Array.from({ length: 7 }, (_, n) =>
+      claudeMsg(cwd, n % 2 ? "assistant" : "user", (n === 3 ? tag : "") + "🧪".repeat(330), { sessionId })
+    );
+    await fs.writeFile(file, lines(rows));
+    await fs.utimes(file, time + i, time + i);
+  }
+  const defaults = await f.search(tag);
+  assert.equal(defaults.results.length, 10);
+  assert.equal(defaults.results[0].workspace, "gone-50");
+  const page = await f.search(tag, { limit: 50, context: 3 });
+  assert.equal(page.results.length, 50);
+  assert.ok(page.limited && !page.partial);
+  assert.equal(page.results.at(-1).workspace, "gone-1");
+  assert.ok(page.results.every((hit) => hit.before.length === 3 && hit.after.length === 3));
+  assert.ok(
+    Buffer.byteLength(JSON.stringify({ data: JSON.stringify(page), proof: "x".repeat(44) })) < 512 * 1024
+  );
+  await assert.rejects(f.search(tag, { limit: 51 }), { status: 400 });
 });
 
 test("摘要和 find 按原文定位大小写展开、表情和页尾处的完整短语", async (t) => {

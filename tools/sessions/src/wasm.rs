@@ -20,7 +20,8 @@ pub fn call_tool(args: Value) -> Option<Value> {
         validate(name, arguments)?;
         let (agent, caller) = identity(&args["ctx"])?;
         exchange(Some(json!({
-            "agent":agent, "caller":caller, "tool":name, "args":arguments
+            "agent":agent, "caller":caller, "local_mcp_agent":args["ctx"]["local_mcp_agent"],
+            "tool":name, "args":arguments
         })))
     })();
     result(Ok(match output {
@@ -101,8 +102,11 @@ fn request(base: &str, key: &str, call: Option<Value>) -> Result<Value, &'static
         200 => {}
         400 => return Err("查询参数无效，请检查引号或分页位置。"),
         401 => return Err(PAIR),
-        403 => return Err("当前 Agent、调用密钥 ID 或所选会话来源未获本机助手授权。"),
+        403 => return Err("当前 Agent 或所选会话来源未获本机助手授权。"),
         404 => return Err("会话编号无效或已过期，请重新搜索。"),
+        426 => {
+            return Err("当前网关无法确认本机调用身份，请升级网关或按插件说明使用旧版兼容模式。");
+        }
         429 => return Err("只读助手正在处理其他查询，请稍后再试。"),
         503 => return Err("暂时无法读取会话，请检查本机助手及目录权限。"),
         _ => return Err(INVALID),

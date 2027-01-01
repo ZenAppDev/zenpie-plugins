@@ -1,3 +1,6 @@
+const { createHash } = require("node:crypto");
+const { configure } = require("../assets/sessions.cjs");
+const { history } = require("../assets/history.cjs");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
@@ -30,10 +33,10 @@ function lines(items) {
   return items.map((row) => (typeof row === "string" ? row : JSON.stringify(row))).join("\n") + "\n";
 }
 
-async function fixture() {
+async function fixture(projectName = "sample") {
   const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "sessions-test-")));
-  const project = path.join(home, "sample");
-  const other = path.join(home, "sample-more");
+  const project = path.join(home, projectName);
+  const other = path.join(home, projectName + "-more");
   const codex = path.join(home, ".codex/sessions/2026/12/29/rollout-test.jsonl");
   const claude = path.join(home, ".claude/projects/sample/chat.jsonl");
   await Promise.all(
@@ -57,7 +60,7 @@ async function fixture() {
       },
       codexMsg("assistant", "Checkout 已修复，使用 overflow auto"),
       { type: "turn_context", payload: { cwd: other } },
-      codexMsg("user", "hidden-turn"),
+      codexMsg("user", "轮次切换到另一个工作区"),
       { type: "turn_context", payload: { cwd: project } },
       codexMsg("user", "API_KEY=hidden-key Authorization: Bearer hidden-bearer"),
     ])
@@ -75,14 +78,19 @@ async function fixture() {
       claudeMsg(project, "user", [{ type: "tool_result", content: "hidden-result" }]),
       claudeMsg(project, "user", "hidden-meta", { isMeta: true }),
       claudeMsg(project, "assistant", "hidden-sidechain", { isSidechain: true }),
-      claudeMsg(other, "user", "hidden-project"),
+      claudeMsg(other, "user", "另一工作区的问题"),
       claudeMsg(project, "user", "hidden-session", { sessionId: "other" }),
-      claudeMsg("", "user", "hidden-unknown"),
+      claudeMsg("", "user", "没有目录的提问"),
     ])
   );
   await fs.writeFile(
     path.join(path.dirname(codex), "rollout-outside.jsonl"),
-    lines([codexMeta(other), codexMsg("assistant", "hidden-outside Checkout")])
+    lines([codexMeta(other), codexMsg("assistant", "跨项目样例 Codex")])
+  );
+  await fs.mkdir(path.join(home, ".claude/projects/old"), { recursive: true });
+  await fs.writeFile(
+    path.join(home, ".claude/projects/old/earlier.jsonl"),
+    lines([claudeMsg(other, "user", "跨项目样例 Claude Code", { sessionId: "earlier" })])
   );
   const now = Date.now() / 1000;
   await fs.utimes(codex, now - 2 * 86400, now - 2 * 86400);
@@ -96,4 +104,21 @@ async function fixture() {
   };
 }
 
-module.exports = { fixture, codexMeta, codexMsg, claudeMsg, lines };
+const callerId = (id) => createHash("sha256").update(id).digest("hex");
+const actor = { agent: "codex", local_mcp_agent: "codex", caller: callerId("key_codex") };
+async function setup(t, options = {}) {
+  const f = await fixture();
+  t.after(f.clean);
+  const c = await configure({ sources: "codex,claude", ...options }, f.home);
+  const execute = history(c);
+  return {
+    ...f,
+    config: c,
+    search: (query, args, ctx = actor) =>
+      execute({ ...ctx, tool: "search_sessions", args: { query, ...args } }),
+    read: (session, args, ctx = actor) =>
+      execute({ ...ctx, tool: "read_session", args: { session, ...args } }),
+  };
+}
+
+module.exports = { fixture, lines, codexMeta, codexMsg, claudeMsg, callerId, actor, setup };

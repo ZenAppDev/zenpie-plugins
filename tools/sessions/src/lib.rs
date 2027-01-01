@@ -1,4 +1,4 @@
-//! 仅通过用户配对的回环助手读取指定项目的历史对话。Wasm 不接受会话文件路径。
+//! 仅通过用户配对的回环助手跨项目读取已授权客户端的历史对话。Wasm 不接受会话文件路径。
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -27,7 +27,17 @@ pub fn descriptor(tool: &str) -> Result<Value, PluginError> {
     spec["name"] = json!(tool);
     spec["category"] = json!("sessions");
     spec["category_label"] = json!("会话检索");
-    spec["keywords"] = json!(["sessions", "codex", "claude", "会话", "历史记录", "对话"]);
+    spec["keywords"] = json!([
+        "sessions",
+        "codex",
+        "claude",
+        "cursor",
+        "opencode",
+        "kimi",
+        "会话",
+        "历史记录",
+        "对话"
+    ]);
     spec["annotations"] = json!({
         "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false
     });
@@ -48,7 +58,7 @@ pub fn port(config: &Value) -> Result<u16, &'static str> {
 
 fn handle_ok(s: &str) -> bool {
     s.split_once(':').is_some_and(|(agent, id)| {
-        matches!(agent, "codex" | "claude")
+        matches!(agent, "codex" | "claude" | "cursor" | "opencode" | "kimi")
             && id.len() == 32
             && id
                 .bytes()
@@ -72,6 +82,7 @@ pub fn validate(tool: &str, args: &Value) -> Result<(), &'static str> {
     for (key, value) in map {
         let field = &schema["properties"][key];
         let ok = match field["type"].as_str() {
+            Some("boolean") => value.is_boolean(),
             Some("integer") => value.as_u64().is_some_and(|n| {
                 n >= field["minimum"].as_u64().unwrap_or(0)
                     && n <= field["maximum"].as_u64().unwrap_or(u64::MAX)
@@ -106,7 +117,14 @@ pub fn identity(ctx: &Value) -> Result<(&str, String), &'static str> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
     {
-        return Err("请使用已绑定 Agent 的 ZenPie 密钥调用会话工具");
+        return Err("请使用已绑定 Agent 的本机 ZenPie 连接调用会话工具");
+    }
+    // 新网关在未绑定、网页、转发和未经过工具分配的请求里明确写 null。
+    // 缺字段仅表示旧网关，助手默认拒绝，除非手动启用了兼容模式。
+    if let Some(local) = ctx.get("local_mcp_agent")
+        && local.as_str() != Some(agent)
+    {
+        return Err("未获本机授权，请检查 Agent 连接和 MCP 工具分配");
     }
     Ok((agent, sha256_hex(key_id.as_bytes())))
 }

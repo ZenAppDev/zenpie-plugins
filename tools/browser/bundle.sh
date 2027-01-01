@@ -10,8 +10,9 @@ case "$(uname -s)" in
   *) echo "请在 macOS 或 Linux 上构建此压缩包。" >&2; exit 1 ;;
 esac
 name="ZenPie-Browser-$system-$(uname -m)"
-out="$root/dist"
+out="${ZENPIE_BROWSER_OUT:-$root/dist}"
 mkdir -p "$out"
+out="$(cd "$out" && pwd)"
 tmp=$(mktemp -d "$out/.browser.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 target="$tmp/$name"
@@ -46,13 +47,14 @@ if ! command -v node >/dev/null || ! node -e 'process.exit(Number(process.versio
   exit 1
 fi
 shasum -a 256 -c SHA256SUMS >/dev/null
-echo "校验通过。将把 tools-browser 复制到当前用户的 ZenPie 插件目录。"
+echo "校验通过。将安装 tools-browser 和本机桥接程序。只需安装桥接程序时请使用 Install-Bridge.command。"
 read -r -p "按回车开始，或按 Ctrl+C 取消。" _
 node setup.cjs install
-echo "重启网关后，可以为指定 Agent 启用浏览器操作，授权它使用浏览器的登录状态。"
+echo "网关重启后，请确认 mcp-hub 已启用，再回到这里继续。"
+echo "获授权的 Agent 可以操作浏览器中已登录的网页。"
 read -r -p "请输入可信的 Agent ID（例如 codex），留空只安装不授权。 " agent
 if [[ -z "$agent" ]]; then
-  echo "已保留原授权设置。稍后可以再次运行安装助手。"
+  echo "已保留原授权设置。需要配对和授权时，请重新运行 Install.command，或按 README.md 手动配置。"
   exit 0
 fi
 echo "管理密钥仅用于本次本机配置。请勿在这里填入浏览器配对码。"
@@ -64,7 +66,16 @@ echo "下一步请双击 Start.command，在 Chrome 打开 chrome://extensions�
 echo "请在扩展内粘贴以下配对码，勿分享或截屏。"
 ./zenpie-browser --pair
 SH
-  chmod +x "$target/Start.command" "$target/Install.command"
+  cat > "$target/Install-Bridge.command" <<'SH'
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+shasum -a 256 -c SHA256SUMS >/dev/null
+echo "仅安装本机桥接程序，保留现有插件和授权设置。"
+read -r -p "按回车开始，或按 Ctrl+C 取消。" _
+node setup.cjs install-bridge
+SH
+  chmod +x "$target/Start.command" "$target/Install.command" "$target/Install-Bridge.command"
 fi
 (
   cd "$target"

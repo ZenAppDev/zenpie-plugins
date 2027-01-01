@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{
     env,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Read, Write},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -121,10 +121,26 @@ fn router(state: Shared) -> Router {
         .with_state(state)
 }
 
+// 托管时不读用户的默认配对文件。网关退出会关闭管道，即使异常退出也不会留下桥接进程。
+fn managed_key() -> io::Result<String> {
+    let mut input = [0_u8; 65];
+    io::stdin().read_exact(&mut input)?;
+    let key = std::str::from_utf8(&input[..64]).map_err(io::Error::other)?;
+    if input[64] != b'\n' || !valid_hex(key, 64) {
+        return Err(io::Error::other("托管配对码无效"));
+    }
+    std::thread::spawn(|| {
+        let _ = io::stdin().read(&mut [0_u8; 1]);
+        std::process::exit(0);
+    });
+    Ok(key.to_string())
+}
+
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let mut port = PORT;
     let mut show = false;
+    let mut managed = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -136,6 +152,7 @@ async fn main() -> io::Result<()> {
                     .ok_or_else(|| io::Error::other("请指定 1024 到 65535 的端口"))?
             }
             "--pair" => show = true,
+            "--managed" => managed = true,
             "-h" | "--help" => {
                 println!(
                     "zenpie-browser [--port {PORT}]    启动本机桥接程序，按 Ctrl+C 停止\nzenpie-browser --pair           创建或显示配对码后退出"
@@ -145,7 +162,14 @@ async fn main() -> io::Result<()> {
             _ => return Err(io::Error::other("未知参数，请运行 zenpie-browser --help")),
         }
     }
-    let (key, created) = pairing_key()?;
+    if managed && show {
+        return Err(io::Error::other("托管模式不支持显示配对码"));
+    }
+    let (key, created) = if managed {
+        (managed_key()?, false)
+    } else {
+        pairing_key()?
+    };
     if show {
         println!("{key}");
         return Ok(());
@@ -153,7 +177,10 @@ async fn main() -> io::Result<()> {
     let state = Bridge::new(port, key);
     let listener = tokio::net::TcpListener::bind(&state.host).await?;
     eprintln!("ZenPie Browser 已在 {} 启动，按 Ctrl+C 停止。", state.host);
-    if created && io::stderr().is_terminal() {
+    if managed {
+        println!("ZENPIE_READY_V1");
+        io::stdout().flush()?;
+    } else if created && io::stderr().is_terminal() {
         eprintln!(
             "请在浏览器扩展和 ZenPie 插件中各填一次配对码，勿分享给他人。\n{}",
             state.key

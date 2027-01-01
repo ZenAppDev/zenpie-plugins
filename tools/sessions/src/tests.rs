@@ -9,10 +9,21 @@ fn schema_and_argument_boundaries() {
         assert_eq!(d["input_schema"]["additionalProperties"], false);
     }
     assert!(descriptor("list_files").is_err());
+    for agent in ["codex", "claude", "cursor", "opencode", "kimi"] {
+        assert!(
+            validate(
+                "search_sessions",
+                &json!({"query":"test","agent":agent,"context":3,"include_tools":true})
+            )
+            .is_ok()
+        );
+        let id = format!("{agent}:{}", "a".repeat(32));
+        assert!(validate("read_session", &json!({"session":id})).is_ok());
+    }
     assert!(
         validate(
             "search_sessions",
-            &json!({"query":"布局 \"回归 测试\"","agent":"claude","days":3,"limit":25})
+            &json!({"query":"布局 \"回归 测试\"","agent":"claude","days":3,"limit":50})
         )
         .is_ok()
     );
@@ -23,9 +34,11 @@ fn schema_and_argument_boundaries() {
         json!({"query":"测试","agent":"all"}),
         json!({"query":"x","path":"/"}),
         json!({"query":"x","limit":0}),
+        json!({"query":"x","include_tools":"true"}),
+        json!({"query":"x","context":4}),
         json!({"query":"a","days":1.5}),
         json!({"query":"a","days":3651}),
-        json!({"query":"x","limit":26}),
+        json!({"query":"x","limit":51}),
         json!({"query":"测".repeat(257)}),
     ] {
         assert!(validate("search_sessions", &q).is_err(), "{q}");
@@ -78,6 +91,14 @@ fn only_local_numeric_port_and_named_callers() {
     assert!(identity(&json!({"caller_key_id":"k"})).is_err());
     assert!(identity(&json!({"agent":"codex"})).is_err());
     let c = json!({"agent":"claude","caller_key_id":"k"});
+    for local in [json!(null), json!("other"), json!(false)] {
+        let mut denied = c.clone();
+        denied["local_mcp_agent"] = local;
+        assert!(identity(&denied).is_err());
+    }
+    let mut verified = c.clone();
+    verified["local_mcp_agent"] = json!("claude");
+    assert_eq!(identity(&verified), identity(&c));
     let (agent, hash) = identity(&c).unwrap();
     assert_eq!(agent, "claude");
     assert_eq!(hash.len(), 64);
