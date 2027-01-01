@@ -6,11 +6,20 @@
 
 `Agent → ZenPie /mcp → tools-browser（Wasm） → 本机桥接程序 → 浏览器扩展 → 网页`
 
-- `tools-browser` 0.0.1 可与其他 `tools` 槽位插件同时运行，按需加载。清单 [plugin.toml](plugin.toml) 声明 ABI 1.1、最低宿主 0.2.4，只允许通过宿主 HTTP 访问 `127.0.0.1`。端到端验证使用 ZenPie 0.2.4、0.4.2 和 `mcp-hub` 0.0.13。
+- `tools-browser` 0.0.2 可与其他 `tools` 槽位插件同时运行，按需加载。清单 [plugin.toml](plugin.toml) 声明 ABI 1.1、最低宿主 0.2.4，只允许通过宿主 HTTP 访问 `127.0.0.1`。托管模式需要同时支持「本机助手」的网关和桌面端，以及支持托管的新版桥接程序。
 - `zenpie-browser` 是随包提供的本机可执行文件。Wasm 客体不能自行监听端口，由它在 `127.0.0.1:3697` 接受调用并转发到配对扩展。正常运行只需保持这个进程和浏览器开启，无需 Node.js 或远程调试端口。
 - 扩展使用 Manifest V3 和 [Chromium 的调试子会话](https://developer.chrome.com/docs/extensions/reference/api/debugger#work-with-frames) 处理跨进程 iframe。请使用 Chrome 125+ 或基于 Chromium 125 及以上版本的桌面版 Microsoft Edge。扩展主动连接本机，使用 `debugger` 读取无障碍树、运行页面脚本和发送输入，用 `tabs`、`tabGroups` 和 `webNavigation` 管理标签及识别新页面来源。`storage` 和 `alarms` 用于配对和重连，`offscreen` 用于脚本沙箱和录像编码。没有申请全站内容脚本权限。
 
-## macOS 快速开始
+## 使用桌面端的本机助手
+
+1. 下载当前平台对应的配套包并核对 `SHA256SUMS`。如果已安装 `tools-browser`，在解压目录执行 `node setup.cjs install-bridge`，macOS 也可双击 `Install-Bridge.command`。首次同时安装插件和桥接程序时，执行 `node setup.cjs install` 并重启网关。
+2. 确认 `mcp-hub` 和 `tools-browser` 均已启用。进入「工具 → 本机助手」，启动浏览器桥接程序。网关只启动 `$ZENPIE_HOME/bin/zenpie-browser-bridge`（Windows 带 `.exe` 后缀）。安装脚本拒绝覆盖不同版本，升级前请先停止并移走旧程序。
+3. 点击「查看配对码」。在 Chrome 的 `chrome://extensions` 或 Edge 的 `edge://extensions` 中开启开发者模式，加载包顶层的 `extension/`。将配对码和页面显示的端口填入扩展。配对码 30 秒后自动隐藏，按 Escape 可提前隐藏。
+4. 在工具列表中只向可信的 Agent 分配 `browser`。网关负责管理进程，停止或重启会断开扩展并清空桥接程序的内存状态。网关退出时桥接程序自动停止，下次需要手动启动。
+
+托管模式复用插件密钥池中的唯一有效配对码，空池会在监听成功后自动初始化。托管时无需运行 `Start.command` 或 `setup.cjs configure`。终端模式的配对文件可能与托管配置不同，请使用当前启动方式显示的配对码。端口已占用时，本机助手不会接管或终止其他进程。
+
+## macOS 手动启动
 
 请先核对实际运行的**本机网关**版本。0.1.1 网关使用旧的插件接口，需要先升级。桌面应用显示的版本号可能与独立网关不同。
 
@@ -22,9 +31,9 @@
 
 ## 本地安装与手动配置
 
-使用当前平台的 `ZenPie-Browser-*.zip`。解压到固定目录，浏览器加载后需保留该目录。以下命令在解压后的目录执行。可先运行 `shasum -a 256 -c SHA256SUMS` 核对文件。这个本地版本没有发布到插件市场。
+使用当前平台的 `ZenPie-Browser-*.zip`。解压到固定目录，浏览器加载后需保留该目录。以下命令在解压后的目录执行。可先运行 `shasum -a 256 -c SHA256SUMS` 核对文件。
 
-1. 确认 ZenPie 中已安装并启用 `mcp-hub`。在网关所在的本机执行 `node setup.cjs install`，然后重启 ZenPie 网关。安装助手需要 Node.js 22 或更新版本，只复制并核验 `plugin/` 到 `$ZENPIE_HOME/data/plugins/tools-browser`，默认根目录为 `~/.zenpie`。遇到不同的旧版本会停止，不覆盖文件。也可以手动复制这个目录的内容。
+1. 确认 ZenPie 中已安装并启用 `mcp-hub`。在网关所在的本机执行 `node setup.cjs install`，然后重启 ZenPie 网关。安装助手需要 Node.js 22 或更新版本，会复制并核验 `plugin/` 到 `$ZENPIE_HOME/data/plugins/tools-browser`，并安装本机桥接程序。默认根目录为 `~/.zenpie`。遇到不同的旧版本会停止，不覆盖文件。也可以手动复制插件目录并直接运行包内程序。
 2. 双击 macOS 包的 `Start.command`，或在终端执行 `./zenpie-browser`。首次启动在终端显示 64 位配对码，以后用 `./zenpie-browser --pair` 查看。保持桥接进程运行。
 3. 在 Chrome 打开 `chrome://extensions`，或在 Edge 打开 `edge://extensions`。开启“开发者模式”，选择“加载已解压的扩展程序”（[Edge 安装说明](https://learn.microsoft.com/zh-cn/microsoft-edge/extensions/getting-started/extension-sideloading)），选中包顶层的 `extension/`。打开 ZenPie Browser 弹窗，粘贴配对码，点“保存并连接”，确认显示“已连接”。不要加载 `plugin/assets` 里的副本，以免浏览器写入文件改变已核验的插件摘要。
 4. 将同一配对码保存到 ZenPie 的 `tools-browser` 密钥池 `browser`，再只向可信 Agent 分配 `browser`。当前版若没有通用工具插件的密钥编辑入口，可使用下方配置助手。**浏览器只需要配对码，切勿将 ZenPie 管理密钥粘贴到扩展或发送给 Agent。**
@@ -107,7 +116,7 @@ return await browser.text({ maxChars: 2000 })
 - 上传默认关闭。打开“允许上传本机文件”后，获授权的 Agent 可以在网页中选择本机文件，请用完关闭。页面脚本 `evaluate` 使用网页本身的权限。`run` 的沙箱不能直接联网，调用的浏览器步骤仍可通过网页访问网络。单次脚本最多 60 步、45 秒，不支持在脚本里嵌套 `run`、切换浏览器或管理录制。
 - 网关工具请求有时间预算，单次 `wait` 最多 50 秒。请求最大 512 KiB，响应最大 6 MiB。截图的宽高参数为 1 至 7680 CSS 像素、倍率不超过 4，单图最多 4000 万像素。大页面可用 `ref` 局部截图。
 - 录像是页面操作后的逐帧记录，没有声音。最多同时录制 4 个会话，每个会话最多 300 帧或约 12 MiB 编码帧数据。画面可能包含敏感信息。导出后由桥接程序内存保存，单个文件上限 16 MiB，合计 64 MiB，最多 16 个，最长 30 分钟。拥有临时链接的本机进程可读取，程序退出后链接失效。缺少 H.264 编码支持时可重试 `record_stop` 并指定 `gif`。
-- 默认配对码位于 `~/.config/zenpie-browser/pairing-key`，Unix 文件权限为 `0600`。可在专用环境使用 `ZENPIE_BROWSER_KEY` 指定 64 位十六进制配对码。扩展保存在浏览器的本地存储，插件通过宿主密钥池获取。HTTP 只携带派生凭证，WebSocket 要求固定扩展来源和双向随机挑战验证。请勿分享配对码或上传密钥文件。
+- 终端启动时，默认配对码位于 `~/.config/zenpie-browser/pairing-key`，Unix 文件权限为 `0600`。可在专用环境使用 `ZENPIE_BROWSER_KEY` 指定 64 位十六进制配对码。托管时，网关通过子进程管道发送配对码。扩展保存在浏览器的本地存储，插件通过宿主密钥池获取。HTTP 只携带派生凭证，WebSocket 要求固定扩展来源和双向随机挑战验证。请勿分享配对码或上传密钥文件。
 
 ## 排查与停用
 
@@ -151,7 +160,7 @@ BROWSER_TEST_EDGE="/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edg
 
 测试使用支持 `Extensions.loadUnpacked` 的新版浏览器，扩展调试仅用于 Playwright 管道连接的一次性资料目录。日常使用无需调试启动参数。设置 `BROWSER_TEST_LONG=1` 还会验证脚本超时和长等待。`BROWSER_TEST_EXECUTABLE` 可指定 Chrome 可执行文件，`BROWSER_BRIDGE_BIN` 可指定桥接程序。
 
-全链路回归还需在 ZenPie 主仓的 `tests/scenes/in-box.sh` 隔离环境中设置 `ZENPIE_TEST_BIN` 和 `ZENPIE_TEST_PACKAGES`，后者放入 `cargo xtask pack --only tools-browser,mcp-hub` 生成的两个插件包。该模式在 4625/4626 端口临时启动测试网关，并创建独立密钥和目录。
+全链路回归还需在 ZenPie 主仓的 `tests/scenes/in-box.sh` 隔离环境中设置 `ZENPIE_TEST_BIN` 和 `ZENPIE_TEST_PACKAGES`，后者放入 `cargo xtask pack --only tools-browser,mcp-hub` 生成的两个插件包。该模式在 4625/4626 端口临时启动测试网关，并创建独立密钥和目录。Unix 下再设置 `ZENPIE_TEST_MANAGED=1` 可让测试网关托管桥接程序，验证复用已有配对码后运行全部动作。
 
 ## 许可
 

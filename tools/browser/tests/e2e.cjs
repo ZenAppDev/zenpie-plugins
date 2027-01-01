@@ -57,6 +57,11 @@ async function start() {
   await new Promise((resolve) => probe.close(resolve));
   url = "http://127.0.0.1:" + (await listen(site));
   fs.writeFileSync(file, "ZenPie test fixture");
+  if (process.env.ZENPIE_TEST_MANAGED === "1") {
+    assert.ok(process.env.ZENPIE_TEST_BIN);
+    zen = await require("./gateway.cjs").start(key, port, dir, bin);
+    return;
+  }
   bridge = spawn(bin, ["--port", String(port)], {
     stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, ZENPIE_BROWSER_KEY: key },

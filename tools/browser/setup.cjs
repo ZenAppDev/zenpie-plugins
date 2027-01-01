@@ -57,6 +57,28 @@ function install(source, home) {
   if (digest(dir) !== expected) throw Error("插件复制校验失败。");
 }
 
+// 仅把用户主动安装的本机程序放在固定位置。此目录不属于可热更新的 Wasm 资源。
+function installBridge(source, home, checkOnly = false) {
+  const suffix = process.platform === "win32" ? ".exe" : "";
+  const input = path.join(source, "zenpie-browser" + suffix);
+  const bin = path.join(home, "bin");
+  const output = path.join(bin, "zenpie-browser-bridge" + suffix);
+  if (!fs.lstatSync(input).isFile()) throw Error("桥接程序应为普通文件。");
+  if (!checkOnly) fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
+  const existing = fs.lstatSync(bin, { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory()) throw Error("桥接程序安装目录无效。");
+  const target = fs.lstatSync(output, { throwIfNoEntry: false });
+  if (target) {
+    if (!target.isFile() || target.nlink !== 1 || !fs.readFileSync(input).equals(fs.readFileSync(output))) {
+      throw Error("已有其他版本的桥接程序。请先停止并移走旧程序，未覆盖文件。");
+    }
+  } else if (!checkOnly) {
+    fs.copyFileSync(input, output, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(output, 0o700);
+  }
+  return output;
+}
+
 // 本机管理接口使用 zenpie.v1 二进制信封。只执行安装时的一次性、串行请求。
 async function admin(key, adminPort) {
   if (!key || !/^[\w.-]+$/.test(key)) throw Error("请用环境变量 ZENPIE_ADMIN_KEY 提供当前本机的管理密钥。");
@@ -141,7 +163,8 @@ async function configure(rpc, { expected, enable, agent, bridgePort, secret }) {
   }
   const pools = await rpc("GET", "keypools");
   const keys = pools.find((p) => p.plugin === pluginId && p.pool === "browser")?.keys || [];
-  if (keys.length > 1 || (keys.length && keys[0].label !== label)) {
+  const preview = secret.slice(0, 4) + "••••" + secret.slice(-4);
+  if (keys.length > 1 || (keys.length && (keys[0].label !== label || keys[0].masked !== preview))) {
     throw Error("已有手动添加的配对码，请在插件密钥池中核对，助手不会覆盖。");
   }
   const toolConfig = "plugins/tools-browser/settings/default";
@@ -177,8 +200,8 @@ async function configure(rpc, { expected, enable, agent, bridgePort, secret }) {
   }
   const config = await rpc("GET", toolConfig);
   const pool = "keypools/tools-browser/browser/keys";
-  if (keys.length) await rpc("PUT", pool + "/" + keys[0].id, { secret });
-  else await rpc("POST", pool, { label, secret });
+  // 现有配对码即使同名也不覆盖。轮换由用户在密钥池中显式处理。
+  if (!keys.length) await rpc("POST", pool, { label, secret });
   if (config.port !== endpoint) await rpc("PUT", toolConfig, { ...config, port: endpoint });
   if (agent && JSON.stringify(previous) !== JSON.stringify(hub)) {
     const latest = await rpc("GET", hubConfig);
@@ -204,17 +227,22 @@ async function main() {
   const source = path.join(__dirname, "plugin");
   if (!cmd || values.help) {
     console.log(
-      "node setup.cjs install\nnode setup.cjs configure [--enable] [--agent codex] [--port 3697] [--admin-port 3626]"
+      "node setup.cjs install\nnode setup.cjs install-bridge\nnode setup.cjs configure [--enable] [--agent codex] [--port 3697] [--admin-port 3626]"
     );
     return;
   }
   if (positionals.length !== 1) throw Error("请勿传入额外参数或密钥，请运行 node setup.cjs --help。");
   if (!fs.existsSync(source))
     throw Error("请在解压后的配套包目录执行。源码目录先运行 bash tools/browser/bundle.sh。");
-  if (cmd === "install") {
-    if (Object.keys(values).length) throw Error("install 不接受配置参数，请在重启后使用 configure。");
-    install(source, process.env.ZENPIE_HOME || path.join(os.homedir(), ".zenpie"));
-    console.log("tools-browser 已复制并核验。请重启 ZenPie，确认 mcp-hub 已启用后再运行 configure。");
+  if (cmd === "install" || cmd === "install-bridge") {
+    if (Object.keys(values).length) throw Error("安装命令不接受配置参数。");
+    const home = process.env.ZENPIE_HOME || path.join(os.homedir(), ".zenpie");
+    if (cmd === "install") {
+      installBridge(__dirname, home, true);
+      install(source, home);
+    }
+    installBridge(__dirname, home);
+    console.log("已安装本机桥接程序。请在 ZenPie 工具页的本机助手中启动。首次安装插件后需重启网关。");
     return;
   }
   if (cmd !== "configure") throw Error("未知命令，请运行 node setup.cjs --help。");
@@ -234,7 +262,7 @@ async function main() {
   }
 }
 
-module.exports = { admin, configure, digest, install };
+module.exports = { admin, configure, digest, install, installBridge };
 if (require.main === module)
   main().catch((e) => {
     console.error(e.message);
