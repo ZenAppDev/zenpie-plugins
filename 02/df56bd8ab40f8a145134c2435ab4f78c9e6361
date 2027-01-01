@@ -1,0 +1,41 @@
+tools/browser/src/ui.rs
+  s_21b321445ef3df::t_475ac754406bdf 13,20
+.github/workflows/validate.yml
+  s_21b321445ef3df::t_475ac754406bdf 183,191-193
+  s_21b321445ef3df::t_4e4c840c1e0f1f 194
+tools/browser/tests/e2e.cjs
+  s_21b321445ef3df::t_e33458436328cd 60-64
+tools/browser/plugin.toml
+  s_21b321445ef3df::t_c31db5a1046bc0 4
+tools/browser/bundle.sh
+  s_21b321445ef3df::t_695afe592073d5 13,15,50,53-54,69-78
+tools/browser/tests/setup.test.cjs
+  s_21b321445ef3df::t_5ba2faaab19d4a 4-7,39-40,47-49,51-52,54-80
+  s_21b321445ef3df::t_84de554cde4743 50,53,81-83
+tools/browser/setup.cjs
+  s_21b321445ef3df::t_3978c1c210b7f6 60,62-66,73-74,76-81,230,237-239,244-245,265
+  s_21b321445ef3df::t_695afe592073d5 61,67-72,75,166-167,203-204,240-243
+tools/browser/README.md
+  s_21b321445ef3df::t_087f462aa786e9 9,13-22,34,36,119,163
+tools/browser/tests/gateway.cjs
+  s_21b321445ef3df::t_362d4357e9b9dc 9,98-107
+  s_21b321445ef3df::t_e33458436328cd 10-32,42,108-109,143
+tools/browser/bridge/src/main.rs
+  s_21b321445ef3df::t_c31db5a1046bc0 17,124-138,143,155,165-172,180-183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "02df56bd8ab40f8a145134c2435ab4f78c9e6361",
+  "prompts": {},
+  "sessions": {
+    "s_21b321445ef3df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc71-abbb-7210-9599-74be6d79caa4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
