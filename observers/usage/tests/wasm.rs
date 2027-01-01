@@ -323,3 +323,90 @@ async fn ignores_mcp_handshake_merges_real_tool_calls_and_filters_legacy_storage
     assert_eq!(summary["lifetime_requests"], 1);
     assert_eq!(summary["by_tool"]["web_search"]["requests"], 1);
 }
+
+#[tokio::test]
+async fn legacy_history_migrates_and_trace_clear_preserves_daily_totals() {
+    use observer_usage::{UsageLedger, UsageTraceRecord};
+    let fx = Fixture::new(&[]);
+    let mut ledger = UsageLedger::default();
+    let now = 20_000 * 86_400_000u64 + 3_600_000;
+    // 大样本在优化的解释器上跑，普通调试构建也覆盖相同的迁移和清理路径。
+    let full = std::env::var_os("ZENPIE_USAGE_STRESS").is_some();
+    let hours = if full { 600 } else { 12 };
+    for hour in 0..hours {
+        for model in 0..4 {
+            ledger.record(
+                &UsageTraceRecord {
+                    request_id: format!("req-{hour}-{model}"),
+                    kind: "inference".into(),
+                    model: Some(format!("model-{model}")),
+                    started_at_ms: now - hour * 3_600_000,
+                    input_tokens: Some(100),
+                    output_tokens: Some(20),
+                    ..Default::default()
+                },
+                30,
+            );
+        }
+    }
+    let old = serde_json::to_vec(&ledger.to_json()).unwrap();
+    let count = if full { 500 } else { 4 };
+    let items = (0..count)
+        .map(|i| {
+            json!({
+                "request_id":format!("old-{i}"),"started_at_ms":now,"kind":"inference",
+                "model":"model-0","status":200,"input_tokens":100,"output_tokens":20,
+                "hops":[{"target":"test","detail":"x".repeat(900)}]
+            })
+        })
+        .collect::<Vec<_>>();
+    let traces = serde_json::to_vec(&json!({"items":items})).unwrap();
+    if full {
+        assert!(old.len() < 2 << 20 && old.len() + traces.len() > 2 << 20);
+    }
+    fx.storage.write_raw("usage-v2.json", &cas_pack(1, &old));
+    fx.storage
+        .write_raw("traces-v2.json", &cas_pack(1, &traces));
+    let event = json!({"event-type":"request.completed","payload":{
+        "request_id":"new","started_at_ms":now,"surface":"inference",
+        "model":"model-0","usage":{"input_tokens":100,"output_tokens":20}
+    }});
+    fx.observer("on-event", event.clone()).await.unwrap();
+    fx.observer("on-event", event).await.unwrap();
+    let action = |call| fx.call("ui-decl", "invoke-action", json!({"call":call}));
+    let before = action(json!({"action":"usage-recorder-info"}))
+        .await
+        .unwrap();
+    assert_eq!(before["stored_traces"], (count + 1).min(500));
+    let all = action(json!({"action":"usage-summary","range":"all"}))
+        .await
+        .unwrap();
+    assert_eq!(all["requests"], hours * 4 + 1);
+    let flow = action(json!({"action":"usage-flow-metrics","now_ms":now,"tz_offset_mins":0}))
+        .await
+        .unwrap();
+    assert_eq!(flow["by_agent"]["direct"]["today_requests"], 9);
+    let clear = action(json!({"action":"usage-clear","scope":"traces"}))
+        .await
+        .unwrap();
+    assert_eq!(clear["ok"], true);
+    let info = action(json!({"action":"usage-recorder-info"}))
+        .await
+        .unwrap();
+    assert_eq!(info["stored_traces"], 0);
+    assert_eq!(info["total_requests"], hours * 4 + 1);
+}
+
+#[tokio::test]
+async fn clear_does_not_report_success_if_the_preview_index_cannot_be_read() {
+    let fx = Fixture::new(&[]);
+    fx.storage.write_raw("mem.preview_index", b"invalid");
+    let reply = fx
+        .call(
+            "ui-decl",
+            "invoke-action",
+            json!({"call":{"action":"usage-clear"}}),
+        )
+        .await;
+    assert!(reply.is_err());
+}

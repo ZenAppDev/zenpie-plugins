@@ -82,6 +82,11 @@ impl UsageBucket {
     }
 
     pub fn to_json(&self) -> Value {
+        self.encode(false)
+    }
+
+    // 缺失计数在 from_json 中默认为零。落盘省略零值和冗余估价，保持 API 字段完整。
+    fn encode(&self, sparse: bool) -> Value {
         let mut obj = Map::with_capacity(19);
         if let Some(ref l) = self.label {
             obj.insert("label".into(), Value::String(l.clone()));
@@ -105,21 +110,21 @@ impl UsageBucket {
             ("generation_ms_sum", self.generation_ms_sum),
             ("unpriced_requests", self.unpriced_requests),
         ] {
-            obj.insert(k.into(), json!(val));
+            if !sparse || val != 0 {
+                obj.insert(k.into(), json!(val));
+            }
         }
-        obj.insert(
-            "billed_cost_usd".into(),
-            json!(round_usd(self.billed_cost_usd)),
-        );
-        obj.insert("list_cost_usd".into(), json!(round_usd(self.list_cost_usd)));
-        obj.insert(
-            "cache_saved_usd".into(),
-            json!(round_usd(self.cache_saved_usd)),
-        );
-        obj.insert(
-            "estimated_cost_usd".into(),
-            json!(round_usd(self.estimated_cost_usd)),
-        );
+        for (k, val) in [
+            ("billed_cost_usd", self.billed_cost_usd),
+            ("list_cost_usd", self.list_cost_usd),
+            ("cache_saved_usd", self.cache_saved_usd),
+            ("estimated_cost_usd", self.estimated_cost_usd),
+        ] {
+            if !sparse || (val != 0.0 && (k != "estimated_cost_usd" || val != self.billed_cost_usd))
+            {
+                obj.insert(k.into(), json!(round_usd(val)));
+            }
+        }
         Value::Object(obj)
     }
 
@@ -400,16 +405,19 @@ impl RollupCell {
         }
     }
 
-    fn to_json(&self) -> Value {
+    fn to_json(&self, sparse: bool) -> Value {
         let mut obj = Map::with_capacity(7);
         obj.insert("key".into(), self.key.to_json());
-        obj.insert("bucket".into(), self.bucket.to_json());
-        obj.insert("tps_tokens".into(), json!(self.tps_tokens));
-        obj.insert("tps_gen_ms".into(), json!(self.tps_gen_ms));
-        obj.insert(
-            "effective_input_sum".into(),
-            json!(self.effective_input_sum),
-        );
+        obj.insert("bucket".into(), self.bucket.encode(sparse));
+        for (key, value) in [
+            ("tps_tokens", self.tps_tokens),
+            ("tps_gen_ms", self.tps_gen_ms),
+            ("effective_input_sum", self.effective_input_sum),
+        ] {
+            if !sparse || value != 0 {
+                obj.insert(key.into(), json!(value));
+            }
+        }
         if self.has_token_data {
             obj.insert("has_token_data".into(), Value::Bool(true));
         }
@@ -482,10 +490,10 @@ fn parse_bucket_map(v: Option<&Value>) -> BTreeMap<String, UsageBucket> {
         .unwrap_or_default()
 }
 
-fn encode_bucket_map(map: &BTreeMap<String, UsageBucket>) -> Value {
+fn encode_bucket_map(map: &BTreeMap<String, UsageBucket>, sparse: bool) -> Value {
     let mut obj = Map::with_capacity(map.len());
     for (k, b) in map {
-        obj.insert(k.clone(), b.to_json());
+        obj.insert(k.clone(), b.encode(sparse));
     }
     Value::Object(obj)
 }
@@ -512,19 +520,19 @@ impl HourRollup {
         }
     }
 
-    fn to_json(&self) -> Value {
+    fn to_json(&self, sparse: bool) -> Value {
         let mut obj = Map::with_capacity(5);
         obj.insert(
             "cells".into(),
-            Value::Array(self.cells.iter().map(RollupCell::to_json).collect()),
+            Value::Array(self.cells.iter().map(|c| c.to_json(sparse)).collect()),
         );
         if !self.by_tool.is_empty() {
-            obj.insert("by_tool".into(), encode_bucket_map(&self.by_tool));
+            obj.insert("by_tool".into(), encode_bucket_map(&self.by_tool, sparse));
         }
         if !self.by_context_part.is_empty() {
             obj.insert(
                 "by_context_part".into(),
-                encode_bucket_map(&self.by_context_part),
+                encode_bucket_map(&self.by_context_part, sparse),
             );
         }
         if !self.latency_samples.is_empty() {
@@ -740,9 +748,17 @@ impl UsageLedger {
     }
 
     pub fn to_json(&self) -> Value {
+        self.encode(false)
+    }
+
+    pub fn storage_json(&self) -> Value {
+        self.encode(true)
+    }
+
+    fn encode(&self, sparse: bool) -> Value {
         let mut hours_obj = Map::with_capacity(self.hours.len());
         for (h, hr) in &self.hours {
-            hours_obj.insert(h.to_string(), hr.to_json());
+            hours_obj.insert(h.to_string(), hr.to_json(sparse));
         }
         let mut obj = Map::with_capacity(4);
         obj.insert("schema_version".into(), json!(self.schema_version));

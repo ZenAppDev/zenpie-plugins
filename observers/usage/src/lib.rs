@@ -6,6 +6,8 @@ pub mod pricing;
 pub mod queries;
 pub mod scrub;
 pub mod settings;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod store;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
