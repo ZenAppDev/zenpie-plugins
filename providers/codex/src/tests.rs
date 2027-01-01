@@ -489,3 +489,103 @@ fn refresh_payload_reason_permanent_classification_and_403_outcome() {
         ("rate-limited", Some(RATE_LIMIT_RETRY_MS))
     );
 }
+
+#[test]
+fn codex_headers_strip_reverse_proxy_and_cdn_headers() {
+    use zenpie_plugins_kit::{header, header_value};
+
+    let client_headers = json!([
+        header("CDN-Loop", "cloudflare"),
+        header("CF-Connecting-IP", "203.0.113.10"),
+        header("CF-IPCountry", "CN"),
+        header("CF-Ray", "a72b8b283bd42271-SJC"),
+        header("CF-Visitor", r#"{"scheme":"https"}"#),
+        header("X-Forwarded-For", "203.0.113.10"),
+        header("X-Forwarded-Host", "zenpie.example.com"),
+        header("X-Forwarded-Proto", "https"),
+        header("X-Real-IP", "203.0.113.10"),
+        header("Via", "1.1 Caddy"),
+        header("x-request-id", "req_123"),
+    ]);
+    let out = Value::Array(auth_headers_with_context(
+        &client_headers,
+        &CodexHeaderCtx {
+            access_token: "tok_test",
+            account_id: Some("acct_1"),
+            client_version: "0.179.0",
+            expect_sse: true,
+            prompt_cache_key: None,
+            model: Some("gpt-6.2-sol"),
+            service_tier: None,
+            turn_state: None,
+            cookie_header: None,
+        },
+    ));
+    for forbidden in [
+        "cdn-loop",
+        "cf-connecting-ip",
+        "cf-ipcountry",
+        "cf-ray",
+        "cf-visitor",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-real-ip",
+        "via",
+    ] {
+        assert!(
+            header_value(&out, forbidden).is_none(),
+            "codex 上游请求不得透传反代/CDN 头 `{forbidden}`"
+        );
+    }
+    assert_eq!(
+        header_value(&out, "x-request-id").as_deref(),
+        Some("req_123")
+    );
+    assert_eq!(
+        header_value(&out, "authorization").as_deref(),
+        Some("Bearer tok_test")
+    );
+}
+
+#[test]
+fn sticky_cookie_respects_http_expires_and_cf_bm_ttl() {
+    use zenpie_plugins_kit::header;
+
+    // 2026-12-31T18:51:20Z = 1798743080, 2026-12-31T19:21:20Z = 1798744880
+    let now = 1_798_743_080;
+    let resp_headers = json!([
+        header(
+            "set-cookie",
+            "__cf_bm=abc123; HttpOnly; Secure; Path=/; Domain=chatgpt.com; Expires=Thu, 31 Dec 2026 19:21:20 GMT"
+        ),
+        header(
+            "set-cookie",
+            "__cflb=old_expired; Path=/; Expires=Thu, 31 Dec 2026 18:00:00 GMT"
+        ),
+    ]);
+    let updates = extract_allowed_set_cookies(&resp_headers, now);
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0].name, "__cf_bm");
+    assert_eq!(updates[0].value.as_deref(), Some("abc123"));
+    assert_eq!(updates[0].expires_at, 1_798_744_880);
+    // 已过期的 Expires 应触发删除而非继续缓存
+    assert_eq!(updates[1].name, "__cflb");
+    assert_eq!(updates[1].value, None);
+
+    let jar = merge_cookie_jar(&json!({}), &updates, now);
+    assert_eq!(
+        render_cookie_header(&jar, 1_798_744_879).as_deref(),
+        Some("__cf_bm=abc123")
+    );
+    assert_eq!(render_cookie_header(&jar, 1_798_744_880), None);
+}
+
+#[test]
+fn cloudflare_detector_recognizes_openai_waf_block_page() {
+    let html =
+        br#"<html><body><div class="blocked-icon"></div><p>Unable to load site</p></body></html>"#;
+    assert!(is_cloudflare_challenge(html));
+    let msg = format_usage_http_error(403, html);
+    assert!(msg.contains("Cloudflare"));
+}

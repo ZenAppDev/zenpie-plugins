@@ -253,7 +253,7 @@ fn format_plan_tier(raw: Option<&str>) -> String {
     }
 }
 
-/// 判断响应体是否属于 Cloudflare 浏览器校验挑战页。
+/// 判断响应体是否属于 Cloudflare / OpenAI 边缘风控拦截页。
 pub fn is_cloudflare_challenge(raw_body: &[u8]) -> bool {
     let lower = String::from_utf8_lossy(raw_body).to_ascii_lowercase();
     lower.contains("<html")
@@ -261,7 +261,9 @@ pub fn is_cloudflare_challenge(raw_body: &[u8]) -> bool {
             || lower.contains("challenge-platform")
             || lower.contains("cf_chl")
             || lower.contains("cf-chl")
-            || lower.contains("attention required"))
+            || lower.contains("attention required")
+            || lower.contains("blocked-icon")
+            || lower.contains("unable to load site"))
 }
 
 /// 从 ChatGPT 错误响应体提取简短错误详情（兼容 `detail` 字符串/对象与 `error` 字符串/对象，截断至 200 字符）。
