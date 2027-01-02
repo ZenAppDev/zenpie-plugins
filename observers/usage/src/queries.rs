@@ -5,8 +5,8 @@ use zenpie_plugins_kit::str_of;
 
 use crate::ledger::{
     CellKey, HourRollup, PreviewIndex, TraceRing, UsageBucket, UsageLedger, UsageSettings,
-    UsageTraceRecord, is_legacy_mcp_noise_trace, is_mcp_noise_target, record_context_parts,
-    record_tools, round_usd, upsert_bucket,
+    UsageTraceRecord, is_legacy_mcp_noise_trace, record_context_parts, record_tools, round_usd,
+    upsert_bucket,
 };
 use crate::mcp::clean_mcp_tool_name;
 use crate::settings::{filter_field, normalize_bucket_key};
@@ -255,12 +255,13 @@ fn resolve_range_window(call: &Value) -> (&str, u64, u64, i32, u64) {
             0
         }
     });
+    // 多日范围按本地自然日包含今天，明细与小时汇总共用起点。
     let cutoff_ms = match range {
         "today" => day_start_ms,
         "24h" => now_ms.saturating_sub(86_400_000),
-        "7d" => now_ms.saturating_sub(7 * 86_400_000),
-        "30d" => now_ms.saturating_sub(30 * 86_400_000),
-        "90d" => now_ms.saturating_sub(90 * 86_400_000),
+        "7d" => day_start_ms.saturating_sub(6 * 86_400_000),
+        "30d" => day_start_ms.saturating_sub(29 * 86_400_000),
+        "90d" => day_start_ms.saturating_sub(89 * 86_400_000),
         _ => 0,
     };
     (range, now_ms, day_start_ms, tz_offset_mins, cutoff_ms)
@@ -714,16 +715,17 @@ pub fn query_trace_detail(ring: &TraceRing, previews: &PreviewIndex, call: &Valu
 }
 
 pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
+    query_flow_with_ledger(&UsageLedger::default(), ring, call)
+}
+
+pub fn query_flow_with_ledger(ledger: &UsageLedger, ring: &TraceRing, call: &Value) -> Value {
     let now_ms = call.get("now_ms").and_then(Value::as_u64).unwrap_or(0);
     let window_ms = call
         .get("window_ms")
         .and_then(Value::as_u64)
         .unwrap_or(90_000)
         .clamp(10_000, 3_600_000);
-    let day_start_ms = call
-        .get("day_start_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or_else(|| now_ms.saturating_sub(86_400_000));
+    let (_, _, day_start_ms, _, _) = resolve_range_window(call);
 
     let tps_cutoff = now_ms.saturating_sub(window_ms);
     let rpm_cutoff = now_ms.saturating_sub(60_000);
@@ -738,6 +740,35 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
     let mut prov_acc: BTreeMap<String, (u64, u64, f64, Option<String>)> = BTreeMap::new();
     let mut recent_edges: Vec<(String, String)> = Vec::new();
     let mut seen_edges: BTreeSet<(String, String)> = BTreeSet::new();
+
+    // 今日累计取自完整账本，近期明细只提供滑动窗口、连接和最新模型。
+    // 旧版只有明细时，按同一套归因规则重建。
+    let mut fallback = UsageLedger::default();
+    let source = if ledger.hours.is_empty() {
+        for tr in &ring.items {
+            fallback.record(tr, 90);
+        }
+        &fallback
+    } else {
+        ledger
+    };
+    for (&hour, hr) in &source.hours {
+        if hour != 0 && hour < day_start_ms / 3_600_000 {
+            continue;
+        }
+        for cell in &hr.cells {
+            let b = &cell.bucket;
+            let tokens = b.input_tokens.saturating_add(b.output_tokens);
+            let a = agent_acc.entry(cell.key.agent.clone()).or_default();
+            a.0 = a.0.saturating_add(b.requests);
+            a.1 = a.1.saturating_add(tokens);
+            a.2 += b.billed_cost_usd;
+            let p = prov_acc.entry(cell.key.provider.clone()).or_default();
+            p.0 = p.0.saturating_add(b.requests);
+            p.1 = p.1.saturating_add(tokens);
+            p.2 += b.billed_cost_usd;
+        }
+    }
 
     for (idx, tr) in ring
         .items
@@ -768,32 +799,14 @@ pub fn query_flow_metrics(ring: &TraceRing, call: &Value) -> Value {
         }
         if tr.started_at_ms == 0 || tr.started_at_ms >= day_start_ms {
             let ak = normalize_bucket_key(tr.agent.as_deref().unwrap_or("direct"));
-            let tok = tr
-                .input_tokens
-                .unwrap_or(0)
-                .saturating_add(tr.output_tokens.unwrap_or(0));
-            let cost = tr.effective_billed_cost();
-            let ae = agent_acc.entry(ak.clone()).or_insert((0, 0, 0.0));
-            ae.0 += 1;
-            ae.1 = ae.1.saturating_add(tok);
-            ae.2 += cost;
-
-            let pk = if tr.kind == "mcp" {
-                normalize_bucket_key(
-                    tr.provider
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|p| !p.is_empty() && !is_mcp_noise_target(p))
-                        .unwrap_or("mcp"),
-                )
+            let pk = normalize_bucket_key(tr.provider.as_deref().unwrap_or(if tr.kind == "mcp" {
+                "mcp"
             } else {
-                normalize_bucket_key(tr.provider.as_deref().unwrap_or("unknown"))
-            };
-            let pe = prov_acc.entry(pk.clone()).or_insert((0, 0, 0.0, None));
-            pe.0 += 1;
-            pe.1 = pe.1.saturating_add(tok);
-            pe.2 += cost;
-            if pe.3.is_none() {
+                "unknown"
+            }));
+            if let Some(pe) = prov_acc.get_mut(&pk)
+                && pe.3.is_none()
+            {
                 pe.3 = if tr.kind == "mcp" {
                     tr.model
                         .as_deref()

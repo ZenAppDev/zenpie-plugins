@@ -671,3 +671,160 @@ fn mcp_tool_calls_populate_flow_metrics_without_noise_or_tps_pollution() {
     assert_eq!(flow["by_provider"]["openai"]["latest_model"], "web_search");
     assert_eq!(flow["tok_per_sec"], 100.0);
 }
+
+#[test]
+fn calendar_ranges_include_today_and_agree_with_trace_cutoffs() {
+    let day = 86_400_000u64;
+    let midnight = 20_000 * day - 8 * 3_600_000;
+    for days in [1u64, 7, 30, 90] {
+        let range = if days == 1 {
+            "today".to_owned()
+        } else {
+            format!("{days}d")
+        };
+        let mut ledger = UsageLedger::default();
+        let mut ring = TraceRing::default();
+        let cfg = UsageSettings {
+            retention_days: 90,
+            ..Default::default()
+        };
+        for i in 0..=days {
+            let at = if i == days {
+                midnight - (days - 1) * day - 1
+            } else {
+                midnight - i * day
+            };
+            let ev = sample_completed_event(&format!("req_{i}"), at, 10_000);
+            assert!(ingest_for_test(
+                "request.completed",
+                &ev,
+                &cfg,
+                &mut ledger,
+                &mut ring
+            ));
+        }
+        let call = json!({"now_ms": midnight+45_000_000, "tz_offset_mins":480, "range":range});
+        let s = query_summary(&ledger, &ring, &call);
+        assert_eq!(s["requests"], days);
+        assert_eq!(s["timeseries"].as_array().unwrap().len() as u64, days);
+        assert_eq!(s["total_tokens"], 10_500 * days);
+        assert_eq!(
+            query_list_traces(&ring, &PreviewIndex::default(), &call)["total"],
+            days
+        );
+    }
+}
+
+#[test]
+fn daily_flow_uses_ledger_even_when_the_ring_rolls_over() {
+    let midnight = 20_000u64 * 86_400_000;
+    let mut ledger = UsageLedger::default();
+    let mut ring = TraceRing::default();
+    let cfg = UsageSettings::default();
+    for i in 0..=502 {
+        let ev = sample_completed_event(&format!("req_{i}"), midnight + i * 1000 - 1000, 10_000);
+        assert!(ingest_for_test(
+            "request.completed",
+            &ev,
+            &cfg,
+            &mut ledger,
+            &mut ring
+        ));
+    }
+    let call = json!({"range":"today","now_ms":midnight+510_000,"day_start_ms":midnight});
+    let summary = query_summary(&ledger, &ring, &call);
+    let flow = queries::query_flow_with_ledger(&ledger, &ring, &call);
+    assert_eq!(ring.items.len(), 500);
+    assert_eq!(flow["by_agent"]["claude"]["today_requests"], 502);
+    assert_eq!(
+        flow["by_provider"]["anthropic"]["today_tokens"],
+        summary["total_tokens"]
+    );
+    assert_eq!(
+        flow["by_provider"]["anthropic"]["cost_usd"],
+        summary["billed_cost_usd"]
+    );
+    assert_eq!(flow["tok_per_sec"], 250.0);
+    assert_eq!(summary["output_tps"], 250.0);
+}
+
+#[test]
+fn byte_budget_evicts_old_traces_without_discarding_usage_or_latest_id() {
+    let cfg = UsageSettings::default();
+    let mut h = crate::store::History::default();
+    for i in 0..500 {
+        let mut event = sample_completed_event(&format!("r{i}"), (10_000 + i) * 3_600_000, 10_000);
+        event["hops"] = json!([{"target":"test","detail":"x".repeat(4000)}]);
+        let tr = UsageTraceRecord::from_observer_event("request.completed", &event, &cfg).unwrap();
+        h.record(&tr, &cfg, false);
+    }
+    assert!(serde_json::to_vec(&h.ring.to_json()).unwrap().len() > 2 << 20);
+    let mut bytes = vec![];
+    crate::store::History::update(
+        |_| Ok(None),
+        |_, data| {
+            bytes = data.to_vec();
+            Ok(())
+        },
+        |state| {
+            state.ledger = h.ledger.clone();
+            state.ring = h.ring.clone();
+        },
+    )
+    .unwrap();
+    assert!(bytes.len() <= (2 << 20) + 16);
+    let (_, saved) = crate::store::History::load(|_| Ok(Some(bytes.clone()))).unwrap();
+    assert_eq!(saved.ledger, h.ledger);
+    assert!(saved.ring.items.len() < 500);
+    assert_eq!(saved.ring.items.last().unwrap().request_id, "r499");
+}
+
+#[test]
+fn original_quota_boundary_commits_request_1569_and_retry_once() {
+    use crate::store::History;
+    let cfg = UsageSettings::default();
+    let mut history = History::default();
+    let mut sample = UsageTraceRecord::from_observer_event(
+        "request.completed",
+        &sample_completed_event("r", 1_798_864_200_000, 10_000),
+        &cfg,
+    )
+    .unwrap();
+    for i in 0..1569u64 {
+        sample.started_at_ms = 1_798_864_200_000 - (522 - i / 3) * 3_600_000;
+        sample.request_id = format!("req-{}-{}", i / 3, i % 3);
+        sample.actual_model = Some(format!("model-{}", i % 3));
+        if i < 1568 {
+            history.record(&sample, &cfg, false);
+        }
+    }
+    let old_ledger = serde_json::to_vec(&history.ledger.to_json()).unwrap();
+    let old_traces = serde_json::to_vec(&history.ring.to_json()).unwrap();
+    assert!(old_ledger.len() <= 2 << 20);
+    history.record(&sample, &cfg, false);
+    assert!(serde_json::to_vec(&history.ledger.to_json()).unwrap().len() > 2 << 20);
+    let mut bytes = Vec::new();
+    History::update(
+        |key| {
+            Ok(Some(if key == USAGE_STORAGE_KEY {
+                old_ledger.clone()
+            } else {
+                old_traces.clone()
+            }))
+        },
+        |_, v| {
+            bytes = v.to_vec();
+            Ok(())
+        },
+        |state| state.record(&sample, &cfg, false),
+    )
+    .unwrap();
+    assert!(bytes.len() <= (2 << 20) + 16);
+    let (_, mut saved) = History::load(|_| Ok(Some(bytes.clone()))).unwrap();
+    saved.record(&sample, &cfg, false);
+    assert_eq!(saved.ledger.total.requests, 1569);
+    assert_eq!(saved.ledger.hours.len(), 523);
+    let sum = query_summary(&saved.ledger, &saved.ring, &json!({"range":"all"}));
+    assert_eq!(sum["requests"], 1569);
+    assert_eq!(sum["total_tokens"], 1569 * 10_500);
+}
